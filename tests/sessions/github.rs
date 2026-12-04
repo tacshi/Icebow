@@ -171,7 +171,7 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     let conflicting = folder.join(".git/fake-conflicting");
     std::fs::write(&conflicting, "").unwrap();
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
     let watch = gannet_proto::Call::GitHubWatchPr {
         session: gannet_proto::SessionId("w1".into()),
@@ -251,7 +251,7 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     on_github(&bench, "tide-tables", true);
     app.wait_for("label:Work in tide-tables")?;
     app.press("label:Work in tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
     let link = gannet_proto::Call::GitHubLink {
         session: gannet_proto::SessionId("w1".into()),

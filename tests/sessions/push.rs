@@ -14,11 +14,12 @@ fn the_offer_to_watch_a_pushs_ci_waits_under_needs_you_and_its_cross_ignores_it_
     let gh = built("examples/fake_gh");
     let _told = Told::that(&[("GANNET_GH", gh.as_os_str()), ("GANNET_FAKE_CI", "failure".as_ref())]);
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.pushed_repository("tide-tables");
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
     app.wait_for(&format!("{NEEDS_YOU} >> nth=0"))?;
@@ -40,11 +41,12 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     let gh = built("examples/fake_gh");
     let _told = Told::that(&[("GANNET_GH", gh.as_os_str()), ("GANNET_FAKE_CI", "failure".as_ref())]);
     let _host = bench.host_with_agent();
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.pushed_repository("tide-tables");
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Watch the CI of this push\\?$/")?;
     app.wait_for("text:/^Pushed [0-9a-f]{7} to main$/")?;
@@ -58,7 +60,7 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     app.wait_for_gone("id:results", GONE)?;
     let opened = app.screen().opened_urls().last().cloned().unwrap_or_default();
     assert_eq!(opened, "https://github.com/ada/storefront/actions/runs/77");
-    app.press("text:Use")?;
+    app.press_key("Tab")?;
     app.press("label:Send")?;
     app.wait_for("text:/^You said: Fix CI/")?;
     app.wait_for("text:/Gannet: CI failed for [0-9a-f]{7} on main, which you pushed: daemon \\(windows-latest\\)/")?;
@@ -76,8 +78,7 @@ fn a_branch_pushed_offers_a_pull_request_that_its_agent_opens_and_whose_checks_s
     app.wait_for("Nothing here yet")?;
     bench.pushed_repository("tide-tables");
     app.wait_for("label:Where: tide-tables")?;
-    app.wait_for(ON_MAIN)?;
-    from_main(&mut app)?;
+    app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Open a pull request for this branch\\?$/")?;
     app.wait_for("text:/^Pushed [0-9a-f]{7} to gannet.w[0-9]+$/")?;

@@ -109,11 +109,21 @@ fn is_pure_resting_helper(summary: &SessionSummary, has_human_said: bool) -> boo
     summary.from.is_some() && !has_human_said
 }
 
-/// Where a new session's work goes: as it is said, or, from an app that only ticks a worktree, on a
-/// new branch from the one checked out.
+/// Where a new session's work goes: as explicitly requested, or for a human-started session on a
+/// new branch from the latest trunk so work never lands on a dirty checkout. Agent-spawned sessions
+/// (`said.from.is_some()`) stay in the folder they were given so collaborating sessions share the
+/// same working tree unless they explicitly ask for a worktree.
 fn branching(said: &Saying) -> Branching {
-    let ticked = if said.worktree { Branching::New { from: Base::Current } } else { Branching::Here };
-    said.branching.clone().unwrap_or(ticked)
+    if let Some(branching) = &said.branching {
+        return branching.clone();
+    }
+    if said.worktree {
+        return Branching::New { from: Base::Current };
+    }
+    if said.from.is_some() {
+        return Branching::Here;
+    }
+    Branching::New { from: Base::Trunk }
 }
 
 const LOOKING: Duration = Duration::from_secs(3);
@@ -827,6 +837,9 @@ impl Sessions {
             let home = self.shared.home();
             let (worktree, named) = match branching {
                 Branching::New { from } => {
+                    if !files::has_commits(&place.path) {
+                        continue;
+                    }
                     let wt = Worktree::of(home, &session.0, &place.name, place.path);
                     let named = wt.make_from(*from);
                     (wt, named)
@@ -2414,5 +2427,31 @@ mod exit_tests {
         // Rule 3: Must be created by an agent and have no human-authored turns.
         assert!(!is_pure_resting_helper(&SessionSummary { from: None, ..base.clone() }, false));
         assert!(!is_pure_resting_helper(&base, true));
+    }
+
+    #[test]
+    fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_here() {
+        let human = Saying::default();
+        assert_eq!(branching(&human), Branching::New { from: Base::Trunk });
+
+        let explicit_here = Saying { branching: Some(Branching::Here), ..Saying::default() };
+        assert_eq!(branching(&explicit_here), Branching::Here);
+
+        let helper = Saying {
+            from: Some(gannet_proto::Asker {
+                session: SessionId("w1".into()),
+                title: "Parent".into(),
+                on: "Mac".into(),
+                hops: 0,
+            }),
+            ..Saying::default()
+        };
+        assert_eq!(branching(&helper), Branching::Here);
+
+        let helper_worktree = Saying { branching: Some(Branching::New { from: Base::Trunk }), ..helper };
+        assert_eq!(branching(&helper_worktree), Branching::New { from: Base::Trunk });
+
+        let legacy_ticked = Saying { worktree: true, ..Saying::default() };
+        assert_eq!(branching(&legacy_ticked), Branching::New { from: Base::Current });
     }
 }

@@ -1365,7 +1365,7 @@ fn branching(desk: Desk) -> impl IntoElement {
         Some(false) => untracked(|| {
             let apart = move || matches!(host().branching(), Branching::New { .. });
             let tick = move |apart: bool| {
-                host().choose_branching(if apart { Branching::New { from: Base::Current } } else { Branching::Here })
+                host().choose_branching(if apart { Branching::New { from: Base::Trunk } } else { Branching::Here })
             };
             worktree_check(apart, tick).into_element()
         }),
@@ -1417,9 +1417,14 @@ fn branch_menu(desk: Desk) -> AnyElement {
     };
     let ways = move || {
         let apart = || "In a folder of its own".to_owned();
+        let here_about = if known().is_some_and(|known| known.dirty) {
+            "In the folder itself \u{b7} uncommitted changes".to_owned()
+        } else {
+            "In the folder itself".to_owned()
+        };
         let mut ways = vec![
-            choice(HERE.to_owned(), format!("Here, on {}", current()), "In the folder itself".to_owned(), true),
             choice(FROM_TRUNK.to_owned(), format!("A new branch from {}", trunk()), apart(), true),
+            choice(HERE.to_owned(), format!("Here, on {}", current()), here_about, true),
         ];
         if known().is_some_and(|known| known.own_work) {
             ways.push(choice(FROM_CURRENT.to_owned(), format!("A new branch from {}", current()), apart(), true));

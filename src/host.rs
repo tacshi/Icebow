@@ -1798,17 +1798,10 @@ impl Host {
         self.chooses_branches.get()
     }
 
-    /// Where the next session's work goes: as chosen, or else in the folder itself, unless another
-    /// session is busy there. Then it goes on a new branch: from the one checked out when that holds
-    /// work of its own, or else from the trunk.
+    /// Where the next session's work goes: as explicitly chosen, or on a new branch from the latest
+    /// trunk so users never have to manage branches or land on a dirty checkout.
     pub(crate) fn branching(&self) -> Branching {
-        self.branching.get().unwrap_or_else(|| {
-            if !self.others_there() {
-                return Branching::Here;
-            }
-            let own = self.branches().is_some_and(|branches| branches.own_work);
-            Branching::New { from: if own { Base::Current } else { Base::Trunk } }
-        })
+        self.branching.get().unwrap_or(Branching::New { from: Base::Trunk })
     }
 
     pub(crate) fn choose_branching(&self, branching: Branching) {
@@ -1865,17 +1858,6 @@ impl Host {
 
     fn branches_asked(&self) -> Option<(ProjectId, Option<String>)> {
         self.chooses_branches.get().then(|| self.first_repository()).flatten()
-    }
-
-    fn others_there(&self) -> bool {
-        let there = self.chosen_repositories();
-        let busy = |session: &SessionSummary| matches!(session.state, SessionState::Running | SessionState::Waiting);
-        self.sessions.with(|sessions| {
-            sessions
-                .iter()
-                .filter(|session| busy(session))
-                .any(|session| session.projects.iter().any(|name| there.contains(name)))
-        })
     }
 
     fn chosen_repositories(&self) -> Vec<String> {

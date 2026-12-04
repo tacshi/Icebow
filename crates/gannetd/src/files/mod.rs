@@ -16,8 +16,8 @@ mod remote;
 mod worktree;
 
 pub(crate) use branch::{
-    Branch, RepoRefs, branches, checked_out, delete_left, fast_forward_trunk, left_of, on_branch, on_trunk, sync_trunk,
-    tidy_landed_branch,
+    Branch, RepoRefs, branches, checked_out, delete_left, fast_forward_trunk, has_commits, left_of, on_branch,
+    on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::find;
 pub(crate) use github::{BranchPr, repo_slug};

@@ -249,6 +249,14 @@ fn is_clean(folder: &Path) -> bool {
     out(git(folder).args(["status", "--porcelain", "--untracked-files=no"])).is_ok_and(|s| s.trim_ascii().is_empty())
 }
 
+pub(crate) fn is_dirty(folder: &Path) -> bool {
+    out(git(folder).args(["status", "--porcelain"])).is_ok_and(|s| !s.trim_ascii().is_empty())
+}
+
+pub(crate) fn has_commits(folder: &Path) -> bool {
+    succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", "HEAD"]))
+}
+
 fn same_folder(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -374,6 +382,39 @@ pub(super) fn trunk(folder: &Path) -> Option<String> {
     ["main", "master", "trunk"].into_iter().find(named).map(str::to_owned)
 }
 
+/// Fetches the latest trunk from `origin` (if `origin` exists) with a hard timeout so a new
+/// worktree from `Base::Trunk` starts from the latest remote trunk rather than a stale ref.
+pub(super) fn fetch_trunk(folder: &Path) {
+    let Some(trunk) = trunk(folder) else { return };
+    if !succeeds(git(folder).args(["remote", "get-url", "origin"])) {
+        return;
+    }
+    let refspec = format!("+refs/heads/{trunk}:refs/remotes/origin/{trunk}");
+    let Ok(mut child) = git(folder)
+        .args(["fetch", "--quiet", "origin", &refspec])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + FETCHES_FOR;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 /// Where a new branch from the trunk starts: the remote's trunk when it holds the one here, as it
 /// does once fetched past it, or else the trunk here.
 pub(super) fn trunk_base(folder: &Path) -> Option<String> {
@@ -408,6 +449,7 @@ pub(crate) async fn branches(project: ProjectId, folder: &Path, busy: Vec<std::p
             current: checked_out(&folder),
             trunk: trunk(&folder),
             own_work: Branch::of_its_own(&folder).is_some(),
+            dirty: is_dirty(&folder),
             local,
             remote,
             pulls,
