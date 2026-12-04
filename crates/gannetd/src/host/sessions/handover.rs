@@ -358,7 +358,7 @@ mod tests {
 
         let started = shared
             .store()
-            .start("Switch test", "Starting", &[], Taken { agent: "Quill", choice: "quill-acp", hops: 0 })
+            .start("Switch test", "Starting", &[], Taken { agent: "Quill", choice: "quill-acp", hops: 0 }, None)
             .unwrap();
         let gannet_proto::Event::Session { session, .. } = started else { panic!("expected session") };
         let id = session.id;

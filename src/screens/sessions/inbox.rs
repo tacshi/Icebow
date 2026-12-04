@@ -9,7 +9,7 @@ use crate::{
     desk::{Desk, Folds, Listed},
     host::Host,
     timeline::{self, brief},
-    ui::{Act, Face, SessionRow, Tone, fold, group, offering},
+    ui::{Act, Face, Origin, SessionRow, Tone, fold, group, offering},
 };
 
 type Holds = fn(Desk, &Listed) -> bool;
@@ -191,6 +191,17 @@ fn session_agents(session: &SessionSummary) -> Vec<SharedString> {
     if session.agent.is_empty() { Vec::new() } else { vec![SharedString::from(session.agent.clone())] }
 }
 
+fn session_origin(asker: &gannet_proto::Asker, host_name: &str) -> Origin {
+    let id = SharedString::from(asker.session.0.clone());
+    let on = asker.on.trim();
+    let spoken = if on.is_empty() || on.eq_ignore_ascii_case(host_name.trim()) {
+        format!("from {}", asker.session.0)
+    } else {
+        format!("from {} on {on}", asker.session.0)
+    };
+    Origin { id, spoken: spoken.into() }
+}
+
 pub(super) fn face(
     desk: Desk,
     host: Host,
@@ -199,12 +210,15 @@ pub(super) fn face(
     move || {
         let session = of();
         let muted = desk.is_muted(&host, &session.id);
+        let computer = host.computer_name();
+        let from = session.from.as_ref().map(|asker| session_origin(asker, &computer));
         Face {
             state: shown_state(&session),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             id: session.id.0.clone().into(),
+            from,
             title: session.title.clone().into(),
-            computer: host.computer_name(),
+            computer,
             agents: session_agents(&session),
             when: when_line(&session, host.now_ms()),
             settles: acts(&session, muted).iter().any(|act| act.key == SETTLE),
@@ -284,6 +298,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         links: Vec::new(),
         pr_watch: None,
         paused: None,
+        from: None,
     }
 }
 

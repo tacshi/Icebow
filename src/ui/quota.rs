@@ -398,12 +398,6 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
                 .items_center()
                 .gap_2()
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
-                .child(
-                    label(entry.name.clone(), Type::Micro)
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1)
-                        .flex_shrink_0(),
-                )
                 .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_1p5().child(meters));
         }
         let weight = 1.0 + 0.8 * (windows.len() - 1) as f32;
@@ -439,12 +433,6 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
             .items_center()
             .gap_2()
             .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0)))
-            .child(
-                label(entry.name.clone(), Type::Micro)
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1)
-                    .flex_shrink_0(),
-            )
             .child(view().flex_1().min_w(px(28.0)).child(quota_meter(remaining_pct, spent, None)))
             .child(
                 label(pct, Type::Micro)
@@ -964,6 +952,59 @@ mod tests {
         app.wait_for("Claude/GPT \u{00b7} 5-hour").unwrap();
         app.wait_for("75%").unwrap();
         assert_eq!(app.screen().count("Spent").unwrap(), 0, "expanded view should render 0% instead of Spent");
+    }
+
+    #[test]
+    fn single_provider_collapsed_strip_omits_provider_name() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SingleStripHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![QuotaEntry {
+                    id: "agy".into(),
+                    name: "Antigravity".into(),
+                    glyph: Icon::Antigravity,
+                    quota: Some(AgentQuota {
+                        checked_ms: 1_000_000,
+                        windows: vec![
+                            QuotaWindow {
+                                id: "gemini-5h".into(),
+                                label: "Gemini \u{00b7} 5-hour".into(),
+                                remaining_pct: 81,
+                                window_mins: 300,
+                                resets_at_ms: 0,
+                            },
+                            QuotaWindow {
+                                id: "claude-5h".into(),
+                                label: "Claude/GPT \u{00b7} 5-hour".into(),
+                                remaining_pct: 100,
+                                window_mins: 300,
+                                resets_at_ms: 0,
+                            },
+                        ],
+                        ..AgentQuota::default()
+                    }),
+                }]
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SingleStripHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quota-toggle").unwrap();
+        app.wait_for("81%").unwrap();
+        app.wait_for("100%").unwrap();
+        assert_eq!(app.screen().count("Antigravity").unwrap(), 0, "collapsed strip should not show provider name");
+
+        app.press("id:quota-toggle").unwrap();
+        app.wait_for("Antigravity").unwrap();
     }
 
     #[test]

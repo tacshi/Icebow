@@ -1396,6 +1396,7 @@ mod tests {
             links: Vec::new(),
             pr_watch: None,
             paused: None,
+            from: None,
         };
         let sessions = [session(&["tides"], 500), session(&["tides", "harbour"], 900), session(&[], 950)];
         assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");

@@ -106,6 +106,7 @@ mod tests {
             links: Vec::new(),
             pr_watch: None,
             paused: None,
+            from: None,
         }
     }
 

@@ -420,7 +420,7 @@ impl Sessions {
                 }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
                 let fallback = attached::listed(&names);
-                let session = self.begin(text, &fallback, &projects, choice, hops)?;
+                let session = self.begin(text, &fallback, &projects, choice, hops, said.from.as_ref())?;
                 let branching = branching(said);
                 if branching != Branching::Here {
                     self.work_apart(&session, &branching)?;
@@ -1041,7 +1041,15 @@ impl Sessions {
         found()?.context("That folder became a project, and then was not one.")
     }
 
-    fn begin(&self, text: &str, fallback: &str, projects: &[ProjectId], choice: &str, hops: u32) -> Result<SessionId> {
+    fn begin(
+        &self,
+        text: &str,
+        fallback: &str,
+        projects: &[ProjectId],
+        choice: &str,
+        hops: u32,
+        from: Option<&gannet_proto::Asker>,
+    ) -> Result<SessionId> {
         let agent = self.setup.taking_by(choice).map(|(name, _)| name).unwrap_or_default();
         let mut store = self.store();
         let known = store.projects()?;
@@ -1055,7 +1063,7 @@ impl Sessions {
                     .context("That project is no longer on this host.")
             })
             .collect::<Result<_>>()?;
-        let started = store.start(text, "Starting", &chosen, Taken { agent: &agent, choice, hops })?;
+        let started = store.start(text, "Starting", &chosen, Taken { agent: &agent, choice, hops }, from)?;
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
@@ -1957,7 +1965,7 @@ mod exit_tests {
             crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
                 .unwrap();
         let sessions = &host.sessions;
-        let session = sessions.begin("Cleanup race", &[], AGENT_AUTO, 0).unwrap();
+        let session = sessions.begin("Cleanup race", "", &[], AGENT_AUTO, 0, None).unwrap();
         let link =
             serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
                 .unwrap();
