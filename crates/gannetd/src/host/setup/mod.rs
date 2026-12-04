@@ -40,6 +40,8 @@ const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
 const KEEP_AWAKE: &str = "keep_awake";
 const ALLOW_TUNNELS: &str = "allow_tunnels";
+const AUTO_FAILOVER: &str = "auto_failover";
+const FAILOVER_ORDER: &str = "failover_order";
 /// The person's words in place of a piece of what Gannet tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
 /// A piece of what Gannet tells agents that the person turned off, by its id.
@@ -441,11 +443,61 @@ impl Setup {
             keep_awake: self.keep_awake(),
             awake_now: self.wake.active(),
             allow_tunnels: self.allow_tunnels(),
+            auto_failover: self.auto_failover(),
+            failover_order: self.failover_order(),
         }
     }
 
     pub(super) fn allow_tunnels(&self) -> bool {
         self.store().setting(ALLOW_TUNNELS).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn auto_failover(&self) -> bool {
+        self.store().setting(AUTO_FAILOVER).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn failover_order(&self) -> Vec<String> {
+        let Some(raw) = self.store().setting(FAILOVER_ORDER).ok().flatten() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for part in raw.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+            if !out.iter().any(|existing| existing == part) {
+                out.push(part.to_owned());
+            }
+        }
+        out
+    }
+
+    /// Picks the next healthy agent for automatic failover, skipping `failed_choice`/`failed_name`
+    /// and any agents already `tried` in the current failover chain.
+    pub(super) fn next_failover_agent(
+        &self,
+        failed_choice: &str,
+        failed_name: &str,
+        tried: &std::collections::HashSet<String>,
+    ) -> Option<(String, String)> {
+        let offers = self.settings().agents;
+        let eligible = |offer: &AgentOffer| {
+            offer.found
+                && !offer.disabled
+                && offer.id != failed_choice
+                && offer.name != failed_name
+                && !tried.contains(&offer.id)
+                && !tried.contains(&offer.name)
+                && offer.signed_in != Some(false)
+                && offer.quota.as_ref().is_none_or(|quota| !quota.is_spent())
+        };
+        let order = self.failover_order();
+        if !order.is_empty() {
+            for id in order {
+                if let Some(offer) = offers.iter().find(|offer| offer.id == id && eligible(offer)) {
+                    return Some((offer.id.clone(), offer.name.clone()));
+                }
+            }
+            return None;
+        }
+        offers.into_iter().find(eligible).map(|offer| (offer.id, offer.name))
     }
 
     pub(super) fn guardian(&self) -> bool {
@@ -668,6 +720,29 @@ impl Setup {
                 "true" | "1" | "on" => self.store().set(GUARDIAN, "true"),
                 "false" | "0" | "off" | "" => self.store().unset(GUARDIAN),
                 other => bail!("Guardian must be on or off, not {other}."),
+            };
+        }
+        if key == AUTO_FAILOVER {
+            return match value {
+                "true" | "1" | "on" => self.store().set(AUTO_FAILOVER, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(AUTO_FAILOVER),
+                other => bail!("Auto failover must be on or off, not {other}."),
+            };
+        }
+        if key == FAILOVER_ORDER {
+            let mut ids = Vec::new();
+            for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+                if !self.agents.knows(part) && self.profile(part).is_none() {
+                    bail!("This host does not know an agent called {part}.");
+                }
+                if !ids.iter().any(|existing| existing == part) {
+                    ids.push(part.to_owned());
+                }
+            }
+            return if ids.is_empty() {
+                self.store().unset(FAILOVER_ORDER)
+            } else {
+                self.store().set(FAILOVER_ORDER, &ids.join(","))
             };
         }
         if key == KEEP_AWAKE {

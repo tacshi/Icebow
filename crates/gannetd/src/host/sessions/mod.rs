@@ -140,6 +140,9 @@ pub(super) struct Sessions {
     worktrees: Mutex<()>,
     /// The agents sessions wait for, by name, each tried now and then until it works.
     waiting: Mutex<HashSet<String>>,
+    /// Agents already tried in the current automatic failover chain for each session, so failover
+    /// never loops back to an agent that just failed. Cleared when a turn completes normally.
+    failover_tried: Mutex<HashMap<SessionId, HashSet<String>>>,
 }
 
 impl Sessions {
@@ -168,6 +171,7 @@ impl Sessions {
             rewinds: Mutex::new(HashMap::new()),
             worktrees: Mutex::new(()),
             waiting: Mutex::new(HashSet::new()),
+            failover_tried: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -1410,6 +1414,7 @@ impl Sessions {
                 if let Some(name) = self.speaking(session) {
                     self.go_on_with(&name);
                 }
+                self.clear_failover_tried(session);
                 let choice = self.setup.choice_for(session);
                 self.setup.refresh_agent_quota(&choice);
                 self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {

@@ -195,7 +195,7 @@ impl Host {
             }
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
-            Call::SwitchAgent { session, agent } => sessions.switch_agent(&session, &agent).map(done),
+            Call::SwitchAgent { session, agent, resume } => sessions.switch_agent(&session, &agent, resume).map(done),
             Call::Withdraw { session, held } => sessions.withdraw(&session, &held).map(done),
             Call::Release { session } => {
                 if !sessions.release(&session)? {

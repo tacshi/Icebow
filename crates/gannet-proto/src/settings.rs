@@ -295,6 +295,14 @@ pub struct HostSettings {
     /// Whether paired devices may tunnel unprivileged localhost ports (e.g. dev servers) on this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_tunnels: bool,
+    /// Whether paused sessions automatically hand over to the next healthy agent in `failover_order`
+    /// when their agent hits a usage limit (with a reset > 5 minutes away) or stops working.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_failover: bool,
+    /// Ordered list of agent IDs to try on failover. Empty means any installed healthy agent in
+    /// default order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failover_order: Vec<String>,
 }
 
 /// One piece of what Gannet tells each agent it starts on a host, after the agent's own system

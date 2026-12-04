@@ -19,8 +19,8 @@ use crate::{
         PageBar, Paired, Part, Pick, Projects, STRONG, Type, Way, agent_list, allowances, compact, corner,
         danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits, kept_field, kept_words,
         label, listed, mono, note, pairing, panes, pick, quota_details, row_button, rule, scope_pick, segmented,
-        segmented_words, setting, settings_frame, settings_list, spaced, stack, stacked, status_note, swatches,
-        tile_row, toggle, ways, workings,
+        segmented_words, setting, settings_frame, settings_list, small_icon_button, spaced, stack, stacked,
+        status_note, swatches, tile_row, toggle, ways, workings,
     },
 };
 
@@ -576,13 +576,142 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
             move |value: &SharedString| host.set("guardian", value),
         ),
     );
+    let failover_choices = move || {
+        vec![
+            Pick {
+                key: "false".into(),
+                name: "Ask".into(),
+                about: "Pause and offer a one-tap continue button on the session.".into(),
+            },
+            Pick {
+                key: "true".into(),
+                name: "Automatic".into(),
+                about: "Hand over automatically to the next healthy agent in order.".into(),
+            },
+        ]
+    };
+    let failover = setting(
+        "Quota failover",
+        "Automatically continue on another installed agent when the current one hits a usage limit or stops working. Short resets under 5 minutes wait instead.",
+        pick(
+            || "Quota failover".into(),
+            failover_choices,
+            move || SharedString::from(if settings().auto_failover { "true" } else { "false" }),
+            move |value: &SharedString| host.set("auto_failover", value),
+        ),
+    );
+    let show_order = computed(move || {
+        let s = settings();
+        s.auto_failover && s.agents.iter().filter(|agent| agent.found && !agent.disabled).count() >= 2
+    });
+    let failover_order = when(
+        move || show_order.get(),
+        move || {
+            let resolved = computed(move || resolved_failover_order(&settings()));
+            dynamic(move || {
+                let (included, excluded) = resolved.get();
+                let current_ids: Vec<String> = included.iter().map(|agent| agent.id.clone()).collect();
+                let count = included.len();
+                let rows: Vec<AnyElement> = included
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, agent)| {
+                        let up_ids = current_ids.clone();
+                        let down_ids = current_ids.clone();
+                        let remove_ids = current_ids.clone();
+                        let remove_id = agent.id.clone();
+                        let controls = view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child((index > 0).then(|| {
+                                small_icon_button(Icon::ChevronUp, || "Move up".into()).on_press(move || {
+                                    host.set("failover_order", &move_in_order(&up_ids, index, -1));
+                                })
+                            }))
+                            .child((index + 1 < count).then(|| {
+                                small_icon_button(Icon::ChevronDown, || "Move down".into()).on_press(move || {
+                                    host.set("failover_order", &move_in_order(&down_ids, index, 1));
+                                })
+                            }))
+                            .child((count > 1).then(|| {
+                                small_icon_button(Icon::Close, || "Exclude from failover".into()).on_press(move || {
+                                    host.set("failover_order", &remove_from_order(&remove_ids, &remove_id));
+                                })
+                            }));
+                        let under = if index == 0 { "First choice" } else { "Fallback" };
+                        listed(Icon::Agent, format!("{}. {}", index + 1, agent.name), under, || false, controls)
+                            .into_element()
+                    })
+                    .collect();
+                let add_back = (!excluded.is_empty()).then(|| {
+                    let add_buttons: Vec<AnyElement> = excluded
+                        .into_iter()
+                        .map(|agent| {
+                            let ids = current_ids.clone();
+                            let id = agent.id.clone();
+                            row_button(format!("Include {}", agent.name))
+                                .on_press(move || host.set("failover_order", &add_to_order(&ids, &id)))
+                                .into_element()
+                        })
+                        .collect();
+                    view().flex_row().flex_wrap().gap_2().pt_1().children(add_buttons)
+                });
+                group_of("Fallback order", view().gap_1().children(rows).child(add_back)).into_element()
+            })
+        },
+    );
     let rows = move || agent_rows(&settings(), changes);
     view()
         .gap_3()
         .child(none)
         .child(head)
         .child(guardian)
+        .child(failover)
+        .child(failover_order)
         .child(agent_list(rows, act, move |key| agent_body(host, open, key, changes)))
+}
+
+fn resolved_failover_order(settings: &HostSettings) -> (Vec<AgentOffer>, Vec<AgentOffer>) {
+    let available: Vec<AgentOffer> =
+        settings.agents.iter().filter(|agent| agent.found && !agent.disabled).cloned().collect();
+    if settings.failover_order.is_empty() {
+        return (available, Vec::new());
+    }
+    let mut included = Vec::new();
+    for id in &settings.failover_order {
+        if let Some(agent) = available.iter().find(|agent| agent.id == *id)
+            && !included.iter().any(|kept: &AgentOffer| kept.id == agent.id)
+        {
+            included.push(agent.clone());
+        }
+    }
+    let excluded = available
+        .into_iter()
+        .filter(|agent| !included.iter().any(|kept| kept.id == agent.id))
+        .collect();
+    if included.is_empty() { (excluded, Vec::new()) } else { (included, excluded) }
+}
+
+fn move_in_order(ids: &[String], index: usize, delta: isize) -> String {
+    let mut next = ids.to_vec();
+    let target = index as isize + delta;
+    if target >= 0 && (target as usize) < next.len() {
+        next.swap(index, target as usize);
+    }
+    next.join(",")
+}
+
+fn remove_from_order(ids: &[String], id: &str) -> String {
+    ids.iter().filter(|kept| kept.as_str() != id).cloned().collect::<Vec<_>>().join(",")
+}
+
+fn add_to_order(ids: &[String], id: &str) -> String {
+    let mut next = ids.to_vec();
+    if !next.iter().any(|kept| kept == id) {
+        next.push(id.to_owned());
+    }
+    next.join(",")
 }
 
 fn unheard(agent: &str, asking: bool, why: &str) -> String {
@@ -1576,5 +1705,41 @@ mod tests {
         std::fs::write(&path, content).unwrap();
         assert_eq!(read_log_tail(&path, 3), Some("line 8\nline 9\nline 10".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
+        let make = |id: &str, name: &str, found: bool, disabled: bool| AgentOffer {
+            id: id.into(),
+            name: name.into(),
+            found,
+            disabled,
+            ..AgentOffer::default()
+        };
+        let settings = HostSettings {
+            agents: vec![
+                make("claude", "Claude Code", true, false),
+                make("codex", "Codex", true, false),
+                make("agy", "Antigravity", true, false),
+                make("off", "Off", true, true),
+                make("missing", "Missing", false, false),
+            ],
+            ..HostSettings::default()
+        };
+        let (inc, exc) = resolved_failover_order(&settings);
+        assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["claude", "codex", "agy"]);
+        assert!(exc.is_empty());
+
+        let custom = HostSettings { failover_order: vec!["codex".into(), "claude".into()], ..settings };
+        let (inc, exc) = resolved_failover_order(&custom);
+        assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["codex", "claude"]);
+        assert_eq!(exc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["agy"]);
+
+        let ids = vec!["claude".to_owned(), "codex".to_owned(), "agy".to_owned()];
+        assert_eq!(move_in_order(&ids, 1, -1), "codex,claude,agy");
+        assert_eq!(move_in_order(&ids, 1, 1), "claude,agy,codex");
+        assert_eq!(remove_from_order(&ids, "codex"), "claude,agy");
+        assert_eq!(add_to_order(&["claude".to_owned()], "codex"), "claude,codex");
+        assert_eq!(add_to_order(&["claude".to_owned()], "claude"), "claude");
     }
 }

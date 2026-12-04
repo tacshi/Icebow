@@ -2087,7 +2087,15 @@ impl Host {
         {
             return;
         }
-        if !self.ask(Call::SwitchAgent { session, agent: id.to_owned() }) {
+        if !self.ask(Call::SwitchAgent { session, agent: id.to_owned(), resume: false }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Switches `session` to agent `id` and immediately resumes it so the new agent continues
+    /// where the previous agent stopped.
+    pub(crate) fn continue_with_agent(&self, session: &SessionId, id: &str) {
+        if !self.ask(Call::SwitchAgent { session: session.clone(), agent: id.to_owned(), resume: true }) {
             self.say("The host did not hear that.");
         }
     }

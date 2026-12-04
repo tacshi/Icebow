@@ -890,7 +890,7 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     );
     assert!(first.says.contains("goes on by itself once Quill can work again"), "{}", first.says);
 
-    assert!(own.does(Call::SwitchAgent { session: first.id.clone(), agent: "Ink".into() }));
+    assert!(own.does(Call::SwitchAgent { session: first.id.clone(), agent: "Ink".into(), resume: false }));
     let switched = sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == first.id && known.agent == "Ink" && known.paused.is_none())
     });
@@ -919,7 +919,7 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     .into_iter()
     .find(|known| known.title == "Support displaying this file of agy")
     .unwrap();
-    assert!(own.does(Call::SwitchAgent { session: attached_wait.id.clone(), agent: "Ink".into() }));
+    assert!(own.does(Call::SwitchAgent { session: attached_wait.id.clone(), agent: "Ink".into(), resume: false }));
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == attached_wait.id && known.agent == "Ink" && known.paused.is_none())
     });
@@ -940,6 +940,27 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
         sessions
             .iter()
             .any(|known| known.id == attached_wait.id && known.state == SessionState::Done && known.agent == "Ink")
+    });
+
+    // One-tap continue (`resume: true`) switches a paused session to another agent and resumes it
+    // immediately without requiring a second send.
+    let one_tap = waits("Audit the auth middleware");
+    assert!(own.does(Call::SwitchAgent { session: one_tap.id.clone(), agent: "Ink".into(), resume: true }));
+    let continued = until(&updates, |update| match update {
+        Update::Message { session, text, .. } if *session == one_tap.id => Some(text.clone()),
+        _ => None,
+    });
+    assert!(
+        continued.contains("Audit the auth middleware"),
+        "one-tap continue missed the paused session's opening request: {continued}"
+    );
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == one_tap.id
+                && known.state == SessionState::Done
+                && known.agent == "Ink"
+                && known.paused.is_none()
+        })
     });
 
     let second = waits("Tidy the README");
@@ -968,7 +989,7 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == mid && known.state == SessionState::Done && known.agent == "Quill")
     });
-    assert!(own.does(Call::SwitchAgent { session: mid.clone(), agent: "Ink".into() }));
+    assert!(own.does(Call::SwitchAgent { session: mid.clone(), agent: "Ink".into(), resume: false }));
     sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == mid && known.agent == "Ink"));
     assert!(own.send("continue", &[], Some(&mid), None));
     let handoff = until(&updates, |update| match update {
@@ -1019,4 +1040,86 @@ fn keep_awake_setting_persists_and_rejects_invalid_values() {
         _ => None,
     });
     assert!(refused.contains("Keep awake must be"), "{refused}");
+}
+
+#[test]
+fn auto_failover_hands_over_automatically_and_respects_order() {
+    let home = home("auto-failover");
+    let signed = home.join("signed-in");
+    let known = |id: &str, name: &str, signs_in: bool| {
+        let mut command = scripted_agent();
+        if signs_in {
+            command.extend(["--sign-in-at".to_owned(), signed.to_string_lossy().into_owned()]);
+        }
+        KnownAgent { id: id.into(), name: name.into(), command, found: true, listed: None }
+    };
+    let _host = gannetd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("ink-acp", "Ink", false), known("quill-acp", "Quill", true)],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(gannet_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    let initial = settings(&updates);
+    assert!(!initial.auto_failover, "auto_failover must default to off");
+    assert!(initial.failover_order.is_empty());
+
+    // Invalid values are refused.
+    assert!(own.does(set("auto_failover", "maybe")));
+    let bad_toggle = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(bad_toggle.contains("Auto failover must be"), "{bad_toggle}");
+
+    assert!(own.does(set("failover_order", "unknown-acp")));
+    let bad_order = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(bad_order.contains("does not know an agent"), "{bad_order}");
+
+    // Enable auto-failover with explicit fallback order pointing at Ink.
+    assert!(own.does(set("agent", "quill-acp")));
+    assert!(own.does(set("auto_failover", "true")));
+    assert!(own.does(set("failover_order", "quill-acp,ink-acp")));
+    let enabled = settings_where(&updates, |s| s.auto_failover && s.failover_order == vec!["quill-acp", "ink-acp"]);
+    assert!(enabled.auto_failover);
+
+    // Quill refuses, so Gannet automatically hands over to Ink and completes the turn.
+    assert!(own.send("Ship the release notes", &[], None, None));
+    let reply = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("Ship the release notes") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(reply.contains("Ship the release notes"), "{reply}");
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.title == "Ship the release notes"
+                && known.state == SessionState::Done
+                && known.agent == "Ink"
+                && known.paused.is_none()
+        })
+    });
+
+    // When failover_order excludes Ink, auto-failover does not touch Ink and pauses instead.
+    assert!(own.does(set("failover_order", "quill-acp")));
+    settings_where(&updates, |s| s.failover_order == vec!["quill-acp"]);
+    assert!(own.send("Check billing logs", &[], None, None));
+    let paused = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.title == "Check billing logs"
+                && known.state == SessionState::Stopped
+                && known.agent == "Quill"
+                && known.paused.is_some()
+        })
+    });
+    assert!(paused.iter().any(|known| known.title == "Check billing logs"));
 }
