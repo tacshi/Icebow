@@ -454,6 +454,8 @@ pub struct PrWatchState {
     pub wake_limit: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub conflicts: bool,
+    #[serde(default)]
+    pub mergeable: Mergeability,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub unaddressed_comments: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
