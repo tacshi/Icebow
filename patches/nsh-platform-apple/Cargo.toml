@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-platform-apple"
-version = "0.8.0"
+version = "0.8.1"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -46,10 +46,10 @@ version = "0.2"
 version = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.nsh-core]
-version = "0.8.0"
+version = "0.8.1"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.nsh-engine]
-version = "0.8.0"
+version = "0.8.1"
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2]
