@@ -111,7 +111,6 @@ pub(crate) fn screen(host: Host) -> impl IntoElement {
                 .gap_3()
                 .px_2p5()
                 .py_2()
-                .pb_keyboard()
                 .child(picture)
                 .child(offer)
                 .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))

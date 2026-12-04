@@ -639,14 +639,23 @@ where
             .child(tools)
     });
     let middle = middle.map(|middle| view().flex_shrink_0().child(middle));
-    let content = view()
+    let shown = || keyboard_height().0 > 0.0;
+    let inner = view()
         .flex_1()
         .min_h(px(0.0))
-        .when(full_screen, |v| v.bg(|| theme().background))
+        .px_safe_area()
+        .pb_safe_area()
+        .style_when(shown, |s| s.pb(px(0.0)))
         .test_id("result")
         .child(head)
         .child(middle)
         .child(view().flex_1().min_h(px(0.0)).child(body));
+    let content = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .pb_keyboard()
+        .when(full_screen, |v| v.bg(|| theme().background))
+        .child(inner);
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
     let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
     nsh_base::dialog()
@@ -1883,6 +1892,42 @@ mod tests {
         assert!(
             bounds.origin.x.0 + bounds.size.width.0 <= 390.0 - 12.0 - 7.5,
             "corner controls must stay inside right safe area: {:?}",
+            bounds
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_result_sheet_footer_clears_bottom_and_horizontal_safe_area() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SheetBench() -> impl IntoElement {
+            let page = view().flex_1().min_h(px(0.0));
+            let foot = view().flex_shrink_0().h(px(56.0)).test_id("sheet-foot");
+            let body = view().flex_1().min_h(px(0.0)).child(page).child(foot);
+            result_frame_with(Icon::PullRequest, "GitHub", "", None::<View>, || {}, None::<View>, Vec::new(), body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SheetBench>());
+        config.environment.os = nsh_core::platform::Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(844.0));
+        config.environment.safe_area =
+            nsh_core::Edges { top: Points(59.0), right: Points(12.0), bottom: Points(34.0), left: Points(12.0) };
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:sheet-foot")?;
+        let bounds =
+            app.screen().layout("id:sheet-foot")?.ok_or_else(|| "sheet-foot not laid out".to_owned())?.bounds;
+        assert!(
+            bounds.origin.y.0 + bounds.size.height.0 <= 844.0 - 34.0 + 0.5,
+            "sheet footer must sit above bottom safe area (home indicator): {:?}",
+            bounds
+        );
+        assert!(bounds.origin.x.0 >= 12.0 - 0.5, "sheet footer must clear left safe area: {:?}", bounds);
+        assert!(
+            bounds.origin.x.0 + bounds.size.width.0 <= 390.0 - 12.0 + 0.5,
+            "sheet footer must clear right safe area: {:?}",
             bounds
         );
         Ok(())

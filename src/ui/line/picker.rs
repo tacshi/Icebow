@@ -210,7 +210,17 @@ fn sheet<E: IntoElement>(
     let title = move || SharedString::from(if browsing.get() { "Add a folder" } else { "Where to work" });
     let sheet = move || {
         let done = BarButton::new("done-choosing", Icon::Check, "checkmark", || "Done".into(), close);
-        let page = stacked("where", Some(PageBar::new(title).trail([done])), || {}, view().p_4().child(shown()));
+        let keyboard = || keyboard_height().0 > 0.0;
+        let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .px_safe_area()
+                .pb_safe_area()
+                .style_when(keyboard, |s| s.pb(px(0.0)))
+                .child(view().p_4().child(shown())),
+        );
+        let page = stacked("where", Some(PageBar::new(title).trail([done])), || {}, body);
         dialog()
             .presentation(ModalPresentation::FormSheet)
             .detents(vec![SheetDetent::Medium, SheetDetent::Large])
