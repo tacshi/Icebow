@@ -95,6 +95,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.seen_awaiting_approval.clear();
         next.state.wake_count = 0;
         next.state.conflicts = false;
+        next.state.mergeable = Mergeability::Unknown;
         next.conflict_woken = false;
         next.state.ready_to_merge = false;
         next.ready_announced = false;
@@ -140,6 +141,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.conflict_woken = false;
     }
     next.state.conflicts = conflicting;
+    next.state.mergeable = snap.mergeable;
 
     // 3. New review comments / unresolved threads (seed existing comments on first poll)
     let eligible_remarks: Vec<PrRemark> = snap
@@ -655,6 +657,11 @@ impl CiWatch {
             return;
         }
         if events.iter().any(|e| matches!(e, PrWatchEvent::Closed)) {
+            if let Ok(Some(ci)) = self.store().ci(session)
+                && ci.state == CiState::Running
+            {
+                self.heard(session, &ci.commit, None);
+            }
             let (_, link_events) = github_db::update_link_state(
                 &self.shared,
                 &previous.repo,
@@ -852,6 +859,7 @@ mod tests {
         });
         let (rec3, events3) = evaluate_pr_watch(&rec2, &s3);
         assert!(!rec3.state.conflicts);
+        assert_eq!(rec3.state.mergeable, Mergeability::Mergeable);
         assert!(rec3.state.ready_to_merge);
         assert_eq!(events3, vec![PrWatchEvent::ReadyToMerge { pr: 42, head_sha: "sha2".into() }]);
     }

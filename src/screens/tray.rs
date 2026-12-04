@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use gannet_proto::{Changes, Ci, CiState, GitHubKind, GitHubLink, PrWatchState, SessionId, SessionSummary, Task};
+use gannet_proto::{
+    Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId, SessionSummary, Task,
+};
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
 
@@ -14,8 +16,8 @@ use crate::{
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
-        BarButton, Corner, Icon, Ink, Running, STRONG, Type, corner, dialog_frame, icon, icon_of, ink, label, listed,
-        pull_request_chip, running_chip,
+        BarButton, Corner, Icon, Ink, PullRequestChipStatus, Running, STRONG, Type, corner, dialog_frame, icon,
+        icon_of, ink, label, listed, pull_request_chip, running_chip,
     },
 };
 
@@ -498,6 +500,36 @@ fn pull_request(session: &SessionSummary) -> Option<GitHubLink> {
     })
 }
 
+fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRequestChipStatus, String) {
+    let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
+    let ci_state = session
+        .ci
+        .as_ref()
+        .filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number))
+        .map(|ci| ci.state);
+    if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
+        (PullRequestChipStatus::Merged, format!("PR #{} \u{b7} Merged", pr.number))
+    } else if pr.state.eq_ignore_ascii_case("closed") {
+        (PullRequestChipStatus::Closed, format!("PR #{} \u{b7} Closed", pr.number))
+    } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
+        (PullRequestChipStatus::Conflicts, format!("PR #{} \u{b7} Conflicts", pr.number))
+    } else if ci_state == Some(CiState::Failed) {
+        (PullRequestChipStatus::Failed, format!("PR #{} \u{b7} Failed", pr.number))
+    } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty()) {
+        (PullRequestChipStatus::AwaitingApproval, format!("PR #{} \u{b7} Awaiting approval", pr.number))
+    } else if watch.is_some_and(|w| w.ready_to_merge) {
+        (PullRequestChipStatus::Clear, format!("PR #{} \u{b7} Ready", pr.number))
+    } else if ci_state == Some(CiState::Passed) {
+        (PullRequestChipStatus::Clear, format!("PR #{} \u{b7} Passed", pr.number))
+    } else if watch.is_some_and(|w| w.mergeable == Mergeability::Mergeable) {
+        (PullRequestChipStatus::Clear, format!("PR #{}", pr.number))
+    } else if pr.draft {
+        (PullRequestChipStatus::Draft, format!("PR #{} \u{b7} Draft", pr.number))
+    } else {
+        (PullRequestChipStatus::Open, format!("PR #{}", pr.number))
+    }
+}
+
 pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
     let id = stored(id);
     let of = move || host.session(&id.get());
@@ -542,10 +574,16 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     let quiet_pr = when(
         move || ci.with(Option::is_none) && pr.with(Option::is_some),
         move || {
-            let says = move || {
-                SharedString::from(pr.with(|pr| pr.as_ref().map(|pr| format!("PR #{}", pr.number))).unwrap_or_default())
-            };
-            pull_request_chip(says).test_id("open-pull-request").on_press(open_pr)
+            let chip = computed(move || {
+                of().and_then(|session| {
+                    let link = pull_request(&session)?;
+                    Some(pull_request_chip_state(&session, &link))
+                })
+                .unwrap_or_else(|| (PullRequestChipStatus::Open, String::new()))
+            });
+            let status = move || chip.with(|(status, _)| *status);
+            let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
+            pull_request_chip(status, says).test_id("open-pull-request").on_press(open_pr)
         },
     );
     view()
@@ -737,5 +775,67 @@ mod tests {
         session.ci = Some(ci(CiState::Running, Some(112)));
         assert_eq!(tray_summary(&session), (1, TrayTone::Live));
         assert!(rows(&session)[0].live);
+    }
+
+    #[test]
+    fn pull_request_chip_reflects_github_status_icons_and_labels() {
+        let mut session = session();
+        let mut pr = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 153,
+            title: "Fix PR status".into(),
+            url: "https://example.com/pull/153".into(),
+            state: "open".into(),
+            repo: "tacshi/Gannet".into(),
+            head_sha: None,
+            draft: false,
+        };
+        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Open, "PR #153".into()));
+
+        pr.draft = true;
+        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Draft, "PR #153 \u{b7} Draft".into()));
+        pr.draft = false;
+
+        session.pr_watch = Some(PrWatchState { number: 153, mergeable: Mergeability::Mergeable, ..Default::default() });
+        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Clear, "PR #153".into()));
+
+        session.ci = Some(ci(CiState::Passed, Some(153)));
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Clear, "PR #153 \u{b7} Passed".into())
+        );
+
+        session.pr_watch.as_mut().unwrap().ready_to_merge = true;
+        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Clear, "PR #153 \u{b7} Ready".into()));
+
+        session.pr_watch.as_mut().unwrap().awaiting_approval = vec!["ci".into()];
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::AwaitingApproval, "PR #153 \u{b7} Awaiting approval".into())
+        );
+
+        session.ci = Some(ci(CiState::Failed, Some(153)));
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Failed, "PR #153 \u{b7} Failed".into())
+        );
+
+        session.pr_watch.as_mut().unwrap().conflicts = true;
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Conflicts, "PR #153 \u{b7} Conflicts".into())
+        );
+
+        pr.state = "closed".into();
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Closed, "PR #153 \u{b7} Closed".into())
+        );
+
+        pr.state = "merged".into();
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Merged, "PR #153 \u{b7} Merged".into())
+        );
     }
 }

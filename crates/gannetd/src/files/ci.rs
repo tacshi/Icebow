@@ -31,6 +31,7 @@ fn text(value: &Value) -> String {
 }
 
 fn seen(runs: &[Value]) -> Seen {
+    let awaiting = |run: &Value| matches!(run["status"].as_str(), Some("waiting" | "action_required"));
     let failed: Vec<String> = runs
         .iter()
         .filter(|run| FAILING.contains(&run["conclusion"].as_str().unwrap_or_default()))
@@ -39,10 +40,12 @@ fn seen(runs: &[Value]) -> Seen {
     let first = runs.first().map(|run| text(&run["url"])).unwrap_or_default();
     if runs.is_empty() {
         Seen::Nothing
-    } else if runs.iter().any(|run| run["status"] != "completed") {
+    } else if runs.iter().any(|run| run["status"] != "completed" && !awaiting(run)) {
         Seen::Running(first)
     } else if !failed.is_empty() {
         Seen::Failed(failed)
+    } else if runs.iter().any(awaiting) {
+        Seen::Cancelled
     } else if runs.iter().any(|run| run["conclusion"] == "success") {
         Seen::Passed(first)
     } else {
@@ -197,6 +200,8 @@ mod tests {
         assert_eq!(seen(&[run("completed", "timed_out", 3)]), Seen::Failed(vec![url(3)]));
         assert_eq!(seen(&[run("completed", "success", 1), run("completed", "skipped", 2)]), Seen::Passed(url(1)));
         assert_eq!(seen(&[run("completed", "cancelled", 1)]), Seen::Cancelled);
+        assert_eq!(seen(&[run("action_required", "", 1)]), Seen::Cancelled);
+        assert_eq!(seen(&[run("completed", "success", 1), run("waiting", "", 2)]), Seen::Cancelled);
     }
 
     #[test]

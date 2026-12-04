@@ -35,7 +35,7 @@ fn github(light: u32, dark: u32) -> AdaptiveColor {
 
 impl GitHubTone {
     /// Its colour for glyphs and words.
-    fn fg(self) -> AdaptiveColor {
+    pub(super) fn fg(self) -> AdaptiveColor {
         match self {
             GitHubTone::Neutral => theme().muted_foreground,
             GitHubTone::Success => github(0x1A7F37, 0x3FB950),
@@ -47,7 +47,7 @@ impl GitHubTone {
     }
 
     /// Its wash, behind words in its colour.
-    fn bg(self) -> AdaptiveColor {
+    pub(super) fn bg(self) -> AdaptiveColor {
         match self {
             GitHubTone::Neutral => theme().muted,
             tone => tone.fg().opacity(0.14),

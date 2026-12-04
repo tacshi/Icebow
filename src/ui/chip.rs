@@ -3,6 +3,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
     button::focus_ring,
+    github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
     status::breathing_dot,
@@ -90,9 +91,59 @@ pub fn branch_chip(
     backed(menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken))
 }
 
-/// The session's pull request, under the Line opposite where it runs: what it says, and pressed,
-/// the pull request in Gannet's own GitHub view.
-pub fn pull_request_chip(says: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+/// Visual state of the pull-request chip under the Line, aligned with GitHub's icons and tones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestChipStatus {
+    /// Open PR with no merge conflicts (or checks passed / ready to merge).
+    Clear,
+    /// CI checks failed.
+    Failed,
+    /// PR has merge conflicts.
+    Conflicts,
+    /// PR checks are awaiting approval.
+    AwaitingApproval,
+    /// PR is merged.
+    Merged,
+    /// PR is closed without merging.
+    Closed,
+    /// Draft PR.
+    Draft,
+    /// Open PR whose mergeability and checks are not yet known.
+    Open,
+}
+
+impl PullRequestChipStatus {
+    fn glyph(self) -> Icon {
+        match self {
+            Self::Clear => Icon::Check,
+            Self::Failed => Icon::Close,
+            Self::Conflicts | Self::AwaitingApproval => Icon::Conflict,
+            Self::Merged => Icon::Merged,
+            Self::Closed | Self::Draft | Self::Open => Icon::PullRequest,
+        }
+    }
+
+    fn tone(self) -> GitHubTone {
+        match self {
+            Self::Clear | Self::Open => GitHubTone::Success,
+            Self::Failed | Self::Conflicts | Self::Closed => GitHubTone::Danger,
+            Self::AwaitingApproval => GitHubTone::Warning,
+            Self::Merged => GitHubTone::Done,
+            Self::Draft => GitHubTone::Neutral,
+        }
+    }
+
+    fn tinted(self) -> bool {
+        matches!(self, Self::Failed | Self::Conflicts | Self::AwaitingApproval)
+    }
+}
+
+/// The session's pull request, under the Line opposite where it runs: what it says, its GitHub
+/// status glyph and tone, and pressed, the pull request in Gannet's own GitHub view.
+pub fn pull_request_chip(
+    status: impl Fn() -> PullRequestChipStatus + Copy + 'static,
+    says: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
     let spoken = move || SharedString::from(format!("Pull request, {}", says()));
     nsh_base::button()
         .h(px(tokens::small()))
@@ -102,16 +153,27 @@ pub fn pull_request_chip(says: impl Fn() -> SharedString + Copy + 'static) -> Bu
         .gap_1p5()
         .px_2()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().background.opacity(BACKED))
+        .bg(move || {
+            let current = status();
+            if current.tinted() { current.tone().bg() } else { theme().background.opacity(BACKED) }
+        })
         .backdrop_blur(px(8.0))
-        .text_color(|| theme().muted_foreground)
+        .text_color(move || {
+            let current = status();
+            if current.tinted() { theme().foreground } else { theme().muted_foreground }
+        })
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
-        .child(view().flex_shrink_0().child(icon(Icon::PullRequest, 14.0)))
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(move || status().tone().fg())
+                .child(icon_of(move || status().glyph(), 14.0)),
+        )
         .child(one_line(says))
 }
 
