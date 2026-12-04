@@ -2512,6 +2512,7 @@ mod tests {
                 remaining_pct: pct,
                 window_mins: 300,
                 resets_at_ms: 0,
+                ..Default::default()
             }],
             ..gannet_proto::AgentQuota::default()
         };

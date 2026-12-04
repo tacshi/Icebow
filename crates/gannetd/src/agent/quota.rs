@@ -95,6 +95,7 @@ pub(crate) fn spent_snapshot(existing: Option<&AgentQuota>, until_ms: u64, now_m
             remaining_pct: 0,
             window_mins: 0,
             resets_at_ms: until_ms,
+            ..Default::default()
         });
     }
     quota
@@ -218,6 +219,7 @@ fn push_codex_snapshot(windows: &mut Vec<QuotaWindow>, snapshot: &Value, bucket_
             remaining_pct,
             window_mins,
             resets_at_ms,
+            ..Default::default()
         });
     }
 }
@@ -543,6 +545,7 @@ pub(crate) fn parse_claude(value: &Value, now_ms: u64) -> Option<AgentQuota> {
             remaining_pct,
             window_mins,
             resets_at_ms,
+            ..Default::default()
         });
     }
 
@@ -566,6 +569,7 @@ pub(crate) fn parse_claude(value: &Value, now_ms: u64) -> Option<AgentQuota> {
                 remaining_pct: (100.0 - used).round().clamp(0.0, 100.0) as u8,
                 window_mins: 10_080,
                 resets_at_ms,
+                ..Default::default()
             });
         }
     }
@@ -599,6 +603,7 @@ pub(crate) fn parse_claude(value: &Value, now_ms: u64) -> Option<AgentQuota> {
                 remaining_pct: (100.0 - used).round().clamp(0.0, 100.0) as u8,
                 window_mins: 10_080,
                 resets_at_ms,
+                ..Default::default()
             });
         }
     }
@@ -808,6 +813,21 @@ fn antigravity_group_label(group_name: &str) -> &str {
     }
 }
 
+/// The models a usage group says draw on it: agy describes each group as
+/// "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, …".
+fn antigravity_group_models(group: &Value) -> Vec<String> {
+    let listed = group
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|models| models.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+        .filter(|models| !models.is_empty());
+    listed.unwrap_or_else(|| {
+        let description = group.get("description").and_then(Value::as_str).unwrap_or_default();
+        let Some((_, names)) = description.split_once(':') else { return Vec::new() };
+        names.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect()
+    })
+}
+
 fn antigravity_bucket_label(id: &str, group_name: &str, bucket_name: &str, window_mins: u64) -> String {
     match id {
         "gemini-5h" => "Gemini \u{00b7} 5-hour".to_owned(),
@@ -858,6 +878,8 @@ pub(crate) fn parse_antigravity_cli_usage(text: &str, now_ms: u64) -> Option<Age
             .and_then(Value::as_str)
             .unwrap_or_default();
         let Some(buckets) = group.get("buckets").and_then(Value::as_array) else { continue };
+        let pool = antigravity_group_label(group_name).to_owned();
+        let models = antigravity_group_models(group);
 
         let mut group_windows = Vec::new();
         for bucket in buckets {
@@ -911,6 +933,8 @@ pub(crate) fn parse_antigravity_cli_usage(text: &str, now_ms: u64) -> Option<Age
                 remaining_pct: fraction_to_pct(fraction),
                 window_mins,
                 resets_at_ms,
+                pool: pool.clone(),
+                models: models.clone(),
             });
         }
         // Show shorter windows (5-hour) before longer ones (Weekly), matching Claude and Codex.
@@ -1144,6 +1168,7 @@ mod tests {
                     "groups": [
                         {
                             "name": "Gemini Models",
+                            "description": "Models within this group: Gemini 4 Neon, Orchestrator (Argon)",
                             "buckets": [
                                 {
                                     "id": "gemini-weekly",
@@ -1218,6 +1243,14 @@ mod tests {
         assert_eq!(quota.windows[2].resets_at_ms, 0, "Unix epoch reset_time is treated as inactive");
         assert!(quota.windows[0].resets_at_ms > 0);
         assert_eq!(quota.binding_window().map(|w| w.id.as_str()), Some("argon-weekly-1"));
+        let pools: Vec<(&str, &str, Vec<&str>)> = quota
+            .windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.pool.as_str(), w.models.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(pools[0], ("gemini-5h", "Gemini", vec!["Gemini 4 Neon", "Orchestrator (Argon)"]));
+        assert_eq!(pools[2], ("argon-weekly-1", "Argon", vec![]));
+        assert_eq!(quota.glance_window(Some("Gemini 4 Neon")).map(|w| w.id.as_str()), Some("gemini-5h"));
 
         let failed = json!({ "status": "ERROR", "command": { "name": "usage", "data": { "groups": [] } } });
         assert_eq!(parse_antigravity_cli_usage(&failed.to_string(), 0), None);
@@ -1247,6 +1280,7 @@ mod tests {
                     remaining_pct: 12,
                     window_mins: 300,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
                 QuotaWindow {
                     id: "7d".into(),
@@ -1254,6 +1288,7 @@ mod tests {
                     remaining_pct: 60,
                     window_mins: 10_080,
                     resets_at_ms: 0,
+                    ..Default::default()
                 },
             ],
             ..AgentQuota::default()

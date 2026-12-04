@@ -331,6 +331,7 @@ mod tests {
                         remaining_pct: 72,
                         window_mins: 300,
                         resets_at_ms: 10_000_000,
+                        ..Default::default()
                     }],
                     ..AgentQuota::default()
                 }),

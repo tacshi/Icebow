@@ -1,4 +1,4 @@
-use gannet_proto::{AgentQuota, Instruction};
+use gannet_proto::Instruction;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, switch, tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
@@ -7,10 +7,9 @@ use super::{
     button::{
         Size, TILE, Variant, button, focus_ring, glyph_tile, icon_button, small_icon_button, system_menu, tile_row,
     },
-    icons::{Icon, icon, icon_of},
+    icons::{Icon, icon},
     layout::quiet_search,
     motion,
-    quota::{glance_text, quota_glance},
     status::project_mark,
     text::{STRONG, Type, label, mono, path_line},
     tokens::{self, Brand, Corner, Ink, brand, grouped},
@@ -493,7 +492,7 @@ pub fn toggle(
             s.w(px(16.0))
                 .h(px(16.0))
                 .rounded_full()
-                .bg(|| theme().card)
+                .bg(|| tokens::ink(Ink::ScrimForeground))
                 .shadow_sm()
                 .translate_x(move || if checked() { px(18.0) } else { px(0.0) })
                 .transition_transform()
@@ -868,158 +867,8 @@ pub fn ways(
     view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
 }
 
-/// One agent in the list of a computer's agents.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentRow {
-    pub key: SharedString,
-    pub glyph: Icon,
-    pub name: SharedString,
-    pub version: SharedString,
-    /// Where it comes from, or what is happening to it.
-    pub says: SharedString,
-    /// New sessions start with it.
-    pub usual: bool,
-    /// Turned off in Gannet.
-    pub disabled: bool,
-    pub act: SharedString,
-    /// Remaining quota snapshot, when known.
-    pub quota: Option<AgentQuota>,
-}
-
-/// A computer's agents, a row each: its name and version, where it comes from, what it waits to
-/// have done, and a mark on the one new sessions start with. A row opens on what `body` holds for
-/// it, one at a time, the one new sessions start with at first.
-pub fn agent_list<B: IntoElement + 'static>(
-    all: impl Fn() -> Vec<AgentRow> + Copy + 'static,
-    on_act: impl Fn(&SharedString) + Copy + 'static,
-    body: impl Fn(SharedString) -> B + Copy + 'static,
-) -> View {
-    let open = signal(untracked(|| all().into_iter().find(|agent| agent.usual).map(|agent| agent.key)));
-    let row = move |agent: ReadSignal<AgentRow>, at: ReadSignal<usize>| {
-        let key = stored(agent.with_untracked(|agent| agent.key.clone()));
-        let opened = computed(move || open.with(|open| open.as_ref() == Some(&key.get())));
-        let text = move |part: fn(&AgentRow) -> &SharedString| move || agent.with(|agent| part(agent).clone());
-        let named = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .min_w(px(0.0))
-            .child(label(text(|agent| &agent.name), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-            .child(when(
-                move || agent.with(|agent| !agent.version.is_empty()),
-                move || {
-                    mono(text(|agent| &agent.version), Type::Micro)
-                        .number_of_lines(1)
-                        .text_color(|| theme().muted_foreground)
-                },
-            ))
-            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
-            .child(when(move || agent.with(|agent| agent.disabled), || quiet_pill("Off")));
-        let words = view()
-            .flex_1()
-            .min_w(px(0.0))
-            .gap_0p5()
-            .child(named)
-            .child(when(
-                move || agent.with(|agent| !agent.says.is_empty()),
-                move || {
-                    label(text(|agent| &agent.says), Type::Step).text_pretty().text_color(|| theme().muted_foreground)
-                },
-            ))
-            .child(when(
-                move || tokens::compact() && agent.with(|agent| agent.quota.is_some()),
-                move || {
-                    dynamic(move || {
-                        let quota = agent.with(|agent| agent.quota.clone());
-                        untracked(move || view().pt_0p5().child(quota.as_ref().map(quota_glance)))
-                    })
-                },
-            ));
-        let inline_quota = when(
-            move || !tokens::compact() && agent.with(|agent| agent.quota.is_some()),
-            move || {
-                dynamic(move || {
-                    let quota = agent.with(|agent| agent.quota.clone());
-                    untracked(move || view().pr_1().child(quota.as_ref().map(quota_glance)))
-                })
-            },
-        );
-        let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
-        let spoken = move || {
-            let (name, version, says, usual, quota) = agent.with(|agent| {
-                (agent.name.clone(), agent.version.clone(), agent.says.clone(), agent.usual, agent.quota.clone())
-            });
-            let quota_said = quota.as_ref().map(|q| {
-                let t = glance_text(q);
-                if t.ends_with('%') { format!("{t} quota left") } else { format!("quota {t}") }
-            });
-            let mut said: Vec<String> =
-                [name, version, says].into_iter().filter(|part| !part.is_empty()).map(|s| s.to_string()).collect();
-            if let Some(q) = quota_said {
-                said.push(q);
-            }
-            let usual = if usual { ", new sessions start with it" } else { "" };
-            let toggles = if opened.get() { "Hide" } else { "Show" };
-            let said = said.join(", ");
-            Some(SharedString::from(format!("{}{usual}. {toggles} its settings", said.trim_end_matches('.'))))
-        };
-        let head = nsh_base::button()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .pl_3()
-            .pr_2()
-            .py_2p5()
-            .focus_visible(focus_ring)
-            .accessibility_label(spoken)
-            .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
-            .child(
-                glyph_tile(agent.with_untracked(|agent| agent.glyph))
-                    .style_when(move || agent.with(|agent| agent.disabled), |s| s.opacity(0.5)),
-            )
-            .child(words)
-            .child(inline_quota)
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
-        let act = when(
-            move || agent.with(|agent| !agent.act.is_empty()),
-            move || {
-                let spoken = move || agent.with(|agent| SharedString::from(format!("{} {}", agent.act, agent.name)));
-                view().pr_3().child(
-                    row_button(text(|agent| &agent.act))
-                        .accessibility_label(move || Some(spoken()))
-                        .on_press(move || on_act(&key.get())),
-                )
-            },
-        );
-        let shown = when(move || opened.get(), move || view().pl(px(TILE + 24.0)).pr_3().pb_3().child(body(key.get())));
-        let row_head = view()
-            .flex_row()
-            .items_center()
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-            .child(head)
-            .child(act);
-        view()
-            .style_when(move || at.get() > 0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
-            .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
-            .child(row_head)
-            .child(shown)
-    };
-    view()
-        .rounded(|| tokens::corner(Corner::Large))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .overflow_hidden()
-        .child(each(all, |agent: &AgentRow| agent.key.clone(), row))
-}
-
 /// A word or two marking a row: the agent new sessions start with, words the person changed.
-fn pill(says: &'static str) -> View {
+pub(super) fn pill(says: &'static str) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
@@ -1030,7 +879,7 @@ fn pill(says: &'static str) -> View {
         .child(label(says, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
-fn quiet_pill(says: &'static str) -> View {
+pub(super) fn quiet_pill(says: &'static str) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
