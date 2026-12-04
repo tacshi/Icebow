@@ -89,6 +89,9 @@ pub struct RoleCards {
     pub ran_since: Rc<dyn Fn(&str, u64) -> Option<SessionId>>,
     /// Runs a role (by handle) in this session with what it is asked.
     pub run: Rc<dyn Fn(&str, &str)>,
+    /// When the timeline is a `@role` sidecar, hands a reply's words back to the parent main
+    /// session's composer as a quoted draft. `None` on non-sidecar timelines.
+    pub send_to_main: Option<Rc<dyn Fn(&str)>>,
 }
 
 /// A role's hook offering to run it, in the same grammar: `@reviewer · After changes`, why, what
@@ -96,7 +99,8 @@ pub struct RoleCards {
 pub(super) fn role_offer_notice(card: &RoleOfferCard, ran: bool) -> AutomatedNotice {
     let when = match card.event {
         RoleHookEvent::OnPlanProposal => "On a plan",
-        RoleHookEvent::AfterTurnWithChanges | RoleHookEvent::OnCiFail => "After changes",
+        RoleHookEvent::OnCiFail => "On CI fail",
+        RoleHookEvent::AfterTurnWithChanges => "After changes",
     };
     AutomatedNotice {
         source: SharedString::from(format!("@{}", card.handle)),
@@ -584,9 +588,11 @@ mod tests {
             (offered.tag.as_ref(), offered.opens.as_deref(), offered.tone),
             ("Offered", Some("Run"), Tone::Live)
         );
-        let ran = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnPlanProposal, ..card }, true);
+        let ran = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnPlanProposal, ..card.clone() }, true);
         assert_eq!(ran.subject.as_deref(), Some("On a plan"));
         assert_eq!((ran.tag.as_ref(), ran.opens.as_deref(), ran.tone), ("Ran", Some("Open"), Tone::Quiet));
+        let ci = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnCiFail, ..card }, false);
+        assert_eq!(ci.subject.as_deref(), Some("On CI fail"));
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Bringing, Fetched, HostSettings,
     Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets,
     RoleAccess, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, SignIn,
-    built_in_role_templates, valid_role_handle,
+    built_in_role_templates, optional_role_templates, valid_role_handle,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

@@ -132,6 +132,24 @@ fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
     })
 }
 
+fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(&str)>) -> ButtonElement {
+    let sent = signal(false);
+    message_act(move || if sent.get() { Icon::Check } else { Icon::ChevronLeft }, "Send to main", None)
+        .test_id("reply-send-to-main")
+        .on_press(move || {
+            let text = words();
+            if text.trim().is_empty() {
+                return;
+            }
+            send(text.as_str());
+            sent.set(true);
+            spawn(async move {
+                timer(COPIED).await;
+                sent.set(false);
+            });
+        })
+}
+
 fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoElement {
     let at = Rc::new(at);
     let has_at = at.clone();
@@ -209,8 +227,14 @@ fn reply_acts(
         },
     );
     let whole = move || reply().map(|reply| reply.whole).unwrap_or_default();
-    let row =
-        view().child(copy_act(whole)).child(forks).child(when_said(move || reply().map_or(0, |reply| reply.at), now));
+    let send_main = use_context::<RoleCards>().and_then(|roles| roles.send_to_main).map(|send| {
+        when(move || !whole().trim().is_empty(), move || send_to_main_act(whole, send.clone()))
+    });
+    let row = view()
+        .child(copy_act(whole))
+        .child(send_main)
+        .child(forks)
+        .child(when_said(move || reply().map_or(0, |reply| reply.at), now));
     acts(row, shown)
 }
 

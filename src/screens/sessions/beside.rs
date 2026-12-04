@@ -48,7 +48,7 @@ fn format_origin_subtitle(session: &SessionSummary, computer: Option<SharedStrin
         if !session.agent.trim().is_empty() {
             parts.push(session.agent.clone());
         }
-        parts.push(if role.access == RoleAccess::ReadOnly { "RO".to_owned() } else { "RW".to_owned() });
+        parts.push(if role.access == RoleAccess::ReadOnly { "Read-only".to_owned() } else { "Workspace".to_owned() });
         if let Some(computer) = computer
             && !computer.is_empty()
         {

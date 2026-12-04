@@ -43,6 +43,15 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+pub(super) struct CiFailure {
+    pub session: SessionId,
+    pub pr: u64,
+    pub failed: Vec<String>,
+    pub url: String,
+    pub head_sha: String,
+    pub folder: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrWatchEvent {
     Merged,
@@ -577,6 +586,7 @@ impl CiWatch {
         self: &Arc<Self>,
         on_wake: impl Fn(SessionId, String) + Send + Sync + 'static,
         on_merged: impl Fn(SessionId) + Send + Sync + 'static,
+        on_ci_fail: impl Fn(CiFailure) + Send + Sync + 'static,
     ) {
         let watching = self.store().watching_ci().unwrap_or_default();
         for (session, watched, folder) in watching {
@@ -620,7 +630,7 @@ impl CiWatch {
                     } else {
                         unknown_polls.remove(&session);
                     }
-                    watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged);
+                    watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged, &on_ci_fail);
                 }
                 let sleep_for = if starved {
                     PR_POLL_STARVED
@@ -647,6 +657,7 @@ impl CiWatch {
         snap: &PrSnapshot,
         on_wake: &impl Fn(SessionId, String),
         on_merged: &impl Fn(SessionId),
+        on_ci_fail: &impl Fn(CiFailure),
     ) {
         let (mut next, events) = evaluate_pr_watch(previous, snap);
         if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
@@ -750,6 +761,18 @@ impl CiWatch {
         }
         if let Some(prompt) = wake_text {
             on_wake(session.clone(), prompt);
+        }
+        if let Some(PrWatchEvent::ChecksFailed { failed, url }) =
+            events.iter().find(|e| matches!(e, PrWatchEvent::ChecksFailed { .. }))
+        {
+            on_ci_fail(CiFailure {
+                session: session.clone(),
+                pr: snap.number,
+                failed: failed.clone(),
+                url: url.clone(),
+                head_sha: snap.head_sha.clone(),
+                folder: previous.folder.clone(),
+            });
         }
     }
 
