@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use gannet_proto::SessionState;
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, shader::Shader};
 
 use super::{
     icons::{Icon, icon},
@@ -32,11 +32,61 @@ impl Tone {
 
 const TIDE_SLOT: f32 = 14.0;
 
-/// Gannet's ongoing indicator ("Tidal Drop"): two droplets budding, orbiting, and coalescing
-/// in a calm 2.4s rhythm, resting as a still droplet with a soft halo under reduced motion.
+const TIDAL_DROP_WGSL: &str = r#"
+struct Uniforms {
+    color: vec4f,
+};
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+fn shade(uv: vec2f) -> vec4f {
+    let p = uv * 2.0 - vec2f(1.0, 1.0);
+    let tau = 6.2831853;
+    let phase = fract(nsh.time / 2.4);
+
+    let wave = 0.5 * (1.0 - cos(tau * phase));
+    let reach = wave * sqrt(sqrt(max(wave, 0.0)));
+    let theta = -2.1 + tau * phase;
+    let dir = vec2f(cos(theta), sin(theta));
+
+    let s = 0.5 * (1.0 + cos(tau * (phase - 0.96)));
+    let settle = s * s * s;
+
+    let c1 = -0.15 * reach * dir;
+    let c2 =  0.50 * reach * dir;
+    let r1 = 0.43 - 0.05 * reach + 0.03 * settle;
+    let r2 = 0.18 + 0.10 * reach;
+
+    let d1 = length(p - c1) - r1;
+    let d2 = length(p - c2) - r2;
+    let d = smin(d1, d2, 0.26);
+
+    let px_size = max(min(nsh.size.x, nsh.size.y) * nsh.scale, 1.0);
+    let aa = 1.2 / px_size;
+
+    let drop_alpha = smoothstep(aa, -aa, d);
+    let halo_pad = 0.10 + 0.36 * settle;
+    let halo_alpha = smoothstep(aa * 1.5, -aa * 1.5, d - halo_pad) * (0.08 + 0.16 * settle);
+
+    let alpha = drop_alpha + halo_alpha * (1.0 - drop_alpha);
+    return vec4f(uniforms.color.rgb, uniforms.color.a * alpha);
+}
+"#;
+
+fn tidal_shader() -> Option<Shader> {
+    static SHADER: OnceLock<Option<Shader>> = OnceLock::new();
+    SHADER.get_or_init(|| Shader::compile(TIDAL_DROP_WGSL).ok()).clone()
+}
+
+/// Gannet's ongoing indicator ("Tidal Drop"): a GPU metaball water droplet whose companion bud
+/// stretches a smooth liquid neck, glides around its edge, and coalesces in a calm 2.4s rhythm,
+/// resting as a still droplet with a soft halo under reduced motion.
 pub fn tidal_drop(ink: Ink) -> View {
-    let halo_box = view().absolute().size(px(13.0)).rounded_full().bg(move || tokens::ink(ink));
-    let core_box = view().absolute().size(px(6.5)).rounded_full().bg(move || tokens::ink(ink));
+    let halo_box = view().absolute().size(px(motion::TIDE_HALO_SIZE)).rounded_full().bg(move || tokens::ink(ink));
+    let core_box = view().absolute().size(px(motion::TIDE_CORE_SIZE)).rounded_full().bg(move || tokens::ink(ink));
     if reduce_motion() {
         return view()
             .relative()
@@ -46,6 +96,21 @@ pub fn tidal_drop(ink: Ink) -> View {
             .justify_center()
             .child(halo_box.opacity(0.20))
             .child(core_box);
+    }
+
+    if shaders_available()
+        && let Some(program) = tidal_shader()
+    {
+        return view()
+            .size(px(TIDE_SLOT))
+            .flex_shrink_0()
+            .child(
+                shader()
+                    .size(px(TIDE_SLOT))
+                    .source(program)
+                    .uniform("color", move || color(tokens::ink(ink)))
+                    .accessibility_elements_hidden(true),
+            );
     }
 
     let halo = motion();
@@ -64,9 +129,23 @@ pub fn tidal_drop(ink: Ink) -> View {
         .items_center()
         .justify_center()
         .child(halo_box.bind_motion(&halo))
-        .child(view().absolute().size(px(3.2)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&neck))
+        .child(
+            view()
+                .absolute()
+                .size(px(motion::TIDE_NECK_SIZE))
+                .rounded_full()
+                .bg(move || tokens::ink(ink))
+                .bind_motion(&neck),
+        )
         .child(core_box.bind_motion(&core))
-        .child(view().absolute().size(px(4.0)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&satellite))
+        .child(
+            view()
+                .absolute()
+                .size(px(motion::TIDE_SATELLITE_SIZE))
+                .rounded_full()
+                .bg(move || tokens::ink(ink))
+                .bind_motion(&satellite),
+        )
 }
 
 pub fn breathing_dot(ink: Ink) -> View {
@@ -337,6 +416,12 @@ pub fn session_badge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidal_drop_shader_compiles_and_is_animated() {
+        let compiled = Shader::compile(TIDAL_DROP_WGSL).expect("tidal drop WGSL must validate");
+        assert!(compiled.animated(), "tidal drop shader reads nsh.time");
+    }
 
     #[test]
     fn a_project_is_marked_by_two_letters_of_its_name() {
