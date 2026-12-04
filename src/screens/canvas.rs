@@ -20,10 +20,10 @@ use crate::{
 };
 
 /// Strict offline CSP: blocks external network requests, CDNs, frames, and plugins.
-pub(crate) const OFFLINE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' gannet-canvas:; \
-    style-src 'unsafe-inline' gannet-canvas:; img-src data: blob: gannet-canvas:; \
-    font-src data: gannet-canvas:; media-src data: blob: gannet-canvas:; \
-    connect-src gannet-canvas:; frame-src 'none'; object-src 'none'; base-uri 'none';";
+pub(crate) const OFFLINE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; img-src data: blob:; \
+    font-src data:; media-src data: blob:; \
+    connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
 
 const BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(--gannet-bg);color:var(--gannet-fg);\
     font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;\
@@ -172,11 +172,12 @@ pub(crate) struct CanvasSurface {
     producer: String,
     id: String,
     web_ref: Stored<ElementRef>,
+    reload_nonce: Signal<u64>,
 }
 
 impl CanvasSurface {
     pub(crate) fn new(host: Host, scope: CanvasScope, producer: String, id: String) -> Self {
-        Self { host, scope, producer, id, web_ref: stored(element_ref()) }
+        Self { host, scope, producer, id, web_ref: stored(element_ref()), reload_nonce: signal(0u64) }
     }
 
     fn surface_id(&self) -> SurfaceId {
@@ -217,8 +218,8 @@ impl Surface for CanvasSurface {
             scope: surface_scope,
             title,
             close_label,
-            icon: Icon::Screen,
-            symbol: "rectangle.on.rectangle",
+            icon: Icon::Canvas,
+            symbol: "macwindow",
             min_width: 360.0,
             can_split_bottom: false,
             keep_alive: true,
@@ -235,7 +236,7 @@ impl Surface for CanvasSurface {
         let web_ref = self.web_ref.with(|r| *r);
 
         let error_msg = signal(Option::<String>::None);
-        let reload_nonce = signal(0u64);
+        let reload_nonce = self.reload_nonce;
 
         let initial_state = host.canvas(&scope, &producer, &id).map(|c| c.state).unwrap_or_else(|| json!({}));
         let initial_shim = bridge_script(&initial_state, &current_theme_json());
@@ -245,8 +246,12 @@ impl Surface for CanvasSurface {
         let html_producer = producer.clone();
         let html_id = id.clone();
         let raw_html = computed(move || {
-            let _ = reload_nonce.get();
-            host.canvas(&html_scope, &html_producer, &html_id).map(|c| c.html).unwrap_or_default()
+            let nonce = reload_nonce.get();
+            let mut html = host.canvas(&html_scope, &html_producer, &html_id).map(|c| c.html).unwrap_or_default();
+            if nonce > 0 {
+                html.push_str(&format!("\n<!-- reload:{nonce} -->"));
+            }
+            html
         });
         let prepared_html = computed(move || prepare_html(&raw_html.get()));
 
@@ -296,8 +301,10 @@ impl Surface for CanvasSurface {
         let msg_scope = scope.clone();
         let msg_producer = producer.clone();
         let msg_id = id.clone();
-        let base_url = format!("gannet-canvas://{producer}/{id}/");
 
+        // Pass `None` as `base_url` so WebKit loads inline HTML at `about:blank` (which nsh's
+        // navigation policy permits) rather than an unregistered custom scheme, while
+        // `allow_navigation([])` still blocks every external `http:`/`https:` navigation.
         let web = web_view("")
             .element_ref(&web_ref)
             .flex_1()
@@ -306,7 +313,7 @@ impl Surface for CanvasSurface {
             .incognito(true)
             .allow_navigation::<&str>([])
             .injected_java_script_before_content(initial_shim)
-            .html(move || prepared_html.get(), Some(&base_url))
+            .html(move || prepared_html.get(), None)
             .on_load(move |_: &WebNavigation| {
                 error_msg.set(None);
             })
@@ -366,7 +373,6 @@ impl Surface for CanvasSurface {
                                 .on_press(move || {
                                     error_msg.set(None);
                                     reload_nonce.update(|n| *n += 1);
-                                    web_ref.reload();
                                 })
                                 .child(label(|| SharedString::from("Reload"), Type::Meta)),
                         )
@@ -381,7 +387,7 @@ impl Surface for CanvasSurface {
         let scope = self.scope.clone();
         let producer = self.producer.clone();
         let id = self.id.clone();
-        let web_ref = self.web_ref.with(|r| *r);
+        let reload_nonce = self.reload_nonce;
 
         Some(
             view()
@@ -389,7 +395,7 @@ impl Surface for CanvasSurface {
                 .items_center()
                 .gap_1()
                 .child(foot_icon_button(Icon::Refresh, || SharedString::from("Reload canvas")).on_press(move || {
-                    web_ref.reload();
+                    reload_nonce.update(|n| *n += 1);
                 }))
                 .child(foot_icon_button(Icon::Copy, || SharedString::from("Copy canvas HTML")).on_press(move || {
                     if let Some(canvas) = host.canvas(&scope, &producer, &id) {

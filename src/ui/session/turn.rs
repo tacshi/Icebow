@@ -73,7 +73,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, stage: Option<St
                 .gap_2p5()
                 .min_w_0()
                 .flex_1()
-                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Screen, 16.0)))
+                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Canvas, 16.0)))
                 .child(
                     view()
                         .min_w_0()
