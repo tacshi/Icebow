@@ -2,6 +2,7 @@ mod button;
 mod chip;
 mod devices;
 mod github;
+mod glow;
 mod icons;
 mod layout;
 mod line;
@@ -27,6 +28,7 @@ pub(crate) use github::{
     gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link,
     gh_state, gh_status,
 };
+pub(crate) use glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following,

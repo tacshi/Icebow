@@ -2,6 +2,7 @@
 //! settings and agents, and what its sessions leave to look at. A device's call comes in through
 //! `answer`, which hands it to the part that owns it.
 
+mod activity;
 mod asking;
 mod branches;
 mod ci_watch;
@@ -29,13 +30,14 @@ use std::{
 
 use anyhow::{Result, bail};
 use gannet_proto::{
-    Call, Cells, Computer, DeviceId, Event, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
+    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
     SessionSummary, Shell, Simulator,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use self::{
+    activity::Activity,
     ci_watch::CiWatch,
     claims::Claims,
     github::GitHub,
@@ -69,6 +71,7 @@ pub(crate) struct Host {
     github: Arc<GitHub>,
     simulators: Arc<Simulators>,
     claims: Arc<Claims>,
+    activity: Arc<Activity>,
     pushes: Arc<Pushes>,
     asking: AtomicBool,
 }
@@ -101,6 +104,7 @@ impl Host {
         let sessions =
             Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
         let claims = Claims::new(shared.clone(), sessions.clone());
+        let activity = Activity::new(shared.clone());
         let pushes = Pushes::new(shared.clone(), pushes::service());
         let asking = AtomicBool::new(false);
         Ok(Arc::new(Self {
@@ -114,6 +118,7 @@ impl Host {
             github,
             simulators,
             claims,
+            activity,
             pushes,
             asking,
         }))
@@ -148,6 +153,15 @@ impl Host {
         );
         branches::watch(&self.shared);
         self.simulators.watch();
+        self.activity.watch();
+    }
+
+    pub(crate) fn activity(&self) -> HostActivity {
+        self.activity.current()
+    }
+
+    pub(crate) fn note_screen(&self) {
+        self.activity.note_screen();
     }
 
     fn watch_wake(self: &Arc<Self>) {
@@ -223,6 +237,22 @@ impl Host {
                 results.patched(&session, turn, all_turns, project, file).await
             }
             Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
+            Call::CanvasOpen { session, producer, id, title, html, state, focus } => {
+                sessions.canvas_open(&session, &producer, &id, &title, &html, state, focus)
+            }
+            Call::CanvasUpdate { session, producer, id, title, html, patches, state } => {
+                sessions.canvas_update(&session, &producer, &id, title.as_deref(), html.as_deref(), &patches, state)
+            }
+            Call::CanvasRead { session, producer, id, include_html } => {
+                sessions.canvas_read(&session, &producer, &id, include_html)
+            }
+            Call::CanvasEvent { session, producer, id, action, payload } => {
+                sessions.canvas_event(session.as_ref(), &producer, &id, &action, payload, screen)
+            }
+            Call::CanvasSetState { session, producer, id, patch } => {
+                sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
+            }
+            Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
             Call::Busy { session, text, call } => {
                 sessions.tool_busy(&session, text, call);
                 Ok(Value::Null)
@@ -580,6 +610,10 @@ impl Host {
 
     pub(crate) fn shell_folder(&self, session: Option<&SessionId>, chosen: &[ProjectId]) -> Result<PathBuf> {
         self.sessions.shell_folder(session, chosen)
+    }
+
+    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<gannet_proto::Canvas>> {
+        self.sessions.canvases_for(session)
     }
 
     pub(crate) async fn run(&self, session: &SessionId, command: &str, size: Cells, screen: Screen) -> Result<Shell> {

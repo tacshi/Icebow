@@ -1,5 +1,6 @@
 mod activity;
 mod background;
+mod canvas;
 mod file;
 mod github;
 mod history;

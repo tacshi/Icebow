@@ -1,4 +1,5 @@
 mod base64;
+mod canvas;
 mod control;
 mod errand;
 mod files;
@@ -15,6 +16,10 @@ mod simulator;
 mod terminal;
 
 pub use base64::Bytes;
+pub use canvas::{
+    CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch, CanvasScope, MAX_CANVAS_HTML,
+    MAX_CANVAS_STATE, merge_json_state, valid_canvas_slug,
+};
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
@@ -32,7 +37,7 @@ pub use hello::{Hello, agree};
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use job::{JobId, JobShell, JobState, JobStatus, JobSync, RemoteJob};
 pub use permission::{Permission, Permissions};
-pub use screen::{Area, Display, Key, Picture, Prompt};
+pub use screen::{Area, Display, HostActivity, Key, Picture, Prompt};
 pub use session::notice;
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, FileChangeKind, Handed, Held, Numeric,

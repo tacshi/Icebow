@@ -3,6 +3,7 @@
 //! by themselves; the icon is the one people choose, in Settings.
 
 mod app_icon;
+mod border;
 mod tray;
 mod widgets;
 
@@ -16,6 +17,7 @@ use tray::TrayAction;
 pub(crate) fn watch(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     watch_icon(desk);
     watch_tray(desk, show);
+    watch_border(desk);
     watch_widgets(desk);
 }
 
@@ -30,6 +32,19 @@ fn watch_icon(desk: crate::desk::Desk) {
         let icon = desk.prefs().icon();
         if shown.replace(Some(icon)) != Some(icon) {
             app_icon::show(icon);
+        }
+    });
+}
+
+fn watch_border(desk: crate::desk::Desk) {
+    if !cfg!(any(target_os = "macos", windows)) || !is_desktop() {
+        return;
+    }
+    let shown = std::cell::Cell::new(None);
+    effect(move || {
+        let mode = desk.own().and_then(|host| border::BorderMode::from_activity(&host.activity()));
+        if shown.replace(mode) != mode {
+            border::update(mode);
         }
     });
 }

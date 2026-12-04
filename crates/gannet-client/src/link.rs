@@ -1,6 +1,6 @@
 use gannet_proto::{
-    Computer, Device, DeviceId, HandedFile, HostId, HostSettings, JobId, JobStatus, Opener, Permissions, Point,
-    Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    Canvas, CanvasScope, Computer, Device, DeviceId, HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus,
+    Opener, Permissions, Point, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,12 +14,20 @@ pub enum Link {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanvasRef {
+    pub producer: String,
+    pub id: String,
+    pub rev: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
     pub by: By,
     pub about: Vec<gannet_proto::Quote>,
     pub from: Option<String>,
     pub drawn: Option<String>,
+    pub canvas: Option<CanvasRef>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<gannet_proto::Mention>,
     pub todos: Vec<gannet_proto::Todo>,
@@ -41,6 +49,7 @@ pub enum By {
     Person,
     Answer,
     Visual,
+    Canvas,
 }
 
 /// What the person said, given to the host with `Client::say`. What becomes of it is heard with
@@ -59,16 +68,45 @@ pub enum Update {
     RunsJobs(bool),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
-    Steps { session: SessionId, steps: Vec<Step> },
-    Message { session: SessionId, text: String, turn: u64 },
-    Saying { session: SessionId, text: String },
-    Busy { session: SessionId, text: Option<String> },
+    Steps {
+        session: SessionId,
+        steps: Vec<Step>,
+    },
+    Message {
+        session: SessionId,
+        text: String,
+        turn: u64,
+    },
+    Saying {
+        session: SessionId,
+        text: String,
+    },
+    Busy {
+        session: SessionId,
+        text: Option<String>,
+    },
     Started(SessionId),
-    Delivery { session: SessionId, held: String, turn: Option<u64> },
-    Sent { session: SessionId, turn: Option<u64>, held: Option<String>, tracks_delivery: bool },
+    Delivery {
+        session: SessionId,
+        held: String,
+        turn: Option<u64>,
+    },
+    Sent {
+        session: SessionId,
+        turn: Option<u64>,
+        held: Option<String>,
+        tracks_delivery: bool,
+    },
     Taken(Said),
-    Unsent { said: Said, why: String },
-    Opened { session: SessionId, openers: Vec<Opener>, opener: Option<String> },
+    Unsent {
+        said: Said,
+        why: String,
+    },
+    Opened {
+        session: SessionId,
+        openers: Vec<Opener>,
+        opener: Option<String>,
+    },
     Refused(String),
     Devices(Vec<Device>),
     Invited(gannet_link::Invitation),
@@ -76,8 +114,15 @@ pub enum Update {
     Pushes(bool),
     Settings(Box<HostSettings>),
     Permissions(Permissions),
-    Reach { host: HostId, reach: Vec<String>, name: Option<String> },
-    Joined { screen: DeviceId, name: Option<String> },
+    Reach {
+        host: HostId,
+        reach: Vec<String>,
+        name: Option<String>,
+    },
+    Joined {
+        screen: DeviceId,
+        name: Option<String>,
+    },
     Folders(gannet_proto::FolderListing),
     /// The folders where the agents' own apps kept sessions the host does not have yet.
     Kept(Vec<gannet_proto::KeptFolder>),
@@ -85,26 +130,68 @@ pub enum Update {
     GitHubList(Box<gannet_proto::GitHubList>),
     GitHubDetail(Box<gannet_proto::GitHubDetail>),
     GitHubActed(Box<gannet_proto::GitHubDetail>),
-    GitHubCheckLog { commit: String, check: String, url: String, log: String },
-    GitHubPullFiles { repo: String, number: u64, head: String, files: Vec<gannet_proto::PullFile> },
+    GitHubCheckLog {
+        commit: String,
+        check: String,
+        url: String,
+        log: String,
+    },
+    GitHubPullFiles {
+        repo: String,
+        number: u64,
+        head: String,
+        files: Vec<gannet_proto::PullFile>,
+    },
     Found(gannet_proto::Found),
     Patched(Box<gannet_proto::Patched>),
     Computers(Vec<Computer>),
-    Attached { session: SessionId, from: String, files: Vec<HandedFile> },
-    Files { session: SessionId, from: String, files: Vec<HandedFile> },
+    Attached {
+        session: SessionId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    Files {
+        session: SessionId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
     JobStarted(JobId),
     JobStatus(Box<JobStatus>),
-    JobFiles { job: JobId, from: String, files: Vec<HandedFile> },
-    FileRead { session: SessionId, file: Box<gannet_proto::ShownFile> },
+    JobFiles {
+        job: JobId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    FileRead {
+        session: SessionId,
+        file: Box<gannet_proto::ShownFile>,
+    },
     Picture(Box<gannet_proto::Picture>),
     Asking(bool),
+    Activity(HostActivity),
     Printed(Printed),
     Terminals(Vec<Shell>),
-    TerminalOpened { shell: Shell, tag: Option<String> },
-    Output { terminal: TerminalId, data: Vec<u8>, fresh: bool },
-    Copied { terminal: TerminalId, text: String },
+    TerminalOpened {
+        shell: Shell,
+        tag: Option<String>,
+    },
+    Output {
+        terminal: TerminalId,
+        data: Vec<u8>,
+        fresh: bool,
+    },
+    Copied {
+        terminal: TerminalId,
+        text: String,
+    },
     Simulators(Vec<Simulator>),
     SimulatorPicture(Box<SimulatorPicture>),
+    Canvas(Box<Canvas>),
+    CanvasRemoved {
+        scope: CanvasScope,
+        producer: String,
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

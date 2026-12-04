@@ -46,7 +46,7 @@ env_logger = "0.11"
 ghostty-vt = { version = "0.9.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.8.0", default-features = false, features = ["term", "svg", "shader", "net", "websocket", "updater"] }
+nsh-platform-linux = { version = "0.8.0", default-features = false, features = ["term", "svg", "shader", "net", "websocket", "updater", "webview"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.8.0", default-features = false, features = ["term", "svg", "shader", "websocket", "updater"] }
@@ -64,14 +64,18 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSColor",
     "NSControl",
     "NSGraphics",
+    "NSGraphicsContext",
     "NSImage",
     "NSMenu",
     "NSMenuItem",
     "NSResponder",
+    "NSScreen",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
     "NSView",
+    "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -83,12 +87,14 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSError",
     "NSGeometry",
     "NSObject",
+    "NSRunLoop",
     "NSSet",
     "NSString",
+    "NSTimer",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.8.0", default-features = false, features = ["term", "svg", "shader", "net", "websocket", "updater"] }
+nsh-platform-windows = { version = "0.8.0", default-features = false, features = ["term", "svg", "shader", "net", "websocket", "updater", "webview"] }
 windows = { version = "0.62", features = [
     "Data_Xml_Dom",
     "UI_Notifications",

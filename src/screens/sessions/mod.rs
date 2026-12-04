@@ -18,7 +18,7 @@ use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
 
 use super::{
-    activity, background, file, github,
+    activity, background, canvas, file, github,
     history::{Go, History},
     looking, palette, requests, review,
     settings::{self, Open},
@@ -32,15 +32,15 @@ use crate::{
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place, QuotaEntry, Quoting,
-        Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting, WherePicker,
-        add_menu, along_row, away_mark, bar, button, column_list, compact, feed, file_size, fingers, following,
-        following_in_stage, foot_icon_button, for_form, frame, history, home, home_around_line, leave_room_underneath,
-        list_head,
-        listed as named_row, listing_some, note, notice, offer_card, offer_list, pairing, panes, path_line,
+        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
+        QuotaEntry, Quoting, Shot, Shown, Size, Stop, TILE, Taker, Top, Unfolded, Updates, Updating, Variant, Waiting,
+        WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact, feed, file_size,
+        fingers, following, following_in_stage, foot_icon_button, for_form, frame, history, home, home_around_line,
+        leave_room_underneath, list_head, listed as named_row, listing_some, note, notice, offer_card, offer_list,
+        pairing, panes, path_line,
         picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
-        result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack, stacked,
-        steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting, waiting_icon_button,
+        resolve_glow, result_frame, row, row_button, search_field, side_list, side_search, small_icon_button, stack,
+        stacked, steps_aside, suggestion, toast, todos_card, unfolded, update_button, waiting,
         waiting_list, way_button, where_chip, worktree_check,
     },
     voice,
@@ -145,7 +145,7 @@ impl Ways {
             || self.gh.with(Option::is_some)
             || self.quota.get()
             || self.palette.with(Option::is_some);
-        self.open.with(Option::is_some) || over || host.pictures().is_some() || host.looking().is_some()
+        self.open.with(Option::is_some) || over || host.pictures().is_some() || looking::active_host(self.desk).is_some()
     }
 
     fn can(&self, go: Go) -> bool {
@@ -187,7 +187,7 @@ impl Ways {
             host.close_file();
             host.close_files();
             host.close_background();
-            host.stop_looking();
+            looking::stop_all(self.desk);
         });
     }
 
@@ -288,15 +288,7 @@ fn top(
         );
         view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field, ways.composing)).child(search)
     });
-    let screen = when(
-        move || shows_screen(host()),
-        move || {
-            let name = move || screen_name(host());
-            waiting_icon_button(Icon::Screen, name, move || host().asking())
-                .test_id("look-at-screen")
-                .on_press(move || host().look_at_screen())
-        },
-    );
+    let screen = looking::toolbar_button(desk);
     let gear = (!panes()).then(|| {
         view()
             .flex_row()
@@ -371,14 +363,6 @@ fn new_button(desk: Desk, field: LineField, composing: Signal<bool>) -> impl Int
                 .on_press(move || new_session(desk, field, composing))
         },
     )
-}
-
-fn shows_screen(host: Host) -> bool {
-    host.elsewhere() && host.connected() && host.shows_screen()
-}
-
-fn screen_name(host: Host) -> SharedString {
-    SharedString::from(if host.asking() { "Screen: its system is asking" } else { "Screen" })
 }
 
 fn away(desk: Desk) -> SharedString {
@@ -1716,9 +1700,8 @@ fn fallback_agents(
 }
 
 fn paused_failover_note(paused: &gannet_proto::Paused, now_ms: f64, primary_name: &str, count: usize) -> String {
-    let reset = (paused.until_ms > 0)
-        .then(|| timeline::resets_in(now_ms, paused.until_ms))
-        .filter(|left| !left.is_empty());
+    let reset =
+        (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
     let head = match reset {
         Some(left) => format!("{} resets in {left}.", paused.name),
         None => format!("{} cannot work right now.", paused.name),
@@ -2008,7 +1991,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
     right_stage.register(beside::SessionSurface::new(desk, ways.gh));
+    provide_context(right_stage);
     stage::controller(desk);
+    canvas::sync_canvases(desk);
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =
@@ -2209,7 +2194,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| looked_at(host, field).into_element())
         }))
         .child((!panes()).then(|| stage::sheet(desk, field)))
-        .child(over(|host| looking::screen(host).into_element()))
+        .child(looking::screen(desk))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, open))
         .child(palette::screen(
@@ -2385,7 +2370,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             }
         });
     }
-    let whole = view().flex_1().test_id("screen");
+    let whole = view().relative().flex_1().test_id("screen");
     let whole = match is_desktop() {
         true => whole.on_mouse_up(move |up: &MouseEvent| match up.button {
             Some(MouseButton::Back) => ways.go(Go::Back),
@@ -2394,7 +2379,23 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }),
         false => whole,
     };
-    whole.child(for_form(move || screen(desk, open, ways)))
+    let glow = border_glow(
+        move || {
+            let hosts: Vec<HostGlowInput> = desk
+                .hosts()
+                .into_iter()
+                .map(|host| HostGlowInput {
+                    home: host.place().home().to_path_buf(),
+                    computer_name: host.computer_name(),
+                    elsewhere: host.elsewhere(),
+                    activity: host.activity(),
+                })
+                .collect();
+            resolve_glow(&hosts, desk.several())
+        },
+        move |home, id| desk.open(&home, &id),
+    );
+    whole.child(for_form(move || screen(desk, open, ways))).child(glow)
 }
 
 fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
@@ -2537,11 +2538,10 @@ mod tests {
             fallback_agents(&agents, "Claude Code", "claude", &[]).into_iter().map(|a| a.id).collect();
         assert_eq!(picks, vec!["agy", "codex", "unknown-login", "low"]);
 
-        let ordered: Vec<String> =
-            fallback_agents(&agents, "Claude Code", "claude", &["low".into(), "codex".into()])
-                .into_iter()
-                .map(|a| a.id)
-                .collect();
+        let ordered: Vec<String> = fallback_agents(&agents, "Claude Code", "claude", &["low".into(), "codex".into()])
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
         assert_eq!(ordered, vec!["low", "codex", "agy", "unknown-login"]);
     }
 

@@ -3,10 +3,10 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 use gannet_client::{Client, Link, Printed, Said, Step, Update};
 use gannet_link::{Given, Invitation};
 use gannet_proto::{
-    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Chosen, Computer, Device,
-    DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostId, HostSettings, KeptFolder,
-    Key, Opener, Patched, Permissions, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, SessionId,
-    SessionState, SessionSummary, ShownFile,
+    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
+    Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
+    HostActivity, HostId, HostSettings, KeptFolder, Key, Opener, Patched, Permissions, Project, ProjectId,
+    QuestionAnswer, Quote, Request, Saying, SessionId, SessionState, SessionSummary, ShownFile,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -393,6 +393,7 @@ pub(crate) struct Host {
     permissions: Signal<Option<Permissions>>,
     looking: Signal<Option<Looking>>,
     asking: Signal<bool>,
+    activity: Signal<HostActivity>,
     /// Whether the host pushes its news to this device itself, from the push token it was given.
     pushes: Signal<bool>,
     host_name: Signal<Option<SharedString>>,
@@ -409,6 +410,8 @@ pub(crate) struct Host {
     client: Stored<Client>,
     shells: Shells,
     simulators: Simulators,
+    canvases: Signal<Vec<Canvas>>,
+    canvas_arrived: Signal<Option<(CanvasScope, String, String, CanvasFocus, u64)>>,
     ended: Signal<bool>,
     owner: Owner,
 }
@@ -430,6 +433,8 @@ impl Host {
         let host = Self {
             shells: Shells::new(client),
             simulators: Simulators::new(client),
+            canvases: signal(Vec::new()),
+            canvas_arrived: signal(None),
             link: signal(Link::Connecting),
             sessions: signal(Vec::new()),
             projects: signal(Vec::new()),
@@ -473,6 +478,7 @@ impl Host {
             permissions: signal(None),
             looking: signal(None),
             asking: signal(false),
+            activity: signal(HostActivity::default()),
             pushes: signal(false),
             host_name: signal(None),
             home: signal(None),
@@ -578,6 +584,7 @@ impl Host {
             self.permissions.set(None);
             self.looking.set(None);
             self.asking.set(false);
+            self.activity.set(HostActivity::default());
             self.pushes.set(false);
             self.host_name.set(None);
             self.home.set(None);
@@ -603,6 +610,7 @@ impl Host {
                 if !back {
                     // Whatever the computer's system was asking may be answered before the link is back.
                     self.asking.set(false);
+                    self.activity.set(HostActivity::default());
                 }
                 self.link.set(link);
                 if let_go {
@@ -811,10 +819,40 @@ impl Host {
                 }
             }
             Update::Asking(asking) => self.asking.set(asking),
+            Update::Activity(activity) => self.activity.set(activity),
             Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
                 self.shells.hear(update)
             }
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
+            Update::Canvas(canvas) => {
+                let incoming = *canvas;
+                let mut is_new = false;
+                self.canvases.update(|list| {
+                    if let Some(existing) = list
+                        .iter_mut()
+                        .find(|c| c.scope == incoming.scope && c.producer == incoming.producer && c.id == incoming.id)
+                    {
+                        *existing = incoming.clone();
+                    } else {
+                        is_new = true;
+                        list.push(incoming.clone());
+                    }
+                });
+                if is_new {
+                    self.canvas_arrived.set(Some((
+                        incoming.scope,
+                        incoming.producer,
+                        incoming.id,
+                        incoming.focus,
+                        incoming.rev,
+                    )));
+                }
+            }
+            Update::CanvasRemoved { scope, producer, id } => {
+                self.canvases.update(|list| {
+                    list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
+                });
+            }
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -1127,6 +1165,63 @@ impl Host {
 
     pub(crate) fn simulators(&self) -> Simulators {
         self.simulators
+    }
+
+    pub(crate) fn all_canvases(&self) -> Vec<Canvas> {
+        self.canvases.get()
+    }
+
+    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Vec<Canvas> {
+        self.canvases.with(|list| {
+            list.iter()
+                .filter(|c| match &c.scope {
+                    CanvasScope::Host => true,
+                    CanvasScope::Session { session: scoped } => session == Some(scoped),
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    pub(crate) fn canvas(&self, scope: &CanvasScope, producer: &str, id: &str) -> Option<Canvas> {
+        self.canvases
+            .with(|list| list.iter().find(|c| &c.scope == scope && c.producer == producer && c.id == id).cloned())
+    }
+
+    pub(crate) fn canvas_arrived(&self) -> Option<(CanvasScope, String, String, CanvasFocus, u64)> {
+        self.canvas_arrived.get()
+    }
+
+    pub(crate) fn send_canvas_event(
+        &self,
+        session: Option<SessionId>,
+        producer: String,
+        id: String,
+        action: String,
+        payload: serde_json::Value,
+    ) {
+        self.client.with(|client| {
+            client.ask(Call::CanvasEvent { session, producer, id, action, payload });
+        });
+    }
+
+    pub(crate) fn set_canvas_state(
+        &self,
+        session: Option<SessionId>,
+        producer: String,
+        id: String,
+        patch: serde_json::Value,
+    ) {
+        self.client.with(|client| {
+            client.ask(Call::CanvasSetState { session, producer, id, patch });
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn close_canvas(&self, session: Option<SessionId>, producer: String, id: String) {
+        self.client.with(|client| {
+            client.ask(Call::CanvasClose { session, producer, id });
+        });
     }
 
     pub(crate) fn run(&self, session: &SessionId, command: SharedString) {
@@ -1639,6 +1734,10 @@ impl Host {
 
     pub(crate) fn asking(&self) -> bool {
         self.asking.get()
+    }
+
+    pub(crate) fn activity(&self) -> HostActivity {
+        self.activity.get()
     }
 
     pub(crate) fn shows_screen(&self) -> bool {

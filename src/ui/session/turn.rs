@@ -16,9 +16,10 @@ use super::{
     pictures, words,
 };
 use crate::{
+    stage::{Stage, SurfaceId},
     timeline::{
-        Answer, Back, Block, Entry, Folds, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago, is_video,
-        lasted,
+        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, Said, Stands, Visual, Work, ago,
+        is_video, lasted,
     },
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
@@ -33,6 +34,65 @@ use crate::{
 };
 
 const DOT_SLOT: f32 = 14.0;
+
+fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, stage: Option<Stage>) -> View {
+    let title = move || {
+        let card = shown();
+        if card.title.is_empty() { card.id } else { card.title }
+    };
+    let subtitle = move || {
+        let rev = shown().rev;
+        SharedString::from(if rev > 1 { format!("Canvas · rev {rev}") } else { "Interactive canvas".to_owned() })
+    };
+    let card_btn = nsh_base::button()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_3p5()
+        .py_3()
+        .rounded(|| tokens::corner(Corner::Large))
+        .bg(|| theme().card)
+        .border_1()
+        .border_color(|| theme().border)
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(SharedString::from(format!("Open canvas {}", title()))))
+        .on_press(move || {
+            if let Some(stage) = stage {
+                let card = untracked(shown);
+                stage.open(SurfaceId::canvas(card.producer.as_ref(), card.id.as_ref()));
+            }
+        })
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .min_w_0()
+                .flex_1()
+                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Screen, 16.0)))
+                .child(
+                    view()
+                        .min_w_0()
+                        .flex_1()
+                        .gap_0p5()
+                        .child(label(title, Type::Step).font_weight(STRONG))
+                        .child(label(subtitle, Type::Micro).text_color(|| theme().muted_foreground)),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .text_color(|| theme().muted_foreground)
+                .child(label(|| SharedString::from("Open"), Type::Micro))
+                .child(icon(Icon::ChevronRight, 14.0)),
+        );
+    view().w_full().child(card_btn)
+}
 const TICKS: Duration = Duration::from_secs(1);
 const MINUTES: Duration = Duration::from_secs(30);
 const COPIED: Duration = Duration::from_millis(1500);
@@ -74,14 +134,17 @@ fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
 fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoElement {
     let at = Rc::new(at);
     let has_at = at.clone();
-    when(move || has_at() != 0, move || {
-        let at = at.clone();
-        let says = move || match at() {
-            0 => SharedString::default(),
-            at => ago(now.get(), at).into(),
-        };
-        label(says, Type::Meta).px_1().number_of_lines(1).text_color(|| theme().muted_foreground)
-    })
+    when(
+        move || has_at() != 0,
+        move || {
+            let at = at.clone();
+            let says = move || match at() {
+                0 => SharedString::default(),
+                at => ago(now.get(), at).into(),
+            };
+            label(says, Type::Meta).px_1().number_of_lines(1).text_color(|| theme().muted_foreground)
+        },
+    )
 }
 
 fn acts(row: View, shown: Signal<bool>) -> View {
@@ -634,6 +697,7 @@ enum Shape {
     Work,
     Answer,
     Visual,
+    Canvas,
 }
 
 fn shape(block: &Block) -> Shape {
@@ -642,6 +706,7 @@ fn shape(block: &Block) -> Shape {
         Block::Work(_) => Shape::Work,
         Block::Answer(_) => Shape::Answer,
         Block::Visual(_) => Shape::Visual,
+        Block::Canvas(_) => Shape::Canvas,
     }
 }
 
@@ -667,6 +732,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
+            Block::Canvas(_) => {}
         }
     }
     all
@@ -734,6 +800,21 @@ pub fn history(
                     })
                 };
                 drawn(shown, on_look).into_element()
+            }
+            Shape::Canvas => {
+                let shown = move || {
+                    block.with(|(_, block)| match block {
+                        Block::Canvas(card) => card.clone(),
+                        _ => CanvasCard {
+                            producer: SharedString::default(),
+                            id: SharedString::default(),
+                            title: SharedString::default(),
+                            rev: 0,
+                        },
+                    })
+                };
+                let stage = use_context::<Stage>();
+                canvas_card(shown, stage).into_element()
             }
             Shape::Work => {
                 let shown = move || {

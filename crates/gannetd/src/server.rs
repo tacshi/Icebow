@@ -316,6 +316,7 @@ impl Connection {
         if device.is_some() {
             self.send(&Frame::Asking { asking: host.asking() }).await?;
         }
+        self.send(&Frame::Activity(host.activity())).await?;
         self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
         let (tell, mut told) = tokio::sync::oneshot::channel();
         let mut telling = false;
@@ -510,10 +511,22 @@ impl Connection {
                 let asking = errands_only()?.asking(&session);
                 Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
             }
-            Call::Look { display, view, width } => on_screen(Act::Look { display, view, width }).await,
-            Call::Click { display, x, y } => on_screen(Act::Click { display, x, y }).await,
-            Call::Type { text } => on_screen(Act::Type(text)).await,
-            Call::Press { key } => on_screen(Act::Press(key)).await,
+            Call::Look { display, view, width } => {
+                host.note_screen();
+                on_screen(Act::Look { display, view, width }).await
+            }
+            Call::Click { display, x, y } => {
+                host.note_screen();
+                on_screen(Act::Click { display, x, y }).await
+            }
+            Call::Type { text } => {
+                host.note_screen();
+                on_screen(Act::Type(text)).await
+            }
+            Call::Press { key } => {
+                host.note_screen();
+                on_screen(Act::Press(key)).await
+            }
             call => host.answer(call, device.as_ref()).await,
         }
     }
@@ -534,10 +547,19 @@ impl Connection {
                 self.host.look_handed(&session);
                 let last = self.replay(&session, cursor).await?;
                 self.send(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }).await?;
+                if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
+                    for canvas in canvases {
+                        self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
+                    }
+                }
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
             }
-            call @ (Call::Draw { .. } | Call::Busy { .. }) => {
+            call @ (Call::Draw { .. }
+            | Call::Busy { .. }
+            | Call::CanvasOpen { .. }
+            | Call::CanvasUpdate { .. }
+            | Call::CanvasRead { .. }) => {
                 self.errands()?;
                 self.host.answer(call, self.device.as_ref()).await
             }
@@ -653,9 +675,30 @@ impl Connection {
                     self.send(&Frame::Asking { asking }).await?;
                 }
             }
+            Change::Activity => {
+                self.send(&Frame::Activity(self.host.activity())).await?;
+            }
             Change::Simulators => {
                 let simulators = self.host.simulators();
                 self.send(&Frame::Simulators { simulators }).await?;
+            }
+            Change::Canvas(canvas) => {
+                let send = match canvas.scope.session_id() {
+                    Some(session) => self.watching.contains_key(session),
+                    None => true,
+                };
+                if send {
+                    self.send(&Frame::Canvas { canvas }).await?;
+                }
+            }
+            Change::CanvasRemoved { scope, producer, id } => {
+                let send = match scope.session_id() {
+                    Some(session) => self.watching.contains_key(session),
+                    None => true,
+                };
+                if send {
+                    self.send(&Frame::CanvasRemoved { scope, producer, id }).await?;
+                }
             }
         }
         Ok(())
@@ -685,8 +728,14 @@ impl Connection {
         if self.device.is_some() {
             self.send(&Frame::Asking { asking: self.host.asking() }).await?;
         }
+        self.send(&Frame::Activity(self.host.activity())).await?;
         for (session, heard) in self.watching.clone() {
             let last = self.replay(&session, Some(heard)).await?;
+            if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
+                for canvas in canvases {
+                    self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
+                }
+            }
             self.watching.insert(session, last);
         }
         Ok(())
