@@ -708,7 +708,7 @@ where
                     } else {
                         let active_quota = dynamic(move || {
                             let quota = takers().into_iter().find(|t| t.chosen).and_then(|t| t.quota);
-                            untracked(move || view().child(quota.as_ref().map(quota_glance)))
+                            untracked(move || quota.as_ref().map(quota_glance))
                         });
                         view()
                             .h(px(HEADER_H))
@@ -756,7 +756,7 @@ where
                 let active_quota = dynamic(move || {
                     let show = !starred.get() && query.with(|q| q.trim().is_empty());
                     let quota = show.then(|| takers().into_iter().find(|t| t.chosen).and_then(|t| t.quota)).flatten();
-                    untracked(move || view().child(quota.as_ref().map(quota_glance)))
+                    untracked(move || quota.as_ref().map(quota_glance))
                 });
                 view()
                     .flex_row()
@@ -1049,13 +1049,16 @@ where
                                 .flex_shrink_0()
                                 .text_color(|| theme().muted_foreground),
                         )
-                        .child(
-                            label(model_short, Type::Micro)
-                                .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .text_color(|| theme().muted_foreground),
-                        );
+                        .child(when(
+                            move || !model_short().is_empty(),
+                            move || {
+                                label(model_short, Type::Micro)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        ));
 
                     view()
                         .w(px(REASONING_W))

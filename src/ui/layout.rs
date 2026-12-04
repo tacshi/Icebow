@@ -462,11 +462,18 @@ fn result_bar<L, M, T>(
 ) -> View {
     let between = middle.is_some();
     let middle = middle.map(|middle| view().flex_1().min_w(px(0.0)).items_start().child(middle));
+    let of = of.into_reactive();
+    let has_of = of.clone();
     let named = if between { view().flex_shrink_0().max_w(px(220.0)) } else { view().flex_1() };
     let named = named
         .min_w(px(0.0))
         .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-        .child(label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
+        .child(when(
+            move || !has_of.get().is_empty(),
+            move || {
+                label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
+            },
+        ));
     view()
         .flex_row()
         .flex_shrink_0()
@@ -613,7 +620,14 @@ where
     let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
     bar_tools.push(close);
     let head = (!has_bar_tools).then(|| {
-        let of = label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground);
+        let of = of.into_reactive();
+        let has_of = of.clone();
+        let of = when(
+            move || !has_of.get().is_empty(),
+            move || {
+                label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
+            },
+        );
         view()
             .flex_row()
             .items_center()
@@ -1586,11 +1600,16 @@ pub fn notice<M>(
 const NOTICE: f32 = 320.0;
 
 fn said(title: impl IntoReactive<SharedString>, words: impl IntoReactive<SharedString>) -> View {
+    let words = words.into_reactive();
+    let has_words = words.clone();
     view()
         .items_center()
         .gap_2()
         .child(heading(title).text_center())
-        .child(label(words, Type::Body).text_center().text_pretty().text_color(|| theme().muted_foreground))
+        .child(when(
+            move || !has_words.get().is_empty(),
+            move || label(words.clone(), Type::Body).text_center().text_pretty().text_color(|| theme().muted_foreground),
+        ))
 }
 
 fn middle(content: View) -> View {

@@ -13,6 +13,7 @@ base64 = "0.22"
 anyhow = "1"
 httparse = "1"
 iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "sync", "time"] }
 spake2 = "0.4"
 hmac = "0.12"

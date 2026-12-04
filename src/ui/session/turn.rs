@@ -72,11 +72,16 @@ fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
 }
 
 fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoElement {
-    let says = move || match at() {
-        0 => SharedString::default(),
-        at => ago(now.get(), at).into(),
-    };
-    label(says, Type::Meta).px_1().number_of_lines(1).text_color(|| theme().muted_foreground)
+    let at = Rc::new(at);
+    let has_at = at.clone();
+    when(move || has_at() != 0, move || {
+        let at = at.clone();
+        let says = move || match at() {
+            0 => SharedString::default(),
+            at => ago(now.get(), at).into(),
+        };
+        label(says, Type::Meta).px_1().number_of_lines(1).text_color(|| theme().muted_foreground)
+    })
 }
 
 fn acts(row: View, shown: Signal<bool>) -> View {
@@ -374,7 +379,10 @@ fn lines(
                     )
                     .child(diff_badges(words)),
             )
-            .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+            .child(when(
+                move || !times().is_empty(),
+                move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+            ))
             .into_element()
     };
     view().gap_1().child(each(keyed, |keyed: &((usize, Look), Line)| keyed.0, line))
@@ -518,7 +526,10 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
                 .text_color(|| theme().foreground),
         )
         .child(diff_badges(doing))
-        .child(label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+        .child(when(
+            move || stretch().from_ms != 0,
+            move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+        ))
 }
 
 pub type LinkHandler = Rc<dyn Fn(&str, Modifiers) -> bool>;

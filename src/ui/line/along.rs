@@ -391,13 +391,16 @@ where
                     .flex_shrink_0()
                     .max_w(px(NAMED)),
             )
-            .child(
-                label(move || offer.with(|offer| offer.under.clone()), Type::Micro)
-                    .number_of_lines(1)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_color(|| theme().muted_foreground),
-            )
+            .child(when(
+                move || offer.with(|offer| !offer.under.is_empty()),
+                move || {
+                    label(move || offer.with(|offer| offer.under.clone()), Type::Micro)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_color(|| theme().muted_foreground)
+                },
+            ))
     };
     when(
         move || !offers().is_empty(),

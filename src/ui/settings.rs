@@ -792,12 +792,17 @@ pub fn ways(
                     .text_color(|| theme().muted_foreground)
             },
         ));
-        let says = label(move || way.with(|way| way.says.clone()), Type::Meta)
-            .number_of_lines(1)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .max_w(relative(0.4))
-            .text_color(|| theme().muted_foreground);
+        let says = when(
+            move || way.with(|way| !way.says.is_empty()),
+            move || {
+                label(move || way.with(|way| way.says.clone()), Type::Meta)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .max_w(relative(0.4))
+                    .text_color(|| theme().muted_foreground)
+            },
+        );
         let spoken = move || {
             let (name, says) = way.with(|way| (way.name.clone(), way.says.clone()));
             let state = if on.get() { ", chosen" } else { "" };
@@ -879,11 +884,14 @@ pub fn agent_list<B: IntoElement + 'static>(
             .gap_2()
             .min_w(px(0.0))
             .child(label(text(|agent| &agent.name), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-            .child(
-                mono(text(|agent| &agent.version), Type::Micro)
-                    .number_of_lines(1)
-                    .text_color(|| theme().muted_foreground),
-            )
+            .child(when(
+                move || agent.with(|agent| !agent.version.is_empty()),
+                move || {
+                    mono(text(|agent| &agent.version), Type::Micro)
+                        .number_of_lines(1)
+                        .text_color(|| theme().muted_foreground)
+                },
+            ))
             .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
             .child(when(move || agent.with(|agent| agent.disabled), || quiet_pill("Off")));
         let words = view()
@@ -943,10 +951,6 @@ pub fn agent_list<B: IntoElement + 'static>(
             .pl_3()
             .pr_2()
             .py_2p5()
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
@@ -969,10 +973,19 @@ pub fn agent_list<B: IntoElement + 'static>(
             },
         );
         let shown = when(move || opened.get(), move || view().pl(px(TILE + 24.0)).pr_3().pb_3().child(body(key.get())));
+        let row_head = view()
+            .flex_row()
+            .items_center()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .child(head)
+            .child(act);
         view()
             .style_when(move || at.get() > 0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
             .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
-            .child(view().flex_row().items_center().child(head).child(act))
+            .child(row_head)
             .child(shown)
     };
     view()

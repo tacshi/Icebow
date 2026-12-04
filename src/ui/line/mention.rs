@@ -98,12 +98,17 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
         move || SharedString::from(format!("Session {id}: {}", title()))
     };
     let titled = titled.then(|| {
-        label(title, Type::Step)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .max_w(px(TITLE))
-            .number_of_lines(1_u32)
-            .text_color(|| theme().muted_foreground)
+        when(
+            move || !title().is_empty(),
+            move || {
+                label(title, Type::Step)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .max_w(px(TITLE))
+                    .number_of_lines(1_u32)
+                    .text_color(|| theme().muted_foreground)
+            },
+        )
     });
     let open = pressed.then(|| {
         let naming = naming.clone();

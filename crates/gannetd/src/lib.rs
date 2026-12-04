@@ -120,6 +120,7 @@ async fn asked_to_stop() -> Result<()> {
 }
 
 pub async fn serve(config: Config) -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     machine::service::raise_open_file_limit();
     let door = gannet_link::open_locally(&config.home, gannet_link::Local::of_this_machine())?;
     machine::service::write_pid(&config.home);
@@ -153,6 +154,7 @@ pub struct Running {
 }
 
 pub fn start(config: Config) -> Result<Running> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let door = gannet_link::open_locally(&config.home, gannet_link::Local::of_this_machine())?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (ready, is_ready) = std::sync::mpsc::channel();

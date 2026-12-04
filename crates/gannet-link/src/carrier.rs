@@ -182,6 +182,7 @@ pub(crate) fn id_of(path: &Path) -> Result<String> {
 }
 
 pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, port: Option<u16>) -> Result<Endpoint> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = Endpoint::builder(presets::Minimal).secret_key(key).relay_mode(relays.mode());
     if let Some(port) = port {
         builder = builder.bind_addr((Ipv4Addr::UNSPECIFIED, port)).ok().context("that is not a port to listen on")?;

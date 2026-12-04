@@ -408,7 +408,10 @@ fn update_progress(updating: impl Fn() -> Updating + Copy + 'static) -> View {
         .items_center()
         .gap_2()
         .child(label(move || updating().doing, Type::Micro).number_of_lines(1).flex_1().min_w(px(0.0)))
-        .child(label(said, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground));
+        .child(when(
+            move || !said().is_empty(),
+            move || label(said, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground),
+        ));
     let bar =
         view().h(px(3.0)).w_full().rounded_full().overflow_hidden().bg(|| theme().muted).child(filled).child(glowing);
     view()
