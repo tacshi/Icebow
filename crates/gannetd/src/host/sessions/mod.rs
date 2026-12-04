@@ -142,6 +142,7 @@ struct Live {
     steers: bool,
     outputs: HashMap<String, Option<PathBuf>>,
     busy: Busy,
+    words: agent::Words,
 }
 
 #[derive(Default)]
@@ -1400,7 +1401,9 @@ impl Sessions {
             read_only,
             env,
             disabled_tools,
+            words: agent::Words::default(),
         };
+        let words = start.words.clone();
         let (asks, asked) = mpsc::unbounded_channel();
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(ask);
@@ -1411,7 +1414,7 @@ impl Sessions {
         };
         live.insert(
             session.clone(),
-            Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy },
+            Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy, words },
         );
         drop(live);
         if prepare.is_some() {
@@ -1952,10 +1955,17 @@ impl Sessions {
     }
 
     fn steered(&self, session: &SessionId, said: Item, hops: u32) -> Result<()> {
-        let Some((timed, event)) = self.store().steer(session, &said, hops)? else {
+        let before = self
+            .live()
+            .get(session)
+            .and_then(|live| live.words.take())
+            .map(|text| Item::Note { text: self.pictures_kept(session, &text) });
+        let Some((recorded, event)) = self.store().steer(session, before.as_ref(), &said, hops)? else {
             bail!("That session's turn ended as this was said: say it again.")
         };
-        self.tell(Change::Item { session: session.clone(), timed });
+        for timed in recorded {
+            self.tell(Change::Item { session: session.clone(), timed });
+        }
         self.tell(Change::Shell(event));
         Ok(())
     }
@@ -2417,6 +2427,7 @@ mod exit_tests {
                 steers: false,
                 outputs: HashMap::new(),
                 busy: Busy::default(),
+                words: agent::Words::default(),
             },
         );
         sessions.agent_exited(session.clone(), 1, None).await;

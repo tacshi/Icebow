@@ -16,7 +16,12 @@ mod stand_in;
 mod tasks;
 mod tool;
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use gannet_proto::{AgentCommand, AgentOption, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -73,6 +78,33 @@ pub(crate) struct Before {
     pub files: Vec<PathBuf>,
 }
 
+/// Words the agent has streamed in its current turn and not yet committed as a note or answer.
+/// Shared with the session host so a mid-turn message can commit those words before itself.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Words(Arc<Mutex<String>>);
+
+impl Words {
+    pub(crate) fn push(&self, text: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push_str(text);
+    }
+
+    pub(crate) fn take(&self) -> Option<String> {
+        let said = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        let trimmed = said.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<String> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let trimmed = guard.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Start {
     pub folders: Vec<PathBuf>,
@@ -100,6 +132,8 @@ pub(crate) struct Start {
     pub env: BTreeMap<String, String>,
     /// Gannet MCP tool names hidden and blocked for this session (e.g. from an Agent Profile).
     pub disabled_tools: Vec<String>,
+    /// Shared buffer of the agent's uncommitted words in the current turn.
+    pub words: Words,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
