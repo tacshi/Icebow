@@ -7,11 +7,11 @@ use nsh_core::prelude::*;
 
 use super::{
     super::{
-        github,
+        github, looking,
         settings::{self, Open},
         simulator, terminal, tray,
     },
-    away, bar_title, beside, new_session, quota_entries, screen_name, shows_screen,
+    away, bar_title, beside, new_session, quota_entries,
 };
 use crate::{
     desk::Desk,
@@ -52,44 +52,75 @@ impl Bars {
     }
 
     fn screen(self) -> BarButton {
-        let host = move || self.desk.current();
-        BarButton::new(
-            "look-at-screen",
-            Icon::Screen,
-            "display",
-            move || screen_name(host()),
-            move || host().look_at_screen(),
-        )
-        .shown_when(move || shows_screen(host()))
-        .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
+        let desk = self.desk;
+        let actions = move || {
+            looking::screen_hosts(desk)
+                .into_iter()
+                .map(|host| {
+                    let symbol = if host.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
+                    BarAction {
+                        key: format!("look-at-screen:{}", host.key()).into(),
+                        icon: Icon::Screen,
+                        symbol,
+                        name: looking::host_action_name(host),
+                        checked: false,
+                        press: Rc::new(move || looking::look_at(desk, host)),
+                    }
+                })
+                .collect()
+        };
+        BarButton::menu("look-at-screen", Icon::Screen, "display", move || looking::button_name(desk), actions)
+            .press_single()
+            .shown_when(move || !looking::screen_hosts(desk).is_empty())
+            .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
     }
 
     /// The unified computer menu on phones: Screen (when available), Simulator (when available),
     /// and Terminal — grouped under one bar button so the composer stays uncrowded.
     fn computer(self) -> BarButton {
-        let host = move || self.desk.current();
+        let desk = self.desk;
+        let host = move || desk.current();
         let name = move || {
-            SharedString::from(if host().asking() { "Computer tools: its system is asking" } else { "Computer tools" })
+            SharedString::from(if looking::any_asking(desk) {
+                "Computer tools: a computer is asking"
+            } else {
+                "Computer tools"
+            })
         };
         let actions = move || {
             let host = host();
-            let mut items = Vec::with_capacity(3);
-            if shows_screen(host) {
-                let symbol = if host.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
+            let screens = looking::screen_hosts(desk);
+            let mut items = Vec::with_capacity(screens.len() + 2);
+            if screens.len() == 1 {
+                let target = screens[0];
+                let symbol = if target.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
+                let label = if target.asking() { "Screen: its system is asking" } else { "Screen" };
                 items.push(BarAction {
-                    key: "look-at-screen",
+                    key: "look-at-screen".into(),
                     icon: Icon::Screen,
                     symbol,
-                    name: screen_name(host),
+                    name: label.into(),
                     checked: false,
-                    press: Rc::new(move || host.look_at_screen()),
+                    press: Rc::new(move || looking::look_at(desk, target)),
                 });
+            } else {
+                for target in screens {
+                    let symbol = if target.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
+                    items.push(BarAction {
+                        key: format!("look-at-screen:{}", target.key()).into(),
+                        icon: Icon::Screen,
+                        symbol,
+                        name: format!("Screen \u{00b7} {}", looking::host_action_name(target)).into(),
+                        checked: false,
+                        press: Rc::new(move || looking::look_at(desk, target)),
+                    });
+                }
             }
-            let stage = self.desk.stage();
+            let stage = desk.stage();
             let sims = host.simulators();
             if sims.current().is_some() {
                 items.push(BarAction {
-                    key: simulator::KEY,
+                    key: simulator::KEY.into(),
                     icon: Icon::Phone,
                     symbol: "iphone",
                     name: simulator::name(sims),
@@ -102,7 +133,7 @@ impl Bars {
             let term_host = self.terminal_host.get().unwrap_or(host);
             let shells = term_host.shells();
             items.push(BarAction {
-                key: terminal::KEY,
+                key: terminal::KEY.into(),
                 icon: Icon::Terminal,
                 symbol: "terminal",
                 name: terminal::name(stage, shells),
@@ -113,10 +144,10 @@ impl Bars {
             });
             items
         };
-        let stage = self.desk.stage();
+        let stage = desk.stage();
         BarButton::menu("computer-tools", Icon::Computer, "display", name, actions)
-            .shown_when(move || host().has_host())
-            .waiting(move || host().asking(), "display.trianglebadge.exclamationmark")
+            .shown_when(move || host().has_host() || !looking::screen_hosts(desk).is_empty())
+            .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
             .open_while(move || stage.is_open(), "display")
     }
 

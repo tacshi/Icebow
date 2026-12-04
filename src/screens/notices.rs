@@ -134,7 +134,7 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
         Heard::Look { of } => {
             if let Some(host) = of.host(desk) {
                 desk.show(&host);
-                host.look_at_screen();
+                super::looking::look_at(desk, host);
                 reveal();
             }
         }
