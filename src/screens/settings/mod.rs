@@ -353,6 +353,27 @@ fn model_named(options: &[AgentOption]) -> SharedString {
     named.unwrap_or(value).clone().into()
 }
 
+fn custom_agent_row(settings: &HostSettings) -> AgentRow {
+    let usual = usual_agent(settings);
+    AgentRow {
+        key: AGENT_CUSTOM.into(),
+        glyph: Icon::Terminal,
+        name: "Another agent".into(),
+        version: SharedString::default(),
+        says: match (settings.command.trim(), settings.taking.as_deref()) {
+            ("", Some(taking)) if usual == AGENT_CUSTOM => taking.to_owned().into(),
+            ("", _) => "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
+            (command, _) => command.to_owned().into(),
+        },
+        usual: usual == AGENT_CUSTOM,
+        disabled: false,
+        toggleable: false,
+        act: SharedString::default(),
+        quota: None,
+        model: SharedString::default(),
+    }
+}
+
 fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
     let usual = usual_agent(settings);
     let known = settings.agents.iter().map(|agent| {
@@ -380,24 +401,8 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
             model: model_named(options),
         }
     });
-    let custom = AgentRow {
-        key: AGENT_CUSTOM.into(),
-        glyph: Icon::Terminal,
-        name: "Another agent".into(),
-        version: SharedString::default(),
-        says: match (settings.command.trim(), settings.taking.as_deref()) {
-            ("", Some(taking)) if usual == AGENT_CUSTOM => taking.to_owned().into(),
-            ("", _) => "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
-            (command, _) => command.to_owned().into(),
-        },
-        usual: usual == AGENT_CUSTOM,
-        disabled: false,
-        toggleable: false,
-        act: SharedString::default(),
-        quota: None,
-        model: SharedString::default(),
-    };
-    known.chain(std::iter::once(custom)).collect()
+    let has_custom = !settings.command.trim().is_empty() || usual == AGENT_CUSTOM;
+    known.chain(has_custom.then(|| custom_agent_row(settings))).collect()
 }
 
 /// What a row says of an agent: what is happening to it, or who it is signed in as, and where it
@@ -694,11 +699,13 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         },
     );
     let rows = move || agent_rows(&settings(), changes);
+    let add = move || custom_agent_row(&settings());
     let on_toggle = move |key: &SharedString, enabled: bool| {
         host.set(&format!("agent-disabled:{key}"), if enabled { "false" } else { "true" });
     };
     view().gap_3().child(none).child(head).child(guardian).child(failover).child(failover_order).child(agent_split(
         rows,
+        add,
         act,
         on_toggle,
         move |key| agent_body(host, open, key, changes),
@@ -1697,13 +1704,11 @@ mod tests {
                 ("Claude".into(), format!("ada@example.com \u{b7} Max 20x \u{b7} {own}"), true, String::new()),
                 ("Codex".into(), "Not signed in \u{b7} Your own install".into(), false, "Sign in".into()),
                 ("Quill".into(), "Not installed".into(), false, String::new()),
-                (
-                    "Another agent".into(),
-                    "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
-                    false,
-                    String::new()
-                ),
             ]
+        );
+        assert_eq!(
+            custom_agent_row(&settings).says,
+            "Any agent that speaks the Agent Client Protocol, started by a command you give."
         );
         assert_eq!(rows(&settings, false)[1].3, "Sign in", "an agent signs in from a phone too");
         assert_eq!(usual_agent(&settings), "claude-acp");
