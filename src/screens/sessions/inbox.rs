@@ -133,8 +133,6 @@ pub(super) fn acted_on(
             SETTLE => host.settle(&session),
             ARCHIVE => host.archive(&session, true),
             RESTORE => host.archive(&session, false),
-            MARK_UNREAD => desk.set_unread(&host, &session, true),
-            MARK_READ => desk.set_unread(&host, &session, false),
             MUTE | UNMUTE => desk.toggle_mute(&host, &session),
             _ => {}
         }
@@ -143,9 +141,8 @@ pub(super) fn acted_on(
         shown,
         move || {
             let session = of();
-            let unread = desk.is_unread(&host, &session.id);
             let muted = desk.is_muted(&host, &session.id);
-            acts(&session, unread, muted)
+            acts(&session, muted)
         },
         act,
     )
@@ -165,12 +162,10 @@ fn row_key(host: Host, id: &SessionId) -> String {
 const SETTLE: &str = "settle";
 const ARCHIVE: &str = "archive";
 const RESTORE: &str = "restore";
-const MARK_UNREAD: &str = "mark_unread";
-const MARK_READ: &str = "mark_read";
 const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
 
-fn acts(session: &SessionSummary, unread: bool, muted: bool) -> Vec<Act> {
+fn acts(session: &SessionSummary, muted: bool) -> Vec<Act> {
     let act = |key, name, symbol| Act { key, name, symbol };
     let archive = act(ARCHIVE, "Archive", "archivebox");
     let mut items = match (session.archived, ended(session), session.settled) {
@@ -180,11 +175,6 @@ fn acts(session: &SessionSummary, unread: bool, muted: bool) -> Vec<Act> {
         (false, false, _) => Vec::new(),
     };
     if !session.archived {
-        items.push(if unread {
-            act(MARK_READ, "Mark as read", "envelope.open")
-        } else {
-            act(MARK_UNREAD, "Mark as unread", "envelope.badge")
-        });
         items.push(if muted { act(UNMUTE, "Unmute", "bell") } else { act(MUTE, "Mute", "bell.slash") });
     }
     items
@@ -208,7 +198,6 @@ pub(super) fn face(
 ) -> impl Fn() -> Face + Copy {
     move || {
         let session = of();
-        let unread = desk.is_unread(&host, &session.id);
         let muted = desk.is_muted(&host, &session.id);
         Face {
             state: shown_state(&session),
@@ -218,10 +207,9 @@ pub(super) fn face(
             computer: host.computer_name(),
             agents: session_agents(&session),
             when: when_line(&session, host.now_ms()),
-            settles: acts(&session, unread, muted).iter().any(|act| act.key == SETTLE),
+            settles: acts(&session, muted).iter().any(|act| act.key == SETTLE),
             recedes: resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
-            unread,
             muted,
         }
     }
@@ -385,13 +373,13 @@ mod tests {
     }
 
     #[test]
-    fn non_archived_sessions_offer_unread_and_mute_actions() {
+    fn non_archived_sessions_offer_mute_actions() {
         let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
-        let keys = |unread, muted| acts(&done, unread, muted).into_iter().map(|act| act.key).collect::<Vec<_>>();
-        assert_eq!(keys(false, false), vec![SETTLE, ARCHIVE, MARK_UNREAD, MUTE]);
-        assert_eq!(keys(true, true), vec![SETTLE, ARCHIVE, MARK_READ, UNMUTE]);
+        let keys = |muted| acts(&done, muted).into_iter().map(|act| act.key).collect::<Vec<_>>();
+        assert_eq!(keys(false), vec![SETTLE, ARCHIVE, MUTE]);
+        assert_eq!(keys(true), vec![SETTLE, ARCHIVE, UNMUTE]);
         let archived = SessionSummary { archived: true, ..done };
-        let archived_keys: Vec<_> = acts(&archived, false, false).into_iter().map(|act| act.key).collect();
+        let archived_keys: Vec<_> = acts(&archived, false).into_iter().map(|act| act.key).collect();
         assert_eq!(archived_keys, vec![RESTORE]);
     }
 }
