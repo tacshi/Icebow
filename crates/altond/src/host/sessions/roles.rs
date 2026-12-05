@@ -36,10 +36,10 @@ pub(super) const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
     "start_session",
     "message_session",
     "run_on_computer",
+    "remote_job",
     "request_github_approval",
     "link_github_item",
     "watch_pull_request",
-    "unwatch_pull_request",
 ];
 /// Alton MCP tools always hidden from every `@role` sidecar (including `Workspace` roles)
 /// so a sidecar cannot alter its own or sibling roles' prompts or permissions.

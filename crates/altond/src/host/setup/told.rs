@@ -86,82 +86,70 @@ const PIECES: [Piece; 11] = [
     theirs(
         "pictures",
         "Showing pictures",
-        "Include any screenshot or image you capture or generate as Markdown with its absolute path, \
-         `![what it shows](/path/to/it.png)`, so Alton renders it on any device.",
+        "Embed screenshots and generated images as absolute-path Markdown, `![what it shows](/path/to/it.png)`, so \
+         Alton renders them on any device.",
         Goes::Every,
     ),
     theirs(
         "waits",
         "Keeping the wait short",
-        "Keep total wait time short\u{2014}the person may be away from this computer. Run only the tests your change \
-         touches rather than the full suite, and warn before multi-minute steps (how long and why). Pass \
-         non-interactive flags and hard timeouts so commands never hang waiting for input. Answer mid-turn messages \
-         before continuing.",
+        "Avoid unnecessary waits: start with tests your change touches before running broader suites, post duration \
+         and reason before multi-minute steps (without pausing to ask), and use non-interactive flags and hard \
+         timeouts so commands never hang. Answer mid-turn messages before continuing.",
         Goes::Every,
     ),
     theirs(
         "tools",
         "Alton\u{2019}s tools",
-        "Alton's MCP server (`alton`) provides tools whose schemas describe their arguments:\n\
-         - Multi-device & sessions: `list_computers`, `list_agents`, `start_session`, `message_session`, \
-         `run_on_computer`\n\
-         - Terminals & dev servers: `list_terminals`, `read_terminal`, `start_dev_server`, `stop_dev_server`\n\
-         - Shared resources: `claim` and `release_claim` for the screen, simulators, shared build folders, or \
-         pushes\u{2014}keep claims brief: never hold one while compiling, building, or preparing; claim right before \
-         use and release immediately after\n\
-         - OS permissions: `ask_to_allow` when the OS refuses screen, accessibility, or protected-file access\n\
-         - Visuals & `@role` sidecars: `draw` (SVG), `canvas_open`/`canvas_update`/`canvas_read` (interactive Right \
-         Stage HTML), `list_roles`/`read_role_result`/`list_role_configs`/`configure_role`",
+        "Use the `alton` MCP server for multi-device sessions/commands, terminals, inline SVG (`draw`), interactive \
+         Right Stage HTML (`canvas_*`), and `@role` sidecars.\n\
+         - `claim` / `release_claim` shared resources (screen, simulators, shared build folders, pushes) right around \
+         use\u{2014}never hold screen/simulator claims while building or preparing.\n\
+         - Call `ask_to_allow` if the OS denies screen, accessibility, or protected-file access.",
         Goes::Tools,
     ),
     theirs(
         "dev-servers",
         "Running dev servers",
-        "Use `start_dev_server` instead of backgrounding with `&` or `nohup` whenever you need a long-running dev \
-         server\u{2014}whether for local verification or to let the person preview live changes. Bind to \
-         loopback on an unprivileged port (1024+) and include the `http://localhost:<port>` link in your reply: \
-         Alton surfaces the server in the session and automatically tunnels that link on paired desktops when Allow \
-         localhost previews is enabled. Stop temporary servers you only needed for testing (`stop_dev_server`); \
-         leave preview servers running when the person asked to see the app (Alton cleans them up when the session \
-         settles).",
+        "Use `start_dev_server` (not `&` or `nohup`) for dev servers\u{2014}both testing and previews. Bind loopback \
+         (port 1024+) by default and include `http://localhost:<port>` in your reply so Alton surfaces and tunnels \
+         it. Stop temporary test servers (`stop_dev_server`); leave requested preview servers running (auto-cleaned \
+         when the session settles).",
         Goes::Tools,
     ),
     theirs(
         "tidying",
         "Tidying up after a merge",
-        "Once work is merged, Alton removes the session's own worktree. Delete its remote branch and any extra \
-         worktree or branch you created if nothing unmerged or uncommitted remains\u{2014}never delete a branch the \
-         person chose.",
+        "After merge, Alton removes this session's worktree. Delete its remote branch and any extra worktrees/branches \
+         you created if nothing unmerged or uncommitted remains\u{2014}never delete a branch the person chose.",
         Goes::Git,
     ),
     theirs(
         "github-habits",
         "GitHub habits",
-        "Use `link_github_item`, `watch_pull_request`, and `read_ci_logs` to track PRs/issues in Alton. Never run \
-         `gh pr merge` or `gh pr review --approve` directly\u{2014}call `request_github_approval` with \
-         `expected_head_sha` for one-tap approval. Prefer plain `gh` commands over per-item `gh api` loops to \
-         preserve shared GitHub quota.",
+        "Track PRs/issues with `link_github_item`, `watch_pull_request`, and `read_ci_logs`. Never run `gh pr merge` \
+         or `gh pr review --approve`\u{2014}call `request_github_approval`. Prefer plain `gh` commands over per-item \
+         `gh api` loops (shared GitHub quota).",
         Goes::ToolsInGitHub,
     ),
     theirs(
         "browsing",
         "Looking at web pages",
-        "Prioritise `agent-browser` (installed and isolated to this session) over built-in browser tools, ad-hoc \
-         Playwright/Puppeteer scripts, or raw `curl` whenever you need to open, inspect, interact with, test, or \
-         screenshot any web page or web app (local or remote). Run `agent-browser skills get core` before first use \
-         (`agent-browser skills list` for specialized skills like `electron`). Its browsers are this session's own \
-         and close automatically when the session ends.",
+        "Use `agent-browser` (preinstalled, session-isolated, auto-closed on exit) over built-in browser tools or \
+         ad-hoc Playwright/Puppeteer to open, inspect, interact with, test, or screenshot local or remote web \
+         pages/apps (`curl` is fine for raw HTTP/API checks). Run `agent-browser skills get core` before first use \
+         (`agent-browser skills list` for extras like `electron`).",
         Goes::Browser,
     ),
     theirs(
         "desktop",
         "Operating desktop apps",
-        "Prioritise `agent-desktop` (installed and scoped to this session's snapshot namespace) over \
-         AppleScript/`osascript`, GUI scripting, raw `screencapture`/coordinate clicks, or generic computer-use \
-         tools whenever you need to observe, test, or operate native desktop apps, windows, menus, dialogs, or OS \
-         UI. Run `agent-desktop skills get desktop` before first use (`agent-desktop skills get platform` for OS \
-         specifics). It runs headless via native accessibility trees by default\u{2014}never pass `--headed` unless \
-         the person explicitly asks, and use `ask_to_allow` if OS permissions are denied.",
+        "Use `agent-desktop` (preinstalled, session-scoped snapshots) over AppleScript/`osascript`, GUI scripting, \
+         `screencapture`/coordinate clicks, or computer-use tools to observe, test, or operate native apps, windows, \
+         menus, dialogs, or OS UI. Run `agent-desktop skills get desktop` before first use (`agent-desktop skills \
+         get platform` for OS specifics). Default to headless accessibility mode; use `--headed` (after `claim`ing \
+         the screen) only for physical input like drag/hover/double-click or when the person asks. Call \
+         `ask_to_allow` if OS permissions are denied.",
         Goes::Desktop,
     ),
 ];

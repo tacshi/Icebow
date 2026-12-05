@@ -20,8 +20,7 @@ const START: &str = "start_session";
 const MESSAGE: &str = "message_session";
 const WAIT: &str = "wait_for_session";
 const RUN_ON_COMPUTER: &str = "run_on_computer";
-const WAIT_FOR_JOB: &str = "wait_for_job";
-const STOP_JOB: &str = "stop_job";
+const REMOTE_JOB: &str = "remote_job";
 const CLAIM: &str = "claim";
 const RELEASE: &str = "release_claim";
 const ALLOW: &str = "ask_to_allow";
@@ -31,7 +30,6 @@ const CANVAS_UPDATE: &str = "canvas_update";
 const CANVAS_READ: &str = "canvas_read";
 const LINK_GITHUB: &str = "link_github_item";
 const WATCH_PR: &str = "watch_pull_request";
-const UNWATCH_PR: &str = "unwatch_pull_request";
 const CI_LOGS: &str = "read_ci_logs";
 const GH_APPROVAL: &str = "request_github_approval";
 const LIST_TERMINALS: &str = "list_terminals";
@@ -43,17 +41,19 @@ const READ_ROLE_RESULT: &str = "read_role_result";
 const LIST_ROLE_CONFIGS: &str = "list_role_configs";
 const CONFIGURE_ROLE: &str = "configure_role";
 
+pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
+pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
+
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 28] = [
+const BUSY: [(&str, &str); 26] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
     (WAIT, "Waiting for another session\u{2026}"),
     (RUN_ON_COMPUTER, "Running a command on another computer\u{2026}"),
-    (WAIT_FOR_JOB, "Waiting for remote command\u{2026}"),
-    (STOP_JOB, "Stopping remote command\u{2026}"),
+    (REMOTE_JOB, "Managing remote command\u{2026}"),
     (CLAIM, "Claiming it\u{2026}"),
     (RELEASE, "Letting it go\u{2026}"),
     (ALLOW, "Asking you to allow it\u{2026}"),
@@ -62,8 +62,7 @@ const BUSY: [(&str, &str); 28] = [
     (CANVAS_UPDATE, "Updating canvas\u{2026}"),
     (CANVAS_READ, "Reading canvas\u{2026}"),
     (LINK_GITHUB, "Linking GitHub item\u{2026}"),
-    (WATCH_PR, "Watching pull request\u{2026}"),
-    (UNWATCH_PR, "Stopping PR watch\u{2026}"),
+    (WATCH_PR, "Updating PR watch\u{2026}"),
     (CI_LOGS, "Reading CI logs\u{2026}"),
     (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
     (LIST_TERMINALS, "Looking at your terminals\u{2026}"),
@@ -168,90 +167,70 @@ impl Drop for Telling<'_> {
 fn tools() -> Value {
     let seconds = json!({
         "type": "integer",
-        "description": "How long to wait before returning, in seconds: 50 if left out, 600 at most. \
-                        Keep it under your own time limit for one tool call."
+        "description": "Max wait in seconds (default 50, max 600); keep under your tool timeout."
     });
     let computer = json!({
         "type": "string",
-        "description": "The computer, by its name as list_computers gives it. Leave it out for this computer."
+        "description": "Computer name from list_computers; omit for this computer."
     });
     let mut list = match json!([
         {
             "name": LIST,
-            "description": "Lists the computers where work can be done in Alton: this one, and this person's \
-                            other computers paired with it, whatever system each runs. For each: its operating \
-                            system, the enabled agents installed on it (with their default model and quota glance), \
-                            its projects (folders, with their paths there) and its latest sessions, each with its \
-                            id and where it stands. Call list_agents for full model lists and effort/mode options.",
+            "description": "Lists this computer and paired computers: OS, enabled agents (default model, quota), \
+                            projects, and recent sessions with ids and status. Call list_agents for full models/options.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": LIST_AGENTS,
-            "description": "Lists enabled providers (agents) on this computer or a paired computer along with \
-                            their cached models, effort/reasoning and mode options, sign-in state, and quota pools. \
-                            Call this before start_session when you want to pick a specific model or effort level. \
-                            If a provider's models are not yet cached, pass refresh: true to probe it first.",
+            "description": "Lists enabled agents with cached models, effort/mode options, sign-in state, and quota \
+                            pools. Call before start_session to pick a specific model or effort.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "computer": computer,
                     "agent": {
                         "type": "string",
-                        "description": "Optional provider name or ID to inspect (e.g. \"Claude Code\" or \"codex\"). Omit for all enabled providers."
+                        "description": "Provider name or ID (e.g. \"Claude Code\", \"codex\"); omit for all."
                     },
                     "refresh": {
                         "type": "boolean",
-                        "description": "Probe installed providers to refresh cached model/option catalogs before returning (default false)."
+                        "description": "Probe providers to refresh cached catalogs (default false)."
                     }
                 }
             }
         },
         {
             "name": START,
-            "description": "Starts a new session to do something, in plain words: a piece of work done by an \
-                            agent of its own, with that computer's files and programs. Use it to have work done \
-                            on another computer (building, running or testing something on its operating \
-                            system), in other folders, or by another agent or model (Claude Code, Codex, \
-                            Antigravity: any enabled there). Call list_agents first if you want to choose a \
-                            specific model or effort level. That agent knows nothing of this conversation, so say \
-                            everything it needs, and ask it to hand over any file you need back: such files then \
-                            arrive on this computer, and the answer says where. The person may be asked to allow \
-                            this first. Returns when that session's agent has finished, with what it said, or after \
-                            `seconds` with where things stand and an errand id for wait_for_session.",
+            "description": "Starts a new session with its own agent (on another computer, in other folders, or with \
+                            another agent/model). Include full context—the new agent sees none of this chat—and ask \
+                            it to hand over any needed files. May prompt the person. Returns the reply, or an errand \
+                            id for wait_for_session after `seconds`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "request": { "type": "string", "description": "What to do, in full." },
+                    "request": { "type": "string", "description": "Full task instructions." },
                     "computer": computer,
                     "folders": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "The folders the session works in, by their whole paths on that computer: \
-                                        one or several, the first its working folder. Each becomes one of its \
-                                        projects if it is not yet. Leave it out to work in the one folder \
-                                        that sessions with no project share."
+                        "description": "Absolute paths on that computer (first is working dir); omit for the shared no-project folder."
                     },
                     "agent": {
                         "type": "string",
-                        "description": "The agent/provider that does it, by its name or ID from list_computers or \
-                                        list_agents (Claude Code, Codex, Antigravity). Leave it out for the one \
-                                        that computer uses."
+                        "description": "Provider name/ID from list_agents; omit for default."
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model value or display name from list_agents for that provider \
-                                        (e.g. \"claude-sonnet-4-6\" or \"Sonnet 4.6\"). Leave it out for the \
-                                        provider's default model."
+                        "description": "Model ID/name from list_agents (e.g. \"claude-sonnet-4-6\"); omit for default."
                     },
                     "effort": {
                         "type": "string",
-                        "description": "Optional reasoning/effort choice from list_agents for that provider \
-                                        (e.g. \"low\", \"medium\", \"high\"). Leave it out for its default."
+                        "description": "Reasoning/effort level from list_agents (e.g. \"low\", \"medium\", \"high\")."
                     },
                     "options": {
                         "type": "object",
                         "additionalProperties": { "type": "string" },
-                        "description": "Optional map of additional provider option IDs to values from list_agents."
+                        "description": "Extra provider option ID->value map from list_agents."
                     },
                     "seconds": seconds
                 },
@@ -260,18 +239,14 @@ fn tools() -> Value {
         },
         {
             "name": MESSAGE,
-            "description": "Says something to a session that is there already, on this computer or another, as \
-                            the person would. If its agent is working, the message reaches it at once and it \
-                            carries on with its work; otherwise it takes it as its next turn. Use it to ask another \
-                            piece of work a question, tell it something it needs, or answer it. Its agent is told \
-                            that the message is yours, and from which session. The person may be asked to allow \
-                            this first. Returns when that turn has ended, with what its agent said, or after \
-                            `seconds` with where it stands and an errand id for wait_for_session.",
+            "description": "Sends a message to an existing session (steers immediately if running, else starts its \
+                            next turn). May prompt the person. Returns the reply, or an errand id for \
+                            wait_for_session after `seconds`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "session": { "type": "string", "description": "The session's id, as list_computers gives it." },
-                    "message": { "type": "string", "description": "What to say to it, in full." },
+                    "session": { "type": "string", "description": "Session id from list_computers." },
+                    "message": { "type": "string", "description": "Message text." },
                     "computer": computer,
                     "seconds": seconds
                 },
@@ -280,29 +255,20 @@ fn tools() -> Value {
         },
         {
             "name": CLAIM,
-            "description": "Claims something only one session on this computer should use at a time, immediately \
-                            before you use it: driving the simulator or the screen, a build that shares a target \
-                            folder, pushing a branch. Other sessions may be working here at the same time. Keep \
-                            claims at small time granularity: never claim a resource (such as \"the screen\" or \
-                            \"iOS simulator\") while compiling, building, or preparing — only claim immediately \
-                            before actually using the resource, and call release_claim as soon as that short step \
-                            finishes. If another session holds it, this waits for it to be let go, and returns \
-                            after `seconds` saying who holds it and why. Once yours, it stays yours until your \
-                            turn ends or you release it with release_claim; the answer also says what other \
-                            sessions hold.",
+            "description": "Claims an exclusive local resource (screen, simulator, shared build folder, branch push) \
+                            right before use. Waits if held, or returns holder after `seconds`. Auto-releases on turn \
+                            end; call release_claim immediately after short steps (never hold screen/simulator claims \
+                            while building or preparing).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "what": {
                         "type": "string",
-                        "description": "The thing, in a few plain words, as another session would call it: \
-                                        \"iOS simulator\", \"the screen\", \"Alton's target folder\", \
-                                        \"pushing main in Alton\". Case and spacing do not count."
+                        "description": "Plain resource name (case/spacing ignored), e.g. \"iOS simulator\", \"the screen\", \"pushing main in Alton\"."
                     },
                     "why": {
                         "type": "string",
-                        "description": "What you are doing with it, in one short sentence, for the sessions \
-                                        waiting for it and the person."
+                        "description": "Short reason shown to waiting sessions and the person."
                     },
                     "seconds": seconds
                 },
@@ -311,34 +277,26 @@ fn tools() -> Value {
         },
         {
             "name": RELEASE,
-            "description": "Lets go of something you claimed, immediately as soon as the short step that needed \
-                            it finishes, so that a session waiting for it goes on. What you hold is let go anyway \
-                            when your turn ends, but never hold a claim through unrelated work, compiling, or \
-                            building.",
+            "description": "Releases a claimed resource immediately after use so waiting sessions proceed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "what": {
                         "type": "string",
-                        "description": "What you claimed. Leave it out to let go of everything you hold."
+                        "description": "Claimed resource; omit to release all."
                     }
                 }
             }
         },
         {
             "name": ALLOW,
-            "description": "Asks the person to let this computer's agents do something its system asks a person \
-                            about first: see the screen (\"screen\"), use the mouse and keyboard and read other \
-                            apps (\"accessibility\"), or open protected folders (\"files\"). Call it as soon as \
-                            the system refuses you one of those. The person is asked in Alton, on whichever device \
-                            they hold; if they allow it, System Settings opens on this computer where it is turned \
-                            on. Returns once it is allowed, once the person says not now, or after `seconds` while \
-                            System Settings waits.",
+            "description": "Prompts the person in Alton (opening System Settings if approved) when the OS denies \
+                            screen, accessibility, or protected-file access.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "permission": { "type": "string", "enum": ["screen", "accessibility", "files"] },
-                    "why": { "type": "string", "description": "What it is needed for, in one plain sentence." },
+                    "why": { "type": "string", "description": "One-sentence reason." },
                     "seconds": seconds
                 },
                 "required": ["permission"]
@@ -346,51 +304,40 @@ fn tools() -> Value {
         },
         {
             "name": DRAW,
-            "description": "Shows a picture you draw, as SVG, in this session where the person reads your answer: \
-                            how parts connect, a before and after, a flow, a timeline, a small chart. Use it when \
-                            a picture explains better than words, in place of a Mermaid block for anything beyond a \
-                            simple flowchart, and say in words what it shows too. Give one \
-                            whole <svg> with a viewBox and no width or height, sized for a column about 640 wide. \
-                            Draw with currentColor for lines and text, so it reads on light and dark backgrounds, \
-                            and use at most a few soft colors for fills. No scripts, links or outside images.",
+            "description": "Renders an inline SVG diagram in the reply (prefer over Mermaid beyond simple \
+                            flowcharts; also summarize in prose). Supply one self-contained <svg> with viewBox (no \
+                            width/height, ~640px column), currentColor for strokes/text (light+dark safe), soft \
+                            fills, and no scripts, links, or external images.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "A few words saying what it shows." },
-                    "svg": { "type": "string", "description": "The whole <svg> document." }
+                    "title": { "type": "string", "description": "Short caption." },
+                    "svg": { "type": "string", "description": "Complete <svg> document." }
                 },
                 "required": ["title", "svg"]
             }
         },
         {
             "name": CANVAS_OPEN,
-            "description": "Opens or replaces an interactive HTML canvas in Alton's Right Stage (docked beside \
-                            the conversation on desktop, sheet on mobile). Use this for interactive prototypes, \
-                            dashboards, calculators, rich visualizers, tables, or tools the person can manipulate; \
-                            use `draw` for simple static inline SVG sketches. Canvases are strictly offline by \
-                            default (CSP blocks external network requests and CDNs), so write self-contained \
-                            HTML/CSS/JS. Style with Alton's injected CSS variables (`var(--alton-bg)`, \
-                            `var(--alton-fg)`, `var(--alton-card)`, `var(--alton-muted)` for subtle \
-                            surfaces, `var(--alton-muted-fg)` for secondary text, `var(--alton-accent)`, \
-                            `var(--alton-accent-fg)` for text on accent, `var(--alton-border)`) so it \
-                            adapts to light and dark mode. \
-                            Use `window.alton.state`, `window.alton.onState(fn)`, `window.alton.setState(patch)` \
-                            (persists state without waking you), and `window.alton.emit(action, payload)` \
-                            (use action `\"send\"` with a string message to send a reply into this session).",
+            "description": "Opens or replaces an offline interactive HTML canvas in Right Stage (use `draw` for \
+                            static SVG). CSP blocks external requests/CDNs—inline all HTML/CSS/JS. Style with Alton \
+                            CSS vars (`--alton-bg`, `--alton-fg`, `--alton-card`, `--alton-muted`, `--alton-muted-fg`, \
+                            `--alton-accent`, `--alton-accent-fg`, `--alton-border`). Bridge: `window.alton.state`, \
+                            `onState(fn)`, `setState(patch)` (persists silently), `emit(\"send\", msg)` (replies in chat).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "string",
-                        "description": "Stable lowercase slug (a-z, 0-9, -, _), e.g. `pricing-calc`."
+                        "description": "Lowercase slug (a-z, 0-9, -, _), e.g. `pricing-calc`."
                     },
-                    "title": { "type": "string", "description": "Short human-readable title shown in Stage." },
-                    "html": { "type": "string", "description": "Self-contained HTML document (offline, no CDN links)." },
-                    "state": { "description": "Optional initial JSON state exposed as `window.alton.state`." },
+                    "title": { "type": "string", "description": "Title shown in Stage." },
+                    "html": { "type": "string", "description": "Self-contained offline HTML document." },
+                    "state": { "description": "Initial JSON for `window.alton.state`." },
                     "focus": {
                         "type": "string",
                         "enum": ["auto", "passive"],
-                        "description": "Whether to auto-open Stage on creation (default `auto`) or stay passive."
+                        "description": "Auto-open Stage (`auto`, default) or stay `passive`."
                     }
                 },
                 "required": ["id", "title", "html"]
@@ -398,18 +345,17 @@ fn tools() -> Value {
         },
         {
             "name": CANVAS_UPDATE,
-            "description": "Updates an existing canvas by `id`. Pass `state` to push live JSON data via \
-                            `window.alton.onState` without reloading the WebView; pass `patches` (targeted \
-                            `{ find, replace }` edits) or `html` to change the markup.",
+            "description": "Updates an existing canvas: `state` pushes JSON via `window.alton.onState` without \
+                            reload; `patches` or `html` updates markup.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "The canvas slug to update." },
-                    "title": { "type": "string", "description": "Optional new title." },
-                    "html": { "type": "string", "description": "Optional full replacement HTML." },
+                    "id": { "type": "string", "description": "Canvas slug." },
+                    "title": { "type": "string", "description": "New title." },
+                    "html": { "type": "string", "description": "Full replacement HTML." },
                     "patches": {
                         "type": "array",
-                        "description": "Optional targeted find/replace edits applied in order to the HTML.",
+                        "description": "Ordered `{ find, replace }` HTML edits.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -419,21 +365,21 @@ fn tools() -> Value {
                             "required": ["find", "replace"]
                         }
                     },
-                    "state": { "description": "Optional JSON merge-patch applied to `window.alton.state`." }
+                    "state": { "description": "JSON merge-patch for `window.alton.state`." }
                 },
                 "required": ["id"]
             }
         },
         {
             "name": CANVAS_READ,
-            "description": "Reads the current revision, JSON state, and recent user events emitted from a canvas.",
+            "description": "Reads a canvas's revision, JSON state, and recent user events.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "The canvas slug to read." },
+                    "id": { "type": "string", "description": "Canvas slug." },
                     "include_html": {
                         "type": "boolean",
-                        "description": "Include the full HTML source (default false)."
+                        "description": "Include full HTML (default false)."
                     }
                 },
                 "required": ["id"]
@@ -441,12 +387,11 @@ fn tools() -> Value {
         },
         {
             "name": WAIT,
-            "description": "Waits for something asked with start_session or message_session that had not \
-                            finished: returns when it has, or after `seconds` with where it stands.",
+            "description": "Waits for an unfinished start_session or message_session errand.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "errand": { "type": "string", "description": "The errand id given back." },
+                    "errand": { "type": "string", "description": "Errand id." },
                     "seconds": seconds
                 },
                 "required": ["errand"]
@@ -454,37 +399,32 @@ fn tools() -> Value {
         },
         {
             "name": LINK_GITHUB,
-            "description": "Links a GitHub pull request or issue to this session so it appears in Alton's \
-                            Results tray and GitHub browser (and attaches PR Watch for pull requests). Link one as \
-                            soon as you work on it, so the person can follow it in Alton.",
+            "description": "Links a GitHub PR or issue to this session (shows in Results tray and attaches PR Watch \
+                            for PRs). Call as soon as you work on one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "enum": ["pull_request", "issue"] },
-                    "number": { "type": "integer", "description": "The PR or issue number." },
-                    "title": { "type": "string", "description": "Optional title (fetched automatically if omitted)." },
-                    "url": { "type": "string", "description": "Optional web URL (fetched automatically if omitted)." }
+                    "number": { "type": "integer", "description": "PR or issue number." },
+                    "title": { "type": "string", "description": "Title (auto-fetched if omitted)." },
+                    "url": { "type": "string", "description": "Web URL (auto-fetched if omitted)." }
                 },
                 "required": ["kind", "number"]
             }
         },
         {
             "name": WATCH_PR,
-            "description": "Watches a pull request for CI failures, merge conflicts, new review comments, and \
-                            ready-to-merge state: use it, with read_ci_logs, while waiting on checks. Automatically wakes this session on merge conflicts; surfaces \
-                            offer cards for CI failures and review comments unless auto_wake=true.",
+            "description": "Starts or stops PR Watch for CI failures, conflicts, review comments, and \
+                            merge-readiness. Auto-wakes on merge conflicts; surfaces offer cards for CI/comments \
+                            unless `auto_wake: true`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "number": { "type": "integer", "description": "PR number (defaults to this session's linked PR)." },
-                    "auto_wake": { "type": "boolean", "description": "Whether to wake this session automatically." }
+                    "number": { "type": "integer", "description": "PR number (defaults to linked PR)." },
+                    "auto_wake": { "type": "boolean", "description": "Wake session automatically on CI failures and comments." },
+                    "stop": { "type": "boolean", "description": "Set true to stop watching (PR stays linked)." }
                 }
             }
-        },
-        {
-            "name": UNWATCH_PR,
-            "description": "Stops PR Watch for this session. The PR stays linked.",
-            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": CI_LOGS,
@@ -492,26 +432,24 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "check": { "type": "string", "description": "Optional workflow or check name substring." },
-                    "tail_lines": { "type": "integer", "description": "Lines from the end (default 200, max 2000)." }
+                    "check": { "type": "string", "description": "Workflow/check name substring." },
+                    "tail_lines": { "type": "integer", "description": "Tail line count (default 200, max 2000)." }
                 }
             }
         },
         {
             "name": GH_APPROVAL,
-            "description": "Asks the person in Alton (via a one-tap confirmation card) before merging a PR or \
-                            submitting an approve/request-changes review: use it in place of gh pr merge or gh pr \
-                            review --approve. Refuses if the PR moved from \
-                            expected_head_sha.",
+            "description": "Requests one-tap user approval in Alton to merge a PR or submit a review (use instead of \
+                            `gh pr merge` / `gh pr review --approve`). Refuses if head moved from `expected_head_sha`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["merge", "approve", "request_changes", "comment"] },
-                    "number": { "type": "integer", "description": "Pull request number." },
-                    "expected_head_sha": { "type": "string", "description": "Head commit SHA you verified." },
-                    "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "For merge (default squash)." },
-                    "summary": { "type": "string", "description": "Short plain summary shown on the person's card." },
-                    "body": { "type": "string", "description": "Review comment body (for review actions)." },
+                    "number": { "type": "integer", "description": "PR number." },
+                    "expected_head_sha": { "type": "string", "description": "Verified head commit SHA." },
+                    "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "Merge method (default squash)." },
+                    "summary": { "type": "string", "description": "Short summary shown on the approval card." },
+                    "body": { "type": "string", "description": "Review comment body." },
                     "seconds": seconds
                 },
                 "required": ["action", "number", "expected_head_sha"]
@@ -519,41 +457,36 @@ fn tools() -> Value {
         },
         {
             "name": RUN_ON_COMPUTER,
-            "description": "Runs a shell command directly on a paired computer (macOS, Windows, or Linux) without \
-                            needing an AI agent installed there. Optionally syncs this session's git repository \
-                            (HEAD + uncommitted edits) via a git bundle into a fresh clone or warm worktree on the \
-                            target computer, and downloads any files matching `artifacts` globs back into this \
-                            session's received folder. The person is asked to approve the command unless they \
-                            pre-approved that computer. Returns exit code, output tail, and received file paths, or \
-                            a job id for wait_for_job if still running after `seconds`.",
+            "description": "Runs a shell command on a paired computer (no agent needed there). Optionally syncs this \
+                            repo (HEAD + edits) via git bundle and downloads `artifacts` globs to the received \
+                            folder. May prompt unless pre-approved. Returns exit code/output/files, or a job id for \
+                            `remote_job` after `seconds`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "computer": computer,
-                    "command": { "type": "string", "description": "The shell command to run on the target computer." },
+                    "command": { "type": "string", "description": "Shell command to run." },
                     "folder": {
                         "type": "string",
-                        "description": "Optional path on the target computer. If `sync` is true and this is an \
-                                        existing git repo, Alton reuses a warm detached worktree there so build \
-                                        caches stay warm; if `sync` is false, the command runs directly in this folder."
+                        "description": "Remote path (with `sync: true`, reuses a warm worktree if it's a git repo)."
                     },
                     "shell": {
                         "type": "string",
                         "enum": ["default", "powershell", "cmd", "sh"],
-                        "description": "Shell to use on the target computer (default: sh on macOS/Linux, PowerShell on Windows)."
+                        "description": "Remote shell (default: sh on Unix, PowerShell on Windows)."
                     },
                     "sync": {
                         "type": "boolean",
-                        "description": "Whether to bundle and sync this session's git repo + uncommitted changes to the target computer first (default: true)."
+                        "description": "Sync local git repo + edits first (default true)."
                     },
                     "artifacts": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Relative glob patterns (e.g. [\"build/*.dmg\", \"build/**/*.ipa\"]) of files to bring back to this computer."
+                        "description": "Relative globs to download back (e.g. [\"build/*.dmg\"])."
                     },
                     "timeout_seconds": {
                         "type": "integer",
-                        "description": "Hard timeout for the remote command in seconds (default 1800, max 14400)."
+                        "description": "Hard timeout in seconds (default 1800, max 14400)."
                     },
                     "seconds": seconds
                 },
@@ -561,95 +494,80 @@ fn tools() -> Value {
             }
         },
         {
-            "name": WAIT_FOR_JOB,
-            "description": "Waits for a remote command started with run_on_computer to finish, returning its status, \
-                            output tail, and any downloaded artifact paths.",
+            "name": REMOTE_JOB,
+            "description": "Waits for or stops a remote command started with `run_on_computer`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "job": { "type": "string", "description": "The job id returned by run_on_computer." },
+                    "job": { "type": "string", "description": "Job id from `run_on_computer`." },
+                    "action": {
+                        "type": "string",
+                        "enum": ["wait", "stop"],
+                        "description": "'wait' (default) waits up to `seconds` for status/output/files; 'stop' kills its process tree."
+                    },
                     "seconds": seconds
                 },
                 "required": ["job"]
             }
         },
         {
-            "name": STOP_JOB,
-            "description": "Stops a running remote command started with run_on_computer and kills its process tree.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "job": { "type": "string", "description": "The job id returned by run_on_computer." }
-                },
-                "required": ["job"]
-            }
-        },
-        {
             "name": LIST_TERMINALS,
-            "description": "Lists open terminals in Alton on this computer (id, title, folder, command, session, \
-                            and whether each is running or ended).",
+            "description": "Lists open Alton terminals on this computer (id, title, folder, command, session, running/ended).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": READ_TERMINAL,
-            "description": "Reads recent plain-text output from an open terminal in Alton on this computer (ANSI \
-                            stripped). Omit terminal to read the most recently active shell for this session or \
-                            computer.",
+            "description": "Reads recent plain-text output (ANSI stripped) from an open Alton terminal.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "terminal": {
                         "type": "string",
-                        "description": "Optional terminal id from list_terminals. Omit for the active or most recent shell."
+                        "description": "Terminal id from `list_terminals`; omit for active/most recent."
                     },
                     "tail_lines": {
                         "type": "integer",
-                        "description": "Lines from the end (default 200, max 2000)."
+                        "description": "Tail line count (default 200, max 2000)."
                     }
                 }
             }
         },
         {
             "name": START_DEV_SERVER,
-            "description": "Starts a long-running dev server inside an Alton-managed terminal for this session \
-                            (auto-allowed within this session's workspace folders). Waits up to `wait_seconds` \
-                            (default 15, max 60) until a loopback port (1024+) starts listening, `ready_pattern` \
-                            appears in output, or the process exits early. Returns `terminal_id` (use \
-                            `read_terminal` for ongoing logs), detected `http://localhost:<port>` URL, status, \
-                            `allow_tunnels`, and startup output. Reusing `name` in this session stops and replaces \
-                            the previous server with that name. Alton shows running dev servers in the session UI, \
-                            tunnels their `http://localhost:<port>` links on paired desktops when Allow localhost \
-                            previews is enabled, and cleans them up when the session settles.",
+            "description": "Starts a dev server in a managed Alton terminal (auto-allowed in workspace). Waits for a \
+                            loopback port (1024+), `ready_pattern`, or early exit; returns `terminal_id` (use \
+                            `read_terminal` for logs), `http://localhost:<port>`, status, `allow_tunnels`, and \
+                            output. Reusing `name` replaces the prior server.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "Shell command to start the dev server (e.g. \"npm run dev\", \"vite --port 5173\", \"python3 -m http.server 8000\")."
+                        "description": "Server command (e.g. \"npm run dev\", \"vite --port 5173\")."
                     },
                     "name": {
                         "type": "string",
-                        "description": "Short display label shown in Alton's UI (e.g. \"web\", \"api\")."
+                        "description": "Short UI label (e.g. \"web\", \"api\")."
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "Optional working directory inside this session's workspace folders (absolute or relative to the session's first folder)."
+                        "description": "Working directory inside workspace folders."
                     },
                     "port": {
                         "type": "integer",
                         "minimum": 1024,
                         "maximum": 65535,
-                        "description": "Optional expected loopback port (1024+). If omitted, Alton auto-detects it from server output."
+                        "description": "Expected loopback port (1024+); auto-detected if omitted."
                     },
                     "ready_pattern": {
                         "type": "string",
-                        "description": "Optional case-insensitive text substring in output that signals the server is ready."
+                        "description": "Case-insensitive substring signaling readiness."
                     },
                     "wait_seconds": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 60,
-                        "description": "Seconds to wait for readiness before returning (default 15, max 60)."
+                        "description": "Readiness wait in seconds (default 15, max 60)."
                     }
                 },
                 "required": ["command"]
@@ -657,39 +575,36 @@ fn tools() -> Value {
         },
         {
             "name": STOP_DEV_SERVER,
-            "description": "Stops one dev server (by `target` terminal_id or name) or all dev servers belonging to \
-                            this session, killing their process trees.",
+            "description": "Stops one dev server (by terminal id or name) or all dev servers in this session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Optional terminal id (e.g. \"t4\") or dev server name (e.g. \"web\") to stop. Omit to stop all dev servers in this session."
+                        "description": "Terminal id (e.g. \"t4\") or server name; omit to stop all."
                     }
                 }
             }
         },
         {
             "name": LIST_ROLES,
-            "description": "Lists the @role sidecar sessions (such as @reviewer or @brainstormer) currently bound \
-                            to this session in Alton's Right Stage, with their provider, status, and output preview.",
+            "description": "Lists `@role` sidecars bound to this session in Right Stage (provider, status, preview).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": READ_ROLE_RESULT,
-            "description": "Reads the latest result (and optional conversation history) from a right-side @role \
-                            sidecar bound to this session (e.g. 'reviewer' or 'brainstormer'). Use this when the \
-                            person refers to feedback, a review, or brainstorm results on the right side.",
+            "description": "Reads the latest output (and optional history) from a right-side `@role` sidecar (e.g. \
+                            `reviewer`, `brainstormer`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "role": {
                         "type": "string",
-                        "description": "The @role handle without '@' (e.g. 'reviewer', 'brainstormer')."
+                        "description": "Role handle without `@`."
                     },
                     "include_history": {
                         "type": "boolean",
-                        "description": "Include the full back-and-forth history of the role thread (default false)."
+                        "description": "Include full thread history (default false)."
                     }
                 },
                 "required": ["role"]
@@ -707,65 +622,62 @@ fn role_config_tools() -> [Value; 2] {
     [
         json!({
             "name": LIST_ROLE_CONFIGS,
-            "description": "Lists all configured @role definitions on this computer (from roles.json) along with \
-                            installed and enabled agent IDs that can be assigned to a role. Use this before calling \
-                            configure_role so you know existing roles and valid agent IDs.",
+            "description": "Lists configured `@role` definitions (roles.json) and enabled agent IDs. Call before `configure_role`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "include_templates": {
                         "type": "boolean",
-                        "description": "Also include uninstalled built-in/optional role templates (default false)."
+                        "description": "Include uninstalled built-in/optional templates (default false)."
                     }
                 }
             }
         }),
         json!({
             "name": CONFIGURE_ROLE,
-            "description": "Proposes creating, updating, or deleting a @role in Alton's roles.json via a one-tap \
-                            confirmation card with an expandable prompt view. For updates, omitted fields keep their \
-                            current values. Nothing is persisted unless the person approves.",
+            "description": "Proposes saving or deleting a `@role` in roles.json via a one-tap approval card (omitted \
+                            fields stay unchanged on update).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ["save", "delete"],
-                        "description": "Whether to create/update a role ('save') or delete an existing one ('delete')."
+                        "description": "'save' (create/update) or 'delete'."
                     },
                     "handle": {
                         "type": "string",
-                        "description": "Role handle without '@' (1-32 lowercase letters, digits, '-' or '_', starting with a letter; not w12/all/main)."
+                        "description": "Role handle without '@' (1-32 chars: a-z, 0-9, -, _; starts with letter; not w12/all/main)."
                     },
                     "label": {
                         "type": "string",
-                        "description": "Short display label (e.g. 'Security Auditor'). Defaults to capitalized handle on create."
+                        "description": "Display label (defaults to capitalized handle on create)."
                     },
                     "agent": {
                         "type": ["string", "null"],
-                        "description": "Installed agent ID from list_role_configs, or null/'auto' for Auto (picks another agent)."
+                        "description": "Agent ID from `list_role_configs`, or null/'auto' to pick another agent."
                     },
                     "access": {
                         "type": "string",
                         "enum": ["read_only", "workspace"],
-                        "description": "Permission boundary. Defaults to 'read_only'."
+                        "description": "Permission boundary (default 'read_only')."
                     },
                     "context_mode": {
                         "type": "string",
                         "enum": ["diff_and_goal", "repo_only", "recent_summary"],
-                        "description": "What Alton packs automatically when invoking this role. Defaults to 'diff_and_goal'."
+                        "description": "Context packed on invoke (default 'diff_and_goal')."
                     },
                     "system_prompt": {
                         "type": "string",
-                        "description": "Instructions telling this role how to inspect and respond."
+                        "description": "Role instructions."
                     },
                     "default_ask": {
                         "type": "string",
-                        "description": "Default prompt used when the person sends a bare @handle."
+                        "description": "Prompt used on bare `@handle`."
                     },
                     "hooks": {
                         "type": "array",
-                        "description": "Lifecycle hook overrides; omitted events stay unchanged on update (or off on create).",
+                        "description": "Lifecycle hook overrides (omitted events stay unchanged, or off on create).",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -787,11 +699,11 @@ fn role_config_tools() -> [Value; 2] {
                     },
                     "summary": {
                         "type": "string",
-                        "description": "One-sentence plain summary of why this change is proposed, shown on the confirmation card."
+                        "description": "One-sentence summary shown on the approval card."
                     },
                     "seconds": {
                         "type": "integer",
-                        "description": "How long to wait for the person to respond (default 50, max 600)."
+                        "description": "Max wait in seconds (default 50, max 600)."
                     }
                 },
                 "required": ["action", "handle"]
@@ -958,7 +870,7 @@ fn told(errand: &Errand) -> String {
 
 fn told_job(job: &RemoteJob) -> String {
     let RemoteJob { id, computer, says, .. } = job;
-    let again = format!("Call {WAIT_FOR_JOB} with job \"{id}\" to keep waiting, or {STOP_JOB} to cancel it.");
+    let again = format!("Call {REMOTE_JOB} with job \"{id}\" to keep waiting, or with action \"stop\" to cancel it.");
     match job.state {
         ErrandState::Asking => format!(
             "The person is being asked whether to allow this command on {computer}, and has not answered yet. {again}"
@@ -1376,17 +1288,19 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             Ok((detail, None))
         }
         WATCH_PR => {
-            let number = given["number"].as_u64();
-            let auto_wake = given["auto_wake"].as_bool();
-            let call = Call::GitHubWatchPr { session: session.clone(), number, auto_wake, watch: true };
-            alton_client::ask_once(home, call)?;
-            let mode = if auto_wake == Some(true) { " (auto-wake on)" } else { "" };
-            Ok((format!("Watching pull request{mode}."), None))
-        }
-        UNWATCH_PR => {
-            let call = Call::GitHubWatchPr { session: session.clone(), number: None, auto_wake: None, watch: false };
-            alton_client::ask_once(home, call)?;
-            Ok(("Stopped watching pull request; it stays linked.".to_owned(), None))
+            if given["stop"].as_bool().unwrap_or(false) {
+                let call =
+                    Call::GitHubWatchPr { session: session.clone(), number: None, auto_wake: None, watch: false };
+                alton_client::ask_once(home, call)?;
+                Ok(("Stopped watching pull request; it stays linked.".to_owned(), None))
+            } else {
+                let number = given["number"].as_u64();
+                let auto_wake = given["auto_wake"].as_bool();
+                let call = Call::GitHubWatchPr { session: session.clone(), number, auto_wake, watch: true };
+                alton_client::ask_once(home, call)?;
+                let mode = if auto_wake == Some(true) { " (auto-wake on)" } else { "" };
+                Ok((format!("Watching pull request{mode}."), None))
+            }
         }
         CI_LOGS => {
             let call = Call::GitHubCiLogs {
@@ -1464,13 +1378,14 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
             Ok((told_job(&job), None))
         }
-        WAIT_FOR_JOB => {
-            let answer = alton_client::ask_once(home, Call::AwaitRemoteJob { job: text("job")?, wait })?;
-            let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
-            Ok((told_job(&job), None))
-        }
-        STOP_JOB => {
-            let answer = alton_client::ask_once(home, Call::StopRemoteJob { job: text("job")? })?;
+        REMOTE_JOB => {
+            let job_id = text("job")?;
+            let call = match maybe("action").as_deref() {
+                None | Some("wait") => Call::AwaitRemoteJob { job: job_id, wait },
+                Some("stop") => Call::StopRemoteJob { job: job_id },
+                Some(other) => return Err(format!("{name}: unknown action `{other}`.")),
+            };
+            let answer = alton_client::ask_once(home, call)?;
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
             Ok((told_job(&job), None))
         }
@@ -1647,12 +1562,10 @@ mod tests {
                 WAIT,
                 LINK_GITHUB,
                 WATCH_PR,
-                UNWATCH_PR,
                 CI_LOGS,
                 GH_APPROVAL,
                 RUN_ON_COMPUTER,
-                WAIT_FOR_JOB,
-                STOP_JOB,
+                REMOTE_JOB,
                 LIST_TERMINALS,
                 READ_TERMINAL,
                 START_DEV_SERVER,
@@ -1936,5 +1849,32 @@ mod tests {
         );
         assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__start_dev_server" })), None);
         assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__stop_dev_server" })), None);
+    }
+
+    #[test]
+    fn merged_watch_pr_and_remote_job_schemas_and_hints_match() {
+        let listed = tools();
+        let by_name = |wanted: &str| listed.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
+        let watch = by_name(WATCH_PR);
+        assert!(watch["inputSchema"]["properties"]["stop"]["type"] == "boolean");
+
+        let rjob = by_name(REMOTE_JOB);
+        assert_eq!(rjob["inputSchema"]["properties"]["action"]["enum"], json!(["wait", "stop"]));
+        assert_eq!(auto_allow(&json!({ "name": "mcp__alton__remote_job" })), Some("Managing remote command\u{2026}"));
+
+        let running = RemoteJob {
+            id: "j9".into(),
+            computer: "Studio".into(),
+            job: None,
+            state: ErrandState::Working,
+            exit_code: None,
+            says: "Building.".into(),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+        };
+        let msg = told_job(&running);
+        assert!(msg.contains("Call remote_job with job \"j9\""), "{msg}");
+        assert!(msg.contains("action \"stop\""), "{msg}");
     }
 }

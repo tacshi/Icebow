@@ -1188,6 +1188,7 @@ impl Sessions {
                 }
             }
         }
+        self.apply_context_disabled_tools(&mut disabled_tools, github);
         let start = Start {
             folders,
             agent_session,
@@ -1258,7 +1259,7 @@ impl Sessions {
             }
         };
         let summary = self.store().summary(session).ok().flatten();
-        if !summary.is_some_and(|now| now.state == SessionState::Running) {
+        if !summary.as_ref().is_some_and(|now| now.state == SessionState::Running) {
             return false;
         }
         let git = folders.iter().any(|folder| files::is_repository(folder));
@@ -1273,9 +1274,29 @@ impl Sessions {
             received: &start.inbox,
         };
         start.told = self.setup.told(&has);
+        let mut disabled_tools = self.setup.profile_for(session).map(|p| p.disabled_tools).unwrap_or_default();
+        if let Some(role) = summary.as_ref().and_then(|s| s.role.as_ref()) {
+            let (role_extra, role_disabled) = self.role_system_prompt(role);
+            start.told.push_str(&role_extra);
+            for name in role_disabled {
+                if !disabled_tools.contains(&name) {
+                    disabled_tools.push(name);
+                }
+            }
+        }
+        self.apply_context_disabled_tools(&mut disabled_tools, github);
+        start.disabled_tools = disabled_tools;
         start.folders = folders;
         self.busy(session, |busy| busy.told = None);
         true
+    }
+
+    fn has_paired_computers(&self) -> bool {
+        alton_link::others(self.shared.home()).into_iter().any(|folder| alton_link::host_of(&folder).is_some())
+    }
+
+    fn apply_context_disabled_tools(&self, disabled: &mut Vec<String>, github: bool) {
+        extend_context_disabled_tools(disabled, github, self.has_paired_computers());
     }
 
     async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
@@ -2010,5 +2031,54 @@ impl Sessions {
             let _ = agent.asks.send(Ask::Stop);
         }
         Ok(())
+    }
+}
+
+fn extend_context_disabled_tools(disabled: &mut Vec<String>, github: bool, has_paired_computers: bool) {
+    let mut disable = |tools: &[&str]| {
+        for &name in tools {
+            if !disabled.iter().any(|existing| existing == name) {
+                disabled.push(name.to_owned());
+            }
+        }
+    };
+    if !github {
+        disable(agent::GITHUB_TOOLS);
+    }
+    if !has_paired_computers {
+        disable(agent::REMOTE_JOB_TOOLS);
+    }
+}
+
+#[cfg(test)]
+mod context_gating_tests {
+    use super::*;
+
+    #[test]
+    fn context_disables_github_and_remote_job_tools_only_when_unavailable() {
+        let mut none = Vec::new();
+        extend_context_disabled_tools(&mut none, false, false);
+        for &tool in agent::GITHUB_TOOLS.iter().chain(agent::REMOTE_JOB_TOOLS) {
+            assert!(none.iter().any(|name| name == tool), "expected {tool} disabled: {none:?}");
+        }
+
+        let mut github_only = Vec::new();
+        extend_context_disabled_tools(&mut github_only, true, false);
+        for &tool in agent::GITHUB_TOOLS {
+            assert!(!github_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
+        }
+        for &tool in agent::REMOTE_JOB_TOOLS {
+            assert!(github_only.iter().any(|name| name == tool), "expected {tool} disabled");
+        }
+
+        let mut both = vec!["draw".to_owned()];
+        extend_context_disabled_tools(&mut both, true, true);
+        assert_eq!(both, vec!["draw"]);
+
+        // Deduplicates already-disabled tools.
+        let mut dup = vec!["link_github_item".to_owned(), "run_on_computer".to_owned()];
+        extend_context_disabled_tools(&mut dup, false, false);
+        assert_eq!(dup.iter().filter(|name| name.as_str() == "link_github_item").count(), 1);
+        assert_eq!(dup.iter().filter(|name| name.as_str() == "run_on_computer").count(), 1);
     }
 }
