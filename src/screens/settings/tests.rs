@@ -181,13 +181,14 @@ fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
 }
 
 #[test]
-fn account_actions_stack_vertically_with_matching_width() -> Result<(), String> {
+fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), String> {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
     #[component]
     fn AccountRowBench() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            grouped_here();
             let ways = move || {
                 vec![
                     alton_proto::SignIn {
@@ -211,35 +212,155 @@ fn account_actions_stack_vertically_with_matching_width() -> Result<(), String> 
                 },
             );
             let sign_out = danger_row_button("Sign out").test_id("way-sign-out");
-            view().w(px(500.0)).p_4().child(setting(
-                "Account",
-                "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
-                account_actions(buttons, sign_out),
-            ))
+            let single_way = move || {
+                vec![alton_proto::SignIn {
+                    id: "terminal".into(),
+                    name: "Log in from the terminal".into(),
+                    about: String::new(),
+                }]
+            };
+            let single_button = each(
+                single_way,
+                |way: &alton_proto::SignIn| way.id.clone(),
+                |way, _| {
+                    let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
+                    row_button(name).test_id(&format!("way-{id}"))
+                },
+            );
+            let confirming_uninstall = signal(false);
+            let uninstall_controls = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(when(
+                    move || !confirming_uninstall.get(),
+                    move || {
+                        danger_row_button("Uninstall")
+                            .test_id("uninstall-btn")
+                            .on_press(move || confirming_uninstall.set(true))
+                    },
+                ))
+                .child(when(
+                    move || confirming_uninstall.get(),
+                    move || {
+                        row_button("Cancel")
+                            .test_id("uninstall-cancel")
+                            .on_press(move || confirming_uninstall.set(false))
+                    },
+                ))
+                .child(when(
+                    move || confirming_uninstall.get(),
+                    move || danger_row_button("Confirm uninstall").test_id("uninstall-confirm"),
+                ));
+            view()
+                .w(px(340.0))
+                .p_4()
+                .gap_4()
+                .child(setting_actions(
+                    "Account",
+                    "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
+                    account_actions(buttons, sign_out),
+                ))
+                .child(setting_actions(
+                    "Sign in",
+                    "Its own sign-in runs in Alton\u{2019}s terminal, so you can finish it from a phone.",
+                    account_actions(single_button, None::<View>),
+                ))
+                .child(setting_actions(
+                    "Alton\u{2019}s copy",
+                    "Version 0.115.0. Removes Alton\u{2019}s copy from this computer.",
+                    uninstall_controls,
+                ))
         })
     }
 
     let mut config = EngineConfig::new(Root::of::<AccountRowBench>());
-    config.environment.os = Os::Windows;
+    config.environment.os = Os::Ios;
     config.viewport = nsh_core::Size::new(Points(900.0), Points(700.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-    app.wait_for("id:way-sign-out")?;
+    app.wait_for("id:uninstall-btn")?;
+
+    let heading = app.screen().layout("text:/^Account$/")?.ok_or("missing Account")?.bounds;
+    let note = app
+        .screen()
+        .layout("text:/^Signing in again/")?
+        .ok_or("missing Account note")?
+        .bounds;
     let first = app.screen().layout("id:way-claude")?.ok_or("missing way-claude")?.bounds;
     let second = app.screen().layout("id:way-console")?.ok_or("missing way-console")?.bounds;
     let third = app.screen().layout("id:way-sign-out")?.ok_or("missing way-sign-out")?.bounds;
+
     assert!(
-        first.origin.y.0 + first.size.height.0 < second.origin.y.0
-            && second.origin.y.0 + second.size.height.0 < third.origin.y.0,
-        "account buttons must stack vertically: {first:?}, {second:?}, {third:?}"
+        heading.origin.y.0 + heading.size.height.0 < note.origin.y.0,
+        "note must sit directly under Account heading: heading={heading:?}, note={note:?}"
     );
     assert!(
-        (first.origin.x.0 - second.origin.x.0).abs() <= 0.5 && (first.origin.x.0 - third.origin.x.0).abs() <= 0.5,
-        "stacked account buttons must share their left edge: {first:?}, {second:?}, {third:?}"
+        note.origin.y.0 + note.size.height.0 + 8.0 <= first.origin.y.0,
+        "account buttons must sit comfortably below the note: note={note:?}, first={first:?}"
     );
     assert!(
-        (first.size.width.0 - second.size.width.0).abs() <= 0.5
-            && (first.size.width.0 - third.size.width.0).abs() <= 0.5,
-        "stacked account buttons must share one width: {first:?}, {second:?}, {third:?}"
+        (heading.origin.x.0 - note.origin.x.0).abs() <= 0.5 && (heading.origin.x.0 - first.origin.x.0).abs() <= 0.5,
+        "heading, note, and leading button must share the leading spine: heading={heading:?}, note={note:?}, first={first:?}"
+    );
+    assert!(
+        first.origin.x.0 + first.size.width.0 < second.origin.x.0
+            || first.origin.y.0 + first.size.height.0 < second.origin.y.0,
+        "sign-in buttons must not overlap: {first:?}, {second:?}"
+    );
+    assert!(
+        third.origin.y.0 >= first.origin.y.0,
+        "Sign out must stay at or below the sign-in row: first={first:?}, third={third:?}"
+    );
+
+    let single_note = app
+        .screen()
+        .layout("text:/^Its own sign-in/")?
+        .ok_or("missing single-action note")?
+        .bounds;
+    let terminal_btn = app.screen().layout("id:way-terminal")?.ok_or("missing way-terminal")?.bounds;
+    assert!(
+        single_note.origin.y.0 + single_note.size.height.0 + 8.0 <= terminal_btn.origin.y.0,
+        "wide terminal login button must sit below its note: note={single_note:?}, btn={terminal_btn:?}"
+    );
+
+    let uninstall_note = app
+        .screen()
+        .layout("text:/^Version 0\\.115\\.0/")?
+        .ok_or("missing uninstall note")?
+        .bounds;
+    let uninstall_btn = app.screen().layout("id:uninstall-btn")?.ok_or("missing uninstall-btn")?.bounds;
+    assert!(
+        uninstall_note.origin.y.0 + uninstall_note.size.height.0 + 8.0 <= uninstall_btn.origin.y.0,
+        "Uninstall button must sit below its version note: note={uninstall_note:?}, btn={uninstall_btn:?}"
+    );
+    assert!(
+        uninstall_btn.size.width.0 < 200.0,
+        "Uninstall button must keep its natural width rather than stretching full width: {uninstall_btn:?}"
+    );
+
+    // Tapping Uninstall swaps the action row in-place without moving the version note.
+    app.press("id:uninstall-btn")?;
+    app.wait_for("id:uninstall-confirm")?;
+    let note_after = app
+        .screen()
+        .layout("text:/^Version 0\\.115\\.0/")?
+        .ok_or("missing uninstall note after press")?
+        .bounds;
+    let cancel_btn = app.screen().layout("id:uninstall-cancel")?.ok_or("missing uninstall-cancel")?.bounds;
+    let confirm_btn = app.screen().layout("id:uninstall-confirm")?.ok_or("missing uninstall-confirm")?.bounds;
+    assert!(
+        (note_after.origin.y.0 - uninstall_note.origin.y.0).abs() <= 0.5,
+        "confirming uninstall must not shift the description: before={uninstall_note:?}, after={note_after:?}"
+    );
+    assert!(
+        note_after.origin.y.0 + note_after.size.height.0 + 8.0 <= cancel_btn.origin.y.0,
+        "confirm buttons must sit below the description: note={note_after:?}, cancel={cancel_btn:?}"
+    );
+    assert!(
+        cancel_btn.origin.x.0 + cancel_btn.size.width.0 < confirm_btn.origin.x.0
+            || cancel_btn.origin.y.0 + cancel_btn.size.height.0 < confirm_btn.origin.y.0,
+        "Cancel and Confirm uninstall must not overlap: cancel={cancel_btn:?}, confirm={confirm_btn:?}"
     );
     Ok(())
 }
