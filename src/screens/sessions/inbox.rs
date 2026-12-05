@@ -2,6 +2,8 @@
 //! person, it works, it is done or settled), and the row that shows it, with what can be
 //! done to it from there.
 
+use std::rc::Rc;
+
 use gannet_proto::{CiState, PrOffer, SessionId, SessionState, SessionSummary};
 use nsh_core::prelude::*;
 
@@ -9,7 +11,7 @@ use crate::{
     desk::{Desk, Folds, Listed},
     host::Host,
     timeline::{self, brief},
-    ui::{Act, Face, Origin, SessionRow, Tone, fold, group, offering},
+    ui::{Act, Face, Icon, Origin, RowSwipes, SessionRow, SwipeAct, SwipeTone, Tone, fold, group, offering},
 };
 
 type Holds = fn(Desk, &Listed) -> bool;
@@ -25,13 +27,14 @@ fn resting(session: &SessionSummary) -> bool {
 }
 
 pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
+    let open_row: Signal<Option<String>> = signal(None);
     let all_sessions = computed(move || {
         desk.sessions().into_iter().filter(|listed| listed.session.role.is_none()).collect::<Vec<_>>()
     });
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
     };
-    let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk));
+    let rows = move |holds: Holds| each(held(holds), Listed::key, listed_row(desk, open_row));
     let begun = move |holds: Holds| {
         move || {
             let mut all = held(holds)();
@@ -57,7 +60,13 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
         .child(when(
             move || count(working)() > 0,
             move || {
-                group("Working", Tone::Live, count(working), None, each(begun(working), Listed::key, listed_row(desk)))
+                group(
+                    "Working",
+                    Tone::Live,
+                    count(working),
+                    None,
+                    each(begun(working), Listed::key, listed_row(desk, open_row)),
+                )
             },
         ))
         .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
@@ -72,7 +81,7 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let looking = move || found.with(Option::is_some);
     let matches = move || found.with(|found| found.as_ref().map_or(0, Vec::len));
     let results = move || {
-        let rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk));
+        let rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk, open_row));
         group("Found", Tone::Neutral, matches, Some("No session matches"), rows)
     };
     let groups =
@@ -91,7 +100,7 @@ pub(super) fn at_work(session: &SessionSummary) -> bool {
     shown_state(session) == SessionState::Running && !session.archived
 }
 
-fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
+fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>>) -> impl IntoElement {
     let key = untracked(|| row_key(host, &id));
     let id = stored(id);
     let id = move || id.get();
@@ -103,8 +112,75 @@ fn listed(desk: Desk, host: Host, id: SessionId) -> impl IntoElement {
         }
         desk.open_on(&host, &id());
     };
-    let row =
-        SessionRow(face(desk, host, of)).listed(&key, move || host.is_open(&id()), open, move || host.settle(&id()));
+    let swipes = RowSwipes {
+        open_row,
+        leading: Rc::new(move || {
+            let session = of();
+            if session.archived {
+                Some(SwipeAct {
+                    key: RESTORE,
+                    label: "Bring back",
+                    glyph: Icon::Rewind,
+                    tone: SwipeTone::Success,
+                    on_press: Rc::new(move || host.archive(&id(), false)),
+                })
+            } else if ended(&session) && !session.settled {
+                Some(SwipeAct {
+                    key: SETTLE,
+                    label: "Settle",
+                    glyph: Icon::Settle,
+                    tone: SwipeTone::Success,
+                    on_press: Rc::new(move || host.settle(&id())),
+                })
+            } else {
+                None
+            }
+        }),
+        trailing: Rc::new(move || {
+            let session = of();
+            if session.archived {
+                return Vec::new();
+            }
+            let muted = desk.is_muted(&host, &session.id);
+            let can_beside = crate::ui::panes()
+                && !(desk.current() == host && host.is_open(&session.id))
+                && !desk.is_beside(&host, &session.id);
+            let mut items = Vec::new();
+            if can_beside {
+                items.push(SwipeAct {
+                    key: BESIDE,
+                    label: "Beside",
+                    glyph: Icon::SideBySide,
+                    tone: SwipeTone::Neutral,
+                    on_press: Rc::new(move || desk.open_beside(&host, &id())),
+                });
+            }
+            items.push(SwipeAct {
+                key: if muted { UNMUTE } else { MUTE },
+                label: if muted { "Unmute" } else { "Mute" },
+                glyph: Icon::BellOff,
+                tone: SwipeTone::Attention,
+                on_press: Rc::new(move || desk.toggle_mute(&host, &id())),
+            });
+            if ended(&session) {
+                items.push(SwipeAct {
+                    key: ARCHIVE,
+                    label: "Archive",
+                    glyph: Icon::Archive,
+                    tone: SwipeTone::Danger,
+                    on_press: Rc::new(move || host.archive(&id(), true)),
+                });
+            }
+            items
+        }),
+    };
+    let row = SessionRow(face(desk, host, of)).listed_with_swipes(
+        &key,
+        move || host.is_open(&id()),
+        open,
+        move || host.settle(&id()),
+        Some(swipes),
+    );
     acted_on(desk, host, id, row)
 }
 
@@ -189,8 +265,13 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     items
 }
 
-fn listed_row(desk: Desk) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
-    move |row, _| row.with_untracked(|known| listed(desk, known.host, known.session.id.clone()).into_element())
+fn listed_row(
+    desk: Desk,
+    open_row: Signal<Option<String>>,
+) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
+    move |row, _| {
+        row.with_untracked(|known| listed(desk, known.host, known.session.id.clone(), open_row).into_element())
+    }
 }
 
 fn session_agents(session: &SessionSummary) -> Vec<SharedString> {

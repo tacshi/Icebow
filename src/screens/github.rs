@@ -14,12 +14,13 @@ use crate::{
     host::{GitHubAct, GitHubCache, Host},
     timeline,
     ui::{
-        BarButton, GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, STRONG, Size, Type, Variant,
-        button, for_form, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
-        gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_item_row, gh_merge_summary, gh_meta_pill,
-        gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link, gh_state, gh_status, label, note,
-        offer_card, panes, pick as pick_one, pick_sm, reading_document, result_frame_with, segmented, segmented_fill,
-        segmented_words, small_icon_button, words_rise,
+        BarButton, GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, PageBar, Pick, STRONG, Size, SwipeRule,
+        Type, Variant, button, for_form, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
+        gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_item_row,
+        gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link,
+        gh_state, gh_status, glides, label, note, offer_card, panes, pick as pick_one, pick_sm, reading_document,
+        result_frame_with, result_sheet_stack, segmented, segmented_fill, segmented_words, sheet_page_body,
+        small_icon_button, stacked, swipe_committed, swipe_spring, words_rise,
     },
 };
 
@@ -750,6 +751,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
     let rows = scroll()
         .flex_1()
         .min_h(px(0.0))
+        .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
         .child(view().w_full().max_w(px(READING)).self_center().px_2().py_2().child(items));
     view().flex_1().min_h(px(0.0)).child(controls).child(rows)
 }
@@ -1298,13 +1300,50 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
         }
     });
 
+    let page_width = signal(360.0_f32);
     let page = view()
         .flex_1()
         .min_h(px(0.0))
+        .test_id("gh-pr-tabs-body")
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if bounds.size.width.0 > 0.0 && (page_width.get_untracked() - bounds.size.width.0).abs() > 0.5 {
+                page_width.set(bounds.size.width.0);
+            }
+        })
+        .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(10.0)))
+        .pan_enabled(move || !is_desktop() && active_tab.get() != "files")
+        .on_pan_end(move |event: &PanEvent| {
+            // Leave the leading edge to native back-swipe or iPad list-reveal.
+            if event.origin.x.0 <= 24.0 {
+                return;
+            }
+            let width = page_width.get_untracked().max(240.0);
+            let dx = event.translation.x.0;
+            let step = if dx < 0.0
+                && swipe_committed(event.cancelled, -dx, -event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
+            {
+                Some(1_isize)
+            } else if dx > 0.0
+                && swipe_committed(event.cancelled, dx, event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
+            {
+                Some(-1_isize)
+            } else {
+                None
+            };
+            if let Some(dir) = step
+                && let Some(next) = next_pr_tab(active_tab.get_untracked(), dir)
+            {
+                active_tab.set(next);
+                if next == "files" {
+                    ensure_files();
+                }
+            }
+        })
         .child(
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "conversation", |s| s.hidden())
                 .child(conversation_body),
         )
@@ -1312,6 +1351,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "checks", |s| s.hidden())
                 .child(checks_body),
         )
@@ -1319,10 +1359,19 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "files", |s| s.hidden())
                 .child(files_body),
         );
     view().flex_1().min_h(px(0.0)).child(head).child(tab_bar).child(page).child(foot)
+}
+
+/// Steps from `current` PR detail tab by `dir` (`+1` forward on swipe left, `-1` backward on swipe right).
+fn next_pr_tab(current: &'static str, dir: isize) -> Option<&'static str> {
+    const TABS: [&str; 3] = ["conversation", "checks", "files"];
+    let at = TABS.iter().position(|&t| t == current)? as isize;
+    let next = at + dir;
+    (0..TABS.len() as isize).contains(&next).then(|| TABS[next as usize])
 }
 
 /// What a pull request or an issue is of, beside its title: its project and who opened it.
@@ -1643,7 +1692,7 @@ fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDe
     let title = format!("#{} {}", s.number, s.title).into();
     let head =
         gh_detail_head(Icon::Issue, issue_tone(&s.state), title, item_of(host, &project_of, &s.author), s.url.clone());
-    let page = scroll().flex_1().min_h(px(0.0)).child(
+    let page = scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(
         view()
             .w_full()
             .max_w(px(READING))
@@ -1726,41 +1775,189 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
         move || open.with(Option::is_some),
         move || {
             let empty = computed(move || matches!(open.get(), Some(GitHubPage::Empty)));
-            let middle = is_desktop().then(|| {
-                dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false))))
-            });
+            if !is_desktop() {
+                return touch_sheet(host, open, empty).into_element();
+            }
+            let middle =
+                dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false))));
             let tools = move || {
                 (!empty.get()).then(|| {
                     small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || refresh(host, open))
                 })
             };
             let tools = dynamic(tools);
-            let bar_tools = vec![
-                BarButton::new(
-                    "refresh-github",
-                    Icon::Refresh,
-                    "arrow.clockwise",
-                    || "Refresh GitHub".into(),
-                    move || refresh(host, open),
-                )
-                .shown_when(move || !empty.get()),
-            ];
-            let body =
-                dynamic(move || {
-                    if empty.get() {
-                        return untracked(no_repositories).into_element();
-                    }
-                    untracked(|| {
-                        for_form(move || {
-                            if panes() { side_by_side(host, open).into_element() } else { one_at_a_time(host, open) }
-                        })
-                        .into_element()
+            let body = dynamic(move || {
+                if empty.get() {
+                    return untracked(no_repositories).into_element();
+                }
+                untracked(|| {
+                    for_form(move || {
+                        if panes() { side_by_side(host, open).into_element() } else { one_at_a_time(host, open) }
                     })
-                });
+                    .into_element()
+                })
+            });
             let of = SharedString::default();
-            result_frame_with(Icon::PullRequest, "GitHub", of, middle, move || back(host, open), tools, bar_tools, body)
+            result_frame_with(Icon::PullRequest, "GitHub", of, Some(middle), move || back(host, open), tools, Vec::new(), body)
         },
     )
+}
+
+/// Touch GitHub sheet: on tablets (`panes()`), shows list beside detail with swipe-left collapse
+/// and leading-edge swipe-right reveal; on phones (`!panes()`), pushes detail onto a native
+/// [`nav_stack`] so iOS/Android swipe-back returns to the list while pull-down dismisses the sheet.
+fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
+    let list_hidden = signal(false);
+    let has_picked = computed(move || !empty.get() && browsed(open)().is_some_and(|b| b.picked.is_some()));
+    effect(move || {
+        if !has_picked.get() && list_hidden.get_untracked() {
+            list_hidden.set(false);
+        }
+    });
+    let close_all = move || close(host, open);
+    let make_trail = move || {
+        vec![
+            BarButton::new(
+                "refresh-github",
+                Icon::Refresh,
+                "arrow.clockwise",
+                || "Refresh GitHub".into(),
+                move || refresh(host, open),
+            )
+            .shown_when(move || !empty.get()),
+            BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), close_all),
+        ]
+    };
+
+    for_form(move || {
+        if panes() {
+            let toggle = BarButton::new(
+                "toggle-github-list",
+                Icon::Sidebar,
+                "sidebar.left",
+                move || SharedString::from(if list_hidden.get() { "Show GitHub list" } else { "Hide GitHub list" }),
+                move || {
+                    glides();
+                    list_hidden.update(|h| *h = !*h);
+                },
+            )
+            .shown_when(move || has_picked.get());
+            let body = dynamic(move || {
+                if empty.get() {
+                    return untracked(no_repositories).into_element();
+                }
+                untracked(|| side_by_side_touch(host, open, list_hidden, has_picked)).into_element()
+            });
+            let bar = PageBar::new(|| "GitHub".into()).lead(toggle).trail(make_trail());
+            let root = stacked("github-split", Some(bar), close_all, sheet_page_body(body));
+            return result_sheet_stack(root, None::<View>, close_all).into_element();
+        }
+        let picked = computed(move || (!empty.get()).then(|| browsed(open)().and_then(|b| b.picked)).flatten());
+        let list_body = dynamic(move || {
+            if empty.get() {
+                untracked(no_repositories).into_element()
+            } else {
+                untracked(|| list_pane(host, open, true)).into_element()
+            }
+        });
+        let root = stacked(
+            "github-list",
+            Some(PageBar::new(|| "GitHub".into()).trail(make_trail())),
+            close_all,
+            sheet_page_body(list_body),
+        );
+        let detail = dynamic(move || {
+            let target = picked.get()?;
+            let key = format!(
+                "github-{}-{}",
+                if target.kind == GitHubKind::Issue { "issue" } else { "pr" },
+                target.number
+            );
+            let title = SharedString::from(format!("#{}", target.number));
+            let bar = PageBar::new(move || title.clone()).trail(make_trail());
+            Some(untracked(|| {
+                stacked(key, Some(bar), move || pick(host, open, None), sheet_page_body(detail_pane(host, open)))
+            }))
+        });
+        result_sheet_stack(root, detail, close_all).into_element()
+    })
+}
+
+/// Tablet side-by-side GitHub view: swipe left across the list pane to collapse it for wider PR
+/// reading, and swipe right from the leading edge of the detail pane to reveal it again.
+fn side_by_side_touch(
+    host: Host,
+    open: Open,
+    list_hidden: Signal<bool>,
+    has_picked: Memo<bool>,
+) -> View {
+    let drag_x = animated_value(0.0);
+    let slide_left = drag_x.node().interpolate(&[-LIST, 0.0], &[-LIST, 0.0]);
+    let list = view()
+        .w(px(LIST))
+        .flex_shrink_0()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .border_r_1()
+        .border_color(|| theme().border)
+        .test_id("github-list-pane")
+        .style_when(move || list_hidden.get(), |s| s.hidden())
+        .bind_translate_x(&slide_left)
+        .pan_values(Some(&drag_x), None)
+        .pan_activation(
+            PanActivation::default().direction(PanDirection::Left).active_offset_x(px(14.0)).fail_offset_y(px(10.0)),
+        )
+        .pan_enabled(move || !list_hidden.get() && has_picked.get())
+        .on_pan_end(move |event: &PanEvent| {
+            let dx = event.value_x.unwrap_or(event.translation.x.0);
+            if swipe_committed(event.cancelled, -dx, -event.velocity_x, LIST, SwipeRule::HORIZONTAL_PANE) {
+                drag_x.set(0.0);
+                glides();
+                list_hidden.set(true);
+            } else if dx >= 0.0 || reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
+            }
+        })
+        .child(list_pane(host, open, false));
+
+    let reveal_edge = when(
+        move || list_hidden.get(),
+        move || {
+            view()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(24.0))
+                .test_id("github-list-edge")
+                .pan_activation(
+                    PanActivation::default()
+                        .direction(PanDirection::Right)
+                        .active_offset_x(px(12.0))
+                        .fail_offset_y(px(10.0)),
+                )
+                .on_pan_end(move |event: &PanEvent| {
+                    let dx = event.translation.x.0;
+                    if swipe_committed(event.cancelled, dx, event.velocity_x, LIST, SwipeRule::HORIZONTAL_PANE) {
+                        glides();
+                        list_hidden.set(false);
+                    }
+                })
+        },
+    );
+
+    let detail = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .relative()
+        .overflow_hidden()
+        .child(detail_pane(host, open))
+        .child(reveal_edge);
+
+    view().flex_1().min_h(px(0.0)).flex_row().child(list).child(detail)
 }
 
 /// The list, and beside it the one picked from it.

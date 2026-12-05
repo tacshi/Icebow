@@ -406,3 +406,90 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() -> Result<(), String> {
+    let bench = Bench::new("github-tablet-swipes");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    let mut app = bench.touch(PANES);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    app.wait_for("label:Where: tide-tables")?;
+    app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+
+    // Before picking an item, swiping left does not strand the user on an empty placeholder.
+    app.drag(
+        "id:github-list-pane",
+        nsh_engine::Point::new(Points(-180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+
+    // Once a PR is picked, swiping left across the list collapses it for full-width reading.
+    app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.drag(
+        "id:github-list-pane",
+        nsh_engine::Point::new(Points(-180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait_for("id:github-list-edge")?;
+    app.wait_for_gone("id:github-list-pane", GONE)?;
+    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+
+    // Swiping left on the PR detail body advances Conversation -> Checks.
+    app.drag(
+        "id:gh-pr-tabs-body",
+        nsh_engine::Point::new(Points(-180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait_for(&format!("{VIEW} >> text:All 1 check passed"))?;
+
+    // Swiping right from the leading edge brings the list column back.
+    app.drag(
+        "id:github-list-edge",
+        nsh_engine::Point::new(Points(180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait_for("id:github-list-pane")?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_github_detail_pushes_on_nav_stack_and_supports_tab_swipe() -> Result<(), String> {
+    let bench = Bench::new("github-phone-swipes");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    on_github(&bench, "tide-tables", true);
+    let mut app = bench.touch(PHONE);
+    app.wait_for("id:open-github")?;
+    app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for("id:gh-pr-tabs-body")?;
+
+    // Swiping left advances Conversation -> Checks; swiping right returns to Conversation.
+    app.drag(
+        "id:gh-pr-tabs-body",
+        nsh_engine::Point::new(Points(-160.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait_for(&format!("{VIEW} >> text:All 1 check passed"))?;
+    app.drag(
+        "id:gh-pr-tabs-body",
+        nsh_engine::Point::new(Points(160.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait_for_gone(&format!("{VIEW} >> text:All 1 check passed"), GONE)?;
+
+    // Closing the sheet leaves GitHub cleanly.
+    app.press("id:close-result")?;
+    app.wait_for_gone(VIEW, GONE)?;
+    Ok(())
+}

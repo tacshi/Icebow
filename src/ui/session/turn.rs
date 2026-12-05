@@ -975,13 +975,13 @@ pub fn history(
                 let reply = move || answer_of().and_then(|answer| answer.reply);
                 let shown = signal(false);
                 let acts = when(move || reply().is_some(), move || reply_acts(reply, now, shown, on_go));
-                view()
+                let body = view()
                     .group()
                     .gap_1()
                     .on_long_press(move || shown.update(|shown| *shown = !*shown))
                     .child(answer(words, on_ask, on_run))
-                    .child(acts)
-                    .into_element()
+                    .child(acts);
+                swipe_to_quote(body, words, on_ask, "swipe-quote-answer").into_element()
             }
             Shape::Visual => {
                 let shown = move || {
@@ -1168,7 +1168,7 @@ fn said(
                 },
             ))
     });
-    view()
+    let turn = view()
         .group()
         .items_end()
         .gap_1p5()
@@ -1187,7 +1187,96 @@ fn said(
         .child(sent_pictures(move || of().pictures, on_look))
         .child(went_along(along))
         .child(bubble)
-        .child(acts)
+        .child(acts);
+    swipe_to_quote(turn, words, on_ask, "swipe-quote-said")
+}
+
+const QUICK_QUOTE_MAX_CHARS: usize = 280;
+
+/// Normalizes a message into a concise quote snippet for touch swipe-to-quote.
+fn quote_snippet(raw: &str) -> String {
+    let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= QUICK_QUOTE_MAX_CHARS {
+        return joined;
+    }
+    let prefix: String = joined.chars().take(QUICK_QUOTE_MAX_CHARS - 1).collect();
+    format!("{}\u{2026}", prefix.trim_end())
+}
+
+/// On touch devices, a short rightward swipe across a conversation turn (starting past the
+/// leading 24pt edge so it never competes with `nav_stack` back-swipe) quotes the message into
+/// the Line and springs back to rest.
+fn swipe_to_quote(
+    content: View,
+    words: impl Fn() -> SharedString + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
+    test_id: &'static str,
+) -> View {
+    if is_desktop() {
+        return content;
+    }
+    let drag_x = animated_value(0.0);
+    let dragging = signal(false);
+    let slide = drag_x.node().interpolate(&[0.0, 64.0], &[0.0, 44.0]);
+    let badge_opacity = drag_x.node().interpolate(&[8.0, 36.0], &[0.0, 1.0]);
+    let badge_scale = drag_x.node().interpolate(&[8.0, 44.0], &[0.75, 1.0]);
+    let badge = when(
+        move || dragging.get(),
+        move || {
+            let icon_pill = view()
+                .size(px(28.0))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(|| theme().muted)
+                .text_color(|| theme().foreground)
+                .bind_opacity(&badge_opacity)
+                .child(icon(Icon::Quote, 13.0));
+            let icon_pill = if reduce_motion() { icon_pill } else { icon_pill.bind_scale(&badge_scale) };
+            view()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .justify_center()
+                .pl_1()
+                .pointer_events(PointerEvents::None)
+                .child(icon_pill)
+        },
+    );
+    let body = view()
+        .bind_translate_x(&slide)
+        .test_id(test_id)
+        .pan_values(Some(&drag_x), None)
+        .pan_activation(
+            PanActivation::default().direction(PanDirection::Right).active_offset_x(px(16.0)).fail_offset_y(px(10.0)),
+        )
+        .pan_enabled(move || !words().trim().is_empty())
+        .on_pan_start(move |event: &PanEvent| {
+            if event.origin.x.0 > 24.0 {
+                dragging.set(true);
+            }
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            dragging.set(false);
+            let dx = event.value_x.unwrap_or(event.translation.x.0);
+            if dx <= 0.0 || reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
+            }
+            if event.origin.x.0 <= 24.0 {
+                return;
+            }
+            if motion::swipe_committed(event.cancelled, dx, event.velocity_x, 220.0, motion::SwipeRule::HORIZONTAL_ROW) {
+                let snippet = quote_snippet(&untracked(words));
+                if !snippet.is_empty() {
+                    on_ask(Quote::from(snippet.as_str()));
+                }
+            }
+        })
+        .child(content);
+    view().relative().child(badge).child(body)
 }
 
 /// A file or folder sent with a message that is not a picture, as its card names it.
@@ -1604,6 +1693,15 @@ mod tests {
         assert_eq!(kept_lines("one\n\ntwo"), "one\n\ntwo");
         assert_eq!(kept_lines("run\n```\nmake a\nmake b\n```\nthen"), "run  \n```\nmake a\nmake b\n```  \nthen");
         assert_eq!(kept_lines("only"), "only");
+    }
+
+    #[test]
+    fn quote_snippet_collapses_whitespace_and_truncates_cleanly() {
+        assert_eq!(quote_snippet("  First line\n\n  second   line  "), "First line second line");
+        let long = "word ".repeat(80);
+        let clipped = quote_snippet(&long);
+        assert!(clipped.ends_with('\u{2026}'));
+        assert!(clipped.chars().count() <= QUICK_QUOTE_MAX_CHARS);
     }
 
     #[test]

@@ -88,3 +88,61 @@ fn a_settled_session_fades_until_pointed_at_or_opened() -> Result<(), String> {
     app.hover("label:Settled: 1, shown")?;
     shows(&mut app, 1.0, "the open session to show in full")
 }
+
+#[test]
+fn on_a_phone_swiping_rows_settles_mutes_archives_and_swiping_a_message_quotes_it() -> Result<(), String> {
+    let bench = Bench::new("touch-row-quote-swipes");
+    let _host = bench.host_with_agent();
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    say(&mut phone, "Look around")?;
+    phone.wait_for("text:/^Looked\\./")?;
+
+    // 1. Swipe right across the assistant's reply quotes it into the Line.
+    phone.wait_for("id:swipe-quote-answer")?;
+    phone.drag(
+        "id:swipe-quote-answer",
+        nsh_engine::Point::new(Points(120.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("text:/Ask about this/")?;
+    phone.wait_for("text:/\u{201c}.*Looked\\./")?;
+
+    // Return to the sessions list on the phone stack.
+    phone.back()?;
+    phone.wait_for("id:session-w1")?;
+
+    // 2. Swipe left on the session row reveals Mute and Archive; tapping Mute toggles mute.
+    phone.drag(
+        "id:session-w1",
+        nsh_engine::Point::new(Points(-140.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:session-w1-swipe-mute")?;
+    phone.wait_for("id:session-w1-swipe-archive")?;
+    phone.press("id:session-w1-swipe-mute")?;
+    phone.wait_for("label:/muted/")?;
+    phone.wait_for_gone("id:session-w1-swipe-mute", GONE)?;
+
+    // 3. Swipe right on the Done session row settles it directly.
+    phone.drag(
+        "id:session-w1",
+        nsh_engine::Point::new(Points(140.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("label:Settled: 1, folded")?;
+
+    // 4. Unfold Settled, swipe left, and Archive it.
+    phone.press("label:Settled: 1, folded")?;
+    phone.wait_for("id:session-w1")?;
+    phone.drag(
+        "id:session-w1",
+        nsh_engine::Point::new(Points(-140.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:session-w1-swipe-archive")?;
+    phone.press("id:session-w1-swipe-archive")?;
+    phone.wait_for_gone("id:session-w1", GONE)?;
+    Ok(())
+}

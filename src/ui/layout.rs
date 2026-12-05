@@ -391,6 +391,16 @@ pub enum Top<B> {
     System,
 }
 
+/// Touch swipe hooks for tablet split panes (`!is_desktop() && panes()`): collapsing/revealing
+/// the left sidebar and reopening the Right Stage from the trailing edge.
+#[derive(Clone, Default)]
+pub struct PaneSwipes {
+    pub on_hide_side: Option<std::rc::Rc<dyn Fn()>>,
+    pub on_show_side: Option<std::rc::Rc<dyn Fn()>>,
+    pub on_open_stage: Option<std::rc::Rc<dyn Fn()>>,
+    pub stage_open: Option<std::rc::Rc<dyn Fn() -> bool>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
     top: Top<B>,
@@ -402,6 +412,22 @@ pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
     over: impl IntoChild<O>,
     foot: impl IntoChild<F>,
     cover: impl IntoChild<C>,
+) -> View {
+    frame_with_swipes(top, inbox, pane, side, stage, stage_full, over, foot, cover, PaneSwipes::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
+    top: Top<B>,
+    inbox: impl IntoChild<I>,
+    pane: impl IntoChild<P>,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    over: impl IntoChild<O>,
+    foot: impl IntoChild<F>,
+    cover: impl IntoChild<C>,
+    swipes: PaneSwipes,
 ) -> View {
     let inset = tokens::inset();
     let room = use_context::<Underneath>();
@@ -462,13 +488,121 @@ pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
             .border_color(|| theme().border)
             .style_when(move || !side() || stage_full(), |s| s.hidden())
             .child(inbox);
+        let list = if !is_desktop()
+            && let Some(on_hide_side) = swipes.on_hide_side
+        {
+            let drag_x = animated_value(0.0);
+            let slide_left = drag_x.node().interpolate(&[-INBOX, 0.0], &[-INBOX, 0.0]);
+            list.test_id("sidebar-pane")
+                .bind_translate_x(&slide_left)
+                .pan_values(Some(&drag_x), None)
+                .pan_activation(
+                    PanActivation::default()
+                        .direction(PanDirection::Left)
+                        .active_offset_x(px(14.0))
+                        .fail_offset_y(px(10.0)),
+                )
+                .pan_enabled(move || side() && !stage_full())
+                .on_pan_end(move |event: &PanEvent| {
+                    let dx = event.value_x.unwrap_or(event.translation.x.0);
+                    if motion::swipe_committed(
+                        event.cancelled,
+                        -dx,
+                        -event.velocity_x,
+                        INBOX,
+                        motion::SwipeRule::HORIZONTAL_PANE,
+                    ) {
+                        drag_x.set(0.0);
+                        on_hide_side();
+                    } else if dx >= 0.0 || reduce_motion() {
+                        drag_x.set(0.0);
+                    } else {
+                        let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
+                    }
+                })
+        } else {
+            list
+        };
+        let above = room_above();
+        let sidebar_edge = (!is_desktop()).then_some(swipes.on_show_side).flatten().map(|on_show_side| {
+            when(
+                move || !side() && !stage_full(),
+                move || {
+                    let show = on_show_side.clone();
+                    view()
+                        .absolute()
+                        .left_0()
+                        .top(move || px(above()))
+                        .bottom_0()
+                        .w(px(24.0))
+                        .test_id("sidebar-edge")
+                        .pan_activation(
+                            PanActivation::default()
+                                .direction(PanDirection::Right)
+                                .active_offset_x(px(12.0))
+                                .fail_offset_y(px(10.0)),
+                        )
+                        .on_pan_end(move |event: &PanEvent| {
+                            let dx = event.translation.x.0;
+                            if motion::swipe_committed(
+                                event.cancelled,
+                                dx,
+                                event.velocity_x,
+                                INBOX,
+                                motion::SwipeRule::HORIZONTAL_PANE,
+                            ) {
+                                show();
+                            }
+                        })
+                },
+            )
+        });
+        let stage_edge = (!is_desktop())
+            .then(|| swipes.on_open_stage.zip(swipes.stage_open))
+            .flatten()
+            .map(|(on_open_stage, is_stage_open)| {
+                let is_open_check = is_stage_open.clone();
+                when(
+                    move || !is_open_check() && !stage_full(),
+                    move || {
+                        let open = on_open_stage.clone();
+                        view()
+                            .absolute()
+                            .right_0()
+                            .top(move || px(above()))
+                            .bottom_0()
+                            .w(px(24.0))
+                            .test_id("stage-edge")
+                            .pan_activation(
+                                PanActivation::default()
+                                    .direction(PanDirection::Left)
+                                    .active_offset_x(px(12.0))
+                                    .fail_offset_y(px(10.0)),
+                            )
+                            .on_pan_end(move |event: &PanEvent| {
+                                let dx = event.translation.x.0;
+                                if motion::swipe_committed(
+                                    event.cancelled,
+                                    -dx,
+                                    -event.velocity_x,
+                                    460.0,
+                                    motion::SwipeRule::HORIZONTAL_PANE,
+                                ) {
+                                    open();
+                                }
+                            })
+                    },
+                )
+            });
         let beside = view()
             .flex_1()
             .min_w(px(0.0))
             .relative()
             .style_when(stage_full, |s| s.hidden())
             .child(view().flex_1().min_h(px(0.0)).child(pane))
-            .child(below);
+            .child(below)
+            .child(sidebar_edge)
+            .child(stage_edge);
         view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
     } else {
         view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
@@ -715,6 +849,33 @@ where
         .test_id("sheet")
         .on_cancel(on_back)
         .child(stack(page, None::<View>))
+}
+
+/// Safe-area and keyboard insets for one page inside a mobile/tablet result sheet.
+pub fn sheet_page_body<B>(body: impl IntoChild<B>) -> View {
+    let shown = || keyboard_height().0 > 0.0;
+    let inner = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .px_safe_area()
+        .pb_safe_area()
+        .style_when(shown, |s| s.pb(px(0.0)))
+        .child(body);
+    view().flex_1().min_h(px(0.0)).pb_keyboard().child(inner)
+}
+
+/// A touch result sheet hosting a native [`nav_stack`] (`root` with optional pushed `over` page),
+/// so pushed detail screens get native iOS swipe-back while pull-down dismisses the sheet.
+pub fn result_sheet_stack<O>(
+    root: NavPage,
+    over: impl IntoChild<O>,
+    on_close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    nsh_base::dialog()
+        .presentation(ModalPresentation::PageSheet)
+        .test_id("sheet")
+        .on_cancel(on_close)
+        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)))
 }
 
 const DIALOG: f32 = 520.0;
@@ -1007,32 +1168,16 @@ const MAX_ZOOM: f32 = 4.0;
 const DOUBLE_TAP_ZOOM: f32 = 2.5;
 const DOUBLE_TAP_MS: f64 = 280.0;
 const SINGLE_TAP_DELAY_MS: u64 = 260;
-const PICTURE_DISMISS_SHARE: f32 = 0.18;
-const PICTURE_DISMISS_MIN: f32 = 80.0;
-const PICTURE_DISMISS_MAX: f32 = 140.0;
-const PICTURE_DISMISS_VELOCITY: f32 = 700.0;
-const PICTURE_CANCEL_UP_VELOCITY: f32 = -500.0;
-const PICTURE_SPRING_DAMPING: f32 = 0.92;
 
 /// Whether releasing a downward drag on the full-screen picture viewer (`distance` points down at
 /// `velocity_y` points per second, in a viewport `height` tall) should dismiss it.
 fn picture_swiped_away(cancelled: bool, distance: f32, velocity_y: f32, height: f32) -> bool {
-    if cancelled || distance <= 0.0 || velocity_y <= PICTURE_CANCEL_UP_VELOCITY {
-        return false;
-    }
-    let threshold = (height * PICTURE_DISMISS_SHARE).clamp(PICTURE_DISMISS_MIN, PICTURE_DISMISS_MAX);
-    distance >= threshold || velocity_y >= PICTURE_DISMISS_VELOCITY
+    motion::swipe_committed(cancelled, distance, velocity_y, height, motion::SwipeRule::VERTICAL_DISMISS)
 }
 
 /// Duration (ms) and easing for sliding a dismissed picture the rest of the way off screen.
 fn dismiss_exit(distance: f32, velocity_y: f32, height: f32) -> (f32, Easing) {
-    let remaining = (height - distance).max(0.0);
-    if velocity_y >= PICTURE_DISMISS_VELOCITY {
-        let ms = (remaining / velocity_y * 1000.0).clamp(90.0, motion::SINK);
-        (ms, Easing::EaseOut)
-    } else {
-        (motion::SINK, Easing::EaseIn)
-    }
+    motion::swipe_exit(distance, velocity_y, height, motion::SwipeRule::VERTICAL_DISMISS.flick_velocity)
 }
 
 /// Pictures to look at one after another, from the `first`. On a computer they show over the
@@ -1422,9 +1567,7 @@ pub fn pictures(
                 if distance <= 0.0 || reduce_motion() {
                     drag_y.set(0.0);
                 } else {
-                    let mut spring = Spring::new(motion::BASE).damping_ratio(PICTURE_SPRING_DAMPING);
-                    spring.velocity = Some(event.velocity_y);
-                    let _ = drag_y.spring(0.0, spring);
+                    let _ = drag_y.spring(0.0, motion::swipe_spring(event.velocity_y));
                 }
             })
             .child(canvas)
