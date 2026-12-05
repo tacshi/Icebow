@@ -12,8 +12,9 @@ use super::{diff_comment, tray};
 use crate::{
     host::Host,
     ui::{
-        Corner, Icon, Ink, Pick, Size, Type, Variant, button, compact, corner, ink, label, note, open_in, panes, pick,
-        result_frame, result_frame_expandable, segmented, segmented_words, small_icon_button, waiting,
+        Corner, Icon, Ink, Pick, Size, SwipeRule, Type, Variant, button, compact, corner, ink, label, note, open_in,
+        panes, pick, result_frame, result_frame_expandable, segmented, segmented_words, small_icon_button,
+        swipe_committed, waiting,
     },
 };
 
@@ -570,6 +571,29 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
                 .py_2()
                 .border_b_1()
                 .border_color(|| theme().border)
+                .test_id("changes-file-stepper")
+                .pan_activation(PanActivation::default().active_offset_x(px(14.0)).fail_offset_y(px(10.0)))
+                .pan_enabled(|| !is_desktop())
+                .on_pan_end(move |event: &PanEvent| {
+                    let dx = event.translation.x.0;
+                    let dir = if dx < 0.0
+                        && swipe_committed(event.cancelled, -dx, -event.velocity_x, 320.0, SwipeRule::HORIZONTAL_TAB)
+                    {
+                        Some(1_isize)
+                    } else if dx > 0.0
+                        && swipe_committed(event.cancelled, dx, event.velocity_x, 320.0, SwipeRule::HORIZONTAL_TAB)
+                    {
+                        Some(-1_isize)
+                    } else {
+                        None
+                    };
+                    if let Some(step) = dir
+                        && let Some(p) = place()
+                        && let Some(target) = step_file(&p.files, selected_file.get_untracked().as_deref(), step)
+                    {
+                        choose_file(Some(target));
+                    }
+                })
                 .child(prev)
                 .child(view().flex_1().min_w(px(0.0)).child(picker))
                 .child(next)

@@ -2,22 +2,50 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use gannet_client::{Client, Link, Update};
-use gannet_proto::{Call, ErrandState, Event, Saying, SessionId, SessionState, SessionSummary};
+use gannet_proto::{Call, ErrandState, Event, HostSettings, Item, Saying, SessionId, SessionState, SessionSummary};
 use tokio::sync::{
     broadcast::{self, error::RecvError},
     mpsc,
 };
 
-use super::{Aim, Entry, Latest, REACH};
+use super::{Aim, Entry, Latest, Place, REACH};
 use crate::host::{Change, Host};
 
 const LAST_WORDS: Duration = Duration::from_secs(3);
 
-pub(super) async fn reached(computer: &str, updates: &mut mpsc::UnboundedReceiver<Update>) -> Result<Latest> {
+pub(super) async fn reached(
+    computer: &str,
+    client: &Client,
+    want_settings: bool,
+    updates: &mut mpsc::UnboundedReceiver<Update>,
+) -> Result<(Latest, Option<HostSettings>)> {
     let said = async {
+        let mut sessions = None;
+        let mut settings = None;
+        let mut asked = false;
         loop {
             match updates.recv().await.context("The connection to it went.")? {
-                Update::Sessions(sessions) => return Ok(sessions),
+                Update::Link(Link::Connected) if want_settings && !asked => {
+                    asked = client.ask(Call::Settings {});
+                }
+                Update::Sessions(now) => {
+                    sessions = Some(now);
+                    if !want_settings {
+                        return Ok((sessions.unwrap(), None));
+                    }
+                    if !asked {
+                        asked = client.ask(Call::Settings {});
+                    }
+                    if settings.is_some() {
+                        return Ok((sessions.unwrap(), settings));
+                    }
+                }
+                Update::Settings(now) => {
+                    settings = Some(*now);
+                    if let Some(sessions) = sessions {
+                        return Ok((sessions, settings));
+                    }
+                }
                 Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
                 _ => {}
             }
@@ -92,6 +120,19 @@ impl Following<'_> {
                     Update::Started(session) => {
                         if self.aim.to.is_none() {
                             self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
+                            self.host.record_spawned(
+                                &self.entry.session,
+                                Item::Spawned {
+                                    child: session.clone(),
+                                    computer: self.aim.computer.clone(),
+                                    here: matches!(self.aim.place, Place::Here),
+                                    agent: self.aim.resolved_agent_name(),
+                                    model: self.aim.model_name.clone(),
+                                    effort: self.aim.effort_name.clone(),
+                                    swapped_from: self.aim.swapped_from.clone(),
+                                    asked: self.aim.asked_text.clone(),
+                                },
+                            );
                             if mine == Mine::Unknown {
                                 mine = Mine::Turn(1);
                             }

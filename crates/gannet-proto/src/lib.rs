@@ -23,7 +23,7 @@ pub use canvas::{
 pub use control::{
     Answer, Asker, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, Todo, TodoState,
 };
-pub use errand::{Computer, Described, Errand, ErrandState, THIS_COMPUTER};
+pub use errand::{Computer, Described, DescribedAgent, Errand, ErrandState, THIS_COMPUTER};
 pub use files::{
     FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
@@ -40,16 +40,17 @@ pub use permission::{Permission, Permissions};
 pub use screen::{Area, Display, HostActivity, Key, Picture, Prompt};
 pub use session::notice;
 pub use session::{
-    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, FileChangeKind, Handed, Held, Numeric,
-    Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer,
-    Request, RequestDetail, SessionRole, SessionState, SessionSummary, Task, TaskState,
+    Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, ErrandOffer, Event, FileChangeKind, Handed, Held,
+    Numeric, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question,
+    QuestionAnswer, Request, RequestDetail, SessionRole, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Bringing, Fetched, HostSettings,
     Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets,
     RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
     RoleHookMode, RoleOffer, RoleSpec, RoleSyncEntry, SharedConfig, SignIn, SyncedPiece, SyncedText,
-    built_in_role_templates, optional_role_templates, valid_role_handle,
+    active_option_name, built_in_role_templates, default_model_name, is_effort_option, is_model_option,
+    match_option_choice, optional_role_templates, valid_role_handle,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

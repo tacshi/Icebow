@@ -272,3 +272,67 @@ fn right_stage_docks_beside_line_auto_parks_inbox_on_medium_width_and_supports_v
     assert!(wide_stage.origin.x.0 >= wide_line.origin.x.0 + wide_line.size.width.0 - 1.0);
     Ok(())
 }
+
+#[test]
+fn on_a_phone_and_tablet_swipe_gestures_control_sidebar_and_right_stage() -> Result<(), String> {
+    let bench = Bench::new("touch-pane-swipes");
+    let _host = bench.host(5);
+
+    // 1. iPad: swipe left on Sessions sidebar hides it; left-edge swipe right reveals it.
+    let mut tablet = bench.app(PANES);
+    tablet.wait_for("Nothing here yet")?;
+    tablet.wait_for("id:sidebar-pane")?;
+    tablet.drag(
+        "id:sidebar-pane",
+        nsh_engine::Point::new(Points(-160.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    tablet.wait_for("id:sidebar-edge")?;
+    tablet.wait_for_gone("id:sidebar-pane", GONE)?;
+    tablet.drag(
+        "id:sidebar-edge",
+        nsh_engine::Point::new(Points(160.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    tablet.wait_for("id:sidebar-pane")?;
+
+    // 2. iPad: right-edge swipe left opens Terminal in docked Stage; swipe right on Stage edge closes it.
+    tablet.wait_for("id:stage-edge")?;
+    tablet.drag(
+        "id:stage-edge",
+        nsh_engine::Point::new(Points(-180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    tablet.wait_for("id:terminal")?;
+    tablet.wait_for("id:stage-close-swipe")?;
+    tablet.drag(
+        "id:stage-close-swipe",
+        nsh_engine::Point::new(Points(200.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    tablet.wait_for_gone("id:terminal", GONE)?;
+    tablet.wait_for("id:stage-edge")?;
+
+    // 3. iPhone: downward swipe on Stage sheet grabber dismisses Terminal; short drag snaps back.
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_for("id:terminal")?;
+    phone.wait_for("id:stage-sheet-grabber")?;
+    phone.drag(
+        "id:stage-sheet-grabber",
+        nsh_engine::Point::new(Points(0.0), Points(30.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:terminal")?;
+    phone.drag(
+        "id:stage-sheet-grabber",
+        nsh_engine::Point::new(Points(0.0), Points(220.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for_gone("id:terminal", GONE)?;
+    Ok(())
+}

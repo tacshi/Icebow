@@ -4,10 +4,10 @@ use std::{
 };
 
 use gannet_proto::{
-    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Described, Errand, ErrandState, GitHubApproval, GitHubKind,
-    GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, RoleAccess, RoleAgentChoice, RoleConfigAction,
-    RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, SessionId, SessionState, Shell,
-    TerminalId,
+    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, Described, DescribedAgent, Errand, ErrandState,
+    GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, RoleAccess,
+    RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode,
+    SessionId, SessionState, Shell, TerminalId,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ pub(super) const SERVER: &str = "gannet";
 pub(super) const DISABLED_TOOLS_ENV: &str = "GANNET_DISABLED_TOOLS";
 
 const LIST: &str = "list_computers";
+const LIST_AGENTS: &str = "list_agents";
 const START: &str = "start_session";
 const MESSAGE: &str = "message_session";
 const WAIT: &str = "wait_for_session";
@@ -42,8 +43,9 @@ const CONFIGURE_ROLE: &str = "configure_role";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 25] = [
+const BUSY: [(&str, &str); 26] = [
     (LIST, "Looking at your computers\u{2026}"),
+    (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
     (WAIT, "Waiting for another session\u{2026}"),
@@ -161,20 +163,43 @@ fn tools() -> Value {
             "name": LIST,
             "description": "Lists the computers where work can be done in Gannet: this one, and this person's \
                             other computers paired with it, whatever system each runs. For each: its operating \
-                            system, the agents installed on it, its projects (folders, with their paths there) \
-                            and its latest sessions, each with its id and where it stands.",
+                            system, the enabled agents installed on it (with their default model and quota glance), \
+                            its projects (folders, with their paths there) and its latest sessions, each with its \
+                            id and where it stands. Call list_agents for full model lists and effort/mode options.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": LIST_AGENTS,
+            "description": "Lists enabled providers (agents) on this computer or a paired computer along with \
+                            their cached models, effort/reasoning and mode options, sign-in state, and quota pools. \
+                            Call this before start_session when you want to pick a specific model or effort level. \
+                            If a provider's models are not yet cached, pass refresh: true to probe it first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "computer": computer,
+                    "agent": {
+                        "type": "string",
+                        "description": "Optional provider name or ID to inspect (e.g. \"Claude Code\" or \"codex\"). Omit for all enabled providers."
+                    },
+                    "refresh": {
+                        "type": "boolean",
+                        "description": "Probe installed providers to refresh cached model/option catalogs before returning (default false)."
+                    }
+                }
+            }
         },
         {
             "name": START,
             "description": "Starts a new session to do something, in plain words: a piece of work done by an \
                             agent of its own, with that computer's files and programs. Use it to have work done \
                             on another computer (building, running or testing something on its operating \
-                            system), in other folders, or by another agent (Claude Code, Codex, Antigravity: any \
-                            installed there). That agent knows nothing of this conversation, so say everything it \
-                            needs, and ask it to hand over any file you need back: such files then arrive on this \
-                            computer, and the answer says where. The person may be asked to allow this first. \
-                            Returns when that session's agent has finished, with what it said, or after \
+                            system), in other folders, or by another agent or model (Claude Code, Codex, \
+                            Antigravity: any enabled there). Call list_agents first if you want to choose a \
+                            specific model or effort level. That agent knows nothing of this conversation, so say \
+                            everything it needs, and ask it to hand over any file you need back: such files then \
+                            arrive on this computer, and the answer says where. The person may be asked to allow \
+                            this first. Returns when that session's agent has finished, with what it said, or after \
                             `seconds` with where things stand and an errand id for wait_for_session.",
             "inputSchema": {
                 "type": "object",
@@ -191,9 +216,25 @@ fn tools() -> Value {
                     },
                     "agent": {
                         "type": "string",
-                        "description": "The agent that does it, by its name as list_computers gives it (Claude \
-                                        Code, Codex, Antigravity). Leave it out for the one that computer \
-                                        uses."
+                        "description": "The agent/provider that does it, by its name or ID from list_computers or \
+                                        list_agents (Claude Code, Codex, Antigravity). Leave it out for the one \
+                                        that computer uses."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model value or display name from list_agents for that provider \
+                                        (e.g. \"claude-sonnet-4-6\" or \"Sonnet 4.6\"). Leave it out for the \
+                                        provider's default model."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional reasoning/effort choice from list_agents for that provider \
+                                        (e.g. \"low\", \"medium\", \"high\"). Leave it out for its default."
+                    },
+                    "options": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Optional map of additional provider option IDs to values from list_agents."
                     },
                     "seconds": seconds
                 },
@@ -795,23 +836,57 @@ fn standing(state: SessionState) -> &'static str {
     }
 }
 
+fn described_agent_line(agent: &DescribedAgent) -> String {
+    let mut parts = Vec::new();
+    if !agent.id.is_empty() && !agent.id.eq_ignore_ascii_case(&agent.name) {
+        parts.push(agent.id.clone());
+    }
+    if agent.usual {
+        parts.push("usual".to_owned());
+    }
+    if agent.signed_in == Some(false) {
+        parts.push("signed out".to_owned());
+    } else if !agent.default_model.is_empty() {
+        parts.push(format!("default: {}", agent.default_model));
+    }
+    if let Some(quota) = &agent.quota {
+        if quota.is_spent() {
+            parts.push("quota spent".to_owned());
+        } else if let Some(win) = quota.glance_window((!agent.default_model.is_empty()).then_some(&agent.default_model))
+        {
+            let label = if win.label.is_empty() { "quota" } else { win.label.as_str() };
+            parts.push(format!("{label}: {}%", win.remaining_pct));
+        }
+    }
+    if parts.is_empty() { agent.name.clone() } else { format!("{} ({})", agent.name, parts.join(", ")) }
+}
+
 fn listed(computers: &[Described]) -> String {
     let mut all = Vec::new();
     for computer in computers {
         let who = if computer.here { format!("{} (this computer)", computer.name) } else { computer.name.clone() };
         let Some(why) = &computer.unreached else {
             let mut told = vec![format!("{who}, {}", if computer.system.is_empty() { "?" } else { &computer.system })];
-            let agents: Vec<String> = computer
-                .agents
-                .iter()
-                .map(|agent| {
-                    if computer.usual.as_ref() == Some(agent) { format!("{agent} (its usual)") } else { agent.clone() }
-                })
-                .collect();
-            told.push(match agents.as_slice() {
-                [] => "  Agents: none installed".to_owned(),
-                agents => format!("  Agents: {}", agents.join(", ")),
-            });
+            if !computer.agent_details.is_empty() {
+                let agents: Vec<String> = computer.agent_details.iter().map(described_agent_line).collect();
+                told.push(format!("  Agents: {}", agents.join(", ")));
+            } else {
+                let agents: Vec<String> = computer
+                    .agents
+                    .iter()
+                    .map(|agent| {
+                        if computer.usual.as_ref() == Some(agent) {
+                            format!("{agent} (its usual)")
+                        } else {
+                            agent.clone()
+                        }
+                    })
+                    .collect();
+                told.push(match agents.as_slice() {
+                    [] => "  Agents: none installed".to_owned(),
+                    agents => format!("  Agents: {}", agents.join(", ")),
+                });
+            }
             if computer.runs_jobs {
                 told.push(format!("  Remote commands: supported ({RUN_ON_COMPUTER})"));
             }
@@ -852,7 +927,10 @@ fn listed(computers: &[Described]) -> String {
         "\n\nNo other computer is paired with this one. The person pairs one in Gannet's Settings, under Devices."
             .to_owned()
     };
-    format!("{}{more}\n\nStart work with {START}, or say something to a session with {MESSAGE}.", all.join("\n\n"))
+    format!(
+        "{}{more}\n\nInspect full model lists and options with {LIST_AGENTS}, start work with {START}, or say something to a session with {MESSAGE}.",
+        all.join("\n\n")
+    )
 }
 
 fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
@@ -866,13 +944,22 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
         let errand: Errand = serde_json::from_value(answer["errand"].clone()).map_err(|why| why.to_string())?;
         Ok((told(&errand), Some(errand)))
     };
-    let asked = |text: String, to: Option<SessionId>, folders: Vec<String>, agent: Option<String>| Call::Errand {
+    let asked = |text: String,
+                 to: Option<SessionId>,
+                 folders: Vec<String>,
+                 agent: Option<String>,
+                 model: Option<String>,
+                 effort: Option<String>,
+                 chosen: Vec<Chosen>| Call::Errand {
         session: session.clone(),
         computer: maybe("computer").unwrap_or_default(),
         text,
         to,
         folders,
         agent,
+        model,
+        effort,
+        chosen,
         wait,
     };
     match name {
@@ -881,17 +968,46 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let computers: Vec<Described> = serde_json::from_value(answer["computers"].clone()).unwrap_or_default();
             Ok((listed(&computers), None))
         }
+        LIST_AGENTS => {
+            let call = Call::ListAgents {
+                computer: maybe("computer").unwrap_or_default(),
+                agent: maybe("agent"),
+                refresh: given["refresh"].as_bool().unwrap_or(false),
+            };
+            let answer = gannet_client::ask_once(home, call)?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
         START => {
             let folders = match &given["folders"] {
                 Value::Array(all) => all.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
                 Value::String(one) => vec![one.clone()],
                 _ => Vec::new(),
             };
-            errand(gannet_client::ask_once(home, asked(text("request")?, None, folders, maybe("agent")))?)
+            let chosen = match given.get("options") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Object(map)) => map
+                    .iter()
+                    .map(|(k, v)| {
+                        let val = v
+                            .as_str()
+                            .ok_or_else(|| format!("{name}: option `{k}` must have a string value."))?
+                            .to_owned();
+                        Ok(Chosen { id: k.clone(), value: val })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                Some(_) => return Err(format!("{name}: `options` must be an object mapping option IDs to strings.")),
+            };
+            errand(gannet_client::ask_once(
+                home,
+                asked(text("request")?, None, folders, maybe("agent"), maybe("model"), maybe("effort"), chosen),
+            )?)
         }
         MESSAGE => {
             let to = SessionId(text("session")?.trim().to_owned());
-            errand(gannet_client::ask_once(home, asked(text("message")?, Some(to), Vec::new(), None))?)
+            errand(gannet_client::ask_once(
+                home,
+                asked(text("message")?, Some(to), Vec::new(), None, None, None, Vec::new()),
+            )?)
         }
         WAIT => errand(gannet_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),
         CLAIM => {
@@ -1330,6 +1446,7 @@ mod tests {
             names,
             [
                 LIST,
+                LIST_AGENTS,
                 START,
                 MESSAGE,
                 CLAIM,
@@ -1505,6 +1622,7 @@ mod tests {
     fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reached_says_why() {
         let session = SessionSummary {
             role_hooks_muted: false,
+            pinned: false,
             id: SessionId("w2".into()),
             title: "Fix the\ntax totals".into(),
             asked: None,
@@ -1565,10 +1683,45 @@ mod tests {
             listed(&[mac.clone(), pc]),
             "The Mac (this computer), macOS\n  Agents: Claude Code (its usual), Codex\n  Projects:\n  - web: \
              /Users/me/web\n  Latest sessions:\n  - w2 \u{201c}Fix the tax totals\u{201d} (done, Codex): Fixed them.\n\n\
-             The studio PC: not reached. It did not answer.\n\nStart work with start_session, or say something to \
-             a session with message_session."
+             The studio PC: not reached. It did not answer.\n\nInspect full model lists and options with list_agents, \
+             start work with start_session, or say something to a session with message_session."
         );
         assert!(listed(&[mac]).contains("No other computer is paired with this one."));
+    }
+
+    #[test]
+    fn list_agents_tool_and_compact_agent_details_are_exposed() {
+        let listed_tools = tools();
+        let names: Vec<&str> = listed_tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&LIST_AGENTS));
+        assert_eq!(auto_allow(&json!({ "name": "mcp__gannet__list_agents" })), Some("Checking available models\u{2026}"));
+        let detailed = Described {
+            name: "The Mac".into(),
+            here: true,
+            system: "macOS".into(),
+            agents: vec!["Claude Code".into()],
+            agent_details: vec![DescribedAgent {
+                id: "claude-agent-acp".into(),
+                name: "Claude Code".into(),
+                usual: true,
+                signed_in: Some(true),
+                default_model: "Sonnet 4.6".into(),
+                quota: Some(gannet_proto::AgentQuota {
+                    windows: vec![gannet_proto::QuotaWindow {
+                        id: "5h".into(),
+                        label: "5h".into(),
+                        remaining_pct: 72,
+                        window_mins: 300,
+                        ..gannet_proto::QuotaWindow::default()
+                    }],
+                    ..gannet_proto::AgentQuota::default()
+                }),
+                options: Vec::new(),
+            }],
+            ..Described::default()
+        };
+        let text = listed(&[detailed]);
+        assert!(text.contains("Claude Code (claude-agent-acp, usual, default: Sonnet 4.6, 5h: 72%)"), "{text}");
     }
 
     #[test]

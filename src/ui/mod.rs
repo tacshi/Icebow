@@ -36,10 +36,11 @@ pub(crate) use github::{
 pub(crate) use glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
-    BAR, BarTitle, PageBar, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold, following,
-    following_in_stage, for_form, frame, group, home, home_around_line, leave_room_underneath, list_head, listing_with,
-    notice, overlay_presence, panes, pictures, result_frame, result_frame_expandable, result_frame_with, room_above,
-    room_below, row, search_field, side_list, side_search, stack, stacked, toast, waiting,
+    BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold,
+    following, following_in_stage, for_form, frame, frame_with_swipes, group, home, home_around_line,
+    leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures, result_frame,
+    result_frame_expandable, result_frame_with, result_sheet_stack, room_above, room_below, row, search_field,
+    sheet_page_body, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
@@ -47,8 +48,8 @@ pub(crate) use line::{
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{
-    INSTANT, animate_popover, glides, palette_closes, palette_opens, result_closes, result_opens, stage_slides_in,
-    stage_slides_out, words_rise,
+    INSTANT, SwipeRule, animate_popover, glides, palette_closes, palette_opens, result_closes, result_opens,
+    stage_slides_in, stage_slides_out, swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
 pub(crate) use open::open_in;
 pub(crate) use quota::{
@@ -56,9 +57,9 @@ pub(crate) use quota::{
     quota_subtitle,
 };
 pub(crate) use session::{
-    Act, Answers, Face, Glanced, Origin, RoleCardStatus, RoleCards, SessionRow, Spot, Waiting, asking_card, glance,
-    glanced, offer_card, offering, picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded,
-    waiting_list,
+    Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
+    SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering, picture,
+    plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
     todos::todos_card,

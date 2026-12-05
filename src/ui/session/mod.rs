@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gannet_proto::{RequestDetail, SessionState};
 
 use nsh_base::{MenuButtonItem, theme};
@@ -5,6 +7,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 mod asking;
 mod drawing;
+mod errand;
 mod glance;
 mod mention;
 mod notice;
@@ -15,6 +18,7 @@ pub(super) mod turn;
 mod words;
 
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
+pub use errand::{ErrandSelection, errand_request_body};
 pub use glance::{Spot, glance, steps_aside};
 pub use tile::{Glanced, glanced};
 pub use notice::{RoleCardStatus, RoleCards};
@@ -58,6 +62,8 @@ pub struct Face {
     pub holds: SharedString,
     /// Muted: notifications and badge increments are suppressed for this session.
     pub muted: bool,
+    /// Pinned above Working in the session list.
+    pub pinned: bool,
     /// Currently open as the companion session in the Right Stage.
     pub beside: bool,
 }
@@ -68,7 +74,7 @@ const RECEDED: f32 = 0.5;
 /// The project a row names: its first folder, and how many more it works in.
 fn project_line(folders: &[SharedString]) -> SharedString {
     match folders {
-        [] => "No folder".into(),
+        [] => "Chat".into(),
         [only] => only.clone(),
         [first, more @ ..] => format!("{first} +{}", more.len()).into(),
     }
@@ -79,22 +85,85 @@ fn project_line(folders: &[SharedString]) -> SharedString {
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
+    let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
-    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), beside, muted];
+    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), pinned, beside, muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
+
+/// Visual tone of a touch swipe action revealed behind a session row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwipeTone {
+    Neutral,
+    Success,
+    Attention,
+    Danger,
+}
+
+impl SwipeTone {
+    fn bg(self) -> AdaptiveColor {
+        match self {
+            Self::Neutral => theme().secondary,
+            Self::Success => tokens::ink(Ink::Success),
+            Self::Attention => tokens::ink(Ink::Attention),
+            Self::Danger => theme().destructive,
+        }
+    }
+
+    fn fg(self) -> AdaptiveColor {
+        match self {
+            Self::Neutral => theme().secondary_foreground,
+            Self::Success | Self::Attention | Self::Danger => tokens::ink(Ink::ScrimForeground),
+        }
+    }
+}
+
+/// One action revealed behind a swiped session row on touch devices.
+#[derive(Clone)]
+pub struct SwipeAct {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub glyph: Icon,
+    pub tone: SwipeTone,
+    pub on_press: Rc<dyn Fn()>,
+}
+
+/// Touch swipe actions for one session row: an optional leading full-swipe action (swipe right)
+/// and trailing revealed buttons (swipe left), coordinated across the list by `open_row`.
+#[derive(Clone)]
+pub struct RowSwipes {
+    pub open_row: Signal<Option<String>>,
+    pub leading: Rc<dyn Fn() -> Option<SwipeAct>>,
+    pub trailing: Rc<dyn Fn() -> Vec<SwipeAct>>,
+}
+
+const SWIPE_ACT_W: f32 = 60.0;
+const LEADING_MAX: f32 = 84.0;
 
 pub struct SessionRow<Of>(pub Of);
 
 impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     /// The row, known to UI tests and assistive tools as `key`, and selected while `open`.
+    #[allow(dead_code)]
     pub fn listed(
         self,
         key: &str,
         open: impl Fn() -> bool + Copy + 'static,
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
+    ) -> View {
+        self.listed_with_swipes(key, open, on_press, on_settle, None)
+    }
+
+    /// Like [`Self::listed`], attaching touch swipe actions on non-desktop devices when `swipes` is given.
+    pub fn listed_with_swipes(
+        self,
+        key: &str,
+        open: impl Fn() -> bool + Copy + 'static,
+        on_press: impl Fn() + 'static,
+        on_settle: impl Fn() + Copy + 'static,
+        swipes: Option<RowSwipes>,
     ) -> View {
         let face = computed(self.0);
         let settles = move || face.with(|face| face.settles);
@@ -112,38 +181,282 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let (computer, agents) =
             (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
         let holds = move || face.with(|face| face.holds.clone());
+
+        let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
+            let row = nsh_base::button()
+                .items_stretch()
+                .px_2p5()
+                .py_2()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .group_hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+                .style_when(open, |s| s.bg(|| theme().muted))
+                .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
+                .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
+                .focus_visible(|s| focus_ring(s).opacity(1.0))
+                .test_id(key)
+                .accessibility_label(move || Some(face.with(row_name)))
+                .selected(open)
+                .on_press(on_press)
+                .child(top)
+                .child(name)
+                .child(place(computer, holds, agents, small).mt_1());
+            let settle = when(settles, move || {
+                small_icon_button(Icon::Settle, || "Settle".into())
+                    .absolute()
+                    .top(px(head / 2.0 - 4.0))
+                    .right(px(4.0))
+                    .opacity(0.0)
+                    .pointer_events(PointerEvents::None)
+                    .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+                    .focus_visible(|s| s.opacity(1.0))
+                    .on_press(on_settle)
+            });
+            return view().relative().group().child(row).child(settle);
+        };
+
+        let row_id = stored(key.to_owned());
+        let open_row = swipes.open_row;
+        let is_swiped = move || row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
+        let dragging = signal(false);
+        let drag_x = animated_value(0.0);
+
+        effect(move || {
+            let mine = row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
+            if !mine && !dragging.get_untracked() {
+                if reduce_motion() {
+                    drag_x.set(0.0);
+                } else {
+                    let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
+                }
+            }
+        });
+
+        let leading_fn = swipes.leading;
+        let trailing_fn = swipes.trailing;
+        let leading_for_end = leading_fn.clone();
+        let trailing_for_end = trailing_fn.clone();
+        let leading_for_cond = leading_fn.clone();
+        let leading_for_ui = leading_fn.clone();
+        let trailing_for_ui = trailing_fn.clone();
+        let leading_enabled = leading_fn.clone();
+        let trailing_enabled = trailing_fn.clone();
+
+        let can_swipe = move || leading_enabled().is_some() || !trailing_enabled().is_empty();
+        let tray_visible = move || dragging.get() || is_swiped();
+
+        let clamped_x = drag_x.node().interpolate(&[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX], &[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX]);
+
+        let leading_tray = when(
+            move || dragging.get() && leading_for_cond().is_some(),
+            move || {
+                let Some(act) = leading_for_ui() else { return view().into_element() };
+                let tone = act.tone;
+                let glyph = act.glyph;
+                let text_label = act.label;
+                view()
+                    .absolute()
+                    .inset_0()
+                    .flex_row()
+                    .items_center()
+                    .justify_start()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        view()
+                            .h_full()
+                            .w(px(LEADING_MAX))
+                            .items_center()
+                            .justify_center()
+                            .gap_0p5()
+                            .rounded(|| tokens::corner(Corner::Medium))
+                            .bg(move || tone.bg())
+                            .text_color(move || tone.fg())
+                            .child(icon(glyph, 16.0))
+                            .child(label(text_label, Type::Micro).font_weight(STRONG)),
+                    )
+                    .into_element()
+            },
+        );
+
+        let trailing_tray = when(tray_visible, move || {
+            let acts = trailing_for_ui();
+            if acts.is_empty() {
+                return view().into_element();
+            }
+            let buttons: Vec<AnyElement> = acts
+                .into_iter()
+                .map(|act| {
+                    let act_id = format!("{}-swipe-{}", row_id.get(), act.key);
+                    let press = act.on_press;
+                    let tone = act.tone;
+                    let glyph = act.glyph;
+                    let text_label = act.label;
+                    nsh_base::button()
+                        .h_full()
+                        .w(px(SWIPE_ACT_W))
+                        .items_center()
+                        .justify_center()
+                        .gap_0p5()
+                        .bg(move || tone.bg())
+                        .text_color(move || tone.fg())
+                        .focus_visible(focus_ring)
+                        .test_id(&act_id)
+                        .accessibility_label(move || Some(SharedString::from(text_label)))
+                        .on_press(move || {
+                            open_row.set(None);
+                            drag_x.set(0.0);
+                            press();
+                        })
+                        .child(icon(glyph, 16.0))
+                        .child(label(text_label, Type::Micro).font_weight(STRONG))
+                        .into_element()
+                })
+                .collect();
+            view()
+                .absolute()
+                .inset_0()
+                .flex_row()
+                .items_stretch()
+                .justify_end()
+                .pointer_events(move || if is_swiped() { PointerEvents::BoxNone } else { PointerEvents::None })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_stretch()
+                        .overflow_hidden()
+                        .rounded(|| tokens::corner(Corner::Medium))
+                        .children(buttons),
+                )
+                .into_element()
+        });
+
+        let on_row_press = move || {
+            if is_swiped() {
+                open_row.set(None);
+                if reduce_motion() {
+                    drag_x.set(0.0);
+                } else {
+                    let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
+                }
+                return;
+            }
+            if open_row.with_untracked(Option::is_some) {
+                open_row.set(None);
+            }
+            on_press();
+        };
+
         let row = nsh_base::button()
             .items_stretch()
             .px_2p5()
             .py_2()
             .rounded(|| tokens::corner(Corner::Medium))
-            .transition_all()
+            .bg(|| theme().background)
+            .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
-            .group_hover(|s| s.bg(|| theme().muted.opacity(0.6)))
             .style_when(open, |s| s.bg(|| theme().muted))
             .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
-            .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
+            .style_when(recedes, |s| s.opacity(RECEDED))
             .focus_visible(|s| focus_ring(s).opacity(1.0))
             .test_id(key)
             .accessibility_label(move || Some(face.with(row_name)))
             .selected(open)
-            .on_press(on_press)
+            .on_press(on_row_press)
             .child(top)
             .child(name)
             .child(place(computer, holds, agents, small).mt_1());
-        let settle = when(settles, move || {
-            small_icon_button(Icon::Settle, || "Settle".into())
-                .absolute()
-                .top(px(head / 2.0 - 4.0))
-                .right(px(4.0))
-                .opacity(0.0)
-                .pointer_events(PointerEvents::None)
-                .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-                .focus_visible(|s| s.opacity(1.0))
-                .on_press(on_settle)
-        });
-        view().relative().group().child(row).child(settle)
+
+        let foreground = view()
+            .bind_translate_x(&clamped_x)
+            .pan_values(Some(&drag_x), None)
+            .pan_activation(PanActivation::default().active_offset_x(px(12.0)).fail_offset_y(px(8.0)))
+            .pan_enabled(can_swipe)
+            .on_pan_start(move |_: &PanEvent| {
+                dragging.set(true);
+                let mine = row_id.get();
+                if open_row.with_untracked(|cur| cur.as_deref().is_some_and(|k| k != mine)) {
+                    open_row.set(None);
+                }
+            })
+            .on_pan_end(move |event: &PanEvent| {
+                dragging.set(false);
+                let pos = event.value_x.unwrap_or(event.translation.x.0);
+                let delta = event.translation.x.0;
+                let leading = untracked(|| leading_for_end());
+                let trailing_count = untracked(|| trailing_for_end().len());
+                let trailing_w = (trailing_count as f32) * SWIPE_ACT_W;
+                let was_open = row_id.with(|k| open_row.with_untracked(|cur| cur.as_deref() == Some(k.as_str())));
+
+                // Leading full-swipe commit (only when dragging rightward from closed).
+                if !was_open
+                    && pos > 0.0
+                    && let Some(act) = leading
+                    && motion::swipe_committed(
+                        event.cancelled,
+                        pos,
+                        event.velocity_x,
+                        220.0,
+                        motion::SwipeRule::HORIZONTAL_ROW,
+                    )
+                {
+                    if reduce_motion() {
+                        drag_x.set(0.0);
+                    } else {
+                        let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
+                    }
+                    (act.on_press)();
+                    return;
+                }
+
+                // Trailing reveal / close.
+                if trailing_count > 0 {
+                    let should_open = if was_open {
+                        // Stay open unless dragged or flicked rightward past half-way.
+                        let closing = delta > 0.0
+                            && motion::swipe_committed(
+                                event.cancelled,
+                                delta,
+                                event.velocity_x,
+                                trailing_w.max(120.0),
+                                motion::SwipeRule::HORIZONTAL_ROW,
+                            );
+                        !closing && pos < -trailing_w * 0.45
+                    } else {
+                        pos < 0.0
+                            && motion::swipe_committed(
+                                event.cancelled,
+                                -pos,
+                                -event.velocity_x,
+                                trailing_w.max(120.0),
+                                motion::SwipeRule::HORIZONTAL_ROW,
+                            )
+                    };
+                    if should_open {
+                        open_row.set(Some(row_id.get()));
+                        if reduce_motion() {
+                            drag_x.set(-trailing_w);
+                        } else {
+                            let _ = drag_x.spring(-trailing_w, motion::swipe_spring(event.velocity_x));
+                        }
+                        return;
+                    }
+                }
+
+                if was_open {
+                    open_row.set(None);
+                }
+                if reduce_motion() {
+                    drag_x.set(0.0);
+                } else {
+                    let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
+                }
+            })
+            .child(row);
+
+        view().relative().overflow_hidden().rounded(|| tokens::corner(Corner::Medium)).child(leading_tray).child(trailing_tray).child(foreground)
     }
 }
 
@@ -193,6 +506,10 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
     );
     let named =
         view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id).child(origin);
+    let pinned = move || face.with(|face| face.pinned);
+    let pinned_icon = when(pinned, || {
+        view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
+    });
     let muted = move || face.with(|face| face.muted);
     let muted_icon = when(muted, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
@@ -205,6 +522,7 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .text_color(|| theme().muted_foreground)
         .child(glyph)
         .child(named)
+        .child(pinned_icon)
         .child(beside_mark)
         .child(muted_icon)
         .child(time)
@@ -443,7 +761,7 @@ pub fn request_card<M>(
     asking_card(title, body, place, choices, means)
 }
 
-fn request_details(details: Vec<RequestDetail>) -> View {
+pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
     let items: Vec<View> = details
         .into_iter()
         .enumerate()
@@ -586,6 +904,13 @@ mod tests {
     }
 
     #[test]
+    fn project_line_says_chat_when_empty_and_names_folders_otherwise() {
+        assert_eq!(project_line(&[]), "Chat");
+        assert_eq!(project_line(&names(&["Gannet"])), "Gannet");
+        assert_eq!(project_line(&names(&["Gannet", "aSnap"])), "Gannet +1");
+    }
+
+    #[test]
     fn stacked_provider_icons_deduplicate_keep_active_last_and_cap_at_three() {
         assert_eq!(agent_icons(&names(&["Claude Code"])), vec![Icon::Claude]);
         assert_eq!(agent_icons(&names(&["Claude Code", "Antigravity"])), vec![Icon::Claude, Icon::Antigravity]);
@@ -628,6 +953,7 @@ mod tests {
             recedes: false,
             holds: SharedString::default(),
             muted: false,
+            pinned: false,
             beside: false,
         };
 
@@ -639,12 +965,18 @@ mod tests {
         let direct = face("w114", "Onboarding experience design", None);
         assert_eq!(row_name(&spawned), "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running");
         assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
+        let mut chat_row = direct.clone();
+        chat_row.folders.clear();
+        assert_eq!(row_name(&chat_row), "Onboarding experience design, Chat w114, Running");
         let mut beside_row = spawned.clone();
         beside_row.beside = true;
         assert_eq!(
             row_name(&beside_row),
             "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running, open beside"
         );
+        let mut pinned_row = direct.clone();
+        pinned_row.pinned = true;
+        assert_eq!(row_name(&pinned_row), "Onboarding experience design, Gannet w114, Running, pinned");
 
         #[component]
         fn RowHarness() -> impl IntoElement {
@@ -661,6 +993,7 @@ mod tests {
                 recedes: false,
                 holds: SharedString::default(),
                 muted: false,
+                pinned: false,
                 beside: false,
             };
             let direct_face = move || Face {
@@ -676,6 +1009,7 @@ mod tests {
                 recedes: false,
                 holds: SharedString::default(),
                 muted: false,
+                pinned: false,
                 beside: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {

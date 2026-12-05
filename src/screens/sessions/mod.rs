@@ -33,12 +33,12 @@ use crate::{
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
-        Corner, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE,
-        Taker, Top,
+        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PaneSwipes, Pick,
+        Place, Corner, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop,
+        TILE, Taker, Top,
         Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
         border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
-        following_in_stage, foot_icon_button, for_form, frame, glyph_tile, history, home, home_around_line,
+        following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home, home_around_line,
         label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card,
         offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark, project_mark,
         quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button, rule,
@@ -2600,7 +2600,23 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
         let docked_stage = stage::docked(desk, move || beside(desk), field);
-        frame(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover)
+        let swipes = PaneSwipes {
+            on_hide_side: Some(Rc::new(move || {
+                if untracked(|| beside(desk)) {
+                    desk.toggle_side();
+                }
+            })),
+            on_show_side: Some(Rc::new(move || {
+                if !untracked(|| beside(desk)) {
+                    desk.toggle_side();
+                }
+            })),
+            on_open_stage: Some(Rc::new(move || {
+                let _ = desk.stage().reopen_last();
+            })),
+            stage_open: Some(Rc::new(move || desk.stage().is_open())),
+        };
+        frame_with_swipes(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover, swipes)
     } else if panes() {
         let bar = top(desk, field, open, ways, finder, terminal_host);
         let pane = glance::over(desk, pane(desk, field, ways.gh, composing, open));

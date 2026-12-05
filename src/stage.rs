@@ -192,6 +192,7 @@ struct StageState {
     mode: StageMode,
     opens_as: StageMode,
     primary: Option<SurfaceId>,
+    last_surface: Option<SurfaceId>,
     split_bottom: Option<SurfaceId>,
     open_order: Vec<SurfaceId>,
     width: f32,
@@ -204,6 +205,7 @@ impl StageState {
             mode: StageMode::Closed,
             opens_as: StageMode::Docked,
             primary: None,
+            last_surface: None,
             split_bottom: None,
             open_order: Vec::new(),
             width,
@@ -243,6 +245,7 @@ impl StageState {
     }
 
     fn open(&mut self, id: SurfaceId) {
+        self.last_surface = Some(id.clone());
         if !self.open_order.contains(&id) {
             self.open_order.push(id.clone());
         }
@@ -346,6 +349,7 @@ impl StageState {
     }
 
     fn focus_surface(&mut self, id: SurfaceId) {
+        self.last_surface = Some(id.clone());
         if !self.open_order.contains(&id) {
             self.open(id);
             return;
@@ -595,6 +599,36 @@ impl Stage {
         self.state.update(StageState::close);
     }
 
+    /// Reopens the most recently used available surface (or Terminal / first available surface)
+    /// when the Stage is closed, e.g. from a right-edge swipe on iPad.
+    pub(crate) fn reopen_last(&self) -> bool {
+        if self.state.with_untracked(StageState::is_open) {
+            return false;
+        }
+        let last = self.state.with_untracked(|s| s.last_surface.clone());
+        let is_available = |id: &SurfaceId| {
+            self.registry.with(|all| {
+                all.iter()
+                    .find(|surface| &surface.spec().id == id)
+                    .is_some_and(|surface| surface.spec().available.get_untracked())
+            })
+        };
+        let target = last
+            .filter(is_available)
+            .or_else(|| {
+                let term = SurfaceId::terminal();
+                is_available(&term).then_some(term)
+            })
+            .or_else(|| {
+                self.registry.with(|all| {
+                    all.iter().find(|surface| surface.spec().available.get_untracked()).map(|s| s.spec().id)
+                })
+            });
+        let Some(id) = target else { return false };
+        self.open(id);
+        true
+    }
+
     pub(crate) fn toggle_full(&self) {
         self.state.update(StageState::toggle_full);
         self.bump_focus();
@@ -794,6 +828,7 @@ mod tests {
         assert_eq!(s.mode, StageMode::Full);
         s.close();
         assert!(!s.is_open());
+        assert_eq!(s.last_surface, Some(canvas.clone()), "close remembers last surface for edge reopen");
         assert!(s.open_order.is_empty());
         s.open(term.clone());
         assert_eq!(s.mode, StageMode::Full);

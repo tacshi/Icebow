@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Project, SessionId, SessionSummary, id::HostId};
+use crate::{AgentOption, AgentQuota, Project, SessionId, SessionSummary, id::HostId};
 
 pub const THIS_COMPUTER: &str = "here";
 
@@ -44,6 +44,22 @@ pub struct Errand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DescribedAgent {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usual: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<AgentQuota>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<AgentOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Described {
     pub name: String,
     #[serde(default)]
@@ -54,6 +70,8 @@ pub struct Described {
     pub system: String,
     #[serde(default)]
     pub agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_details: Vec<DescribedAgent>,
     #[serde(default)]
     pub runs_jobs: bool,
     #[serde(default)]

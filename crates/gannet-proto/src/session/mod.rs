@@ -19,6 +19,47 @@ pub struct RequestDetail {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ErrandOffer {
+    /// Target computer display name.
+    #[serde(default)]
+    pub computer: String,
+    /// Whether the target is this computer.
+    #[serde(default)]
+    pub here: bool,
+    /// Target folder display names (e.g. `["Gannet"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// Resolved provider id (e.g. `"claude-agent-acp"`), when known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_id: String,
+    /// Resolved provider display name (e.g. `"Claude Code"`), when known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_name: String,
+    /// Requested option overrides (model, reasoning effort, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<Chosen>,
+    /// Display name of the model that will run (e.g. `"Opus 4.6"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_name: String,
+    /// Display name of the reasoning/effort option, when set (e.g. `"High"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort_name: String,
+    /// Host default model display name for this provider, when different from `model_name`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_model: String,
+    /// Whether the agent requested a non-default model or option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_default: bool,
+    /// Optional quiet explanation of why this card paused even when auto-allow is on
+    /// (e.g. low quota or non-default model under the "My defaults only" guardrail).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pause_reason: String,
+    /// Enabled providers & cached options/quota on the target computer for inline swap before approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<crate::AgentOffer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub id: String,
@@ -38,6 +79,10 @@ pub struct Request {
     /// by default so the confirmation card stays scannable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<RequestDetail>,
+    /// Optional structured errand launch proposal (provider, model, effort, quota, target agents)
+    /// so the approval card can render an interactive spec strip with inline override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errand: Option<ErrandOffer>,
 }
 
 /// One thing the agent asks the person.
@@ -198,6 +243,9 @@ pub struct SessionSummary {
     /// Its role hooks are paused: no role offers or runs itself in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub role_hooks_muted: bool,
+    /// Pinned above Working in the session list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Why a session waits for its agent, and until when if the agent said.

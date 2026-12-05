@@ -46,6 +46,7 @@ const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
 const BRING_IN_NEW: &str = "bring_in_new";
+const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
 pub(super) const GITHUB: &str = "github";
 
 /// Whether GitHub integration is enabled on this host (on by default).
@@ -706,7 +707,16 @@ impl Setup {
             roles,
             github_disabled: !self.github(),
             shared_config: Some(self.shared_config()),
+            errand_defaults_only: self.errand_defaults_only(),
         }
+    }
+
+    pub(super) fn errand_defaults_only(&self) -> bool {
+        self.store()
+            .setting(ERRAND_DEFAULTS_ONLY)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn github(&self) -> bool {
@@ -892,7 +902,36 @@ impl Setup {
         [OFFERS, LOGINS].iter().all(|kept| store.setting(&format!("{kept}{name}")).ok().flatten().is_some())
     }
 
+    /// Probes all enabled installed agents (or the specific agent matching `only`) immediately,
+    /// awaiting completion so callers like `list_agents(refresh: true)` see fresh model options.
+    pub(super) async fn probe_agents_now(self: &Arc<Self>, only: Option<&str>) {
+        let disabled = self.disabled_agents();
+        let wanted = only.map(str::trim).filter(|s| !s.is_empty());
+        let targets: Vec<(String, Vec<String>)> = self
+            .agents
+            .offers()
+            .into_iter()
+            .filter(|offer| {
+                offer.found
+                    && !disabled.contains(&offer.id)
+                    && wanted.is_none_or(|w| offer.id == w || offer.name.eq_ignore_ascii_case(w))
+            })
+            .filter_map(|offer| self.agents.start(&offer.id))
+            .collect();
+        let mut handles = Vec::with_capacity(targets.len());
+        for (name, command) in targets {
+            handles.push(self.probe_task(name, command));
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+    }
+
     fn probe(self: &Arc<Self>, name: String, command: Vec<String>) {
+        let _ = self.probe_task(name, command);
+    }
+
+    fn probe_task(self: &Arc<Self>, name: String, command: Vec<String>) -> tokio::task::JoinHandle<()> {
         self.probes().insert(name.clone(), Probe::Asking);
         let host = self.clone();
         tokio::spawn(async move {
@@ -915,7 +954,7 @@ impl Setup {
             };
             host.probes().insert(name, probe);
             host.tell(Change::Settings);
-        });
+        })
     }
 
     /// The ways an agent installed here signs in: those its ACP server offers in a terminal, run as
@@ -1031,6 +1070,15 @@ impl Setup {
                 "false" | "0" | "off" | "" => self.store().unset(AUTO_FAILOVER),
                 other => bail!("Auto failover must be on or off, not {other}."),
             };
+        }
+        if key == ERRAND_DEFAULTS_ONLY {
+            match value {
+                "true" | "1" | "on" => self.store().set(ERRAND_DEFAULTS_ONLY, "true")?,
+                "false" | "0" | "off" | "" => self.store().unset(ERRAND_DEFAULTS_ONLY)?,
+                other => bail!("Agent model guardrail must be on or off, not {other}."),
+            }
+            self.tell(Change::Settings);
+            return Ok(());
         }
         if key == GITHUB {
             match value {

@@ -187,6 +187,8 @@ pub enum Call {
     SettleHelper { session: SessionId },
     #[serde(rename = "sessions.archive")]
     Archive { session: SessionId, archived: bool },
+    #[serde(rename = "sessions.pin")]
+    Pin { session: SessionId, pinned: bool },
     #[serde(rename = "sessions.watchCi")]
     WatchCi { session: SessionId, watch: bool },
     #[serde(rename = "sessions.openPr")]
@@ -288,7 +290,15 @@ pub enum Call {
     #[serde(rename = "app.inFront")]
     InFront {},
     #[serde(rename = "requests.answer")]
-    Choose { session: SessionId, request: String, choice: String },
+    Choose {
+        session: SessionId,
+        request: String,
+        choice: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        override_chosen: Vec<Chosen>,
+    },
     #[serde(rename = "requests.reply")]
     Reply { session: SessionId, request: String, answers: Vec<crate::QuestionAnswer> },
     #[serde(rename = "results.open")]
@@ -531,11 +541,29 @@ pub enum Call {
         folders: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chosen: Vec<Chosen>,
         #[serde(default)]
         wait: u64,
     },
     #[serde(rename = "errands.computers")]
     Survey {},
+    #[serde(rename = "errands.agents")]
+    ListAgents {
+        #[serde(default)]
+        computer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
+    },
+    /// Asks the host to probe its installed agents for fresh option/model catalogs.
+    #[serde(rename = "agents.probe")]
+    ProbeAgents {},
     #[serde(rename = "claims.take")]
     Claim {
         session: SessionId,
@@ -946,6 +974,24 @@ pub enum Item {
         #[serde(default)]
         agent: String,
         child: SessionId,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        asked: String,
+    },
+    /// Compact inline card in a parent session linking to a child session started via `start_session`.
+    Spawned {
+        child: SessionId,
+        #[serde(default)]
+        computer: String,
+        #[serde(default)]
+        here: bool,
+        #[serde(default)]
+        agent: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        model: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        effort: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        swapped_from: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         asked: String,
     },

@@ -597,7 +597,13 @@ fn an_answer_on_a_connection_of_its_own_is_taken_once_and_says_when_no_host_answ
     let waiting = sessions_when(&phone_updates, asks).into_iter().find(|session| session.request.is_some()).unwrap();
     let request = waiting.request.unwrap().id;
     let linked = gannet_client::Host::Linked { home: phone_home.clone(), code: None, name: "Ada's phone".into() };
-    let choose = Call::Choose { session: waiting.id, request, choice: "yes".into() };
+    let choose = Call::Choose {
+        session: waiting.id,
+        request,
+        choice: "yes".into(),
+        override_agent: None,
+        override_chosen: Vec::new(),
+    };
     assert!(matches!(gannet_client::deliver(&linked, choose.clone()), Delivered::Taken(_)));
     let again = gannet_client::deliver(&linked, choose);
     assert_eq!(again, Delivered::Refused("That has already been answered.".into()));

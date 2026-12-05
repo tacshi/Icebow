@@ -384,6 +384,91 @@ pub fn line_comes_back() -> MotionSpec {
         .values(MotionChannel::TranslateY, [ASIDE, 0.0])
 }
 
+/// Damping ratio for structural swipe snap-back / settle springs (critically damped feel).
+pub const SWIPE_SPRING_DAMPING: f32 = 0.92;
+
+/// Distance and velocity thresholds governing when a directional touch swipe commits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwipeRule {
+    pub share: f32,
+    pub min_distance: f32,
+    pub max_distance: f32,
+    pub flick_velocity: f32,
+    pub cancel_velocity: f32,
+    pub min_flick_distance: f32,
+}
+
+impl SwipeRule {
+    /// Downward swipe-to-dismiss for full-screen viewers and sheets.
+    pub const VERTICAL_DISMISS: Self = Self {
+        share: 0.18,
+        min_distance: 80.0,
+        max_distance: 140.0,
+        flick_velocity: 700.0,
+        cancel_velocity: -500.0,
+        min_flick_distance: 0.0,
+    };
+
+    /// Horizontal swipe to collapse or reveal a split pane (sidebar, docked Stage, GitHub list).
+    pub const HORIZONTAL_PANE: Self = Self {
+        share: 0.25,
+        min_distance: 64.0,
+        max_distance: 110.0,
+        flick_velocity: 650.0,
+        cancel_velocity: -500.0,
+        min_flick_distance: 20.0,
+    };
+
+    /// Horizontal swipe to step between sibling detail tabs.
+    pub const HORIZONTAL_TAB: Self = Self {
+        share: 0.20,
+        min_distance: 48.0,
+        max_distance: 96.0,
+        flick_velocity: 550.0,
+        cancel_velocity: -450.0,
+        min_flick_distance: 20.0,
+    };
+
+    /// Compact horizontal swipe for inbox row actions and message bubble quick-quote.
+    pub const HORIZONTAL_ROW: Self = Self {
+        share: 0.25,
+        min_distance: 44.0,
+        max_distance: 72.0,
+        flick_velocity: 500.0,
+        cancel_velocity: -400.0,
+        min_flick_distance: 18.0,
+    };
+}
+
+/// Whether releasing a swipe (`distance` points in the commit direction at `velocity` pt/s across a
+/// surface `span` points wide/tall) should commit according to `rule`.
+pub fn swipe_committed(cancelled: bool, distance: f32, velocity: f32, span: f32, rule: SwipeRule) -> bool {
+    if cancelled || distance <= 0.0 || velocity <= rule.cancel_velocity {
+        return false;
+    }
+    let threshold = (span * rule.share).clamp(rule.min_distance, rule.max_distance);
+    distance >= threshold || (distance >= rule.min_flick_distance && velocity >= rule.flick_velocity)
+}
+
+/// Duration (ms) and easing for sliding a dismissed surface the rest of the way off screen.
+pub fn swipe_exit(distance: f32, velocity: f32, span: f32, flick_velocity: f32) -> (f32, Easing) {
+    let remaining = (span - distance).max(0.0);
+    if velocity >= flick_velocity {
+        let ms = (remaining / velocity * 1000.0).clamp(90.0, SINK);
+        (ms, Easing::EaseOut)
+    } else {
+        (SINK, Easing::EaseIn)
+    }
+}
+
+/// Critically damped spring seeded with the user's release `velocity` (pt/s) for snapping a dragged
+/// surface back to rest.
+pub fn swipe_spring(velocity: f32) -> Spring {
+    let mut spring = Spring::new(BASE).damping_ratio(SWIPE_SPRING_DAMPING);
+    spring.velocity = Some(velocity);
+    spring
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +527,29 @@ mod tests {
         // At rest (t = 0), lobe and bridge sit completely inside the core so the dot is a clean circle.
         assert!(TIDE_SATELLITE_SIZE * ss[0] < TIDE_CORE_SIZE * cs[0]);
         assert!(TIDE_NECK_SIZE * ns[0] < TIDE_CORE_SIZE * cs[0]);
+    }
+
+    #[test]
+    fn swipe_rule_thresholds_cover_pane_and_tab_swipes() {
+        // Horizontal pane (340pt list): threshold is 340 * 0.25 = 85pt.
+        assert!(!swipe_committed(false, 84.0, 0.0, 340.0, SwipeRule::HORIZONTAL_PANE));
+        assert!(swipe_committed(false, 85.0, 0.0, 340.0, SwipeRule::HORIZONTAL_PANE));
+        // Flick commits once past minimum flick travel (20pt), not on a micro-twitch.
+        assert!(!swipe_committed(false, 12.0, 800.0, 340.0, SwipeRule::HORIZONTAL_PANE));
+        assert!(swipe_committed(false, 22.0, 700.0, 340.0, SwipeRule::HORIZONTAL_PANE));
+        // Cancelled gesture or strong opposite reversal never commits.
+        assert!(!swipe_committed(true, 150.0, 900.0, 340.0, SwipeRule::HORIZONTAL_PANE));
+        assert!(!swipe_committed(false, 150.0, -550.0, 340.0, SwipeRule::HORIZONTAL_PANE));
+
+        // Horizontal tab (390pt viewport): threshold is 390 * 0.20 = 78pt.
+        assert!(!swipe_committed(false, 77.0, 0.0, 390.0, SwipeRule::HORIZONTAL_TAB));
+        assert!(swipe_committed(false, 78.0, 0.0, 390.0, SwipeRule::HORIZONTAL_TAB));
+        assert!(swipe_committed(false, 24.0, 600.0, 390.0, SwipeRule::HORIZONTAL_TAB));
+
+        // Horizontal row action / quick-quote (220pt span): threshold is 220 * 0.25 = 55pt.
+        assert!(!swipe_committed(false, 54.0, 0.0, 220.0, SwipeRule::HORIZONTAL_ROW));
+        assert!(swipe_committed(false, 55.0, 0.0, 220.0, SwipeRule::HORIZONTAL_ROW));
+        assert!(swipe_committed(false, 20.0, 520.0, 220.0, SwipeRule::HORIZONTAL_ROW));
+        assert!(!swipe_committed(false, 80.0, -450.0, 220.0, SwipeRule::HORIZONTAL_ROW));
     }
 }
