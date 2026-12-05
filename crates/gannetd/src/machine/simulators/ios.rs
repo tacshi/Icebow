@@ -15,7 +15,7 @@ use gannet_proto::{Simulator, SimulatorButton, SimulatorId, System, Touch};
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::{held, picture::Rgb, point};
+use super::{held, hold_duration, picture::Rgb, point};
 
 pub(super) const PREFIX: &str = "ios:";
 const IOS: &str = "com.apple.CoreSimulator.SimRuntime.iOS-";
@@ -24,6 +24,8 @@ const LAUNCHD: &[u8] = b"launchd_sim";
 const QUICK: Duration = Duration::from_secs(5);
 const CAPTURE: Duration = Duration::from_secs(10);
 const SWIPE_SECONDS: &str = "0.3";
+const DRAG_SECONDS: &str = "0.6";
+const DRAG_DURATION: Duration = Duration::from_millis(600);
 const SELECTED: &str = "--input-mode selected";
 const AMBIGUOUS: &str = "Cannot choose between";
 const NO_TOUCH: &str =
@@ -76,7 +78,9 @@ struct Booted {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gesture {
     Tap((u32, u32)),
+    Hold((u32, u32), Duration),
     Swipe((u32, u32), (u32, u32)),
+    Drag((u32, u32), (u32, u32), Duration),
     Home,
 }
 
@@ -150,14 +154,26 @@ impl Ios {
         let Some(toucher) = Toucher::on(std::env::var_os("PATH")) else { bail!(NO_TOUCH) };
         let gesture = match touch {
             Touch::Tap { at } => Gesture::Tap(point(at, self.points(udid).await?)),
+            Touch::Hold { at, duration_ms } => {
+                Gesture::Hold(point(at, self.points(udid).await?), hold_duration(duration_ms))
+            }
             Touch::Swipe { from, to } => {
                 let screen = self.points(udid).await?;
                 Gesture::Swipe(point(from, screen), point(to, screen))
             }
+            Touch::Drag { from, to, hold_ms } => {
+                let screen = self.points(udid).await?;
+                Gesture::Drag(point(from, screen), point(to, screen), hold_duration(hold_ms))
+            }
             Touch::Button { .. } => Gesture::Home,
         };
+        let limit = match gesture {
+            Gesture::Hold(_, duration) => CAPTURE + duration,
+            Gesture::Drag(_, _, hold) => CAPTURE + hold + DRAG_DURATION,
+            _ => CAPTURE,
+        };
         let (program, args) = toucher.command(udid, gesture);
-        run(program, &args, CAPTURE).await.map(drop)
+        run(program, &args, limit).await.map(drop)
     }
 
     async fn points(&self, udid: &str) -> Result<(u32, u32)> {
@@ -191,20 +207,47 @@ impl Toucher {
     fn command(&self, udid: &str, gesture: Gesture) -> (&OsStr, Vec<String>) {
         let (program, said) = match (self, gesture) {
             (Toucher::Axe(axe), Gesture::Tap((x, y))) => (axe, format!("tap -x {x} -y {y} {SELECTED}")),
+            (Toucher::Axe(axe), Gesture::Hold((x, y), duration)) => {
+                let hold = seconds(duration);
+                (axe, format!("touch -x {x} -y {y} --down --up --delay {hold} {SELECTED}"))
+            }
             (Toucher::Axe(axe), Gesture::Swipe((x, y), (to_x, to_y))) => {
                 let swipe = format!("swipe --start-x {x} --start-y {y} --end-x {to_x} --end-y {to_y}");
                 (axe, format!("{swipe} --duration {SWIPE_SECONDS} {SELECTED}"))
             }
+            (Toucher::Axe(axe), Gesture::Drag((x, y), (to_x, to_y), hold)) => {
+                let hold = seconds(hold);
+                let drag = format!("drag --start-x {x} --start-y {y} --end-x {to_x} --end-y {to_y}");
+                (axe, format!("{drag} --hold {hold} --duration {DRAG_SECONDS} {SELECTED}"))
+            }
             (Toucher::Axe(axe), Gesture::Home) => (axe, format!("button home {SELECTED}")),
             (Toucher::Idb(idb), Gesture::Tap((x, y))) => (idb, format!("ui tap {x} {y}")),
+            (Toucher::Idb(idb), Gesture::Hold((x, y), duration)) => {
+                let hold = seconds(duration);
+                (idb, format!("ui tap {x} {y} --duration {hold}"))
+            }
             (Toucher::Idb(idb), Gesture::Swipe((x, y), (to_x, to_y))) => {
                 (idb, format!("ui swipe {x} {y} {to_x} {to_y} --duration {SWIPE_SECONDS}"))
+            }
+            (Toucher::Idb(idb), Gesture::Drag((x, y), (to_x, to_y), hold)) => {
+                let total = seconds(hold + DRAG_DURATION);
+                (idb, format!("ui swipe {x} {y} {to_x} {to_y} --duration {total}"))
             }
             (Toucher::Idb(idb), Gesture::Home) => (idb, "ui button HOME".to_owned()),
         };
         let args = said.split_whitespace().chain(["--udid", udid]).map(str::to_owned).collect();
         (program.as_os_str(), args)
     }
+}
+
+fn seconds(duration: Duration) -> String {
+    let whole = duration.as_secs();
+    let millis = duration.subsec_millis();
+    if millis == 0 {
+        return format!("{whole}.0");
+    }
+    let frac = format!("{millis:03}");
+    format!("{whole}.{}", frac.trim_end_matches('0'))
 }
 
 async fn run<S: AsRef<OsStr>>(program: &OsStr, args: &[S], limit: Duration) -> Result<String> {
@@ -441,26 +484,46 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_a_swipe_and_home_are_said_to_axe_in_points() {
+    fn a_tap_a_hold_a_swipe_and_home_are_said_to_axe_in_points() {
         let axe = Toucher::Axe("/opt/homebrew/bin/axe".into());
         let said = |gesture| axe.command("80768413", gesture).1.join(" ");
         assert_eq!(axe.command("80768413", Gesture::Home).0, OsStr::new("/opt/homebrew/bin/axe"));
         assert_eq!(said(Gesture::Tap((201, 437))), "tap -x 201 -y 437 --input-mode selected --udid 80768413");
         assert_eq!(
+            said(Gesture::Hold((201, 437), Duration::from_millis(900))),
+            "touch -x 201 -y 437 --down --up --delay 0.9 --input-mode selected --udid 80768413"
+        );
+        assert_eq!(
+            said(Gesture::Hold((201, 437), Duration::from_secs(2))),
+            "touch -x 201 -y 437 --down --up --delay 2.0 --input-mode selected --udid 80768413"
+        );
+        assert_eq!(
             said(Gesture::Swipe((201, 600), (201, 200))),
             "swipe --start-x 201 --start-y 600 --end-x 201 --end-y 200 --duration 0.3 --input-mode selected --udid 80768413"
+        );
+        assert_eq!(
+            said(Gesture::Drag((201, 600), (80, 200), Duration::from_millis(600))),
+            "drag --start-x 201 --start-y 600 --end-x 80 --end-y 200 --hold 0.6 --duration 0.6 --input-mode selected --udid 80768413"
         );
         assert_eq!(said(Gesture::Home), "button home --input-mode selected --udid 80768413");
     }
 
     #[test]
-    fn a_tap_a_swipe_and_home_are_said_to_idb_in_points() {
+    fn a_tap_a_hold_a_swipe_and_home_are_said_to_idb_in_points() {
         let idb = Toucher::Idb("/usr/local/bin/idb".into());
         let said = |gesture| idb.command("80768413", gesture).1.join(" ");
         assert_eq!(said(Gesture::Tap((201, 437))), "ui tap 201 437 --udid 80768413");
         assert_eq!(
+            said(Gesture::Hold((201, 437), Duration::from_millis(1250))),
+            "ui tap 201 437 --duration 1.25 --udid 80768413"
+        );
+        assert_eq!(
             said(Gesture::Swipe((201, 600), (201, 200))),
             "ui swipe 201 600 201 200 --duration 0.3 --udid 80768413"
+        );
+        assert_eq!(
+            said(Gesture::Drag((201, 600), (80, 200), Duration::from_millis(600))),
+            "ui swipe 201 600 80 200 --duration 1.2 --udid 80768413"
         );
         assert_eq!(said(Gesture::Home), "ui button HOME --udid 80768413");
     }

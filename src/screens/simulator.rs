@@ -301,8 +301,13 @@ fn screen_body(simulators: Simulators, fitted_height: impl Fn() -> Option<f32> +
         .relative()
         .on_layout(sharpen)
         .child(
-            device_picture(move || simulators.source(), move |from, to| simulators.touched(from, to))
-                .test_id("simulator-screen"),
+            device_picture(
+                move || simulators.source(),
+                move |from, to| simulators.touched(from, to),
+                move |at, ms| simulators.held(at, ms),
+                move |from, to, hold_ms| simulators.dragged(from, to, hold_ms),
+            )
+            .test_id("simulator-screen"),
         )
         .child(says(simulators))
 }

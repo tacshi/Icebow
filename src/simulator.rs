@@ -6,6 +6,10 @@ use nsh_core::prelude::*;
 
 const AGAIN: Duration = Duration::from_millis(400);
 const AFTER: Duration = Duration::from_millis(150);
+const HOLD_MS: u32 = 900;
+const DRAG_HOLD_MS: u32 = 600;
+const DRAG_MOVE_MS: u32 = 600;
+const MAX_HOLD_MS: u32 = 10_000;
 const MOVED: f64 = 0.02;
 const FIRST_WIDTH: u32 = 640;
 
@@ -55,6 +59,24 @@ pub(crate) fn touch((x, y): (f64, f64), (to_x, to_y): (f64, f64)) -> Option<Touc
         true => Some(Touch::Tap { at }),
         false => Some(Touch::Swipe { from: at, to: Spot { x: to_x.clamp(0.0, 1.0), y: to_y.clamp(0.0, 1.0) } }),
     }
+}
+
+pub(crate) fn hold((x, y): (f64, f64), duration_ms: u32) -> Option<Touch> {
+    let inside = |share: f64| (0.0..=1.0).contains(&share);
+    if !inside(x) || !inside(y) {
+        return None;
+    }
+    Some(Touch::Hold { at: Spot { x, y }, duration_ms: duration_ms.clamp(HOLD_MS, MAX_HOLD_MS) })
+}
+
+pub(crate) fn drag((x, y): (f64, f64), (to_x, to_y): (f64, f64), hold_ms: u32) -> Option<Touch> {
+    let inside = |share: f64| (0.0..=1.0).contains(&share);
+    if !inside(x) || !inside(y) {
+        return None;
+    }
+    let from = Spot { x, y };
+    let to = Spot { x: to_x.clamp(0.0, 1.0), y: to_y.clamp(0.0, 1.0) };
+    Some(Touch::Drag { from, to, hold_ms: hold_ms.clamp(DRAG_HOLD_MS, MAX_HOLD_MS) })
 }
 
 /// The simulator that started since `was`, the last listed if several did: the one in use is the one
@@ -220,6 +242,28 @@ impl Simulators {
         }
     }
 
+    pub(crate) fn held(&self, at: (f64, f64), duration_ms: u32) {
+        let (Some(current), Some(touch)) = (self.current_untracked(), hold(at, duration_ms)) else { return };
+        let wait = match touch {
+            Touch::Hold { duration_ms, .. } => Duration::from_millis(u64::from(duration_ms)) + AFTER,
+            _ => AFTER,
+        };
+        if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
+            self.look_in(wait);
+        }
+    }
+
+    pub(crate) fn dragged(&self, from: (f64, f64), to: (f64, f64), hold_ms: u32) {
+        let (Some(current), Some(touch)) = (self.current_untracked(), drag(from, to, hold_ms)) else { return };
+        let wait = match touch {
+            Touch::Drag { hold_ms, .. } => Duration::from_millis(u64::from(hold_ms) + u64::from(DRAG_MOVE_MS)) + AFTER,
+            _ => AFTER,
+        };
+        if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
+            self.look_in(wait);
+        }
+    }
+
     pub(crate) fn press(&self, button: SimulatorButton) {
         let Some(current) = self.current_untracked() else { return };
         if self.ask(Call::TouchSimulator { simulator: current.id, touch: Touch::Button { button } }) {
@@ -268,6 +312,15 @@ mod tests {
         let swipe = Touch::Swipe { from: Spot { x: 0.5, y: 0.8 }, to: Spot { x: 0.5, y: 0.0 } };
         assert_eq!(touch((0.5, 0.8), (0.5, -0.3)), Some(swipe));
         assert_eq!(touch((1.2, 0.5), (1.2, 0.5)), None);
+        assert_eq!(hold((0.5, 0.25), 500), Some(Touch::Hold { at: Spot { x: 0.5, y: 0.25 }, duration_ms: HOLD_MS }));
+        assert_eq!(hold((0.5, 0.25), 1800), Some(Touch::Hold { at: Spot { x: 0.5, y: 0.25 }, duration_ms: 1800 }));
+        assert_eq!(hold((-0.1, 0.5), 900), None);
+        let dragged =
+            Touch::Drag { from: Spot { x: 0.5, y: 0.5 }, to: Spot { x: 1.0, y: 0.25 }, hold_ms: DRAG_HOLD_MS };
+        assert_eq!(drag((0.5, 0.5), (1.3, 0.25), 480), Some(dragged));
+        let longer = Touch::Drag { from: Spot { x: 0.5, y: 0.5 }, to: Spot { x: 0.2, y: 0.25 }, hold_ms: 1200 };
+        assert_eq!(drag((0.5, 0.5), (0.2, 0.25), 1200), Some(longer));
+        assert_eq!(drag((-0.1, 0.5), (0.5, 0.5), 600), None);
     }
 
     #[test]

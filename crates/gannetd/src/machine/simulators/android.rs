@@ -12,10 +12,11 @@ use tokio::{
     net::TcpStream,
 };
 
-use super::{held, picture::Rgb, point};
+use super::{held, hold_duration, picture::Rgb, point};
 
 pub(super) const PREFIX: &str = "android:";
 const SWIPE_MS: u32 = 300;
+const DRAG_MS: u32 = 600;
 const HOME: u32 = 3;
 const BACK: u32 = 4;
 const PORT: u16 = 5037;
@@ -82,20 +83,40 @@ impl Android {
     }
 
     pub(super) async fn touch(&self, serial: &str, touch: Touch) -> Result<()> {
-        let command = match touch {
-            Touch::Button { button: SimulatorButton::Home } => format!("input keyevent {HOME}"),
-            Touch::Button { button: SimulatorButton::Back } => format!("input keyevent {BACK}"),
+        let (command, extra) = match touch {
+            Touch::Button { button: SimulatorButton::Home } => (format!("input keyevent {HOME}"), Duration::ZERO),
+            Touch::Button { button: SimulatorButton::Back } => (format!("input keyevent {BACK}"), Duration::ZERO),
             Touch::Tap { at } => {
                 let (x, y) = point(at, self.screen(serial).await?);
-                format!("input tap {x} {y}")
+                (format!("input tap {x} {y}"), Duration::ZERO)
+            }
+            Touch::Hold { at, duration_ms } => {
+                let (x, y) = point(at, self.screen(serial).await?);
+                let duration = hold_duration(duration_ms);
+                let ms = duration.as_millis();
+                (format!("input swipe {x} {y} {x} {y} {ms}"), duration)
             }
             Touch::Swipe { from, to } => {
                 let screen = self.screen(serial).await?;
                 let ((x, y), (to_x, to_y)) = (point(from, screen), point(to, screen));
-                format!("input swipe {x} {y} {to_x} {to_y} {SWIPE_MS}")
+                (format!("input swipe {x} {y} {to_x} {to_y} {SWIPE_MS}"), Duration::ZERO)
+            }
+            Touch::Drag { from, to, hold_ms } => {
+                let screen = self.screen(serial).await?;
+                let ((x, y), (to_x, to_y)) = (point(from, screen), point(to, screen));
+                let hold = hold_duration(hold_ms);
+                let extra = hold + Duration::from_millis(u64::from(DRAG_MS));
+                let command = format!("input draganddrop {x} {y} {to_x} {to_y} {DRAG_MS}");
+                let said = self.adb.shell_within(serial, &command, QUICK + extra).await?;
+                if said.contains("Unknown command") {
+                    let total_ms = u64::from(DRAG_MS) + hold.as_millis() as u64;
+                    let fallback = format!("input swipe {x} {y} {to_x} {to_y} {total_ms}");
+                    self.adb.shell_within(serial, &fallback, QUICK + extra).await?;
+                }
+                return Ok(());
             }
         };
-        self.adb.shell(serial, &command).await.map(drop)
+        self.adb.shell_within(serial, &command, QUICK + extra).await.map(drop)
     }
 
     async fn screen(&self, serial: &str) -> Result<(u32, u32)> {
@@ -139,7 +160,11 @@ impl Adb {
     }
 
     async fn shell(&self, serial: &str, command: &str) -> Result<String> {
-        let said = within(QUICK, self.on(serial, &format!("shell:{command}"))).await?;
+        self.shell_within(serial, command, QUICK).await
+    }
+
+    async fn shell_within(&self, serial: &str, command: &str, limit: Duration) -> Result<String> {
+        let said = within(limit, self.on(serial, &format!("shell:{command}"))).await?;
         Ok(String::from_utf8_lossy(&said).into_owned())
     }
 
@@ -362,12 +387,24 @@ pub(super) mod tests {
         let whole = android.look("emulator-5554").await.unwrap();
         assert_eq!((whole.width, whole.height), (40, 80));
         android.touch("emulator-5554", Touch::Tap { at: Spot { x: 0.5, y: 1.0 } }).await.unwrap();
+        android.touch("emulator-5554", Touch::Hold { at: Spot { x: 0.25, y: 0.5 }, duration_ms: 900 }).await.unwrap();
         let swipe = Touch::Swipe { from: Spot { x: 0.0, y: 0.75 }, to: Spot { x: 0.0, y: 0.25 } };
         android.touch("emulator-5554", swipe).await.unwrap();
+        let drag = Touch::Drag { from: Spot { x: 0.25, y: 0.5 }, to: Spot { x: 0.75, y: 0.25 }, hold_ms: 600 };
+        android.touch("emulator-5554", drag).await.unwrap();
         android.touch("emulator-5554", Touch::Button { button: SimulatorButton::Back }).await.unwrap();
         let asked = adb.asked.lock().unwrap().clone();
         let shell: Vec<&str> = asked.iter().filter_map(|asked| asked.strip_prefix("shell:")).collect();
-        assert_eq!(shell, ["input tap 20 79", "input swipe 0 59 0 20 300", "input keyevent 4"]);
+        assert_eq!(
+            shell,
+            [
+                "input tap 20 79",
+                "input swipe 10 40 10 40 900",
+                "input swipe 0 59 0 20 300",
+                "input draganddrop 10 40 29 20 600",
+                "input keyevent 4"
+            ]
+        );
         assert!(asked.iter().all(|asked| !asked.starts_with("host:transport:") || asked.ends_with("emulator-5554")));
         assert_eq!(asked.iter().filter(|asked| *asked == "exec:screencap").count(), 1);
     }

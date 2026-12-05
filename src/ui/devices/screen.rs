@@ -1,8 +1,20 @@
+use std::time::Duration;
+
 use gannet_proto::Key;
 use nsh_base::{input, theme};
 use nsh_core::{AutoFill, KeyCapture, KeyEvent, ObjectPosition, element::ImageSrc, prelude::*};
 
-use crate::ui::{button::commit_icon_button, icons::Icon, motion, tokens};
+use crate::ui::{
+    button::commit_icon_button,
+    icons::Icon,
+    motion,
+    tokens::{self, Ink, ink},
+};
+
+const HOLD_AFTER: Duration = Duration::from_millis(450);
+const HOLD_MOVED: f64 = 0.02;
+const HOLD_RING: f32 = 36.0;
+const ORIGIN_DOT: f32 = 10.0;
 
 fn pictures_of(source: impl Fn() -> SharedString + Copy + 'static) -> Signal<Pictures> {
     let pictures = signal(Pictures::default());
@@ -129,36 +141,206 @@ pub fn screen_picture(
         .child(places(pictures))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Press {
+    at: Point<Points>,
+    began_ms: f64,
+    hold_round: Option<u64>,
+    engaged: bool,
+    dragged: bool,
+    hold_elapsed_ms: Option<f64>,
+}
+
+fn inside((x, y): (f64, f64)) -> bool {
+    (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)
+}
+
+fn moved_far((x, y): (f64, f64), (to_x, to_y): (f64, f64)) -> bool {
+    (to_x - x).hypot(to_y - y) >= HOLD_MOVED
+}
+
+fn clamp_ms(ms: f64) -> u32 {
+    ms.round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
+fn origin_mark(at: Signal<Point<Points>>, shown: Signal<bool>) -> impl IntoElement {
+    let half = ORIGIN_DOT / 2.0;
+    let dot = view()
+        .size_full()
+        .rounded_full()
+        .border_1()
+        .border_color(|| ink(Ink::Scrim).opacity(0.45))
+        .bg(|| ink(Ink::ScrimForeground).opacity(0.85))
+        .opacity(move || if shown.get() { 1.0_f32 } else { 0.0 })
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out();
+    view()
+        .absolute()
+        .left(move || px(at.get().x.0 - half))
+        .top(move || px(at.get().y.0 - half))
+        .w(px(ORIGIN_DOT))
+        .h(px(ORIGIN_DOT))
+        .pointer_events(PointerEvents::None)
+        .child(dot)
+}
+
+fn hold_mark(at: Signal<Point<Points>>, shown: Signal<bool>) -> impl IntoElement {
+    let half = HOLD_RING / 2.0;
+    let ring = view()
+        .size_full()
+        .rounded_full()
+        .border_2()
+        .border_color(|| ink(Ink::ScrimForeground).opacity(0.9))
+        .bg(|| ink(Ink::Scrim).opacity(0.28))
+        .shadow_sm()
+        .opacity(move || if shown.get() { 1.0_f32 } else { 0.0 })
+        .scale(move || if shown.get() || reduce_motion() { 1.0_f32 } else { 0.72 })
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out();
+    view()
+        .absolute()
+        .left(move || px(at.get().x.0 - half))
+        .top(move || px(at.get().y.0 - half))
+        .w(px(HOLD_RING))
+        .h(px(HOLD_RING))
+        .pointer_events(PointerEvents::None)
+        .child(ring)
+}
+
 pub fn device_picture(
     source: impl Fn() -> SharedString + Copy + 'static,
     on_touch: impl Fn((f64, f64), (f64, f64)) + Copy + 'static,
+    on_hold: impl Fn((f64, f64), u32) + Copy + 'static,
+    on_drag: impl Fn((f64, f64), (f64, f64), u32) + Copy + 'static,
+) -> View {
+    device_picture_with(pictures_of(source), on_touch, on_hold, on_drag)
+}
+
+fn device_picture_with(
+    pictures: Signal<Pictures>,
+    on_touch: impl Fn((f64, f64), (f64, f64)) + Copy + 'static,
+    on_hold: impl Fn((f64, f64), u32) + Copy + 'static,
+    on_drag: impl Fn((f64, f64), (f64, f64), u32) + Copy + 'static,
 ) -> View {
     let room = signal(Size::<Points>::default());
-    let pictures = pictures_of(source);
-    let began = signal(None::<Point<Points>>);
-    let lifted = move |event: &ResponderEvent| {
-        let Some(from) = began.get_untracked() else { return };
-        began.set(None);
-        let moved = event.gesture.delta;
-        let to = Point { x: Points(from.x.0 + moved.x.0), y: Points(from.y.0 + moved.y.0) };
-        let room = room.get_untracked();
-        if let (Some(from), Some(to)) = (share(pictures, room, from), share(pictures, room, to)) {
-            on_touch(from, to);
+    let press = signal(None::<Press>);
+    let round = signal(0_u64);
+    let mark_at = signal(Point::<Points>::default());
+    let mark_shown = signal(false);
+    let origin_at = signal(Point::<Points>::default());
+    let origin_shown = signal(false);
+
+    let granted = move |event: &ResponderEvent| {
+        let at = event.location;
+        round.update(|n| *n += 1);
+        let this = round.get_untracked();
+        mark_shown.set(false);
+        origin_shown.set(false);
+        let on_screen = share(pictures, room.get_untracked(), at).is_some_and(inside);
+        press.set(Some(Press {
+            at,
+            began_ms: event.timestamp,
+            hold_round: on_screen.then_some(this),
+            engaged: false,
+            dragged: false,
+            hold_elapsed_ms: None,
+        }));
+        if on_screen {
+            spawn(async move {
+                timer(HOLD_AFTER).await;
+                let Some(mut current) = press.try_get().flatten().filter(|p| p.hold_round == Some(this)) else {
+                    return;
+                };
+                current.engaged = true;
+                let _ = press.try_set(Some(current));
+                let _ = mark_at.try_set(at);
+                let _ = mark_shown.try_set(true);
+            });
         }
     };
+
+    let moved = move |event: &ResponderEvent| {
+        let Some(mut current) = press.get_untracked() else { return };
+        let delta = event.gesture.delta;
+        let to = Point { x: Points(current.at.x.0 + delta.x.0), y: Points(current.at.y.0 + delta.y.0) };
+        if current.engaged {
+            mark_at.set(to);
+            if !current.dragged {
+                let room = room.get_untracked();
+                if let (Some(from), Some(to_share)) = (share(pictures, room, current.at), share(pictures, room, to))
+                    && moved_far(from, to_share)
+                {
+                    current.dragged = true;
+                    current.hold_elapsed_ms = Some((event.timestamp - current.began_ms).max(0.0));
+                    press.set(Some(current));
+                    origin_at.set(current.at);
+                    origin_shown.set(true);
+                }
+            }
+            return;
+        }
+        if current.hold_round.is_none() {
+            return;
+        }
+        let room = room.get_untracked();
+        if let (Some(from), Some(to_share)) = (share(pictures, room, current.at), share(pictures, room, to))
+            && moved_far(from, to_share)
+        {
+            current.hold_round = None;
+            press.set(Some(current));
+        }
+    };
+
+    let lifted = move |event: &ResponderEvent| {
+        mark_shown.set(false);
+        origin_shown.set(false);
+        let Some(current) = press.get_untracked() else { return };
+        press.set(None);
+        let delta = event.gesture.delta;
+        let to = Point { x: Points(current.at.x.0 + delta.x.0), y: Points(current.at.y.0 + delta.y.0) };
+        let room = room.get_untracked();
+        if let (Some(from), Some(to)) = (share(pictures, room, current.at), share(pictures, room, to)) {
+            let elapsed_ms = (event.timestamp - current.began_ms).max(0.0);
+            let held =
+                current.engaged || (current.hold_round.is_some() && elapsed_ms >= HOLD_AFTER.as_secs_f64() * 1000.0);
+            if held && inside(from) {
+                if moved_far(from, to) {
+                    let hold_ms = clamp_ms(current.hold_elapsed_ms.unwrap_or(elapsed_ms));
+                    on_drag(from, to, hold_ms);
+                } else if !current.dragged {
+                    on_hold(from, clamp_ms(elapsed_ms));
+                }
+            } else {
+                on_touch(from, to);
+            }
+        }
+    };
+
+    let terminated = move |_: &ResponderEvent| {
+        press.set(None);
+        mark_shown.set(false);
+        origin_shown.set(false);
+    };
+
     view()
         .flex_1()
         .min_h(px(0.0))
+        .overflow_hidden()
         .accessible(true)
         .role(AccessibilityRole::Button)
         .label("The simulator\u{2019}s screen")
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
         .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
-        .on_responder_grant(move |event: &ResponderEvent| began.set(Some(event.location)))
+        .on_responder_grant(granted)
+        .on_responder_move(moved)
         .on_responder_release(lifted)
-        .on_responder_terminate(move |_: &ResponderEvent| began.set(None))
+        .on_responder_terminate(terminated)
         .child(places(pictures))
+        .child(origin_mark(origin_at, origin_shown))
+        .child(hold_mark(mark_at, mark_shown))
 }
 
 /// Two places for pictures: the one shown, and the other, where the newest
@@ -412,5 +594,134 @@ mod tests {
         app.press("id:remote-screen").unwrap();
         app.press_keys(&["p", "a", "s", "s", "backspace", "enter"]).unwrap();
         app.wait_for("text:typed:pass[del][ret]").unwrap();
+    }
+
+    #[test]
+    fn device_picture_tells_taps_swipes_long_holds_and_hold_drags_apart() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::{Headless, TouchAction, TouchPointer};
+
+        #[component]
+        fn SimulatorSurface() -> impl IntoElement {
+            let log = signal(String::new());
+            let pictures = signal(Pictures::default());
+            pictures.update(|p| {
+                p.arrived("sim".into());
+                p.loaded(0, Size::new(Points(400.0), Points(800.0)));
+            });
+            crate::app_window().id("sim").open(true).content(move || {
+                let push = move |entry: &str| {
+                    log.update(|s| {
+                        if !s.is_empty() {
+                            s.push(',');
+                        }
+                        s.push_str(entry);
+                    });
+                };
+                let surface = device_picture_with(
+                    pictures,
+                    move |from, to| push(if moved_far(from, to) { "swipe" } else { "tap" }),
+                    move |_, ms| {
+                        assert!(ms >= 450, "hold reported {ms}ms");
+                        push("hold");
+                    },
+                    move |from, to, hold_ms| {
+                        assert!(moved_far(from, to), "drag must move past threshold");
+                        assert!((450..1000).contains(&hold_ms), "drag hold reported {hold_ms}ms");
+                        push("drag");
+                    },
+                )
+                .test_id("device-screen");
+                view().w(px(400.0)).h(px(800.0)).child(surface).child(text(move || format!("gestures:{}", log.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SimulatorSurface>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(Points(400.0), Points(840.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:device-screen").unwrap();
+
+        // 1. Short tap
+        app.touch(&[TouchPointer::new(
+            1,
+            vec![
+                TouchAction::Down {
+                    target: "id:device-screen".into(),
+                    position: Some(Point::new(px(200.0), px(400.0))),
+                },
+                TouchAction::Pause { duration: Some(Duration::from_millis(80)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for("text:gestures:tap").unwrap();
+
+        // 2. Stationary long hold fires on release
+        app.touch(&[TouchPointer::new(
+            2,
+            vec![
+                TouchAction::Down {
+                    target: "id:device-screen".into(),
+                    position: Some(Point::new(px(200.0), px(400.0))),
+                },
+                TouchAction::Pause { duration: Some(Duration::from_millis(550)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for("text:gestures:tap,hold").unwrap();
+
+        // 3. Long hold then drag sends drag with hold time measured before moving
+        app.touch(&[TouchPointer::new(
+            3,
+            vec![
+                TouchAction::Down {
+                    target: "id:device-screen".into(),
+                    position: Some(Point::new(px(100.0), px(200.0))),
+                },
+                TouchAction::Pause { duration: Some(Duration::from_millis(550)) },
+                TouchAction::Move { position: Point::new(px(300.0), px(600.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(600)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for("text:gestures:tap,hold,drag").unwrap();
+
+        // 4. Long hold, drag away, then return to start cancels cleanly
+        app.touch(&[TouchPointer::new(
+            4,
+            vec![
+                TouchAction::Down {
+                    target: "id:device-screen".into(),
+                    position: Some(Point::new(px(100.0), px(200.0))),
+                },
+                TouchAction::Pause { duration: Some(Duration::from_millis(550)) },
+                TouchAction::Move { position: Point::new(px(300.0), px(200.0)) },
+                TouchAction::Move { position: Point::new(px(100.0), px(200.0)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for("text:gestures:tap,hold,drag").unwrap();
+
+        // 5. Moving past threshold before HOLD_AFTER cancels the hold and produces a swipe on release
+        app.touch(&[TouchPointer::new(
+            5,
+            vec![
+                TouchAction::Down {
+                    target: "id:device-screen".into(),
+                    position: Some(Point::new(px(200.0), px(500.0))),
+                },
+                TouchAction::Pause { duration: Some(Duration::from_millis(100)) },
+                TouchAction::Move { position: Point::new(px(200.0), px(300.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(550)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for("text:gestures:tap,hold,drag,swipe").unwrap();
     }
 }

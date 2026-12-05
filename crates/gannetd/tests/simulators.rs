@@ -82,8 +82,20 @@ fn a_running_emulator_is_listed_to_a_device_that_sees_it_and_taps_it() {
     assert_eq!((picture.simulator.clone(), picture.width, picture.height), (simulator.clone(), 20, 40));
 
     let tap = Touch::Tap { at: Spot { x: 0.25, y: 0.5 } };
-    assert!(person.ask(Call::TouchSimulator { simulator, touch: tap }));
+    assert!(person.ask(Call::TouchSimulator { simulator: simulator.clone(), touch: tap }));
     common::eventually(|| asked.lock().unwrap().iter().any(|asked| asked == "shell:input tap 10 40").then_some(()));
+
+    let hold = Touch::Hold { at: Spot { x: 0.5, y: 0.25 }, duration_ms: 900 };
+    assert!(person.ask(Call::TouchSimulator { simulator: simulator.clone(), touch: hold }));
+    common::eventually(|| {
+        asked.lock().unwrap().iter().any(|asked| asked == "shell:input swipe 20 20 20 20 900").then_some(())
+    });
+
+    let drag = Touch::Drag { from: Spot { x: 0.25, y: 0.5 }, to: Spot { x: 0.75, y: 0.25 }, hold_ms: 600 };
+    assert!(person.ask(Call::TouchSimulator { simulator, touch: drag }));
+    common::eventually(|| {
+        asked.lock().unwrap().iter().any(|asked| asked == "shell:input draganddrop 10 40 29 20 600").then_some(())
+    });
 
     let gone = SimulatorId("android:emulator-5556".into());
     assert!(person.ask(Call::LookAtSimulator { simulator: gone, width: 20 }));
