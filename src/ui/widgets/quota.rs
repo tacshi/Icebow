@@ -628,10 +628,10 @@ pub fn quota_details_with(quota: &AgentQuota, now_ms: f64, use_ticket: Option<Us
     view().gap_2().child(view().gap_2().child(windows)).child(tickets).child(credits).child(updated)
 }
 
-/// One collapsed meter: a quota reading's `%` and bar, led by the agent's glyph when `glyph` is set.
+/// One collapsed meter: a quota reading's `%` and bar, led by the agent's glyph.
 /// `single` lays it out inline (`glyph | bar | %`) for a lone agent; otherwise it stacks `glyph … %` over the bar.
 fn glance_meter(
-    glyph: Option<Icon>,
+    glyph: Icon,
     text: SharedString,
     remaining_pct: u8,
     spent: bool,
@@ -646,7 +646,7 @@ fn glance_meter(
         .text_color(move || tone.text_color());
     let bar = quota_meter(remaining_pct, spent, None).test_id(meter_id);
     let glyph_view =
-        |size: f32| glyph.map(|g| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(g, size)));
+        |size: f32| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, size));
     if single {
         return view()
             .flex_1()
@@ -654,54 +654,41 @@ fn glance_meter(
             .flex_row()
             .items_center()
             .gap_2()
-            .children(glyph_view(14.0))
+            .child(glyph_view(14.0))
             .child(view().flex_1().min_w(px(28.0)).child(bar))
             .child(pct);
     }
-    let head = view()
-        .flex_row()
-        .items_center()
-        .min_h(px(13.0))
-        .gap_1()
-        .justify_between()
-        .child(glyph_view(13.0).unwrap_or_else(view))
-        .child(pct);
+    let head =
+        view().flex_row().items_center().min_h(px(13.0)).gap_1().justify_between().child(glyph_view(13.0)).child(pct);
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(bar)
 }
 
-/// The collapsed meters for one agent, one per window, each its own cell in the strip row so every bar
-/// gets the same width. Prefers all 5-hour windows (falling back to weekly, then binding/credits).
-fn glance_cells(entry: &QuotaEntry, single: bool) -> Vec<View> {
-    let Some(quota) = &entry.quota else { return vec![unknown_cell(entry)] };
-    let windows = quota.summary_windows();
-    if windows.is_empty() {
-        let spent = quota.is_spent();
-        let meter_id = format!("quota-meter-{}", entry.id);
-        let text = SharedString::from(glance_text(quota));
-        return vec![glance_meter(
-            Some(entry.glyph),
-            text,
-            if spent { 0 } else { 100 },
-            spent,
-            QuotaTone::of_quota(quota),
-            single,
-            &meter_id,
-        )];
-    }
-    let many = windows.len() > 1;
-    windows
-        .iter()
-        .enumerate()
-        .map(|(i, window)| {
+/// The collapsed meter for one agent: its single summary window (5-hour, preferring Gemini for
+/// multi-pool agents, falling back to weekly, then binding/credits).
+fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
+    let Some(quota) = &entry.quota else { return unknown_cell(entry) };
+    let meter_id = format!("quota-meter-{}", entry.id);
+    match quota.summary_window() {
+        Some(window) => {
             let spent = window.remaining_pct == 0;
             let tone = QuotaTone::of_window(window.remaining_pct, spent);
             let text = SharedString::from(format!("{}%", window.remaining_pct));
-            let meter_id =
-                if many { format!("quota-meter-{}-{i}", entry.id) } else { format!("quota-meter-{}", entry.id) };
-            let glyph = (i == 0).then_some(entry.glyph);
-            glance_meter(glyph, text, window.remaining_pct, spent, tone, single, &meter_id)
-        })
-        .collect()
+            glance_meter(entry.glyph, text, window.remaining_pct, spent, tone, single, &meter_id)
+        }
+        None => {
+            let spent = quota.is_spent();
+            let text = SharedString::from(glance_text(quota));
+            glance_meter(
+                entry.glyph,
+                text,
+                if spent { 0 } else { 100 },
+                spent,
+                QuotaTone::of_quota(quota),
+                single,
+                &meter_id,
+            )
+        }
+    }
 }
 
 /// A collapsed cell for an agent with no reading: its glyph, a dash, and an empty track.
@@ -722,10 +709,8 @@ fn entries_summary(entries: &[QuotaEntry]) -> String {
         .iter()
         .map(|entry| {
             let Some(quota) = &entry.quota else { return format!("{} not known", entry.name) };
-            let windows = quota.summary_windows();
-            if !windows.is_empty() {
-                let parts = windows.iter().map(|w| format!("{}% left", w.remaining_pct)).collect::<Vec<_>>().join(", ");
-                return format!("{} {parts}", entry.name);
+            if let Some(window) = quota.summary_window() {
+                return format!("{} {}% left", entry.name, window.remaining_pct);
             }
             let text = glance_text(quota);
             if text.ends_with('%') {
@@ -847,43 +832,18 @@ pub fn quota_sheet(
     dialog_frame_with("Quota", of, on_close, refresh, body)
 }
 
-/// How many horizontal slots one entry takes in the collapsed strip (multi-window agents take
-/// extra slots so they never crush neighboring providers).
-fn entry_slots(entry: &QuotaEntry) -> usize {
-    entry.quota.as_ref().map(|quota| quota.summary_windows().len().clamp(1, MAX_ROW_SLOTS)).unwrap_or(1)
-}
-
-/// Packs collapsed strip entries into balanced rows of at most [`MAX_ROW_SLOTS`] slots each:
-/// 1–3 slots stay on one row, 4 slots balance as 2+2, 5–6 slots wrap as 3+2 / 3+3, etc.
-fn pack_strip_rows(entries: &[QuotaEntry]) -> Vec<Vec<usize>> {
-    if entries.is_empty() {
+/// Packs collapsed strip entries into balanced rows of at most [`MAX_ROW_SLOTS`] entries each:
+/// 1–3 entries stay on one row, 4 entries balance as 2+2, 5–6 entries wrap as 3+2 / 3+3, etc.
+fn pack_strip_rows(count: usize) -> Vec<Vec<usize>> {
+    if count == 0 {
         return Vec::new();
     }
-    if entries.len() == 1 {
-        return vec![vec![0]];
+    if count <= MAX_ROW_SLOTS {
+        return vec![(0..count).collect()];
     }
-    let slots: Vec<usize> = entries.iter().map(entry_slots).collect();
-    let total: usize = slots.iter().sum();
-    if total <= MAX_ROW_SLOTS {
-        return vec![(0..entries.len()).collect()];
-    }
-    let target_rows = total.div_ceil(MAX_ROW_SLOTS);
-    let row_cap = total.div_ceil(target_rows).min(MAX_ROW_SLOTS);
-    let mut rows: Vec<Vec<usize>> = Vec::with_capacity(target_rows);
-    let mut current: Vec<usize> = Vec::new();
-    let mut used = 0_usize;
-    for (idx, weight) in slots.into_iter().enumerate() {
-        if !current.is_empty() && used + weight > row_cap {
-            rows.push(std::mem::take(&mut current));
-            used = 0;
-        }
-        current.push(idx);
-        used += weight;
-    }
-    if !current.is_empty() {
-        rows.push(current);
-    }
-    rows
+    let target_rows = count.div_ceil(MAX_ROW_SLOTS);
+    let row_cap = count.div_ceil(target_rows).min(MAX_ROW_SLOTS);
+    (0..count).collect::<Vec<_>>().chunks(row_cap).map(|chunk| chunk.to_vec()).collect()
 }
 
 /// Expandable at-a-glance quota strip.
@@ -928,13 +888,12 @@ pub fn quota_strip(
             .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
                 let list = entries();
                 let single = list.len() == 1;
-                let packed = pack_strip_rows(&list);
+                let packed = pack_strip_rows(list.len());
                 untracked(move || {
                     let rows: Vec<View> = packed
                         .into_iter()
                         .map(|indices| {
-                            let cells: Vec<View> =
-                                indices.into_iter().flat_map(|i| glance_cells(&list[i], single)).collect();
+                            let cells: Vec<View> = indices.into_iter().map(|i| glance_cell(&list[i], single)).collect();
                             view().w_full().flex_row().items_center().gap_2p5().child(cells)
                         })
                         .collect();
@@ -1070,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_strip_shows_all_five_hour_limits_weekly_fallback_and_zero_percent() {
+    fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Points, Root, Size};
         use nsh_testing::Headless;
@@ -1178,43 +1137,38 @@ mod tests {
         config.viewport = Size::new(Points(300.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:quota-toggle").unwrap();
-        // Collapsed state shows Claude 5h (92%), Codex weekly fallback (79%), and both Agy 5h (45% & 0%).
+        // Collapsed state shows Claude 5h (92%), Codex weekly fallback (79%), and only Agy Gemini 5h (45%).
         app.wait_for("92%").unwrap();
         app.wait_for("79%").unwrap();
         app.wait_for("45%").unwrap();
-        app.wait_for("0%").unwrap();
+        assert_eq!(app.screen().count("0%").unwrap(), 0, "collapsed strip should omit Agy Claude/GPT 5h");
         assert_eq!(app.screen().count("75%").unwrap(), 0, "collapsed strip should prefer 5h over weekly");
         assert_eq!(app.screen().count("Spent").unwrap(), 0, "should render 0% instead of Spent");
 
-        // Multi-window (Agy) meters should start from the left edge under the logo and align with single-window meters above.
+        // All three providers sit on the same horizontal row with equal bar widths.
         let claude_bar = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
         let codex_bar = app.screen().layout("id:quota-meter-codex").unwrap().unwrap().bounds;
-        let agy_bar_0 = app.screen().layout("id:quota-meter-agy-0").unwrap().unwrap().bounds;
-        let agy_bar_1 = app.screen().layout("id:quota-meter-agy-1").unwrap().unwrap().bounds;
+        let agy_bar = app.screen().layout("id:quota-meter-agy").unwrap().unwrap().bounds;
         assert!(
-            (agy_bar_0.origin.x.0 - claude_bar.origin.x.0).abs() < 0.5,
-            "agy first bar should start at the same x as claude bar: agy={agy_bar_0:?}, claude={claude_bar:?}"
+            (claude_bar.origin.y.0 - codex_bar.origin.y.0).abs() < 0.5
+                && (codex_bar.origin.y.0 - agy_bar.origin.y.0).abs() < 0.5,
+            "all three provider bars should share one row: claude={claude_bar:?}, codex={codex_bar:?}, agy={agy_bar:?}"
         );
         assert!(
-            (agy_bar_0.size.width.0 - claude_bar.size.width.0).abs() < 0.5,
-            "agy first bar should match claude bar width: agy={agy_bar_0:?}, claude={claude_bar:?}"
+            claude_bar.origin.x.0 + claude_bar.size.width.0 < codex_bar.origin.x.0
+                && codex_bar.origin.x.0 + codex_bar.size.width.0 < agy_bar.origin.x.0,
+            "bars should flow left-to-right on the row: claude={claude_bar:?}, codex={codex_bar:?}, agy={agy_bar:?}"
         );
         assert!(
-            (agy_bar_1.origin.x.0 - codex_bar.origin.x.0).abs() < 0.5,
-            "agy second bar should align with codex bar: agy={agy_bar_1:?}, codex={codex_bar:?}"
-        );
-        assert!(
-            (agy_bar_1.size.width.0 - codex_bar.size.width.0).abs() < 0.5,
-            "agy second bar should match codex bar width: agy={agy_bar_1:?}, codex={codex_bar:?}"
-        );
-        assert!(
-            (agy_bar_0.origin.y.0 - agy_bar_1.origin.y.0).abs() < 0.5,
-            "agy bars should share the same vertical baseline: bar0={agy_bar_0:?}, bar1={agy_bar_1:?}"
+            (claude_bar.size.width.0 - codex_bar.size.width.0).abs() < 0.5
+                && (codex_bar.size.width.0 - agy_bar.size.width.0).abs() < 0.5,
+            "all three bars should match width: claude={claude_bar:?}, codex={codex_bar:?}, agy={agy_bar:?}"
         );
 
-        // Expand and verify 0% is also used in the expanded breakdown.
+        // Expand and verify Claude/GPT 5-hour (0%) and weekly limits appear in the expanded breakdown.
         app.press("id:quota-toggle").unwrap();
         app.wait_for("Claude/GPT \u{00b7} 5-hour").unwrap();
+        app.wait_for("0%").unwrap();
         app.wait_for("75%").unwrap();
         assert_eq!(app.screen().count("Spent").unwrap(), 0, "expanded view should render 0% instead of Spent");
     }
@@ -1267,17 +1221,16 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:quota-toggle").unwrap();
         app.wait_for("81%").unwrap();
-        app.wait_for("100%").unwrap();
+        assert_eq!(app.screen().count("100%").unwrap(), 0, "collapsed agy chip should only show Gemini 5h");
         assert_eq!(app.screen().count("Antigravity").unwrap(), 0, "collapsed strip should not show provider name");
 
-        // A lone multi-window agent uses the lone single-window layout: inline bars side by side, equally wide.
-        let bar_0 = app.screen().layout("id:quota-meter-agy-0").unwrap().unwrap().bounds;
-        let bar_1 = app.screen().layout("id:quota-meter-agy-1").unwrap().unwrap().bounds;
-        assert!((bar_0.origin.y.0 - bar_1.origin.y.0).abs() < 0.5, "bars should share a row: {bar_0:?} {bar_1:?}");
-        assert!(bar_0.origin.x.0 + bar_0.size.width.0 < bar_1.origin.x.0, "second bar should follow the first");
+        // A lone agent renders one inline bar.
+        let bar = app.screen().layout("id:quota-meter-agy").unwrap().unwrap().bounds;
+        assert!(bar.size.width.0 > 100.0, "lone bar should expand inline: {bar:?}");
 
         app.press("id:quota-toggle").unwrap();
         app.wait_for("Antigravity").unwrap();
+        app.wait_for("100%").unwrap();
     }
 
     #[test]
@@ -1354,57 +1307,14 @@ mod tests {
     }
 
     #[test]
-    fn pack_strip_rows_balances_more_than_three_providers_and_multi_window_agents() {
-        let single = |id: &str| QuotaEntry {
-            id: id.to_owned().into(),
-            name: id.to_owned().into(),
-            glyph: Icon::Claude,
-            quota: Some(sample_quota(80, 0, None)),
-        };
-        let dual_window = QuotaEntry {
-            id: "agy".into(),
-            name: "Antigravity".into(),
-            glyph: Icon::Antigravity,
-            quota: Some(AgentQuota {
-                checked_ms: 1_000_000,
-                windows: vec![
-                    QuotaWindow {
-                        id: "g".into(),
-                        label: "Gemini".into(),
-                        remaining_pct: 60,
-                        window_mins: 300,
-                        resets_at_ms: 0,
-                        ..Default::default()
-                    },
-                    QuotaWindow {
-                        id: "c".into(),
-                        label: "Claude".into(),
-                        remaining_pct: 20,
-                        window_mins: 300,
-                        resets_at_ms: 0,
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            }),
-        };
-
-        assert_eq!(pack_strip_rows(&[single("a")]), vec![vec![0]]);
-        assert_eq!(pack_strip_rows(&[single("a"), single("b")]), vec![vec![0, 1]]);
-        assert_eq!(pack_strip_rows(&[single("a"), single("b"), single("c")]), vec![vec![0, 1, 2]]);
-        assert_eq!(
-            pack_strip_rows(&[single("a"), single("b"), single("c"), single("d")]),
-            vec![vec![0, 1], vec![2, 3]]
-        );
-        assert_eq!(
-            pack_strip_rows(&[single("a"), single("b"), single("c"), single("d"), single("e")]),
-            vec![vec![0, 1, 2], vec![3, 4]]
-        );
-        assert_eq!(
-            pack_strip_rows(&[single("a"), single("b"), single("c"), single("d"), single("e"), single("f")]),
-            vec![vec![0, 1, 2], vec![3, 4, 5]]
-        );
-        assert_eq!(pack_strip_rows(&[single("a"), single("b"), dual_window]), vec![vec![0, 1], vec![2]]);
+    fn pack_strip_rows_balances_more_than_three_providers() {
+        assert_eq!(pack_strip_rows(0), Vec::<Vec<usize>>::new());
+        assert_eq!(pack_strip_rows(1), vec![vec![0]]);
+        assert_eq!(pack_strip_rows(2), vec![vec![0, 1]]);
+        assert_eq!(pack_strip_rows(3), vec![vec![0, 1, 2]]);
+        assert_eq!(pack_strip_rows(4), vec![vec![0, 1], vec![2, 3]]);
+        assert_eq!(pack_strip_rows(5), vec![vec![0, 1, 2], vec![3, 4]]);
+        assert_eq!(pack_strip_rows(6), vec![vec![0, 1, 2], vec![3, 4, 5]]);
     }
 
     #[test]
