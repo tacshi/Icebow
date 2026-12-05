@@ -18,10 +18,10 @@ pub(crate) struct Worktree {
 }
 
 impl Worktree {
-    /// A session's worktree on a branch of its own, `alton/{session}`, that Alton makes.
+    /// A session's worktree on a branch of its own, `wt/{session}`, that Alton makes.
     pub(crate) fn of(home: &Path, session: &str, name: &str, origin: PathBuf) -> Self {
         let at = home.join("worktrees").join(session).join(name);
-        Self { origin, at, branch: format!("alton/{session}"), made: true }
+        Self { origin, at, branch: format!("wt/{session}"), made: true }
     }
 
     /// A session's worktree on a branch the person chose, which Alton never deletes.
@@ -257,25 +257,24 @@ impl Worktree {
 
     /// Deletes the branch Alton made once it `landed`, unless work came onto it since, and says
     /// whether it is gone: one the person chose stays, unless they deleted it themselves. Also
-    /// deletes an orphaned `alton/<session>` branch when the agent switched this worktree onto
-    /// another branch and `alton/<session>` holds nothing unmerged.
+    /// deletes an orphaned `wt/<session>` (or legacy `alton/<session>`) branch when the agent
+    /// switched this worktree onto another branch and that branch holds nothing unmerged.
     pub(crate) fn forget_branch(&self, landed: Option<&Branch>) -> bool {
         let _ = out(git(&self.origin).args(["worktree", "prune"]));
         if self.made {
-            if let Some(own) = self.own_session_branch()
-                && own != self.branch
-                && trunk(&self.origin).as_deref() != Some(own.as_str())
-            {
-                let own_ref = format!("refs/heads/{own}");
-                if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
-                    && !in_a_worktree(&self.origin, &own_ref)
-                {
-                    let in_landed = landed.is_some_and(|l| {
-                        own_head == l.head
-                            || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
-                    });
-                    if in_landed || in_its_trunk(&self.origin, &own_head) {
-                        let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
+            for own in self.own_session_branches() {
+                if own != self.branch && trunk(&self.origin).as_deref() != Some(own.as_str()) {
+                    let own_ref = format!("refs/heads/{own}");
+                    if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
+                        && !in_a_worktree(&self.origin, &own_ref)
+                    {
+                        let in_landed = landed.is_some_and(|l| {
+                            own_head == l.head
+                                || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
+                        });
+                        if in_landed || in_its_trunk(&self.origin, &own_head) {
+                            let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
+                        }
                     }
                 }
             }
@@ -301,9 +300,15 @@ impl Worktree {
             .is_ok_and(|s| s.code() == Some(1))
     }
 
-    fn own_session_branch(&self) -> Option<String> {
-        let session = self.at.parent()?.file_name()?.to_str()?;
-        session.starts_with('w').then(|| format!("alton/{session}"))
+    fn own_session_branches(&self) -> Vec<String> {
+        let Some(session) = self.at.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) else {
+            return Vec::new();
+        };
+        if session.starts_with('w') {
+            vec![format!("wt/{session}"), format!("alton/{session}")]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The branch Alton made for this worktree, at the commit it is on: none for a branch the
@@ -366,8 +371,8 @@ mod tests {
         let worktree = Worktree::of(&home, "w7", "repo", repo.clone());
         assert_eq!(worktree.make_from(Base::Trunk).unwrap().as_deref(), Some("main"), "it says where it started");
         assert_eq!(word(git(&worktree.at).args(["rev-parse", "HEAD"])).unwrap(), main, "it starts from the base");
-        assert_eq!(word(git(&worktree.at).args(["branch", "--show-current"])).unwrap(), "alton/w7");
-        let upstream = out(git(&repo).args(["rev-parse", "--abbrev-ref", "alton/w7@{upstream}"]));
+        assert_eq!(word(git(&worktree.at).args(["branch", "--show-current"])).unwrap(), "wt/w7");
+        let upstream = out(git(&repo).args(["rev-parse", "--abbrev-ref", "wt/w7@{upstream}"]));
         assert!(upstream.is_err(), "its first push makes a branch of its own name");
         let _ = std::fs::remove_dir_all(home);
     }
@@ -545,7 +550,7 @@ mod tests {
         let mut worktree = Worktree::of(&home, "w65", "repo", repo.clone());
         worktree.make_from(Base::Trunk).unwrap();
 
-        // Agent creates a new feature branch inside the worktree instead of renaming `alton/w65`.
+        // Agent creates a new feature branch inside the worktree instead of renaming `wt/w65`.
         run(&worktree.at, &["switch", "--quiet", "-c", "fast-debug"]);
         run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "speed up debug"]);
         worktree.branch = "fast-debug".into();
@@ -556,8 +561,44 @@ mod tests {
         let landed = worktree.made_branch().expect("the switched branch");
         assert!(worktree.forget_branch(Some(&landed)));
         assert_eq!(word(git(&repo).args(["branch", "--list", "fast-debug"])).unwrap(), "");
-        assert_eq!(word(git(&repo).args(["branch", "--list", "alton/w65"])).unwrap(), "", "orphaned alton/w65 goes");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "wt/w65"])).unwrap(), "", "orphaned wt/w65 goes");
         assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk is never deleted");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn switching_a_legacy_alton_branch_still_tidies_the_orphaned_branch() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-legacy-orphan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let mut worktree = Worktree {
+            origin: repo.clone(),
+            at: home.join("worktrees").join("w66").join("repo"),
+            branch: "alton/w66".into(),
+            made: true,
+        };
+        worktree.make_from(Base::Trunk).unwrap();
+
+        run(&worktree.at, &["switch", "--quiet", "-c", "feature-fix"]);
+        run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "fix it"]);
+        worktree.branch = "feature-fix".into();
+
+        assert!(worktree.remove());
+        let landed = worktree.made_branch().expect("the switched branch");
+        assert!(worktree.forget_branch(Some(&landed)));
+        assert_eq!(word(git(&repo).args(["branch", "--list", "feature-fix"])).unwrap(), "");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "alton/w66"])).unwrap(), "", "legacy alton/w66 goes");
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -633,8 +674,8 @@ mod tests {
         assert!(!wt.at.exists());
 
         let recorded = std::fs::read_to_string(&log).unwrap();
-        assert!(recorded.contains("setup:alton/w91:alton/w91"), "{recorded}");
-        assert!(recorded.contains("teardown:alton/w91"), "{recorded}");
+        assert!(recorded.contains("setup:wt/w91:wt/w91"), "{recorded}");
+        assert!(recorded.contains("teardown:wt/w91"), "{recorded}");
         let _ = std::fs::remove_dir_all(home);
     }
 
