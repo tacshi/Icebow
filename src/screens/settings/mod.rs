@@ -1350,10 +1350,13 @@ fn permissions(host: Host) -> impl IntoElement {
     ))
 }
 
-fn projects(desk: Desk) -> impl IntoElement {
-    let computers = move || desk.hosts().into_iter().filter(Host::has_host).collect::<Vec<_>>();
-    let computer = move |host: ReadSignal<Host>, _| {
-        let host = host.get_untracked();
+fn projects(desk: Desk, open: Open) -> impl IntoElement {
+    per_computer(desk, open, |host, _| projects_on(host).into_element())
+}
+
+fn projects_on(host: Host) -> impl IntoElement {
+    host.look_settings();
+    let content = move || {
         let kept = move |(project, _): (Project, bool)| Kept {
             key: project.id.0.into(),
             name: project.name.into(),
@@ -1362,7 +1365,7 @@ fn projects(desk: Desk) -> impl IntoElement {
         let listed = Projects {
             projects: move || host.projects().into_iter().map(kept).collect(),
             here: move || host.connected(),
-            browsed: desk.own() != Some(host),
+            browsed: host.elsewhere(),
             on_remove: move |project: &SharedString| host.remove_project(&ProjectId(project.to_string())),
             on_add: move || host.add_project(),
             browser: FolderBrowser {
@@ -1377,10 +1380,11 @@ fn projects(desk: Desk) -> impl IntoElement {
             "Show GitHub pull requests, issues, and CI status for repositories with a GitHub remote.",
             toggle("GitHub integration", github_on, move |on| host.set("github", if on { "true" } else { "false" })),
         );
-        let body = view().child(spaced(listed.rows())).child(rule()).child(github_toggle);
-        group_of(move || host.computer_name(), body)
+        view().child(group_of("GitHub", github_toggle)).child(group_of("Folders", spaced(listed.rows())))
     };
-    view().child(each(computers, |host: &Host| host.place().home().clone(), computer))
+    view()
+        .child(when(move || !host.has_host(), || note("Pair a computer first to manage its projects.")))
+        .child(when(move || host.has_host(), content))
 }
 
 fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
@@ -1864,7 +1868,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (ARCHIVED, _) => archived(desk, open).into_element(),
-        (PROJECTS, _) => projects(desk).into_element(),
+        (PROJECTS, _) => projects(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
         (ABOUT, _) => about(desk).into_element(),
