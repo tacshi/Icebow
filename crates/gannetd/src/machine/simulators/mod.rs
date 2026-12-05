@@ -3,12 +3,22 @@ mod android;
 mod ios;
 mod picture;
 
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 
 use anyhow::{Result, bail};
 use gannet_proto::{Bytes, Simulator, SimulatorId, SimulatorPicture, Spot, Touch};
 
 use self::{android::Android, ios::Ios, picture::Rgb};
+
+const MIN_HOLD_MS: u32 = 100;
+const MAX_HOLD_MS: u32 = 10_000;
+
+fn hold_duration(duration_ms: u32) -> Duration {
+    Duration::from_millis(u64::from(duration_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS)))
+}
 
 pub(crate) struct Simulators {
     android: Android,
@@ -133,5 +143,12 @@ mod tests {
     fn a_share_of_the_screen_lands_inside_it() {
         assert_eq!(point(Spot { x: 0.5, y: 1.0 }, (40, 80)), (20, 79));
         assert_eq!(point(Spot { x: -0.2, y: 1.4 }, (402, 874)), (0, 873));
+    }
+
+    #[test]
+    fn a_hold_duration_is_kept_within_what_simulators_accept() {
+        assert_eq!(hold_duration(0), Duration::from_millis(100));
+        assert_eq!(hold_duration(900), Duration::from_millis(900));
+        assert_eq!(hold_duration(30_000), Duration::from_secs(10));
     }
 }

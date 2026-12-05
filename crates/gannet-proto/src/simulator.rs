@@ -37,7 +37,9 @@ pub enum SimulatorButton {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Touch {
     Tap { at: Spot },
+    Hold { at: Spot, duration_ms: u32 },
     Swipe { from: Spot, to: Spot },
+    Drag { from: Spot, to: Spot, hold_ms: u32 },
     Button { button: SimulatorButton },
 }
 
@@ -59,6 +61,22 @@ mod tests {
         let wire = serde_json::to_value(tap).unwrap();
         assert_eq!(wire, serde_json::json!({ "kind": "tap", "at": { "x": 0.5, "y": 0.25 } }));
         assert_eq!(serde_json::from_value::<Touch>(wire).unwrap(), tap);
+        let hold = Touch::Hold { at: Spot { x: 0.5, y: 0.25 }, duration_ms: 900 };
+        let wire = serde_json::to_value(hold).unwrap();
+        assert_eq!(wire, serde_json::json!({ "kind": "hold", "at": { "x": 0.5, "y": 0.25 }, "duration_ms": 900 }));
+        assert_eq!(serde_json::from_value::<Touch>(wire).unwrap(), hold);
+        let drag = Touch::Drag { from: Spot { x: 0.25, y: 0.5 }, to: Spot { x: 0.75, y: 0.5 }, hold_ms: 600 };
+        let wire = serde_json::to_value(drag).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "kind": "drag",
+                "from": { "x": 0.25, "y": 0.5 },
+                "to": { "x": 0.75, "y": 0.5 },
+                "hold_ms": 600
+            })
+        );
+        assert_eq!(serde_json::from_value::<Touch>(wire).unwrap(), drag);
         let back = Touch::Button { button: SimulatorButton::Back };
         assert_eq!(serde_json::to_value(back).unwrap(), serde_json::json!({ "kind": "button", "button": "back" }));
     }
