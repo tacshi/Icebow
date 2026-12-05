@@ -286,12 +286,25 @@ where
         };
         let blank = signal(true);
         let ghost = move || predicts().filter(|_| blank.get());
+        let has_prediction = signal(untracked(|| ghost().is_some()));
+        effect(move || {
+            let has = ghost().is_some();
+            if has_prediction.get_untracked() != has {
+                has_prediction.set(has);
+            }
+        });
         let take = move || {
             if let Some(whole) = ghost() {
                 draft.set(whole.to_string());
                 handle.focus();
             }
         };
+        let accepted_prediction = signal(0_u64);
+        effect(move || {
+            if accepted_prediction.get() > 0 {
+                untracked(take);
+            }
+        });
         let size = tokens::prose();
         let returned = signal(0_u64);
         effect(move || {
@@ -322,11 +335,14 @@ where
             on_files: on_files.clone(),
             naming,
             spell_check,
+            has_prediction,
+            accepted_prediction,
         }
         .build(placeholder, size, LINE, least);
-        let behind = when(
+        let ghost_overlay = when(
             move || ghost().is_some(),
             move || {
+                let scale = motion::press_scale(true);
                 view()
                     .absolute()
                     .left_0()
@@ -337,25 +353,43 @@ where
                     .flex_row()
                     .items_center()
                     .overflow_hidden()
-                    .pointer_events(PointerEvents::None)
+                    .pointer_events(PointerEvents::BoxNone)
                     .child(
                         text(move || ghost().unwrap_or_default())
                             .text_size(px(size))
                             .number_of_lines(1_u32)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
+                            .pointer_events(PointerEvents::None)
                             .text_color(|| theme().muted_foreground),
                     )
                     .child((!fingers).then(|| {
-                        label("\u{21e5} Tab", Type::Micro)
-                            .ml_2()
+                        nsh_base::button()
+                            .ml(px(2.0))
+                            .h(px(22.0))
+                            .px_1p5()
+                            .flex_row()
                             .flex_shrink_0()
-                            .font_weight(FontWeight::MEDIUM)
+                            .items_center()
+                            .justify_center()
+                            .rounded(|| tokens::corner(Corner::Small))
+                            .pointer_events(PointerEvents::Auto)
                             .text_color(|| theme().muted_foreground.opacity(0.7))
+                            .transition_all()
+                            .duration(motion::INSTANT)
+                            .ease_out()
+                            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                            .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale))
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0))
+                            })
+                            .accessibility_label(|| Some(SharedString::from("Use suggestion")))
+                            .on_press(take)
+                            .child(label("\u{21e5} Tab", Type::Micro).font_weight(FontWeight::MEDIUM))
                     }))
             },
         );
-        let field = view().relative().flex_1().min_w(px(0.0)).child(behind).child(field);
+        let field = view().relative().flex_1().min_w(px(0.0)).child(field).child(ghost_overlay);
         let offer = when(
             move || ghost().is_some(),
             move || {
@@ -1021,5 +1055,114 @@ mod tests {
         // Pressing Enter in the focused field also sends bare files.
         app.press_key("enter").unwrap();
         app.wait_for("text:sent:2").unwrap();
+    }
+
+    #[test]
+    fn desktop_clicking_tab_hint_and_double_clicking_blank_composer_accept_prediction() {
+        use std::time::Duration;
+
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn DesktopPredictionLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let field = LineField::default();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let line = Line {
+                    draft,
+                    quotes: signal(Vec::new()),
+                    predicts: || Some(SharedString::from("Looks good, run the full test suite and commit.")),
+                    asks: || "Say what you want\u{2026}",
+                    field,
+                    ready: || true,
+                    on_send: move |words| sent.set(words),
+                    on_talk: None,
+                    talking: None,
+                    voice_level: None,
+                    stop: None,
+                    over: None,
+                    has_files: None,
+                    on_files: None,
+                    on_choose_files: None,
+                    takes_return: None,
+                    naming: None,
+                    picture_at: None,
+                    spell_check: None,
+                }
+                .build(None::<View>, None::<View>, None::<View>)
+                .test_id("the-line");
+                view()
+                    .w_full()
+                    .p_4()
+                    .child(line)
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label(|| Some("Clear draft".into()))
+                            .on_press(move || draft.set(String::new()))
+                            .child(text("Clear draft")),
+                    )
+                    .child(text(move || format!("focused:{}", field.is_focused())))
+                    .child(text(move || format!("draft:{}", draft.get())))
+                    .child(text(move || format!("sent:{}", sent.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<DesktopPredictionLine>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Use suggestion").unwrap();
+        app.wait_for("text:\u{21e5} Tab").unwrap();
+
+        // The desktop Tab hint sits inline to the right of the ghost text inside the Line.
+        let line_bounds = app.screen().layout("id:the-line").unwrap().unwrap().bounds;
+        let ghost_bounds = app
+            .screen()
+            .layout("text:Looks good, run the full test suite and commit.")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let hint_bounds = app.screen().layout("label:Use suggestion").unwrap().unwrap().bounds;
+        assert!(
+            hint_bounds.origin.x.0 >= ghost_bounds.origin.x.0 + ghost_bounds.size.width.0 - 0.5,
+            "Tab hint ({hint_bounds:?}) should sit to the right of ghost text ({ghost_bounds:?})"
+        );
+        assert!(
+            hint_bounds.origin.x.0 + hint_bounds.size.width.0
+                <= line_bounds.origin.x.0 + line_bounds.size.width.0 + 0.5,
+            "Tab hint ({hint_bounds:?}) overflowed line ({line_bounds:?})"
+        );
+
+        // A single click in the blank composer focuses it without accepting the prediction.
+        let click_point = Point::new(Points(24.0), Points(10.0));
+        app.press_at("text:\u{200b}", click_point).unwrap();
+        app.wait_for("text:focused:true").unwrap();
+        app.wait_for("text:draft:").unwrap();
+        app.wait_for("label:Use suggestion").unwrap();
+
+        // Single-clicking the Tab hint accepts the prediction and keeps focus in the composer.
+        app.press("label:Use suggestion").unwrap();
+        app.wait_for("text:draft:Looks good, run the full test suite and commit.").unwrap();
+        app.wait_for("text:focused:true").unwrap();
+        app.wait_for_gone("label:Use suggestion", Duration::from_secs(2)).unwrap();
+
+        // Clear back to blank so the ghost prediction reappears, then double-click the blank
+        // composer to accept it.
+        app.press("label:Clear draft").unwrap();
+        app.wait_for("label:Use suggestion").unwrap();
+        app.wait_for("text:draft:").unwrap();
+
+        app.press_at("text:\u{200b}", click_point).unwrap();
+        app.press_at("text:\u{200b}", click_point).unwrap();
+        app.wait_for("text:draft:Looks good, run the full test suite and commit.").unwrap();
+        app.wait_for("text:focused:true").unwrap();
+        app.wait_for_gone("label:Use suggestion", Duration::from_secs(2)).unwrap();
+
+        // Enter sends the accepted prediction.
+        app.press_key("enter").unwrap();
+        app.wait_for("text:sent:Looks good, run the full test suite and commit.").unwrap();
     }
 }

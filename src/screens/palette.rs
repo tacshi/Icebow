@@ -1182,7 +1182,6 @@ mod tests {
             archived: false,
             pinned: false,
             updated_ms: 1,
-            pinned: false,
             muted: false,
         }];
         let found = build_entries(Mode::Sessions, "chat", &[], &sessions, false, None, false, true, &none);

@@ -21,7 +21,7 @@ use nsh_base::{
         formats::{DocFormat, MarkdownFormat, MarkdownNames},
         model::{AttrSpec, Attrs, Fragment, Mark, Node, NodeSpec, Schema, TextRender},
         state::{
-            EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection,
+            ClickEvent, EditorState, EditorStateConfig, KeyEvent, Plugin, PluginKey, PluginSpec, Selection,
             TextSelection, Transaction,
         },
         view::{
@@ -57,6 +57,10 @@ pub(super) struct Composer {
     pub naming: Option<Naming>,
     /// Whether live spelling and grammar checking is enabled (default `true` when omitted).
     pub spell_check: Option<Rc<dyn Fn() -> bool>>,
+    /// Whether a prompt prediction is currently shown in the blank composer.
+    pub has_prediction: Signal<bool>,
+    /// Incremented when a desktop double-click on the blank composer accepts the prediction.
+    pub accepted_prediction: Signal<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -541,13 +545,46 @@ impl PluginSpec for SubmitOnEnter {
     }
 }
 
-fn session(returned: Signal<u64>, chose_files: Signal<u64>) -> EditorSession {
+struct AcceptOnDoubleClick {
+    has_prediction: Signal<bool>,
+    accepted: Signal<u64>,
+}
+
+impl PluginSpec for AcceptOnDoubleClick {
+    fn key(&self) -> PluginKey {
+        PluginKey::new("composer-accept-prediction")
+    }
+
+    fn handle_double_click(
+        &self,
+        state: &EditorState,
+        _pos: usize,
+        event: &ClickEvent,
+        _dispatch: &mut dyn FnMut(Transaction),
+    ) -> bool {
+        let plain = !(event.mod_key || event.ctrl || event.alt || event.meta || event.shift);
+        if event.button == 0 && plain && untouched(state.doc()) && self.has_prediction.get_untracked() {
+            self.accepted.update(|times| *times += 1);
+            return true;
+        }
+        false
+    }
+}
+
+fn session(
+    returned: Signal<u64>,
+    chose_files: Signal<u64>,
+    accept_on_double_click: Option<(Signal<bool>, Signal<u64>)>,
+) -> EditorSession {
     let kit = as_typed();
     let schema = kit.schema().clone();
     let enters: Vec<BoxCommand> =
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
     let mut plugins: Vec<Plugin> = vec![Arc::new(SubmitOnEnter { returned }), keymap(bindings), spell::plugin()];
+    if let Some((has_prediction, accepted)) = accept_on_double_click {
+        plugins.push(Arc::new(AcceptOnDoubleClick { has_prediction, accepted }));
+    }
     plugins.extend(markdown(MarkdownOptions::default()));
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
@@ -655,8 +692,21 @@ impl Composer {
         line: f32,
         least: f32,
     ) -> impl IntoElement {
-        let Self { draft, returned, chose_files, blank, handle, label: a11y_label, on_files, naming, spell_check } = self;
-        let session = session(returned, chose_files);
+        let Self {
+            draft,
+            returned,
+            chose_files,
+            blank,
+            handle,
+            label: a11y_label,
+            on_files,
+            naming,
+            spell_check,
+            has_prediction,
+            accepted_prediction,
+        } = self;
+        let accept_on_double_click = is_desktop().then_some((has_prediction, accepted_prediction));
+        let session = session(returned, chose_files, accept_on_double_click);
         let checker = Rc::new(spell::Checker::new());
         let alive = Rc::new(Cell::new(true));
         let spell_gen = Rc::new(Cell::new(0u64));
