@@ -335,25 +335,27 @@ fn build_entries(
         entries.append(&mut commands);
     }
 
-    // Repos to start a new session in, by name or computer (most recent first), once something is typed.
-    let mut repos = Vec::new();
-    if !trimmed.is_empty() {
-        for project in projects.iter().filter(|project| matches_query(trimmed, &[&project.name, &project.computer])).take(6) {
+    // Repos to start a new session in, by name or computer (most recent first).
+    let mut repos: Vec<Entry> = projects
+        .iter()
+        .filter(|project| matches_query(trimmed, &[&project.name, &project.computer]))
+        .take(6)
+        .map(|project| {
             let subtitle = if project.path.is_empty() {
                 project.computer.clone()
             } else {
                 format!("{} · {}", project.computer, project.path)
             };
-            repos.push(Entry {
+            Entry {
                 key: format!("project:{}:{}", project.host_idx, project.id.0),
                 title: format!("New session in {}", project.name),
                 subtitle,
                 shortcut: "",
                 glyph: Icon::Folder,
                 kind: EntryKind::Project { host_idx: project.host_idx, id: project.id.clone() },
-            });
-        }
-    }
+            }
+        })
+        .collect();
 
     // 2. Sessions (ranked: Needs you -> Working -> Recent -> Archived)
     let mut ranked: Vec<&SessionRow> = sessions
@@ -364,9 +366,10 @@ fn build_entries(
         })
         .collect();
     ranked.sort_by_key(|row| (session_rank(row.state, row.archived), std::cmp::Reverse(row.updated_ms)));
-    // A query naming a session by its title looks for that session; otherwise for a repo.
-    let titled = !trimmed.is_empty() && ranked.iter().any(|row| matches_query(trimmed, &[&row.title]));
-    if !titled {
+    // When empty, list recent repos after sessions (matching the placeholder order and keeping ⌘1–⌘9 on top).
+    // When typing, a query naming a session by its title looks for that session; otherwise for a repo.
+    let repos_before_sessions = !trimmed.is_empty() && !ranked.iter().any(|row| matches_query(trimmed, &[&row.title]));
+    if repos_before_sessions {
         entries.append(&mut repos);
     }
 
@@ -679,14 +682,15 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             let list = scroll().max_h(px(360.0)).child(dynamic(move || {
                 let (entries, _) = snapshot.get();
                 if entries.is_empty() {
+                    let empty_copy = match mode() {
+                        Mode::All => "No matching commands, sessions, or repos.",
+                        Mode::Sessions => "No matching sessions or repos.",
+                    };
                     return view()
                         .py_8()
                         .px_4()
                         .items_center()
-                        .child(
-                            label("No matching commands or sessions.", Type::Meta)
-                                .text_color(|| theme().muted_foreground),
-                        )
+                        .child(label(empty_copy, Type::Meta).text_color(|| theme().muted_foreground))
                         .into_element();
                 }
                 let mut rows = Vec::with_capacity(entries.len() + 3);
@@ -871,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn palette_searches_repos_only_when_query_is_non_empty() {
+    fn palette_lists_and_searches_repos() {
         let none = SessionResults::default();
         let projects = vec![
             ProjectEntry {
@@ -896,10 +900,31 @@ mod tests {
                 computer: "This Mac".into(),
             },
         ];
+        let sessions = vec![SessionRow {
+            host_idx: 0,
+            id: SessionId("w1".into()),
+            title: "Bump nsh".into(),
+            folder: Some("Gannet".into()),
+            computer: "This Mac".into(),
+            state: SessionState::Done,
+            archived: false,
+            updated_ms: 1,
+            muted: false,
+        }];
 
-        // Hidden when query is empty
-        let empty = build_entries(Mode::All, "", &projects, &[], false, false, true, &none);
-        assert!(!empty.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
+        // Listed after commands and sessions when query is empty in All mode
+        let empty_all = build_entries(Mode::All, "", &projects, &sessions, false, false, true, &none);
+        let last_session = empty_all.iter().rposition(|e| matches!(e.kind, EntryKind::Session { .. })).unwrap();
+        let first_repo = empty_all.iter().position(|e| matches!(e.kind, EntryKind::Project { .. })).unwrap();
+        assert!(last_session < first_repo);
+        assert_eq!(empty_all[first_repo].title, "New session in Gannet");
+        assert_eq!(empty_all[first_repo].subtitle, "This Mac · ~/code/Gannet");
+
+        // Listed after sessions when query is empty in Sessions mode, keeping ⌘1 on the first session
+        let empty_sessions = build_entries(Mode::Sessions, "", &projects, &sessions, false, false, true, &none);
+        assert!(matches!(&empty_sessions[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
+        assert_eq!(empty_sessions[0].shortcut, "⌘1");
+        assert!(matches!(&empty_sessions[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
 
         // Matches repo name and appears first with computer + path subtitle
         let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, false, true, &none);
