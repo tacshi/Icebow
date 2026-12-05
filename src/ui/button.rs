@@ -1008,4 +1008,24 @@ mod target_tests {
         .press_single();
         assert!(single.item().is_some(), "a single-action press_single bar button produces a direct header item");
     }
+
+    #[test]
+    fn bar_button_symbol_switches_from_monochrome_idle_to_active_and_waiting() {
+        let open = std::rc::Rc::new(std::cell::Cell::new(false));
+        let waits = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (o, w) = (open.clone(), waits.clone());
+        let button = BarButton::new("computer-tools", Icon::Computer, "monochrome:display", || "Computer".into(), || {})
+            .waiting(move || w.get(), "display.trianglebadge.exclamationmark")
+            .open_while(move || o.get(), "display");
+
+        assert_eq!(button.symbol(), "monochrome:display");
+        open.set(true);
+        assert_eq!(button.symbol(), "display");
+        waits.set(true);
+        assert_eq!(button.symbol(), "display.trianglebadge.exclamationmark");
+        open.set(false);
+        assert_eq!(button.symbol(), "display.trianglebadge.exclamationmark");
+        waits.set(false);
+        assert_eq!(button.symbol(), "monochrome:display");
+    }
 }

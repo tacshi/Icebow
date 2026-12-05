@@ -126,7 +126,7 @@ fn symbol(name: &str) -> Option<Retained<UIImage>> {
     if name.is_empty() {
         return None;
     }
-    let image = UIImage::systemImageNamed(&NSString::from_str(name));
+    let image = crate::navigation::system_image(name);
     if image.is_none() {
         log::warn!(target: "js", "menu: no SF Symbol is named `{name}`");
     }

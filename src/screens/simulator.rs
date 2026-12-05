@@ -55,7 +55,7 @@ pub(crate) fn bar_button(stage: Stage, simulators: impl Fn() -> Simulators + Cop
     BarButton::new(
         KEY,
         Icon::Phone,
-        "iphone",
+        "monochrome:iphone",
         move || name(simulators()),
         move || {
             stage.toggle(SurfaceId::simulator());

@@ -42,7 +42,8 @@ use objc2_ui_kit::{
     UIAdaptivePresentationControllerDelegate, UIBarButtonItem, UIBarButtonItemStyle,
     UIBarButtonSystemItem, UIBehavioralStyle, UIButton, UIButtonConfiguration, UIColor,
     UIControlEvents, UIEdgeInsets, UIGestureRecognizer, UIGestureRecognizerDelegate, UIImage,
-    UIInterfaceOrientationMask, UIMenu, UIMenuElement, UIMenuElementAttributes, UIMenuElementState,
+    UIImageSymbolConfiguration, UIInterfaceOrientationMask, UIMenu, UIMenuElement,
+    UIMenuElementAttributes, UIMenuElementState,
     UIMenuOptions, UIModalPresentationStyle, UIModalTransitionStyle, UINavigationBar,
     UINavigationBarAppearance, UINavigationController, UINavigationControllerDelegate,
     UINavigationItem, UINavigationItemLargeTitleDisplayMode, UIPresentationController, UIResponder,
@@ -1623,10 +1624,25 @@ fn make_bar_button(
 /// An SF Symbol image, or `None` when the name is unknown. A "name" that is
 /// SVG markup (`<svg …>`) is an app's own glyph for a button SF Symbols has
 /// none for: drawn at its size in points, as a template the bar tints as it
-/// tints a symbol.
-fn system_image(name: &str) -> Option<Retained<UIImage>> {
+/// tints a symbol. Prefixing an SF Symbol name with `monochrome:` asks UIKit
+/// for its single-layer monochrome rendering (no secondary hierarchical fill)
+/// when the OS supports `configurationPreferringMonochrome` (iOS 16+).
+pub(crate) fn system_image(name: &str) -> Option<Retained<UIImage>> {
     if name.starts_with("<svg") {
         return crate::image::template_svg(name.as_bytes());
+    }
+    if let Some(symbol) = name.strip_prefix("monochrome:") {
+        let name = NSString::from_str(symbol);
+        let class = UIImageSymbolConfiguration::class();
+        // SAFETY: `respondsToSelector:` on the class object.
+        let supports_monochrome: bool = unsafe {
+            msg_send![class, respondsToSelector: sel!(configurationPreferringMonochrome)]
+        };
+        if supports_monochrome {
+            let config = UIImageSymbolConfiguration::configurationPreferringMonochrome();
+            return UIImage::systemImageNamed_withConfiguration(&name, Some(&config));
+        }
+        return UIImage::systemImageNamed(&name);
     }
     UIImage::systemImageNamed(&NSString::from_str(name))
 }
