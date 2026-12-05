@@ -22,7 +22,7 @@ use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 
 use self::composer::Composer;
 use super::{
-    button::{commit_icon_button, small_icon_button},
+    button::{commit_icon_button, secondary_commit_icon_button, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{Type, label},
@@ -492,7 +492,7 @@ where
                 move || can_talk && fingers && !listening() && !talks(),
                 move || {
                     let talk = talk.clone();
-                    small_icon_button(Icon::Talk, || "Talk".into()).on_press(move || talk())
+                    secondary_commit_icon_button(Icon::Talk, || "Talk".into()).on_press(move || talk())
                 },
             )
         });
@@ -528,6 +528,14 @@ where
             true => between,
             false => between.on_press(move || handle.focus()),
         };
+        let actions = view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .child(listening_pill)
+            .child(talk_extra)
+            .child(commit);
         let controls = view()
             .flex_row()
             .items_center()
@@ -535,9 +543,7 @@ where
             .child(adds)
             .child(agent)
             .child(between)
-            .child(listening_pill)
-            .child(talk_extra)
-            .child(commit);
+            .child(actions);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {
@@ -835,8 +841,112 @@ mod tests {
         app.wait_for("label:Send").unwrap();
         app.wait_for("label:Talk").unwrap();
 
+        let talk = app.screen().layout("label:Talk").unwrap().unwrap().bounds;
+        let send = app.screen().layout("label:Send").unwrap().unwrap().bounds;
+        assert!((talk.size.width.0 - send.size.width.0).abs() < 0.5, "Talk ({talk:?}) and Send ({send:?}) share width");
+        assert!(
+            (talk.size.height.0 - send.size.height.0).abs() < 0.5,
+            "Talk ({talk:?}) and Send ({send:?}) share height"
+        );
+        assert!(
+            (talk.origin.y.0 - send.origin.y.0).abs() < 0.5,
+            "Talk ({talk:?}) and Send ({send:?}) share vertical alignment"
+        );
+        let gap = send.origin.x.0 - (talk.origin.x.0 + talk.size.width.0);
+        assert!((gap - 8.0).abs() < 0.5, "expected 8pt gap between Talk and Send, got {gap}");
+
         app.press("label:Send").unwrap();
         app.wait_for("text:sent:run the tests").unwrap();
+    }
+
+    #[test]
+    fn phone_talk_beside_stop_matches_stop_size_and_fits_narrow_width() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::Pick;
+
+        #[component]
+        fn RunningPhoneLine() -> impl IntoElement {
+            let options = move || {
+                vec![Choosable {
+                    key: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    says: "Gemini 4 Neon Ultra Long Preview Name".into(),
+                    own: false,
+                    default_value: "neon".into(),
+                    choices: vec![Pick {
+                        key: "neon".into(),
+                        name: "Gemini 4 Neon Ultra Long Preview Name".into(),
+                        about: "".into(),
+                    }],
+                    chosen: "neon".into(),
+                }]
+            };
+            let agent = AgentMenu {
+                takers: Vec::new,
+                on_take: |_: &SharedString| {},
+                title: || "Agent".into(),
+                options,
+                on_open: || {},
+                on_choose: |_: &SharedString, _: &SharedString| {},
+                on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
+                pinned: Vec::new,
+                on_pin: |_: &SharedString, _: &SharedString| {},
+            }
+            .build(|| "Antigravity".into());
+            let line = Line {
+                draft: signal(String::new()),
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Say what you want\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: |_| {},
+                on_talk: Some(Box::new(|| {})),
+                talking: Some(signal(false)),
+                voice_level: Some(signal(0.0_f32)),
+                stop: Some(Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
+                over: None,
+                has_files: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+                spell_check: None,
+            }
+            .build(Some(add_menu(|| vec![Adding::Photos, Adding::Files], |_| {})), Some(agent), None::<View>)
+            .test_id("the-line");
+            view().w_full().p_4().child(line)
+        }
+
+        for width in [390.0_f32, 320.0_f32] {
+            let mut config = EngineConfig::new(Root::of::<RunningPhoneLine>());
+            config.environment.os = Os::Ios;
+            config.viewport = Size::new(Points(width), Points(800.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("label:Talk").unwrap();
+            app.wait_for("label:Stop").unwrap();
+            let line = app.screen().layout("id:the-line").unwrap().unwrap().bounds;
+            let talk = app.screen().layout("label:Talk").unwrap().unwrap().bounds;
+            let stop = app.screen().layout("label:Stop").unwrap().unwrap().bounds;
+            assert!(
+                (talk.size.width.0 - 44.0).abs() < 0.5 && (talk.size.height.0 - 44.0).abs() < 0.5,
+                "width={width}: Talk ({talk:?}) should be a 44x44pt touch target"
+            );
+            assert!(
+                (talk.size.width.0 - stop.size.width.0).abs() < 0.5
+                    && (talk.size.height.0 - stop.size.height.0).abs() < 0.5,
+                "width={width}: Talk ({talk:?}) should match Stop ({stop:?})"
+            );
+            assert!(
+                stop.origin.x.0 + stop.size.width.0 <= line.origin.x.0 + line.size.width.0 + 0.5,
+                "width={width}: Stop ({stop:?}) overflowed line ({line:?})"
+            );
+        }
     }
 
     #[test]
