@@ -1248,6 +1248,13 @@ impl Sessions {
         Ok(())
     }
 
+    pub(super) fn pin(self: &Arc<Self>, session: &SessionId, pinned: bool) -> Result<()> {
+        if let Some(event) = self.store().pin(session, pinned)? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
     fn project_at(&self, path: &str) -> Result<ProjectId> {
         let folder = projects::look(path)?;
         let at = folder.path.to_string_lossy().into_owned();
@@ -2520,6 +2527,7 @@ mod exit_tests {
     fn helper_summary() -> SessionSummary {
         SessionSummary {
             role_hooks_muted: false,
+            pinned: false,
             id: SessionId("w2".into()),
             title: "Helper".into(),
             asked: None,

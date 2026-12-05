@@ -257,6 +257,7 @@ impl Host {
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
+            Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
             Call::Choose { session, request, choice, override_agent, override_chosen } => {
                 sessions.choose(&session, &request, &choice, override_agent.as_deref(), &override_chosen).map(done)
             }
