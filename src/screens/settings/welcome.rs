@@ -53,28 +53,154 @@ pub(crate) fn step(desk: Desk) -> Option<&'static str> {
     steps(desk).into_iter().find(|step| !prefs.welcomed(step))
 }
 
-/// Settings' way to the sessions the person has in the agents' own apps, for the host this device
-/// works with: whether new ones keep coming in, and bringing in more of those from before, which
-/// shows that step of setting up again.
-pub(crate) fn from_apps(desk: Desk, open: Open) -> impl IntoElement {
-    let host = move || desk.own().unwrap_or_else(|| desk.current());
-    let new_ones = move || host().settings().is_some_and(|settings| settings.bring_in_new);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportPhase {
+    Idle,
+    Requested,
+    Bringing,
+}
+
+/// Settings → Import: live controls for bringing in sessions from Claude Code and Codex on `host`,
+/// both automatically as new ones go quiet and on demand by time range and folder.
+pub(crate) fn import_on(host: Host) -> impl IntoElement {
+    view()
+        .child(when(
+            move || !host.has_host(),
+            || note("Pair a computer first to import sessions from Claude Code and Codex."),
+        ))
+        .child(when(move || host.has_host(), move || import_body(host)))
+}
+
+fn import_body(host: Host) -> impl IntoElement {
+    host.look_settings();
+    let days = signal(SharedString::from(USUAL_DAYS));
+    let passed: Signal<HashSet<String>> = signal(HashSet::new());
+    let phase = signal(ImportPhase::Idle);
+    let imported: Signal<Option<u32>> = signal(None);
+    let baseline_sessions = signal(0_usize);
+    effect(move || {
+        let range = days.get();
+        imported.set(None);
+        host.look_kept(since(&range));
+    });
+    effect(move || {
+        let bringing = host.settings().and_then(|settings| settings.bringing);
+        let sessions_now = host.sessions().len();
+        match (phase.get_untracked(), bringing.is_some()) {
+            (_, true) => phase.set(ImportPhase::Bringing),
+            (ImportPhase::Bringing, false) => {
+                phase.set(ImportPhase::Idle);
+                host.look_kept(since(&days.get_untracked()));
+            }
+            (ImportPhase::Requested, false) if sessions_now > baseline_sessions.get_untracked() => {
+                phase.set(ImportPhase::Idle);
+                host.look_kept(since(&days.get_untracked()));
+            }
+            _ => {}
+        }
+    });
+    let kept = move || host.kept();
+    let chosen = move || {
+        let passed = passed.get();
+        kept().unwrap_or_default().into_iter().filter(|folder| !passed.contains(&folder.folder)).collect::<Vec<_>>()
+    };
+    let count = move || chosen().iter().map(KeptFolder::sessions).sum::<u32>();
+    let bringing = move || host.settings().and_then(|settings| settings.bringing);
+    let busy = move || bringing().is_some() || phase.get() != ImportPhase::Idle;
+    let about = move || {
+        SharedString::from(match kept() {
+            None => "Looking for sessions from Claude Code and Codex\u{2026}".to_owned(),
+            Some(all) if all.is_empty() => match imported.get() {
+                Some(1) => "Imported 1 session. No other unimported sessions in that time.".to_owned(),
+                Some(many) => format!("Imported {many} sessions. No other unimported sessions in that time."),
+                None => "No unimported sessions from Claude Code or Codex in that time.".to_owned(),
+            },
+            Some(all) => format!(
+                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Gannet keeps a \
+                 copy, and the same agent picks each up again when you write in it.",
+                all.iter().map(KeptFolder::sessions).sum::<u32>(),
+                all.len()
+            ),
+        })
+    };
+    let new_ones = move || host.settings().is_some_and(|settings| settings.bring_in_new);
     let keep = setting(
         "Keep bringing in new ones",
-        "Sessions you start in a terminal or in those apps show up here once they go quiet there.",
+        "Sessions you start in a terminal or in Claude Code or Codex show up here once they go quiet there.",
         toggle("Keep bringing in new ones", new_ones, move |on| {
-            host().set("bring_in_new", if on { "true" } else { "false" })
+            host.set("bring_in_new", if on { "true" } else { "false" })
         }),
     );
-    let more = setting(
-        "Earlier sessions",
-        "Pick the folders and how far back, in the home column.",
-        row_button("Bring in\u{2026}").on_press(move || {
-            desk.prefs().set_welcomed(HISTORY, false);
-            open.set(None);
-        }),
+    let when_from = setting(
+        "Time range",
+        "",
+        pick(|| "Time range".into(), window_picks, move || days.get(), move |key: &SharedString| days.set(key.clone())),
     );
-    group_of("Sessions from Claude Code and Codex", view().child(keep).child(rule()).child(more))
+    let status = move || {
+        if let Some(now) = bringing() {
+            return SharedString::from(format!("Bringing in {} of {}\u{2026}", now.done, now.of));
+        }
+        if phase.get() != ImportPhase::Idle {
+            return SharedString::from("Starting import\u{2026}");
+        }
+        if kept().is_none() {
+            return SharedString::from("Checking\u{2026}");
+        }
+        match count() {
+            0 => SharedString::from("No sessions selected."),
+            1 => SharedString::from("1 session ready to import."),
+            many => SharedString::from(format!("{many} sessions ready to import.")),
+        }
+    };
+    let import_label = move || {
+        if busy() {
+            return SharedString::from("Importing\u{2026}");
+        }
+        match count() {
+            0 => SharedString::from("Import"),
+            1 => SharedString::from("Import 1 session"),
+            many => SharedString::from(format!("Import {many} sessions")),
+        }
+    };
+    let do_import = move || {
+        if busy() || count() == 0 {
+            return;
+        }
+        let all = kept().unwrap_or_default();
+        let (chosen, skipped): (Vec<KeptFolder>, Vec<KeptFolder>) =
+            all.into_iter().partition(|folder| !passed.with_untracked(|passed| passed.contains(&folder.folder)));
+        let total = chosen.iter().map(KeptFolder::sessions).sum::<u32>();
+        let names = |folders: Vec<KeptFolder>| folders.into_iter().map(|folder| folder.folder).collect();
+        baseline_sessions.set(host.sessions().len());
+        imported.set(Some(total));
+        phase.set(ImportPhase::Requested);
+        host.bring_in(since(&days.get_untracked()), names(chosen), names(skipped));
+    };
+    let controls = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            row_button("Refresh")
+                .test_id("settings-import-refresh")
+                .disabled(move || kept().is_none() || busy())
+                .on_press(move || {
+                    imported.set(None);
+                    host.look_kept(since(&days.get_untracked()));
+                }),
+        )
+        .child(
+            button(Variant::Primary, Size::Sm, import_label)
+                .test_id("settings-import-go")
+                .disabled(move || count() == 0 || busy())
+                .on_press(do_import),
+        );
+    let action_row = setting("Selected sessions", status, controls);
+    view()
+        .child(view().mb_6().child(note(about)))
+        .child(group_of("Automatic", keep))
+        .child(group_of("Earlier sessions", view().child(when_from).child(rule()).child(action_row)))
+        .child(folder_group(host, kept, passed))
 }
 
 /// The first question on a computer Gannet has never run on: whether the agents work here or on
@@ -312,6 +438,52 @@ fn kept_by(folder: &KeptFolder) -> String {
     by.join(" \u{b7} ")
 }
 
+fn window_picks() -> Vec<Pick> {
+    [("7", "Last 7 days"), ("30", "Last 30 days"), ("90", "Last 90 days"), ("all", "Everything")]
+        .into_iter()
+        .map(|(key, name)| Pick { key: key.into(), name: name.into(), about: SharedString::default() })
+        .collect()
+}
+
+fn folder_group(
+    host: Host,
+    kept: impl Fn() -> Option<Vec<KeptFolder>> + Copy + 'static,
+    passed: Signal<HashSet<String>>,
+) -> impl IntoElement {
+    let row = move |folder: ReadSignal<KeptFolder>, index: ReadSignal<usize>| {
+        let shown = folder.with_untracked(|folder| host.written(&folder.folder));
+        let toggle_name = SharedString::from(format!("Bring in {shown}"));
+        let name = stored(folder.with_untracked(|folder| folder.folder.clone()));
+        let on = move || !passed.with(|passed| name.with(|name| passed.contains(name)));
+        let flip = move |on: bool| {
+            let name = name.get();
+            passed.update(|passed| {
+                if on {
+                    passed.remove(&name);
+                } else {
+                    passed.insert(name);
+                }
+            });
+        };
+        let says = move || {
+            folder.with(|folder| {
+                let ago = crate::timeline::ago(host.now_ms(), folder.newest_ms).to_lowercase();
+                SharedString::from(format!("{} \u{b7} {} \u{b7} last {ago}", folder.sessions(), kept_by(folder)))
+            })
+        };
+        view().child(when(move || index.get() > 0, rule)).child(setting(shown, says, toggle(toggle_name, on, flip)))
+    };
+    when(
+        move || kept().is_some_and(|all| !all.is_empty()),
+        move || {
+            group_of(
+                "Folders",
+                each(move || kept().unwrap_or_default(), |folder: &KeptFolder| folder.folder.clone(), row),
+            )
+        },
+    )
+}
+
 fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     host.look_settings();
     let days = signal(SharedString::from(USUAL_DAYS));
@@ -339,53 +511,17 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
             ),
         })
     };
-    let row = move |folder: ReadSignal<KeptFolder>, _| {
-        let shown = folder.with_untracked(|folder| host.written(&folder.folder));
-        let name = stored(folder.with_untracked(|folder| folder.folder.clone()));
-        let on = move || !passed.with(|passed| name.with(|name| passed.contains(name)));
-        let flip = move |on: bool| {
-            let name = name.get();
-            passed.update(|passed| {
-                if on {
-                    passed.remove(&name);
-                } else {
-                    passed.insert(name);
-                }
-            });
-        };
-        let says = move || {
-            folder.with(|folder| {
-                let ago = crate::timeline::ago(host.now_ms(), folder.newest_ms).to_lowercase();
-                SharedString::from(format!("{} \u{b7} {} \u{b7} last {ago}", folder.sessions(), kept_by(folder)))
-            })
-        };
-        setting(shown, says, toggle("Bring in", on, flip))
-    };
-    let window = move || {
-        [("7", "Last 7 days"), ("30", "Last 30 days"), ("90", "Last 90 days"), ("all", "Everything")]
-            .into_iter()
-            .map(|(key, name)| Pick { key: key.into(), name: name.into(), about: SharedString::default() })
-            .collect::<Vec<_>>()
-    };
     let keep_new = signal(true);
     let keep = setting(
         "Keep bringing in new ones",
         "Sessions you start in a terminal or in those apps show up here once they go quiet there.",
         toggle("Keep bringing in new ones", move || keep_new.get(), move |on| keep_new.set(on)),
     );
-    let folders = when(
-        move || kept().is_some_and(|all| !all.is_empty()),
-        move || {
-            group_of(
-                "Folders",
-                each(move || kept().unwrap_or_default(), |folder: &KeptFolder| folder.folder.clone(), row),
-            )
-        },
-    );
+    let folders = folder_group(host, kept, passed);
     let when_from = setting(
         "Bring in",
         "",
-        pick(|| "Bring in".into(), window, move || days.get(), move |key: &SharedString| days.set(key.clone())),
+        pick(|| "Bring in".into(), window_picks, move || days.get(), move |key: &SharedString| days.set(key.clone())),
     );
     let progress = when(
         move || bringing().is_some(),

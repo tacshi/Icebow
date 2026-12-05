@@ -1158,8 +1158,14 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     // Outside the host's own folder, whose sessions are Gannet's and never brought in.
     let apps = home.with_extension("apps");
     let web = apps.join("web");
+    let hidden = apps.join(".codex/worktrees/abc/repo");
+    let outside = home.with_extension("outside");
     std::fs::create_dir_all(&web).unwrap();
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
     let at = web.to_string_lossy().into_owned();
+    let at_hidden = hidden.to_string_lossy().into_owned();
+    let at_outside = outside.to_string_lossy().into_owned();
     // The variable is read only when sessions are brought in, which no other test here does.
     unsafe { std::env::set_var("GANNET_AGENT_HISTORY", &apps) };
     kept_file(
@@ -1170,6 +1176,22 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
                 "message": { "role": "user", "content": "Why does the auth test flake?" } }),
             json!({ "type": "assistant", "timestamp": "2026-12-01T10:00:09.000Z",
                 "message": { "role": "assistant", "content": [{ "type": "text", "text": "A race in setup." }] } }),
+        ],
+    );
+    kept_file(
+        &apps.join(".claude/projects/-hidden/c-2.jsonl"),
+        &[
+            json!({ "type": "ai-title", "aiTitle": "Hidden folder session" }),
+            json!({ "type": "user", "cwd": at_hidden, "entrypoint": "cli", "timestamp": "2026-12-01T11:00:00.000Z",
+                "message": { "role": "user", "content": "Check hidden folder" } }),
+        ],
+    );
+    kept_file(
+        &apps.join(".claude/projects/-outside/c-3.jsonl"),
+        &[
+            json!({ "type": "ai-title", "aiTitle": "Outside home session" }),
+            json!({ "type": "user", "cwd": at_outside, "entrypoint": "cli", "timestamp": "2026-12-01T12:00:00.000Z",
+                "message": { "role": "user", "content": "Check outside folder" } }),
         ],
     );
     kept_file(
@@ -1190,13 +1212,20 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     connected(&updates);
     let kept = gannet_client::ask_once(&home, Call::Kept { since_ms: 0 }).unwrap();
     let kept: Vec<gannet_proto::KeptFolder> = serde_json::from_value(kept["kept"].clone()).unwrap();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!((kept[0].folder.as_str(), kept[0].sessions()), (at.as_str(), 2));
-    let names: Vec<&str> = kept[0].agents.iter().map(|by| by.name.as_str()).collect();
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    let web_kept = kept.iter().find(|k| k.folder == at).expect("web folder offered");
+    assert_eq!(web_kept.sessions(), 2);
+    let names: Vec<&str> = web_kept.agents.iter().map(|by| by.name.as_str()).collect();
     assert!(names.contains(&"Claude Code") && names.contains(&"Codex"), "{names:?}");
-    assert!(own.does(Call::BringIn { since_ms: 0, folders: vec![at.clone()], passed: Vec::new() }));
-    let brought = sessions_when(&updates, |sessions| sessions.len() == 2);
+    assert!(own.does(Call::BringIn {
+        since_ms: 0,
+        folders: vec![at.clone(), at_hidden.clone(), at_outside.clone()],
+        passed: Vec::new(),
+    }));
+    let brought = sessions_when(&updates, |sessions| sessions.len() == 4);
     assert!(brought.iter().all(|session| session.settled && session.state == SessionState::Done), "{brought:?}");
+    assert!(brought.iter().any(|s| s.title == "Hidden folder session"), "hidden folder session is still imported");
+    assert!(brought.iter().any(|s| s.title == "Outside home session"), "outside home session is still imported");
     let fixed = brought.iter().find(|session| session.title == "Fix the flaky test").expect("titled as Claude did");
     let told = gannet_client::ask_once(&home, Call::Describe { session: fixed.id.clone() }).unwrap();
     let told = told["told"].as_str().unwrap_or_default().to_owned();
@@ -1204,6 +1233,14 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     let again = gannet_client::ask_once(&home, Call::Kept { since_ms: 0 }).unwrap();
     assert_eq!(again["kept"], json!([]), "none is offered twice");
     settings_where(&updates, |settings| settings.bringing.is_none());
+    let (_late, late_updates) = device(&home);
+    let projects = until(&late_updates, |update| match update {
+        Update::Projects(projects) => Some(projects.clone()),
+        _ => None,
+    });
+    assert_eq!(projects.len(), 1, "only user-created folder under home becomes a project: {projects:?}");
+    assert_eq!(projects[0].name, "web");
+    unsafe { std::env::remove_var("GANNET_AGENT_HISTORY") };
 }
 
 /// `@role` sidecars: their settings, and invoking, reusing, resetting and reading them.
