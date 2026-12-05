@@ -68,6 +68,87 @@ fn resolves_project_for_github_url_and_ignores_foreign_repos() {
 }
 
 #[test]
+fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback() {
+    let project = |id: &str, name: &str, slug: Option<&str>| Project {
+        id: ProjectId(id.into()),
+        name: name.into(),
+        path: format!("/tmp/{id}"),
+        repository: true,
+        branch: None,
+        github: true,
+        github_repo: slug.map(str::to_owned),
+        added_ms: 0,
+    };
+    let link = |url: &str, repo: &str| GitHubLink {
+        kind: GitHubKind::PullRequest,
+        number: 205,
+        title: String::new(),
+        url: url.into(),
+        state: "open".into(),
+        repo: repo.into(),
+        head_sha: None,
+        draft: false,
+    };
+
+    // Repo renamed on GitHub (URL has new slug, local remote & link.repo still have old slug).
+    let renamed = [project("p1", "Alton", Some("tacshi/Gannet"))];
+    assert_eq!(
+        resolve_link_project(
+            &renamed,
+            &link("https://github.com/tacshi/Alton/pull/205", "tacshi/Gannet"),
+            &["Alton".into()],
+        ),
+        Some(ProjectId("p1".into()))
+    );
+
+    // Pre-rename link opened after local remote was updated to the new slug: falls back to session project.
+    let updated = [project("p1", "Alton", Some("tacshi/Alton")), project("p2", "nsh", Some("other/nsh"))];
+    assert_eq!(
+        resolve_link_project(
+            &updated,
+            &link("https://github.com/tacshi/Gannet/pull/203", "tacshi/Gannet"),
+            &["Alton".into()],
+        ),
+        Some(ProjectId("p1".into()))
+    );
+
+    // Project has github=true but github_repo not yet populated (or older daemon), and link has empty repo.
+    let uncached = [project("p1", "Alton", None)];
+    assert_eq!(
+        resolve_link_project(&uncached, &link("https://github.com/tacshi/Alton/pull/205", ""), &["Alton".into()]),
+        Some(ProjectId("p1".into()))
+    );
+
+    // Two checkouts of the same repo: prefers the checkout belonging to the session.
+    let duplicate = [project("p1", "Alton", Some("tacshi/Alton")), project("p2", "Alton-2", Some("tacshi/Alton"))];
+    assert_eq!(
+        resolve_link_project(
+            &duplicate,
+            &link("https://github.com/tacshi/Alton/pull/205", "tacshi/Alton"),
+            &["Alton-2".into()],
+        ),
+        Some(ProjectId("p2".into()))
+    );
+
+    // Multi-project session tie-breaks by repo name or unique matching owner.
+    let multi = [project("p1", "Alton", Some("tacshi/Gannet")), project("p2", "nsh", Some("other/nsh"))];
+    assert_eq!(
+        resolve_link_project(
+            &multi,
+            &link("https://github.com/tacshi/Alton/pull/205", ""),
+            &["Alton".into(), "nsh".into()],
+        ),
+        Some(ProjectId("p1".into()))
+    );
+
+    // Foreign repo with no session projects falls back to None (opens externally).
+    assert_eq!(
+        resolve_link_project(&updated, &link("https://github.com/other/foreign/pull/99", "other/foreign"), &[]),
+        None
+    );
+}
+
+#[test]
 fn display_body_preserves_long_markdown_and_checks_badge_prioritizes_failures() {
     let long = "x".repeat(4000);
     assert_eq!(display_body(&long).len(), 4000);

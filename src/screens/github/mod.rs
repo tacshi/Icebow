@@ -175,10 +175,9 @@ fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, numbe
     pick(host, open, Some(Picked { project, kind, number }));
 }
 
-pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink) {
-    let slug = parse_github_repo_slug(&link.url).unwrap_or_else(|| link.repo.clone());
+pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink, session_projects: &[String]) {
     let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
-    if let Some(project) = resolve_project(&projects, &slug) {
+    if let Some(project) = resolve_link_project(&projects, link, session_projects) {
         open_item(host, open, project, link.kind, link.number);
     } else if !link.url.is_empty() {
         drop(open_url(link.url.clone()));
@@ -213,7 +212,73 @@ fn parse_github_repo_slug(url: &str) -> Option<String> {
 }
 
 fn resolve_project(projects: &[Project], slug: &str) -> Option<ProjectId> {
+    if slug.is_empty() {
+        return None;
+    }
     projects.iter().find(|p| p.github_repo.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(slug))).map(|p| p.id.clone())
+}
+
+fn project_matching_slug(projects: &[Project], slug: &str, session_projects: &[String]) -> Option<ProjectId> {
+    if slug.is_empty() {
+        return None;
+    }
+    if !session_projects.is_empty()
+        && let Some(project) = projects
+            .iter()
+            .filter(|p| session_projects.iter().any(|name| name == &p.name))
+            .find(|p| p.github_repo.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(slug)))
+    {
+        return Some(project.id.clone());
+    }
+    resolve_project(projects, slug)
+}
+
+fn resolve_link_project(projects: &[Project], link: &GitHubLink, session_projects: &[String]) -> Option<ProjectId> {
+    let url_slug = parse_github_repo_slug(&link.url);
+    if let Some(slug) = url_slug.as_deref()
+        && let Some(project) = project_matching_slug(projects, slug, session_projects)
+    {
+        return Some(project);
+    }
+    if let Some(project) = project_matching_slug(projects, &link.repo, session_projects) {
+        return Some(project);
+    }
+    if session_projects.is_empty() {
+        return None;
+    }
+    let session_gh: Vec<&Project> =
+        projects.iter().filter(|p| p.github && session_projects.iter().any(|name| name == &p.name)).collect();
+    if session_gh.len() == 1 {
+        return Some(session_gh[0].id.clone());
+    }
+    if session_gh.len() > 1 {
+        let slugs = [url_slug.as_deref(), (!link.repo.is_empty()).then_some(link.repo.as_str())];
+        for slug in slugs.into_iter().flatten() {
+            if let Some((_, repo_name)) = slug.split_once('/')
+                && let Some(project) = session_gh.iter().find(|p| p.name.eq_ignore_ascii_case(repo_name))
+            {
+                return Some(project.id.clone());
+            }
+        }
+        for slug in slugs.into_iter().flatten() {
+            if let Some((owner, _)) = slug.split_once('/') {
+                let mut same_owner = session_gh.iter().filter(|p| {
+                    p.github_repo
+                        .as_deref()
+                        .and_then(|s| s.split_once('/'))
+                        .is_some_and(|(o, _)| o.eq_ignore_ascii_case(owner))
+                });
+                if let (Some(only), None) = (same_owner.next(), same_owner.next()) {
+                    return Some(only.id.clone());
+                }
+            }
+        }
+        let mut without_slug = session_gh.iter().filter(|p| p.github_repo.is_none());
+        if let (Some(only), None) = (without_slug.next(), without_slug.next()) {
+            return Some(only.id.clone());
+        }
+    }
+    None
 }
 
 pub(super) fn close(host: Host, open: Open) {
@@ -304,9 +369,19 @@ pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, off
         }
         PrOffer::ReadyToMerge { pr, .. } => {
             if let Some(link) = session.links.iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == *pr) {
-                open_link(host, open, link);
+                open_link(host, open, link, &session.projects);
             } else if let Some(url) = session.pr_watch.as_ref().map(|w| &w.url).filter(|u| !u.is_empty()) {
-                drop(open_url(url.clone()));
+                let link = GitHubLink {
+                    kind: GitHubKind::PullRequest,
+                    number: *pr,
+                    title: String::new(),
+                    url: url.clone(),
+                    state: String::new(),
+                    repo: String::new(),
+                    head_sha: None,
+                    draft: false,
+                };
+                open_link(host, open, &link, &session.projects);
             }
         }
         PrOffer::Unknown => {}

@@ -274,7 +274,7 @@ fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSum
             if let Some(link) =
                 session.links.iter().find(|l| l.kind == *gh_kind && l.number == *number && l.repo == *repo)
             {
-                github::open_link(host, gh, link);
+                github::open_link(host, gh, link, &session.projects);
             }
         }
         Kind::PrAutoWake => {
@@ -569,8 +569,10 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     let ci = computed(move || host.github_enabled().then(|| of().as_ref().and_then(running_checks)).flatten());
     let pr = computed(move || host.github_enabled().then(|| of().as_ref().and_then(pull_request)).flatten());
     let open_pr = move || {
-        if let Some(link) = pr.get_untracked() {
-            github::open_link(host, gh, &link);
+        if let Some(session) = untracked(of)
+            && let Some(link) = pull_request(&session)
+        {
+            github::open_link(host, gh, &link, &session.projects);
         }
     };
     let checks = when(

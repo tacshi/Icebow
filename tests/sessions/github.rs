@@ -345,6 +345,45 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
 }
 
 #[test]
+fn the_pull_request_chip_opens_built_in_github_view_when_pr_url_has_renamed_repo() -> Result<(), String> {
+    let bench = Bench::new("github-pr-chip-renamed");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    app.wait_for("label:Work in tide-tables")?;
+    app.press("label:Work in tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Look over the tide times")?;
+    let link = alton_proto::Call::GitHubLink {
+        session: alton_proto::SessionId("w1".into()),
+        link: alton_proto::GitHubLink {
+            kind: alton_proto::GitHubKind::PullRequest,
+            number: 12,
+            title: "Fix the Tuesday times".into(),
+            url: "https://github.com/ada/tide-tables-renamed/pull/12".into(),
+            state: "open".into(),
+            repo: "ada/tide-tables".into(),
+            head_sha: None,
+            draft: false,
+        },
+    };
+    let linked = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        alton_client::ask_once(&bench.home, link.clone()).is_ok()
+    });
+    assert!(linked, "the host never linked #12");
+
+    app.wait_for("id:open-pull-request")?;
+    app.press("id:open-pull-request")?;
+    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    Ok(())
+}
+
+#[test]
 fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result<(), String> {
     let gh = built("examples/fake_gh");
 
