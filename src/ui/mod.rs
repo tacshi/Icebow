@@ -76,3 +76,4 @@ pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
     quota_subtitle,
 };
+pub(crate) use widgets::tunnels::{TunnelRow, tunnels_card};

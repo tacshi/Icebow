@@ -5,29 +5,31 @@
 use std::time::Duration;
 
 use alton_proto::{
-    Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId, SessionSummary, Task,
+    Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId, SessionSummary, Shell, Task,
+    TerminalId,
 };
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::{github, panels::background};
+use super::{github, panels::background, sessions};
 use crate::{
     host::Host,
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
-        BarButton, Corner, Icon, Ink, PullRequestChipStatus, Running, STRONG, Type, corner, dialog_frame, icon,
-        icon_of, ink, label, listed, pull_request_chip, running_chip,
+        BarButton, Corner, Icon, Ink, PullRequestChipStatus, Running, STRONG, Size, Type, Variant, button as ui_button,
+        corner, dialog_frame, icon, icon_of, ink, label, listed, pull_request_chip, running_chip,
     },
 };
 
 /// What the button, its list and its sheet are called.
 const NAME: &str = "Results";
 const TICKS: Duration = Duration::from_secs(1);
-const WIDE: f32 = 300.0;
+const WIDE: f32 = 330.0;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Kind {
+    DevServer { terminal: TerminalId, url: Option<String> },
     Changes,
     Files,
     Checks,
@@ -41,6 +43,7 @@ enum Kind {
 impl Kind {
     fn name(&self) -> &'static str {
         match self {
+            Kind::DevServer { .. } => "Dev server",
             Kind::Changes => "Changes",
             Kind::Files => "Files",
             Kind::Checks => "Checks",
@@ -55,6 +58,7 @@ impl Kind {
 
     fn glyph(&self) -> Icon {
         match self {
+            Kind::DevServer { .. } => Icon::Terminal,
             Kind::Changes => Icon::Changes,
             Kind::Files => Icon::File,
             Kind::Checks => Icon::Branch,
@@ -67,10 +71,42 @@ impl Kind {
         }
     }
 
-    /// Checks open on the forge, in the browser; the rest in Alton.
+    /// Checks and desktop dev-server previews open in the browser; the rest open in Alton.
     fn leaves(&self) -> bool {
-        *self == Kind::Checks
+        matches!(self, Kind::Checks) || (is_desktop() && matches!(self, Kind::DevServer { url: Some(_), .. }))
     }
+}
+
+fn dev_server_says(shell: &Shell) -> String {
+    let Some(server) = &shell.dev_server else { return shell.title.clone() };
+    let name = server.display_name(shell.command.as_deref());
+    if let Some(code) = shell.ended {
+        return format!("{name} \u{b7} exited ({code})");
+    }
+    match server.port {
+        Some(port) => format!("{name} \u{b7} localhost:{port}"),
+        None => format!("{name} \u{b7} starting\u{2026}"),
+    }
+}
+
+fn dev_server_chip_says(shell: &Shell) -> String {
+    let Some(server) = &shell.dev_server else { return shell.title.clone() };
+    let name = server.display_name(shell.command.as_deref());
+    match server.port {
+        Some(port) => format!("{name} \u{b7} :{port}"),
+        None => name.to_owned(),
+    }
+}
+
+fn open_dev_server(host: Host, terminal: &TerminalId, url: Option<&str>, live: bool) {
+    if is_desktop()
+        && live
+        && let Some(url) = url
+        && sessions::open_host_localhost_url(host, url)
+    {
+        return;
+    }
+    host.shells().focus_terminal(terminal);
 }
 
 /// One line of the list: what it is, what it says of it, whether it is under way, and (checks)
@@ -265,8 +301,9 @@ fn open_checks(ci: Option<&Ci>) {
     }
 }
 
-fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSummary, kind: &Kind) {
+fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSummary, kind: &Kind, live: bool) {
     match kind {
+        Kind::DevServer { terminal, url } => open_dev_server(host, terminal, url.as_deref(), live),
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
         Kind::Checks => open_checks(session.ci.as_ref()),
@@ -303,7 +340,18 @@ fn lines(
     let session = move || of().and_then(|id| host.session(&id));
     let all = move || {
         let Some(session) = session() else { return Vec::new() };
-        let mut items = rows(&session);
+        let mut items: Vec<Row> = host
+            .shells()
+            .dev_servers_for(&session.id)
+            .into_iter()
+            .map(|shell| {
+                let url = shell.dev_server.as_ref().and_then(|server| server.preview_url());
+                let says = dev_server_says(&shell);
+                let live = shell.ended.is_none();
+                Row { kind: Kind::DevServer { terminal: shell.id, url }, says, live, merged: false }
+            })
+            .collect();
+        items.extend(rows(&session));
         for canvas in host.canvases_for(Some(&session.id)) {
             let says = if canvas.rev > 1 { format!("{} · rev {}", canvas.title, canvas.rev) } else { canvas.title };
             items.push(Row {
@@ -324,7 +372,9 @@ fn lines(
         let kind_label = kind.name();
         let kind_glyph = kind.glyph();
         let kind_press = kind.clone();
-        crate::ui::pressable()
+        let primary = crate::ui::pressable()
+            .flex_1()
+            .min_w(px(0.0))
             .rounded(|| corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
             .accessibility_label(move || Some(SharedString::from(format!("{kind_label}, {}", says()))))
@@ -333,11 +383,50 @@ fn lines(
                     if kind_press != Kind::PrAutoWake {
                         on_open();
                     }
-                    open(host, gh, stage, &session, &kind_press);
+                    open(host, gh, stage, &session, &kind_press, row.with_untracked(|r| r.live));
                 }
             })
-            .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end))
-            .into_element()
+            .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end));
+
+        if let Kind::DevServer { terminal, url } = kind {
+            let logs_id = terminal.clone();
+            let stop_id = terminal.clone();
+            let show_logs = is_desktop() && url.is_some();
+            let logs_btn = when(
+                move || show_logs && live(),
+                move || {
+                    let logs_id = logs_id.clone();
+                    ui_button(Variant::Default, Size::Xs, "Logs")
+                        .accessibility_label("Open dev server logs")
+                        .on_press(move || {
+                            on_open();
+                            host.shells().focus_terminal(&logs_id);
+                        })
+                },
+            );
+            let stop_btn = dynamic(move || {
+                let stop_id = stop_id.clone();
+                if live() {
+                    ui_button(Variant::Danger, Size::Xs, "Stop")
+                        .accessibility_label("Stop dev server")
+                        .on_press(move || host.shells().close_terminal(&stop_id))
+                        .into_element()
+                } else {
+                    ui_button(Variant::Ghost, Size::Xs, "Dismiss")
+                        .accessibility_label("Dismiss ended dev server")
+                        .on_press(move || host.shells().close_terminal(&stop_id))
+                        .into_element()
+                }
+            });
+            return view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(primary)
+                .child(view().flex_row().flex_shrink_0().items_center().gap_1().pr_1().child(logs_btn).child(stop_btn))
+                .into_element();
+        }
+        primary.into_element()
     };
     view().gap_1().test_id("results").child(each(all, |row: &Row| (row.kind.clone(), row.merged), line))
 }
@@ -350,9 +439,13 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
     let summary = computed(move || {
         session()
             .map(|session| {
-                let (count, tone) = tray_summary(&session);
+                let (count, mut tone) = tray_summary(&session);
                 let canvases = host().canvases_for(Some(&session.id)).len();
-                (count + canvases, tone)
+                let servers = host().shells().dev_servers_for(&session.id);
+                if tone == TrayTone::Quiet && servers.iter().any(|shell| shell.ended.is_none()) {
+                    tone = TrayTone::Live;
+                }
+                (count + canvases + servers.len(), tone)
             })
             .unwrap_or((0, TrayTone::Quiet))
     });
@@ -455,7 +548,9 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
     };
     BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || {
         session().is_some_and(|(host, id)| {
-            host.session(&id).is_some_and(|session| holds(&session)) || !host.canvases_for(Some(&id)).is_empty()
+            host.session(&id).is_some_and(|session| holds(&session))
+                || !host.canvases_for(Some(&id)).is_empty()
+                || !host.shells().dev_servers_for(&id).is_empty()
         })
     })
 }
@@ -548,6 +643,26 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
 pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
     let id = stored(id);
     let of = move || host.session(&id.get());
+    let servers = computed(move || {
+        host.shells()
+            .dev_servers_for(&id.get())
+            .into_iter()
+            .filter(|shell| shell.ended.is_none())
+            .collect::<Vec<_>>()
+    });
+    let dev_servers = each(
+        move || servers.get(),
+        |shell: &Shell| shell.id.clone(),
+        move |entry, _| {
+            let says = move || SharedString::from(entry.with(dev_server_chip_says));
+            running_chip(Running::Server, "Dev server", says, || None).test_id("dev-server-chip").on_press(move || {
+                entry.with_untracked(|shell| {
+                    let url = shell.dev_server.as_ref().and_then(|s| s.preview_url());
+                    open_dev_server(host, &shell.id, url.as_deref(), shell.ended.is_none());
+                });
+            })
+        },
+    );
     let tasks = computed(move || of().map(|session| session.tasks).unwrap_or_default());
     let background = when(
         move || tasks.with(|tasks| tasks.iter().any(timeline::live)),
@@ -609,6 +724,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         .min_w(px(0.0))
         .items_center()
         .gap_x_2()
+        .child(dev_servers)
         .child(background)
         .child(checks)
         .child(quiet_pr)
@@ -899,5 +1015,26 @@ mod tests {
 
         session.links[0].state = "merged".into();
         assert!(running_checks(&session).is_none(), "merged PR never shows Running");
+    }
+
+    #[test]
+    fn dev_server_labels_show_name_port_starting_and_exited_states() {
+        let make = |port, ended| Shell {
+            id: TerminalId("t9".into()),
+            title: "web".into(),
+            folder: "/repo".into(),
+            session: Some(SessionId("w1".into())),
+            ended,
+            cols: 120,
+            rows: 36,
+            agent: false,
+            command: Some("npm run dev".into()),
+            dev_server: Some(alton_proto::DevServer { name: Some("web".into()), port, url: None }),
+        };
+        assert_eq!(dev_server_says(&make(Some(5173), None)), "web \u{b7} localhost:5173");
+        assert_eq!(dev_server_chip_says(&make(Some(5173), None)), "web \u{b7} :5173");
+        assert_eq!(dev_server_says(&make(None, None)), "web \u{b7} starting\u{2026}");
+        assert_eq!(dev_server_chip_says(&make(None, None)), "web");
+        assert_eq!(dev_server_says(&make(Some(5173), Some(1))), "web \u{b7} exited (1)");
     }
 }

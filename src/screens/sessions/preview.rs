@@ -324,6 +324,27 @@ fn forward_and_open(host: Host, remote_port: u16, rest: &str) {
     }
 }
 
+/// Opens a known `http://localhost:<port>` URL owned by `host` on desktop: directly when `host`
+/// is local, or through an `alton-link` loopback tunnel when `host` is a paired remote computer.
+pub(in crate::screens) fn open_host_localhost_url(host: Host, url: &str) -> bool {
+    if !is_desktop() {
+        return false;
+    }
+    if !host.elsewhere() {
+        drop(open_url(url));
+        return true;
+    }
+    let Some((remote_port, rest)) = parse_localhost_url(url) else {
+        return false;
+    };
+    if !host.settings().is_some_and(|settings| settings.allow_tunnels) {
+        warn_allow_tunnels(host);
+        return true;
+    }
+    forward_and_open(host, remote_port, &rest);
+    true
+}
+
 /// Handles a clicked `http://localhost:<port>` link for a session owned by `feed_host`.
 /// Returns `true` when Alton took over opening the URL (synchronously or asynchronously).
 pub(super) fn handle_localhost_link(

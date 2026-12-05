@@ -211,6 +211,56 @@ impl Shells {
         self.refocus();
     }
 
+    /// Running or recently ended dev servers started inside `session`.
+    pub(crate) fn dev_servers_for(&self, session: &SessionId) -> Vec<Shell> {
+        self.listed.with(|all| {
+            all.iter()
+                .filter(|shell| shell.dev_server.is_some() && shell.session.as_ref() == Some(session))
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Display name of a running dev server on this host listening on `port`, if any.
+    pub(crate) fn dev_server_on_port(&self, port: u16) -> Option<SharedString> {
+        self.listed.with(|all| {
+            all.iter()
+                .find(|shell| {
+                    shell.ended.is_none()
+                        && shell.dev_server.as_ref().is_some_and(|server| server.port == Some(port))
+                })
+                .and_then(|shell| {
+                    let server = shell.dev_server.as_ref()?;
+                    Some(SharedString::from(server.display_name(shell.command.as_deref()).to_owned()))
+                })
+        })
+    }
+
+    /// Focuses `terminal` inside Alton's Terminal stage and reveals it.
+    pub(crate) fn focus_terminal(&self, terminal: &TerminalId) {
+        let listed = self.listed.get_untracked();
+        self.adopt(&listed);
+        let terminal = terminal.clone();
+        self.change(|tabs| {
+            tabs.focus_terminal(&terminal);
+        });
+        self.reveal_tick.update(|tick| *tick += 1);
+        self.refocus();
+    }
+
+    /// Stops and closes `terminal` on the host.
+    pub(crate) fn close_terminal(&self, terminal: &TerminalId) {
+        let pane = self.tabs.with_untracked(|tabs| {
+            tabs.slots().into_iter().find(|slot| slot.shell.as_ref() == Some(terminal)).map(|slot| slot.pane)
+        });
+        if let Some(pane) = pane {
+            self.close_pane(pane);
+        } else {
+            self.feeds.with(|feeds| feeds.remove(terminal));
+            self.ask(Call::CloseTerminal { terminal: terminal.clone() });
+        }
+    }
+
     pub(crate) fn focus_tick(&self) -> u64 {
         self.focus_tick.get()
     }

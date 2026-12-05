@@ -359,6 +359,19 @@ impl Tabs {
         }
     }
 
+    pub(crate) fn focus_terminal(&mut self, terminal: &TerminalId) -> bool {
+        for (at, tab) in self.tabs.iter_mut().enumerate() {
+            let mut all = Vec::new();
+            tab.root.panes(Rect::WHOLE, &mut all);
+            if let Some((pane, ..)) = all.into_iter().find(|(_, shell, _)| shell.as_ref() == Some(terminal)) {
+                tab.focus = pane;
+                self.shown = at;
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn step_tab(&mut self, by: isize) {
         if !self.tabs.is_empty() {
             let count = self.tabs.len() as isize;
@@ -451,6 +464,7 @@ mod tests {
             rows: 24,
             agent: false,
             command: None,
+            dev_server: None,
         }
     }
 

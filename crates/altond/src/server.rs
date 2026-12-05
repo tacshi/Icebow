@@ -496,6 +496,7 @@ impl Connection {
                 | Call::GitHubReview { .. }
                 | Call::GitHubCiLogs { .. }
                 | Call::GitHubRequestApproval { .. }
+                | Call::StartDevServer { .. }
         )
     }
 
