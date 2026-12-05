@@ -2,6 +2,7 @@ mod acp;
 mod always;
 mod browser;
 mod catalog;
+mod desktop;
 mod dialect;
 mod form;
 mod guardian;
@@ -26,6 +27,7 @@ pub(crate) use acp::{Probed, TerminalLogin};
 pub(crate) use browser::Browser;
 pub(crate) use catalog::{Account, Agents, Login, command_line, own_login, parse_rfc3339_ms};
 pub use catalog::{KnownAgent, Listing, profiles};
+pub(crate) use desktop::Desktop;
 pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
@@ -111,6 +113,9 @@ pub(crate) struct Start {
     /// The session's own browsers, when agent-browser is installed: the agent is started with what
     /// keeps them its own, and told it has them.
     pub browser: Option<Browser>,
+    /// The session's `agent-desktop` scope, when `agent-desktop` is installed: the agent is
+    /// started with a session-isolated snapshot namespace and told to prioritise it.
+    pub desktop: Option<Desktop>,
     /// What Alton tells the agent after its own system prompt.
     pub told: String,
     /// What came before in the session, for an agent that opens a session of its own afresh in it:

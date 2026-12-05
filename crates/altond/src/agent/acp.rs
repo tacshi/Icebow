@@ -381,6 +381,9 @@ pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
 
 async fn open(command: &[String], start: &Start) -> Result<Opened> {
     let mut env: Vec<(&str, OsString)> = start.browser.as_ref().map(Browser::env).unwrap_or_default().to_vec();
+    if let Some(desktop) = &start.desktop {
+        env.extend(desktop.env().iter().cloned());
+    }
     for (k, v) in &start.env {
         env.push((k.as_str(), OsString::from(v)));
     }
