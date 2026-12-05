@@ -3,11 +3,6 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 OUT="$ROOT/build"
 
-command -v nsh >/dev/null 2>&1 || {
-  echo "The nsh command line is needed: https://nsh.dev" >&2
-  exit 1
-}
-
 nsh_json() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ROOT/nsh.json" "$1"
 }
@@ -38,6 +33,7 @@ quiet() {
 }
 
 nsh_package() {
+  command -v nsh >/dev/null 2>&1 || die "The nsh command line is needed: https://nsh.dev"
   local target="$1" out="$2"
   shift 2
   rm -rf "$out"
