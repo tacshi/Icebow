@@ -447,11 +447,16 @@ pub(super) fn automated_card(
                     .px_3()
                     .py_2p5()
                     .child(quotable(
-                        words::reading(text_view(), move || kept_lines(&prompt()).into(), Vec::new(), Fill::Bubble)
-                            .gap_1p5()
-                            .text_size(px(tokens::prose() - 1.0))
-                            .line_height(px(tokens::prose_line() - 1.0))
-                            .text_color(|| theme().foreground),
+                        super::turn::numbered_code_blocks(words::reading(
+                            text_view(),
+                            move || kept_lines(&prompt()).into(),
+                            Vec::new(),
+                            Fill::Bubble,
+                        ))
+                        .gap_1p5()
+                        .text_size(px(tokens::prose() - 1.0))
+                        .line_height(px(tokens::prose_line() - 1.0))
+                        .text_color(|| theme().foreground),
                         on_ask,
                     )),
             )

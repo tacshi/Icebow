@@ -1189,7 +1189,11 @@ fn a_file_link_in_what_was_said_displays_in_gannet() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
     let walkthrough = bench.home.join("code").join("tide-tables").join("walkthrough.md");
-    std::fs::write(&walkthrough, "# Quota Walkthrough\n\nAll targeted tests passed.\n").unwrap();
+    std::fs::write(
+        &walkthrough,
+        "# Quota Walkthrough\n\nAll targeted tests passed.\n\n```rust\nlet first = 1;\nlet second = 2;\n```\n",
+    )
+    .unwrap();
     app.wait_for("label:Where: tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     on_main(&mut app)?;
@@ -1200,11 +1204,72 @@ fn a_file_link_in_what_was_said_displays_in_gannet() -> Result<(), String> {
     app.wait_for("id:file-view")?;
     app.wait_for("text:/Quota Walkthrough/")?;
     app.wait_for("text:/All targeted tests passed/")?;
+    app.wait_for("id:file-view >> text:/^1\\n2$/")?;
+    app.wait_for("id:file-view >> text:/let first = 1;/")?;
     assert!(app.screen().opened_urls().is_empty(), "file:// link must display inside Gannet");
+    app.press("id:result >> label:Copy >> nth=0")?;
+    app.wait_for("id:result >> label:Copied")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    Ok(())
+}
+
+#[test]
+fn a_code_file_displays_with_line_numbers_in_gannet() -> Result<(), String> {
+    let bench = Bench::new("code-file-lines");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let chip = bench.home.join("code").join("tide-tables").join("chip.rs");
+    let source = format!("{}fn target_line() {{}}\n{}", "// before\n".repeat(199), "// after\n".repeat(100));
+    std::fs::write(&chip, source).unwrap();
+    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    let url = format!("{}#L200", file_address(&chip));
+    say(&mut app, &format!("Inspect [chip.rs]({url})."))?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:chip.rs >> nth=0")?;
+    app.wait_for("id:file-view")?;
+    let target = "id:file-view >> text:/^200$/";
+    app.wait_for(target)?;
+    let row = app.screen().layout(target)?.ok_or("Target line has no bounds")?;
+    let page = app.screen().layout("id:file-view")?.ok_or("File viewer has no bounds")?;
+    assert!(!row.clipped && page.bounds.intersects(&row.bounds), "Line 200 must be visible on open");
+    app.wait_for("id:file-view >> text:/target_line/")?;
     app.press("id:result >> label:Copy")?;
     app.wait_for("id:result >> label:Copied")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:file-view", GONE)?;
+    Ok(())
+}
+
+#[test]
+fn a_linked_shell_file_can_run_and_quote_selected_code() -> Result<(), String> {
+    let bench = Bench::new("file-run-quote");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let script = bench.home.join("code/tide-tables/example.sh");
+    let marker = bench.home.join("ran.txt");
+    std::fs::write(&script, format!("echo fixture > \"{}\"\necho selected\n", marker.display())).unwrap();
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    say(&mut app, &format!("Inspect [example.sh]({}).", file_address(&script)))?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    let link = "text:example.sh >> nth=0";
+    app.press(link)?;
+    app.press("id:result >> label:Run")?;
+    app.wait_until("the script writes its marker", GONE * 5, |_| marker.is_file())?;
+    app.press("label:Hide the terminal")?;
+    app.press("id:file-view >> text:/selected/")?;
+    app.press_keys(&["mod+left", "mod+shift+right"])?;
+    app.press("label:Quote this and say something about it")?;
+    app.press("label:Quote it")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    app.wait_for("text:/^“echo selected”$/")?;
     Ok(())
 }
 
