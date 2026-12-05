@@ -1,12 +1,15 @@
 //! What a session's agent asks the person, as cards in the session: leave to do something, a plan
 //! to read and approve, or questions to answer; and which answer each offers first.
 
-use gannet_proto::{Choice, ChoiceKind, Request, SessionId};
+use gannet_proto::{Choice, ChoiceKind, ErrandOffer, Request, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
-    ui::{Answers, Size, Variant, asking_card, button, plan_tile, questions_form, request_card},
+    ui::{
+        Answers, ErrandSelection, Size, Variant, asking_card, button, errand_request_body, plan_tile, questions_form,
+        request_card,
+    },
 };
 
 /// The answer a request offers first: its first choice that lets the agent go on, as the host puts
@@ -23,6 +26,9 @@ pub(super) fn asks(host: Host, session: SessionId, request: Request, place: Shar
     }
     if request.plan.is_some() {
         return planned(host, session, request, place).into_element();
+    }
+    if let Some(offer) = request.errand.clone() {
+        return errand_allows(host, session, request, offer, place).into_element();
     }
     allows(host, session, request, place).into_element()
 }
@@ -87,6 +93,70 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     });
     let choices: Vec<_> = std::iter::once(answer).chain(skips).collect();
     asking_card(SharedString::from(request.title), form, place, choices, Vec::new())
+}
+
+/// Errand approval card with interactive provider/model/effort spec strip and one-tap inline override.
+fn errand_allows(
+    host: Host,
+    session: SessionId,
+    request: Request,
+    offer: ErrandOffer,
+    place: SharedString,
+) -> impl IntoElement {
+    let selection = ErrandSelection::new(offer.clone());
+    let leads = lead(&request).map(|lead| lead.id.clone());
+    let named = named(&request.choices);
+    let means = named.iter().filter_map(|(_, means)| means.clone()).collect();
+    let title = if offer.folders.is_empty() {
+        if offer.here {
+            SharedString::from("Start a session")
+        } else {
+            SharedString::from(format!("Start a session on {}", offer.computer))
+        }
+    } else {
+        let joined = offer.folders.join(", ");
+        if offer.here {
+            SharedString::from(format!("Start a session in {joined}"))
+        } else {
+            SharedString::from(format!("Start a session in {joined} on {}", offer.computer))
+        }
+    };
+    let choices: Vec<_> = request
+        .choices
+        .iter()
+        .zip(named)
+        .map(|(offered, (name, _))| {
+            let is_lead = leads.as_deref() == Some(offered.id.as_str());
+            let variant = match offered.kind {
+                ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => Variant::Danger,
+                _ if is_lead => Variant::Primary,
+                _ => Variant::Default,
+            };
+            let is_allow = matches!(offered.kind, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways);
+            let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
+            let fallback = stored(name.clone());
+            let btn = if is_lead {
+                button(variant, Size::Sm, move || selection.primary_label(&fallback.get()))
+            } else {
+                button(variant, Size::Sm, name)
+            };
+            btn.on_press(move || {
+                if is_allow
+                    && let Some((override_agent, override_chosen)) = selection.override_payload()
+                {
+                    host.choose_with_overrides(&session, &asked, &chosen, override_agent, override_chosen);
+                } else {
+                    host.choose(&session, &asked, &chosen);
+                }
+            })
+        })
+        .collect();
+    let body = errand_request_body(
+        selection,
+        SharedString::from(request.what.unwrap_or_default()),
+        request.details,
+    );
+    asking_card(title, body, place, choices, means)
 }
 
 /// Leave to do something: what it is, and the agent's answers, each "always" short on its button
@@ -185,6 +255,7 @@ mod tests {
             plan: Some("# Fix the tides".into()),
             questions: Vec::new(),
             details: Vec::new(),
+            errand: None,
         };
         let plan = asked(vec![
             offered("No, keep planning", ChoiceKind::RejectOnce),

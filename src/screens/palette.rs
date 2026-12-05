@@ -1154,10 +1154,11 @@ mod tests {
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
+            pinned: false,
             updated_ms: 1,
             muted: false,
         }];
-        let found = build_entries(Mode::Sessions, "chat", &[], &sessions, false, false, true, &none);
+        let found = build_entries(Mode::Sessions, "chat", &[], &sessions, false, None, false, true, &none);
         assert_eq!(found[0].subtitle, "Chat · w12 · This Mac");
     }
 }

@@ -77,7 +77,11 @@ fn steps(home: &Path, session: &SessionId, at_least: usize) -> Vec<String> {
     until(&updates, |update| match update {
         Update::Steps { session: of, steps } if of == session => {
             let worked: Vec<String> =
-                steps.iter().filter(|step| step.by != By::Answer).map(|step| step.text.clone()).collect();
+                steps
+                    .iter()
+                    .filter(|step| !matches!(step.by, By::Answer | By::Spawned))
+                    .map(|step| step.text.clone())
+                    .collect();
             (worked.len() >= at_least).then_some(worked)
         }
         _ => None,
@@ -196,6 +200,9 @@ fn a_computer_may_be_asked_unasked_from_then_on_until_that_is_taken_back() {
         to: None,
         folders: Vec::new(),
         agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
         wait: 1,
     };
     assert_eq!(refused(errand), "An agent passes work to another session from the machine its host is on.");
@@ -724,6 +731,9 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
         to: Some(target.clone()),
         folders: vec![],
         agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
         wait: 1,
     });
     let sessions = sessions_when(&updates, |s| s.iter().any(|s| s.id == target && !s.held.is_empty()));
@@ -755,6 +765,9 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
         to: Some(target),
         folders: vec![],
         agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
         wait: 5,
     });
     assert_eq!(result["errand"]["state"], "done", "{result}");

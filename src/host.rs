@@ -2591,8 +2591,24 @@ impl Host {
     }
 
     pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
-        if !self.ask(Call::Choose { session: session.clone(), request: request.to_owned(), choice: choice.to_owned() })
-        {
+        self.choose_with_overrides(session, request, choice, None, Vec::new());
+    }
+
+    pub(crate) fn choose_with_overrides(
+        &self,
+        session: &SessionId,
+        request: &str,
+        choice: &str,
+        override_agent: Option<String>,
+        override_chosen: Vec<Chosen>,
+    ) {
+        if !self.ask(Call::Choose {
+            session: session.clone(),
+            request: request.to_owned(),
+            choice: choice.to_owned(),
+            override_agent,
+            override_chosen,
+        }) {
             self.say("The host did not hear that.");
         }
     }

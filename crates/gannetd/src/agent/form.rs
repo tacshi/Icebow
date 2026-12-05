@@ -265,6 +265,7 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
         plan: None,
         questions,
         details: Vec::new(),
+        errand: None,
     };
     Some((request, Form { fields: form, required: asked.requested_schema.required }))
 }
