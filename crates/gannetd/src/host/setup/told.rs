@@ -111,7 +111,8 @@ const PIECES: [Piece; 9] = [
          building, or preparing, only claim immediately before using it, and call release_claim as soon as that \
          short step finishes; draw to show \
          a diagram; list_roles and read_role_result to read right-side @role sidecars such as @reviewer or \
-         @brainstormer.",
+         @brainstormer; list_role_configs and configure_role to inspect or propose changes to @role definitions \
+         with a one-tap confirmation card.",
         Goes::Tools,
     ),
     theirs(

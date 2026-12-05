@@ -25,6 +25,7 @@ fn asked(permission: &Permission, why: &str) -> Request {
         ],
         plan: None,
         questions: Vec::new(),
+        details: Vec::new(),
     }
 }
 

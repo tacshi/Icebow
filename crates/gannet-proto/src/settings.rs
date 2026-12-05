@@ -864,6 +864,46 @@ pub struct RoleSpec {
     pub hooks: Vec<RoleHook>,
 }
 
+/// Action requested by an agent proposing a `@role` configuration change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleConfigAction {
+    Save,
+    Delete,
+}
+
+/// How a `RoleConfigProposal` sets a role's provider when present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleAgentChoice {
+    Auto,
+    Agent(String),
+}
+
+/// Proposed creation, partial update, or deletion of a `@role` in `<GANNET_HOME>/roles.json`,
+/// gated by a one-tap confirmation card before persisting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleConfigProposal {
+    pub action: RoleConfigAction,
+    pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<RoleAgentChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<RoleAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<RoleContextMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ask: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Vec<RoleHook>>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
 /// One resolved `@role` advertised to clients inside `HostSettings.roles`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoleOffer {

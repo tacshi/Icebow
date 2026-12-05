@@ -210,6 +210,7 @@ fn request(errand: &str, aim: &Aim, text: &str) -> Request {
         ],
         plan: None,
         questions: Vec::new(),
+        details: Vec::new(),
     }
 }
 
