@@ -255,6 +255,25 @@ impl Setup {
         self.profile(&self.choice_for(session))
     }
 
+    pub(super) fn agent_env_for(&self, session: &SessionId) -> std::collections::BTreeMap<String, String> {
+        let choice = self.choice_for(session);
+        let id = match choice.as_str() {
+            AGENT_CUSTOM => return std::collections::BTreeMap::new(),
+            AGENT_AUTO => {
+                if self.given.is_some() {
+                    return std::collections::BTreeMap::new();
+                }
+                let disabled = self.disabled_agents();
+                let Some(id) = self.agents.first_enabled_id(&disabled) else {
+                    return std::collections::BTreeMap::new();
+                };
+                id
+            }
+            id => self.profile(id).and_then(|p| p.base_agent).unwrap_or_else(|| id.to_owned()),
+        };
+        self.agents.env_of(&id)
+    }
+
     pub(super) fn role(&self, handle: &str) -> Result<Option<(String, RoleSpec)>> {
         let key = handle.trim().to_ascii_lowercase();
         let file = roles::load(self.shared.home())?;
