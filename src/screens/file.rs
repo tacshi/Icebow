@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gannet_proto::{HandedFile, Quote, ShownFile};
+use alton_proto::{HandedFile, Quote, ShownFile};
 use nsh_base::{
     Editor, EditorApi, EditorDecoration, EditorPosition, EditorRange, EditorScrollBeyond, EditorStyles, editor, theme,
 };
@@ -16,8 +16,8 @@ use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Corner, Icon, Ink, corner, ink, is_shell_language, note, reading_document, reply_card, result_frame, small_icon_button,
-        small_icon_button_of, waiting,
+        Corner, Icon, Ink, corner, ink, is_shell_language, note, reading_document, reply_card, result_frame,
+        small_icon_button, small_icon_button_of, waiting,
     },
 };
 
@@ -62,8 +62,8 @@ fn resolved_markdown(file: &ShownFile, from: Option<&str>) -> String {
     let Some(from) = from else {
         return file.text.clone();
     };
-    gannet_proto::change_pictures(&file.text, |address| {
-        HandedFile::from_words(address).map(|kept| gannet_client::address(from, &kept))
+    alton_proto::change_pictures(&file.text, |address| {
+        HandedFile::from_words(address).map(|kept| alton_client::address(from, &kept))
     })
 }
 
@@ -173,14 +173,20 @@ pub(super) fn screen(desk: Desk, host: Host) -> impl IntoElement {
                 },
             );
             let run = when(
-                move || open().and_then(|open| open.loaded).is_some_and(|file| {
-                    !file.markdown && !file.cut && is_shell_language(Some(&file.language))
-                }),
-                move || small_icon_button(Icon::Run, || "Run".into()).on_press(move || {
-                    if let Some(open) = untracked(open) && let Some(file) = open.loaded {
-                        host.run(&open.session, file.text.into());
-                    }
-                }),
+                move || {
+                    open()
+                        .and_then(|open| open.loaded)
+                        .is_some_and(|file| !file.markdown && !file.cut && is_shell_language(Some(&file.language)))
+                },
+                move || {
+                    small_icon_button(Icon::Run, || "Run".into()).on_press(move || {
+                        if let Some(open) = untracked(open)
+                            && let Some(file) = open.loaded
+                        {
+                            host.run(&open.session, file.text.into());
+                        }
+                    })
+                },
             );
             let tools = view().flex_row().items_center().gap_1().child(run).child(copy_btn).child(open_editor);
             let waits = when(move || open().is_some_and(|open| open.loaded.is_none()), || waiting("Opening\u{2026}"));
@@ -260,24 +266,43 @@ pub(super) fn screen(desk: Desk, host: Host) -> impl IntoElement {
                         };
                         let quote = when(
                             move || selection.with(|words| !words.is_empty()) && replying.with(Option::is_none),
-                            move || small_icon_button(Icon::Quote, || "Quote this and say something about it".into())
-                                .on_press(move || replying.set(Some(selection.get_untracked()))),
+                            move || {
+                                small_icon_button(Icon::Quote, || "Quote this and say something about it".into())
+                                    .on_press(move || replying.set(Some(selection.get_untracked())))
+                            },
                         );
-                        let reply = when(move || replying.with(Option::is_some), move || {
-                            reply_card(move || replying.get().unwrap_or_default(), typed, move || {
-                                if let Some(open) = untracked(open) && let Some(words) = replying.get_untracked() {
-                                    host.ask_about(&open.session, Quote {
-                                        words: words.to_string(),
-                                        reply: typed.get_untracked().trim().to_owned(),
-                                    });
-                                    host.close_file();
-                                }
-                            }, close)
-                        });
+                        let reply = when(
+                            move || replying.with(Option::is_some),
+                            move || {
+                                reply_card(
+                                    move || replying.get().unwrap_or_default(),
+                                    typed,
+                                    move || {
+                                        if let Some(open) = untracked(open)
+                                            && let Some(words) = replying.get_untracked()
+                                        {
+                                            host.ask_about(
+                                                &open.session,
+                                                Quote {
+                                                    words: words.to_string(),
+                                                    reply: typed.get_untracked().trim().to_owned(),
+                                                },
+                                            );
+                                            host.close_file();
+                                        }
+                                    },
+                                    close,
+                                )
+                            },
+                        );
                         let code = editor()
                             .component_ref(&code_ref)
-                            .value(move || open().and_then(|open| open.loaded).map(|loaded| SharedString::from(loaded.text)))
-                            .language(move || open().and_then(|open| open.loaded).and_then(|loaded| code_language(&loaded)))
+                            .value(move || {
+                                open().and_then(|open| open.loaded).map(|loaded| SharedString::from(loaded.text))
+                            })
+                            .language(move || {
+                                open().and_then(|open| open.loaded).and_then(|loaded| code_language(&loaded))
+                            })
                             .on_selection_change(move |_: &_| {
                                 if let Some(api) = code_ref.api::<EditorApi>() {
                                     selection.set(api.selected_text().into());
@@ -343,7 +368,7 @@ mod tests {
         assert!(is_file_link("~/notes.md"));
         assert!(is_file_link("src/host.rs#L12"));
         assert!(is_file_link(r"C:\Users\ada\notes.md"));
-        assert!(!is_file_link("https://github.com/tacshi/Gannet/pull/53"));
+        assert!(!is_file_link("https://github.com/tacshi/Alton/pull/53"));
         assert!(!is_file_link("http://127.0.0.1:8080"));
         assert!(!is_file_link("mailto:ada@example.com"));
         assert!(!is_file_link("#section"));
@@ -358,9 +383,18 @@ mod tests {
 
     #[test]
     fn line_highlight_range_maps_one_based_inclusive_lines() {
-        assert_eq!(line_highlight_range((10, 10)), EditorRange::new(EditorPosition::new(9, 0), EditorPosition::new(9, 0)));
-        assert_eq!(line_highlight_range((10, 20)), EditorRange::new(EditorPosition::new(9, 0), EditorPosition::new(19, 0)));
-        assert_eq!(line_highlight_range((0, 0)), EditorRange::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0)));
+        assert_eq!(
+            line_highlight_range((10, 10)),
+            EditorRange::new(EditorPosition::new(9, 0), EditorPosition::new(9, 0))
+        );
+        assert_eq!(
+            line_highlight_range((10, 20)),
+            EditorRange::new(EditorPosition::new(9, 0), EditorPosition::new(19, 0))
+        );
+        assert_eq!(
+            line_highlight_range((0, 0)),
+            EditorRange::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0))
+        );
     }
 
     #[test]

@@ -116,7 +116,7 @@ for (const size of sizes) {
       await app.waitFor("label:/^Pointed at: /");
       await app.wait(300);
       await app.screenshot(`out/settings-${name}-along.png`);
-      await app.dropFiles(line, ["file:///tmp/gannet-shots/tide%20chart.png"]);
+      await app.dropFiles(line, ["file:///tmp/alton-shots/tide%20chart.png"]);
       await app.waitFor("label:Attached: tide chart.png");
       await app.type(line, ` with this chart (${name})`);
       await app.press("label:Send");

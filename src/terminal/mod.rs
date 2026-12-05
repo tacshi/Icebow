@@ -2,8 +2,8 @@ mod layout;
 
 use std::collections::HashMap;
 
-use gannet_client::{Client, Update};
-use gannet_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
+use alton_client::{Client, Update};
+use alton_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 

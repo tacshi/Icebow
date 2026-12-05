@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gannet_proto::{Simulator, SimulatorButton, SimulatorId, System};
+use alton_proto::{Simulator, SimulatorButton, SimulatorId, System};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 

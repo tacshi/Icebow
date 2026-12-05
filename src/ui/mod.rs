@@ -16,6 +16,7 @@ mod status;
 mod text;
 mod tokens;
 
+pub(crate) use agents::{AgentRow, agent_list, agent_split};
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
     corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, picked_tile_row, picker_button,
@@ -68,13 +69,11 @@ pub(crate) use session::{
         reply_card,
     },
 };
-pub(crate) use agents::{AgentRow, agent_list, agent_split};
 pub(crate) use settings::{
-    Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, allowances,
-    danger_row_button, group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button,
-    rule, scope_pick, segmented, segmented_fill, segmented_words, setting, settings_frame, settings_list, spaced,
-    status_note,
-    swatches, toggle, ways, workings,
+    Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, allowances, danger_row_button,
+    group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button, rule, scope_pick,
+    segmented, segmented_fill, segmented_words, setting, settings_frame, settings_list, spaced, status_note, swatches,
+    toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, quoted};

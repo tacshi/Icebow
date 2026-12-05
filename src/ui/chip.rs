@@ -220,7 +220,7 @@ impl PullRequestChipStatus {
 }
 
 /// The session's pull request, under the Line opposite where it runs: what it says, its GitHub
-/// status glyph and tone, and pressed, the pull request in Gannet's own GitHub view.
+/// status glyph and tone, and pressed, the pull request in Alton's own GitHub view.
 pub fn pull_request_chip(
     status: impl Fn() -> PullRequestChipStatus + Copy + 'static,
     says: impl Fn() -> SharedString + Copy + 'static,
@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn where_chip_says_just_chat_when_empty_and_names_folders_otherwise() {
         assert_eq!(chosen(&[]), "Just chat");
-        assert_eq!(chosen(&["Gannet".into()]), "Gannet");
-        assert_eq!(chosen(&["Gannet".into(), "aSnap".into()]), "Gannet +1");
+        assert_eq!(chosen(&["Alton".into()]), "Alton");
+        assert_eq!(chosen(&["Alton".into(), "aSnap".into()]), "Alton +1");
     }
 }

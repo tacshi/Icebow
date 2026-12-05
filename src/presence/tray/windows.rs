@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use gannet_proto::KeepAwake;
+use alton_proto::KeepAwake;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -45,7 +45,7 @@ fn shared() -> &'static SharedState {
     static SHARED: OnceLock<SharedState> = OnceLock::new();
     SHARED.get_or_init(|| {
         let state = SharedState { latest: Mutex::new(None), hwnd: Mutex::new(None) };
-        let _ = thread::Builder::new().name("gannet-tray".to_owned()).spawn(run_loop);
+        let _ = thread::Builder::new().name("alton-tray".to_owned()).spawn(run_loop);
         state
     })
 }
@@ -255,11 +255,11 @@ fn show_menu(hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_item(menu, MENU_ITEM_FLAGS(0), "Open Gannet", TrayAction::OpenApp);
+        add_item(menu, MENU_ITEM_FLAGS(0), "Open Alton", TrayAction::OpenApp);
         add_item(menu, MENU_ITEM_FLAGS(0), "New session\u{2026}", TrayAction::NewSession);
         add_item(menu, MENU_ITEM_FLAGS(0), "Settings\u{2026}", TrayAction::OpenSettings { section: None });
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_item(menu, MENU_ITEM_FLAGS(0), "Quit Gannet", TrayAction::Quit);
+        add_item(menu, MENU_ITEM_FLAGS(0), "Quit Alton", TrayAction::Quit);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -307,7 +307,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 fn run_loop() {
     unsafe {
         let Ok(instance) = GetModuleHandleW(None) else { return };
-        let class_name = wide("GannetTrayWindow");
+        let class_name = wide("AltonTrayWindow");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),

@@ -1,0 +1,246 @@
+use alton_proto::{
+    Canvas, CanvasScope, Computer, Device, DeviceId, HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus,
+    Opener, Permissions, Point, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Connected,
+    NoHost,
+    Unpaired,
+    Unreachable,
+    Lost(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanvasRef {
+    pub producer: String,
+    pub id: String,
+    pub rev: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleRef {
+    pub handle: String,
+    pub label: String,
+    pub agent: String,
+    pub child: SessionId,
+}
+
+/// A role's hook offering to run it: the step's text is what the role would be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleOfferRef {
+    pub handle: String,
+    pub label: String,
+    pub event: alton_proto::RoleHookEvent,
+    pub why: String,
+}
+
+/// A child session started from this session via `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnedRef {
+    pub child: SessionId,
+    pub computer: String,
+    pub here: bool,
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    pub swapped_from: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub text: String,
+    pub by: By,
+    pub about: Vec<alton_proto::Quote>,
+    pub from: Option<String>,
+    pub drawn: Option<String>,
+    pub canvas: Option<CanvasRef>,
+    pub role: Option<RoleRef>,
+    pub spawned: Option<SpawnedRef>,
+    pub offer: Option<RoleOfferRef>,
+    pub files: Vec<HandedFile>,
+    pub mentions: Vec<alton_proto::Mention>,
+    pub todos: Vec<alton_proto::Todo>,
+    pub at: u64,
+    pub seq: u64,
+    pub point: Option<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Agent,
+    AgentSaid,
+    Moment,
+    Mentions,
+    Picture,
+    Todos,
+    /// A plan the agent put to the person to approve, kept in the conversation.
+    Proposal,
+    Person,
+    Answer,
+    Visual,
+    Canvas,
+    Role,
+    /// A child session spawned via `start_session`.
+    Spawned,
+    /// A role's hook offering to run it.
+    RoleOffer,
+}
+
+/// What the person said, given to the host with `Client::say`. What becomes of it is heard with
+/// this: `Update::Taken` once the host takes it, or `Update::Unsent` with why when the host refuses
+/// it or the connection goes before the host answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Said(pub(crate) u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    Link(Link),
+    Host(String),
+    Home(String),
+    ShowsScreen(bool),
+    ChoosesBranches(bool),
+    RunsJobs(bool),
+    Sessions(Vec<SessionSummary>),
+    Projects(Vec<Project>),
+    Steps {
+        session: SessionId,
+        steps: Vec<Step>,
+    },
+    Message {
+        session: SessionId,
+        text: String,
+        turn: u64,
+    },
+    Saying {
+        session: SessionId,
+        text: String,
+    },
+    Busy {
+        session: SessionId,
+        text: Option<String>,
+    },
+    Started(SessionId),
+    Delivery {
+        session: SessionId,
+        held: String,
+        turn: Option<u64>,
+    },
+    Sent {
+        session: SessionId,
+        turn: Option<u64>,
+        held: Option<String>,
+        tracks_delivery: bool,
+    },
+    Taken(Said),
+    Unsent {
+        said: Said,
+        why: String,
+    },
+    Opened {
+        session: SessionId,
+        openers: Vec<Opener>,
+        opener: Option<String>,
+    },
+    Refused(String),
+    Devices(Vec<Device>),
+    Invited(alton_link::Invitation),
+    Relays(String),
+    Pushes(bool),
+    Settings(Box<HostSettings>),
+    Permissions(Permissions),
+    Reach {
+        host: HostId,
+        reach: Vec<String>,
+        name: Option<String>,
+    },
+    Joined {
+        screen: DeviceId,
+        name: Option<String>,
+    },
+    Folders(alton_proto::FolderListing),
+    /// The folders where the agents' own apps kept sessions the host does not have yet.
+    Kept(Vec<alton_proto::KeptFolder>),
+    Branches(alton_proto::Branches),
+    GitHubList(Box<alton_proto::GitHubList>),
+    GitHubDetail(Box<alton_proto::GitHubDetail>),
+    GitHubActed(Box<alton_proto::GitHubDetail>),
+    GitHubCheckLog {
+        commit: String,
+        check: String,
+        url: String,
+        log: String,
+    },
+    GitHubPullFiles {
+        repo: String,
+        number: u64,
+        head: String,
+        files: Vec<alton_proto::PullFile>,
+    },
+    Found(alton_proto::Found),
+    Patched(Box<alton_proto::Patched>),
+    Computers(Vec<Computer>),
+    Attached {
+        session: SessionId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    Files {
+        session: SessionId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    JobStarted(JobId),
+    JobStatus(Box<JobStatus>),
+    JobFiles {
+        job: JobId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    FileRead {
+        session: SessionId,
+        file: Box<alton_proto::ShownFile>,
+    },
+    Picture(Box<alton_proto::Picture>),
+    Asking(bool),
+    Activity(HostActivity),
+    Printed(Printed),
+    Terminals(Vec<Shell>),
+    TerminalOpened {
+        shell: Shell,
+        tag: Option<String>,
+    },
+    Output {
+        terminal: TerminalId,
+        data: Vec<u8>,
+        fresh: bool,
+    },
+    Copied {
+        terminal: TerminalId,
+        text: String,
+    },
+    Simulators(Vec<Simulator>),
+    SimulatorPicture(Box<SimulatorPicture>),
+    Canvas(Box<Canvas>),
+    CanvasRemoved {
+        scope: CanvasScope,
+        producer: String,
+        id: String,
+    },
+    RoleInvoked {
+        parent: SessionId,
+        child: SessionId,
+        role: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printed {
+    pub session: SessionId,
+    pub task: String,
+    pub text: String,
+    pub cut: bool,
+    pub unseen: bool,
+}

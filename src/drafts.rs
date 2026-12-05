@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gannet_proto::{Chosen, Quote, SessionId};
+use alton_proto::{Chosen, Quote, SessionId};
 use nsh_core::prelude::*;
 
 /// Where a draft is written: a host's home, and the session open on it, none for a new one.

@@ -1,4 +1,4 @@
-use gannet_proto::AgentQuota;
+use alton_proto::AgentQuota;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 

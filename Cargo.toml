@@ -1,22 +1,22 @@
 [package]
-name = "gannet"
+name = "alton"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Gannet's app: the interface on every device."
+description = "Alton's app: the interface on every device."
 
 [[bin]]
-name = "Gannet"
+name = "Alton"
 path = "src/main.rs"
 
 [workspace]
 exclude = ["patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios"]
 members = [
-    "crates/gannet-proto",
-    "crates/gannet-link",
-    "crates/gannet-client",
-    "crates/gannetd",
-    "crates/gannet-relay",
+    "crates/alton-proto",
+    "crates/alton-link",
+    "crates/alton-client",
+    "crates/altond",
+    "crates/alton-relay",
 ]
 
 [workspace.dependencies]
@@ -24,9 +24,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dependencies]
-gannet-client = { path = "crates/gannet-client" }
-gannet-link = { path = "crates/gannet-link" }
-gannet-proto = { path = "crates/gannet-proto" }
+alton-client = { path = "crates/alton-client" }
+alton-link = { path = "crates/alton-link" }
+alton-proto = { path = "crates/alton-proto" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 nsh-core = { version = "0.8.1", features = ["svg", "shader"] }
 nsh-base = { version = "0.8.1" }
@@ -168,7 +168,7 @@ ndk-context = "0.1.1"
 rqrr = "0.11.0"
 
 [dev-dependencies]
-gannetd = { path = "crates/gannetd" }
+altond = { path = "crates/altond" }
 nsh-engine = { version = "0.8.1", default-features = false }
 nsh-testing = { version = "0.8.1", default-features = false }
 rqrr = "0.11.0"

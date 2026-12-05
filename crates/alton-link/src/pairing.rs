@@ -1,0 +1,462 @@
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use alton_proto::{DeviceId, HostId};
+use anyhow::Context;
+use hmac::{Hmac, Mac};
+use iroh::{
+    Endpoint, EndpointAddr, TransportAddr,
+    endpoint::{Connection, RecvStream, SendStream},
+};
+use sha2::Sha256;
+use spake2::{Ed25519Group, Identity, Password, Spake2};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::{
+    Code, Given, Relays,
+    carrier::{self, ALPN, Open, address, endpoint, identity, name_of, relays_of, runtime, send_open},
+    dial::keep,
+    nearby::{self, Heard},
+};
+
+const LASTS: Duration = Duration::from_secs(5 * 60);
+const TRIES: u8 = 3;
+const ANSWER: Duration = Duration::from_secs(5);
+const PATIENCE: Duration = Duration::from_secs(20);
+const LONGEST: usize = 4096;
+
+const GO_ON: u8 = 1;
+const NOTHING_OFFERED: u8 = 0;
+const NOT_FROM_HERE: u8 = 2;
+
+fn proof(key: &[u8], side: &[u8]) -> [u8; 32] {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key will do");
+    mac.update(side);
+    mac.finalize().into_bytes().into()
+}
+
+fn proves(key: &[u8], side: &[u8], given: &[u8]) -> bool {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key will do");
+    mac.update(side);
+    mac.verify_slice(given).is_ok()
+}
+
+const HOST: &[u8] = b"alton pairing: the host";
+const DEVICE: &[u8] = b"alton pairing: the device";
+
+fn password(far: bool, secret: &str) -> Password {
+    Password::new(format!("alton pairing {} {secret}", if far { "far" } else { "near" }))
+}
+
+fn sides(device: &DeviceId, host: &HostId) -> (Identity, Identity) {
+    (Identity::new(device.0.as_bytes()), Identity::new(host.0.as_bytes()))
+}
+
+async fn send_bytes(send: &mut SendStream, bytes: &[u8]) -> anyhow::Result<()> {
+    send.write_u16(u16::try_from(bytes.len())?).await?;
+    send.write_all(bytes).await?;
+    Ok(())
+}
+
+async fn recv_bytes(recv: &mut RecvStream) -> anyhow::Result<Vec<u8>> {
+    let len = usize::from(recv.read_u16().await?);
+    anyhow::ensure!(len <= LONGEST, "a pairing message is too long");
+    let mut bytes = vec![0; len];
+    recv.read_exact(&mut bytes).await?;
+    Ok(bytes)
+}
+
+struct Offer {
+    code: Option<Code>,
+    secret: String,
+    until: Instant,
+    tries: u8,
+    announced: Option<nearby::Announced>,
+}
+
+#[derive(Default)]
+pub(crate) struct Offers(Mutex<Option<Offer>>);
+
+impl Offers {
+    fn offered(&self) -> MutexGuard<'_, Option<Offer>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn make(self: &Arc<Self>, host: &HostId, near: &[String]) -> (Code, String) {
+        let (code, secret) = (Code::new(), carrier::secret());
+        let until = Instant::now() + LASTS;
+        let before = self.offered().take();
+        drop(before);
+        let announced = nearby::announce(host, near);
+        let offer = Offer { code: Some(code.clone()), secret: secret.clone(), until, tries: TRIES, announced };
+        *self.offered() = Some(offer);
+        let (offers, made) = (Arc::downgrade(self), secret.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep_until(until.into()).await;
+            if let Some(offers) = offers.upgrade() {
+                let mut offered = offers.offered();
+                if offered.as_ref().is_some_and(|offer| offer.secret == made) {
+                    *offered = None;
+                }
+            }
+        });
+        (code, secret)
+    }
+
+    pub(crate) fn end(&self) {
+        *self.offered() = None;
+    }
+
+    fn try_one(&self, far: bool, near: bool) -> Result<(Password, String), u8> {
+        let mut offered = self.offered();
+        let Some(offer) = offered.as_mut().filter(|offer| offer.until > Instant::now()) else {
+            return Err(NOTHING_OFFERED);
+        };
+        if far {
+            return Ok((password(true, &offer.secret), offer.secret.clone()));
+        }
+        let Some(code) = offer.code.as_ref() else { return Err(NOTHING_OFFERED) };
+        if !near {
+            return Err(NOT_FROM_HERE);
+        }
+        if offer.tries == 0 {
+            offer.code = None;
+            offer.announced = None;
+            return Err(NOTHING_OFFERED);
+        }
+        offer.tries -= 1;
+        let digits = code.digits().to_owned();
+        if offer.tries == 0 {
+            offer.code = None;
+            offer.announced = None;
+        }
+        Ok((password(false, &digits), offer.secret.clone()))
+    }
+
+    /// Atomically consumes the active offer if it still matches `secret` and has not expired.
+    fn claim(&self, secret: &str) -> bool {
+        let mut offered = self.offered();
+        if offered.as_ref().is_some_and(|offer| offer.secret == secret && offer.until > Instant::now()) {
+            *offered = None;
+            return true;
+        }
+        false
+    }
+
+    fn tried(&self, secret: &str, paired: bool) -> u8 {
+        let mut offered = self.offered();
+        if offered.as_ref().is_none_or(|offer| offer.secret != secret) {
+            return 0;
+        }
+        if paired {
+            *offered = None;
+            return 0;
+        }
+        let Some(offer) = offered.as_mut() else { return 0 };
+        if offer.tries == 0 {
+            offer.code = None;
+            offer.announced = None;
+        }
+        offer.tries
+    }
+}
+
+fn near(connection: &Connection) -> bool {
+    let local = |ip: IpAddr| match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    let paths = connection.paths();
+    let path = paths.iter().find(|path| path.is_selected()).or_else(|| paths.iter().next());
+    path.is_some_and(|path| matches!(path.remote_addr(), TransportAddr::Ip(at) if local(at.ip())))
+}
+
+impl Offers {
+    pub(crate) async fn answer(
+        &self,
+        (host, device): (&HostId, &DeviceId),
+        far: bool,
+        connection: &Connection,
+        (mut send, mut recv): (SendStream, RecvStream),
+        admit: impl AsyncFnOnce() -> Option<Vec<String>>,
+    ) -> anyhow::Result<()> {
+        let theirs = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv)).await.context("pairing timed out")??;
+        let (password, secret) = match self.try_one(far, near(connection)) {
+            Ok(tried) => tried,
+            Err(said) => {
+                send.write_all(&[said]).await?;
+                send.finish()?;
+                return Ok(());
+            }
+        };
+        let (device_side, host_side) = sides(device, host);
+        let (spake, ours) = Spake2::<Ed25519Group>::start_b(&password, &device_side, &host_side);
+        let Ok(key) = spake.finish(&theirs) else {
+            self.tried(&secret, false);
+            anyhow::bail!("a pairing message that is not one");
+        };
+        send.write_all(&[GO_ON]).await?;
+        send_bytes(&mut send, &ours).await?;
+        send.write_all(&proof(&key, HOST)).await?;
+        let mut given = [0; 32];
+        let heard = tokio::time::timeout(PATIENCE, recv.read_exact(&mut given)).await;
+        let proved = matches!(heard, Ok(Ok(_))) && proves(&key, DEVICE, &given);
+        let (reach, left) =
+            if proved && self.claim(&secret) { (admit().await, 0) } else { (None, self.tried(&secret, false)) };
+        match reach {
+            Some(reach) => {
+                send.write_all(&[1]).await?;
+                send_bytes(&mut send, &serde_json::to_vec(&reach)?).await?;
+            }
+            None => send.write_all(&[0, left]).await?,
+        }
+        send.finish()?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairError {
+    NoneNearby,
+    NotAllowed,
+    PassedOver(String),
+    Unreachable,
+    NothingOffered,
+    NotFromHere,
+    Wrong { left: u8 },
+    Device(String),
+}
+
+impl PairError {
+    fn telling(&self) -> u8 {
+        match self {
+            PairError::PassedOver(_) => 6,
+            PairError::Wrong { .. } => 5,
+            PairError::NothingOffered => 4,
+            PairError::NotFromHere => 3,
+            PairError::Device(_) => 2,
+            PairError::Unreachable => 1,
+            PairError::NoneNearby | PairError::NotAllowed => 0,
+        }
+    }
+}
+
+async fn ask(
+    endpoint: &Endpoint,
+    to: EndpointAddr,
+    sides: (Identity, Identity),
+    password: &Password,
+    open: &Open,
+) -> Result<Vec<String>, PairError> {
+    let gone = |_| PairError::Unreachable;
+    let connecting = tokio::time::timeout(ANSWER, endpoint.connect(to, ALPN));
+    let connection = connecting.await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
+    let (mut send, mut recv) = connection.open_bi().await.map_err(|_| PairError::Unreachable)?;
+    send_open(&mut send, open).await.map_err(gone)?;
+    let (spake, ours) = Spake2::<Ed25519Group>::start_a(password, &sides.0, &sides.1);
+    send_bytes(&mut send, &ours).await.map_err(gone)?;
+    let reply =
+        tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
+    match reply {
+        GO_ON => {}
+        NOT_FROM_HERE => return Err(PairError::NotFromHere),
+        _ => return Err(PairError::NothingOffered),
+    }
+    let theirs = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv))
+        .await
+        .map_err(|_| PairError::Unreachable)?
+        .map_err(gone)?;
+    let mut given = [0; 32];
+    tokio::time::timeout(PATIENCE, recv.read_exact(&mut given))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(PairError::Unreachable)?;
+    let Ok(key) = spake.finish(&theirs) else {
+        connection.close(0u32.into(), b"paired");
+        return Err(PairError::Unreachable);
+    };
+    if key.is_empty() {
+        connection.close(0u32.into(), b"paired");
+        return Err(PairError::Unreachable);
+    }
+    send.write_all(&proof(&key, DEVICE)).await.map_err(|_| PairError::Unreachable)?;
+    let host_proved = proves(&key, HOST, &given);
+    let taken =
+        tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
+    let far = matches!(open, Open::Pair { far: true, .. });
+    let answer = if taken == 1 && host_proved {
+        let reach = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv))
+            .await
+            .map_err(|_| PairError::Unreachable)?
+            .map_err(gone)?;
+        serde_json::from_slice(&reach).map_err(|_| PairError::Unreachable)
+    } else if far {
+        Err(PairError::NothingOffered)
+    } else {
+        let left = tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).unwrap_or(0);
+        Err(PairError::Wrong { left })
+    };
+    connection.close(0u32.into(), b"paired");
+    answer
+}
+
+fn pair_at(folder: &Path, heard: &Heard, name: &str, password: &Password, far: bool) -> Result<(), PairError> {
+    let key = identity(&folder.join("device.key")).map_err(|why| PairError::Device(format!("{why:#}")))?;
+    let device = DeviceId(name_of(key.public()));
+    let to = address(&heard.host, &heard.reach).map_err(|_| PairError::Unreachable)?;
+    let relays = if far { relays_of(&heard.reach) } else { Relays::Off };
+    let open = Open::Pair { name: name.to_owned(), far };
+    let reach = runtime().block_on(async {
+        let endpoint = endpoint(key, false, &relays, None)
+            .await
+            .map_err(|why| PairError::Device(format!("it could not open its end of the link: {why:#}")))?;
+        let asked = tokio::time::timeout(PATIENCE, ask(&endpoint, to, sides(&device, &heard.host), password, &open));
+        let answer = asked.await.unwrap_or(Err(PairError::Unreachable));
+        endpoint.close().await;
+        answer
+    })?;
+    keep(folder, &heard.host, &reach)
+        .context("could not keep the host")
+        .map_err(|why| PairError::Device(format!("{why:#}")))
+}
+
+pub fn pair(
+    given: &Given,
+    name: &str,
+    place: impl Fn(&HostId) -> Result<PathBuf, String>,
+) -> Result<PathBuf, PairError> {
+    let (heard, password, far) = match given {
+        Given::Near(code) => {
+            let heard = nearby::look().map_err(|nearby::NotAllowed| PairError::NotAllowed)?;
+            (heard, password(false, code.digits()), false)
+        }
+        Given::Far(ticket) => {
+            let named = Heard { host: ticket.host.clone(), reach: ticket.reach.clone() };
+            (vec![named], password(true, &ticket.secret), true)
+        }
+    };
+    let mut why = if far { PairError::Unreachable } else { PairError::NoneNearby };
+    for heard in heard {
+        let tried = match place(&heard.host) {
+            Ok(folder) => {
+                let made = !folder.exists();
+                match pair_at(&folder, &heard, name, &password, far) {
+                    Ok(()) => return Ok(folder),
+                    Err(error) => {
+                        if made {
+                            let _ = std::fs::remove_dir_all(&folder);
+                        }
+                        error
+                    }
+                }
+            }
+            Err(passed) => PairError::PassedOver(passed),
+        };
+        if tried.telling() >= why.telling() {
+            why = tried;
+        }
+    }
+    Err(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_code_on_both_sides_makes_the_same_key_and_any_other_does_not() {
+        let (device, host) = (DeviceId("device".into()), HostId("host".into()));
+        let run = |theirs: &str, ours: &str, (device, host): (&DeviceId, &HostId)| {
+            let (a, to_b) = Spake2::<Ed25519Group>::start_a(
+                &password(false, theirs),
+                &sides(device, host).0,
+                &sides(device, host).1,
+            );
+            let (b, to_a) =
+                Spake2::<Ed25519Group>::start_b(&password(false, ours), &sides(device, host).0, &sides(device, host).1);
+            let (a, b) = (a.finish(&to_a).unwrap(), b.finish(&to_b).unwrap());
+            proves(&b, DEVICE, &proof(&a, DEVICE)) && proves(&a, HOST, &proof(&b, HOST))
+        };
+        assert!(run("12345678", "12345678", (&device, &host)));
+        assert!(!run("12345678", "12345679", (&device, &host)));
+        let (a, to_b) = Spake2::<Ed25519Group>::start_a(
+            &password(true, "12345678"),
+            &sides(&device, &host).0,
+            &sides(&device, &host).1,
+        );
+        let (b, to_a) = Spake2::<Ed25519Group>::start_b(
+            &password(false, "12345678"),
+            &sides(&device, &host).0,
+            &sides(&device, &host).1,
+        );
+        assert!(!proves(&b.finish(&to_b).unwrap(), DEVICE, &proof(&a.finish(&to_a).unwrap(), DEVICE)));
+    }
+
+    #[test]
+    fn something_in_between_cannot_pass_a_pairing_on() {
+        let (code, between) = ("12345678", "the one in between");
+        let (device, host) = (DeviceId("device".into()), HostId("host".into()));
+        let (a, to_b) = Spake2::<Ed25519Group>::start_a(
+            &password(false, code),
+            &sides(&device, &HostId(between.into())).0,
+            &sides(&device, &HostId(between.into())).1,
+        );
+        let (b, to_a) = Spake2::<Ed25519Group>::start_b(
+            &password(false, code),
+            &sides(&DeviceId(between.into()), &host).0,
+            &sides(&DeviceId(between.into()), &host).1,
+        );
+        let (a, b) = (a.finish(&to_a).unwrap(), b.finish(&to_b).unwrap());
+        assert!(!proves(&b, DEVICE, &proof(&a, DEVICE)));
+    }
+
+    #[test]
+    fn three_wrong_tries_end_the_digits_which_are_for_the_hosts_network() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let offers = Arc::new(Offers::default());
+            assert_eq!(offers.try_one(false, true).err(), Some(NOTHING_OFFERED));
+            offers.make(&HostId("host".into()), &[]);
+            assert_eq!(offers.try_one(false, false).err(), Some(NOT_FROM_HERE));
+            for left in [2, 1, 0] {
+                let (_, secret) = offers.try_one(false, true).unwrap();
+                assert_eq!(offers.tried(&secret, false), left);
+            }
+            assert_eq!(offers.try_one(false, true).err(), Some(NOTHING_OFFERED));
+            let (_, secret) = offers.try_one(true, false).unwrap();
+            assert_eq!(offers.tried(&secret, true), 0);
+            assert_eq!(offers.try_one(true, false).err(), Some(NOTHING_OFFERED));
+            offers.make(&HostId("host".into()), &[]);
+            let (_, secret) = offers.try_one(false, true).unwrap();
+            offers.tried(&secret, true);
+            assert_eq!(offers.try_one(true, true).err(), Some(NOTHING_OFFERED));
+            offers.make(&HostId("host".into()), &[]);
+            offers.end();
+            assert_eq!(offers.try_one(true, true).err(), Some(NOTHING_OFFERED));
+        });
+    }
+
+    #[test]
+    fn concurrent_attempts_cannot_underflow_or_clobber_a_newer_offer() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let offers = Arc::new(Offers::default());
+            offers.make(&HostId("host".into()), &[]);
+            let (_, s1) = offers.try_one(false, true).unwrap();
+            let (_, s2) = offers.try_one(false, true).unwrap();
+            let (_, s3) = offers.try_one(false, true).unwrap();
+            assert_eq!(offers.try_one(false, true).err(), Some(NOTHING_OFFERED));
+            // A fresh offer must not be invalidated when stale attempts finish.
+            offers.make(&HostId("host".into()), &[]);
+            assert_eq!(offers.tried(&s1, true), 0);
+            assert_eq!(offers.tried(&s2, false), 0);
+            assert_eq!(offers.tried(&s3, false), 0);
+            assert!(offers.try_one(false, true).is_ok());
+        });
+    }
+}

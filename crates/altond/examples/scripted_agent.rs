@@ -1,0 +1,1111 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+
+use serde_json::{Value, json};
+
+struct Agent {
+    session: String,
+    place: String,
+    folder: String,
+    more: usize,
+    outbox: Option<String>,
+    tools: Option<(String, Vec<String>)>,
+    errands: Vec<(String, Value)>,
+    holds_on: bool,
+    waits: bool,
+    resumed: bool,
+    turns: u32,
+    waiting: Option<Value>,
+    asked: usize,
+    told: Vec<(String, String)>,
+    /// The command lines it still asks to run, one at a time, as Antigravity asks.
+    running: std::collections::VecDeque<String>,
+    later: Option<String>,
+    finishing: bool,
+    switching: bool,
+    model: String,
+    mode: String,
+    predicts: bool,
+    compacts: bool,
+    tasks: bool,
+    terminals: bool,
+    cursors: bool,
+    rewinds: bool,
+    forks: u32,
+    /// Given `--sign-in-at <file>`, it is signed out until the file is there; `--login` puts it
+    /// there, as a sign-in in a terminal would.
+    signs_in: Option<std::path::PathBuf>,
+    terminal_auth: bool,
+    /// Given `--antigravity`, it hears what is said while it works as Antigravity does: it offers
+    /// no steering request, and a prompt that comes while a turn runs ends that turn's prompt at
+    /// once and carries the work on.
+    antigravity: bool,
+    /// What it was told of each command it asked to run while it planned, in the order told.
+    looked: Vec<String>,
+    /// What Alton told it as its session began, after its own system prompt.
+    prompted: String,
+    /// Whether the main session has been opened, and the separate side session id when one is opened.
+    opened: bool,
+    aside: Option<String>,
+}
+
+const LOGIN: &str = "--login";
+const ANTIGRAVITY: &str = "--antigravity";
+const SIGN_IN_AT: &str = "--sign-in-at";
+
+fn kept(session: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join("alton-scripted").join(format!("{session}.json"))
+}
+
+fn remembered(session: &str) -> Vec<String> {
+    std::fs::read(kept(session)).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default()
+}
+
+fn remember(session: &str, said: &[String]) {
+    let path = kept(session);
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let _ = std::fs::write(path, serde_json::to_vec(said).unwrap_or_default());
+}
+
+fn base64_bytes(text: &str) -> Vec<u8> {
+    let value = |letter: u8| match letter {
+        b'A'..=b'Z' => Some(letter - b'A'),
+        b'a'..=b'z' => Some(letter - b'a' + 26),
+        b'0'..=b'9' => Some(letter - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let sixes: Vec<u8> = text.bytes().filter_map(value).collect();
+    sixes
+        .chunks(4)
+        .flat_map(|four| {
+            let whole = four.iter().fold(0u32, |all, six| (all << 6) | u32::from(*six)) << (6 * (4 - four.len()));
+            let bytes = [(whole >> 16) as u8, (whole >> 8) as u8, whole as u8];
+            bytes.into_iter().take(four.len().saturating_sub(1))
+        })
+        .collect()
+}
+
+fn cut_at(cursor: &str) -> Option<usize> {
+    cursor.strip_prefix("before:")?.parse().ok()
+}
+
+const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+fn send(message: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{message}");
+    let _ = out.flush();
+}
+
+fn path_of(uri: &str) -> String {
+    let path = uri.trim_start_matches("file://");
+    let path = match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    };
+    let (mut bytes, mut rest) = (Vec::new(), path.as_bytes());
+    while let [first, more @ ..] = rest {
+        let escaped = (*first == b'%').then(|| more.get(..2)).flatten();
+        match escaped.and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()) {
+            Some(byte) => (bytes.push(byte), rest = &more[2..]),
+            None => (bytes.push(*first), rest = more),
+        };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn config_options(model: &str, mode: &str) -> Value {
+    let choice = |value: &str, name: &str, about: &str| json!({ "value": value, "name": name, "description": about });
+    json!([
+        {
+            "id": "model", "name": "Model", "description": "Which model answers", "category": "model",
+            "type": "select", "currentValue": model,
+            "options": [choice("default", "Default", "The one recommended"), choice("large", "Large", "Slower, for hard work")]
+        },
+        {
+            "id": "mode", "name": "Mode", "description": "How much it asks before it acts", "category": "mode",
+            "type": "select", "currentValue": mode,
+            "options": [
+                choice("ask", "Ask first", "Asks before it changes anything"),
+                choice("plan", "Plan only", "Changes nothing"),
+                choice("auto", "Auto", "Asks only before what looks risky"),
+                choice("bypass", "Bypass", "Never asks")
+            ]
+        }
+    ])
+}
+
+/// Claude's choices on a plan, in the order its adapter gives them: each "once" first.
+fn plan_choices() -> Value {
+    json!([
+        { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
+        { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
+        { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
+        { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" }
+    ])
+}
+
+fn answer(id: &Value, result: Value) {
+    send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+}
+
+fn use_tool(program: &str, arguments: &[String], tool: &str, mut given: Value, waits: bool) -> Result<String, String> {
+    let gone = |_| "Alton\u{2019}s tools went.".to_owned();
+    let mut tools =
+        Command::new(program).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(gone)?;
+    let mut input = tools.stdin.take().ok_or("the tools take no input")?;
+    let mut lines = BufReader::new(tools.stdout.take().ok_or("the tools say nothing")?).lines();
+    let mut asked = 0;
+    let mut call = |method: &str, params: Value| -> Result<Value, String> {
+        asked += 1;
+        let message = json!({ "jsonrpc": "2.0", "id": asked, "method": method, "params": params });
+        writeln!(input, "{message}").map_err(gone)?;
+        loop {
+            let line = lines.next().ok_or("Alton\u{2019}s tools went.")?.map_err(gone)?;
+            let Ok(heard) = serde_json::from_str::<Value>(&line) else { continue };
+            if heard["id"] == asked {
+                return match heard.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("it gave no reason").to_owned()),
+                    None => Ok(heard["result"].clone()),
+                };
+            }
+        }
+    };
+    let info = json!({ "name": "scripted", "version": "0" });
+    call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": info }))?;
+    let offered = call("tools/list", json!({}))?;
+    let has = |name: &str| offered["tools"].as_array().is_some_and(|all| all.iter().any(|tool| tool["name"] == name));
+    if !has(tool) || !has("wait_for_session") {
+        return Err(format!("Alton\u{2019}s tools offer no {tool}."));
+    }
+    call("tools/call", json!({ "name": "list_computers", "arguments": {} }))?;
+    if given["seconds"].is_null() {
+        given["seconds"] = json!(1);
+    }
+    let mut said = call("tools/call", json!({ "name": tool, "arguments": given }))?;
+    loop {
+        let errand = &said["_meta"]["alton"];
+        let over = errand.is_null() || matches!(errand["state"].as_str(), Some("done" | "refused" | "failed"));
+        if over || said["isError"] == true || !waits {
+            return Ok(said["content"][0]["text"].as_str().unwrap_or_default().to_owned());
+        }
+        let given = json!({ "errand": errand["id"], "seconds": 1 });
+        said = call("tools/call", json!({ "name": "wait_for_session", "arguments": given }))?;
+    }
+}
+
+impl Agent {
+    fn update_for(&self, session: &str, update: Value) {
+        send(
+            &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }),
+        );
+    }
+
+    fn update(&self, update: Value) {
+        self.update_for(&self.session, update);
+    }
+
+    fn says(&self, text: &str) {
+        self.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }));
+    }
+
+    fn tool(&self, id: &str, kind: &str, placeholder: &str, title: &str) {
+        self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": placeholder, "kind": kind, "rawInput": {}, "status": "pending" }));
+        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "title": title, "rawInput": { "named": true } }));
+        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress" }));
+    }
+
+    fn place(&mut self, params: &Value) {
+        self.place = params["cwd"].as_str().unwrap_or("").to_owned();
+        self.prompted = params["systemPrompt"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+        self.folder = self.place.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
+        let more: Vec<&str> =
+            params["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let hands = |folder: &str| folder.replace('\\', "/").contains("/handed/");
+        let own = |folder: &str| {
+            let folder = folder.replace('\\', "/");
+            hands(&folder) || folder.contains("/received/") || folder.ends_with("/attached")
+        };
+        self.outbox = more.iter().copied().find(|folder| hands(folder)).map(str::to_owned);
+        self.more = more.iter().filter(|folder| !own(folder)).count();
+        let tools = params["mcpServers"].as_array().and_then(|all| all.iter().find(|tools| tools["name"] == "alton"));
+        self.tools = tools.and_then(|tools| {
+            let arguments = tools["args"].as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            Some((tools["command"].as_str()?.to_owned(), arguments))
+        });
+    }
+
+    /// Uses each of Alton's tools it was told to, in turn, then ends its turn, or else holds on
+    /// until it is stopped.
+    fn run_errand(&mut self, prompt: &Value) {
+        for (at, (tool, given)) in std::mem::take(&mut self.errands).into_iter().enumerate() {
+            let named = format!("mcp__alton__{tool}");
+            let id = if at == 0 { "t-errand".to_owned() } else { format!("t-errand-{at}") };
+            self.tool(&id, "other", &named, &named);
+            let came = match &self.tools {
+                Some((program, arguments)) => use_tool(program, arguments, &tool, given, self.waits),
+                None => Err("I was given no tools of Alton\u{2019}s.".to_owned()),
+            };
+            let between = if at == 0 { "" } else { "\n\n" };
+            match came {
+                Ok(said) => self.says(&format!("{between}**Asked.** {said}")),
+                Err(why) => self.says(&format!("{between}**Could not ask.** {why}")),
+            }
+        }
+        if std::mem::take(&mut self.holds_on) {
+            self.waiting = Some(prompt.clone());
+            return;
+        }
+        answer(prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    fn prompt(&mut self, id: &Value, params: &Value) {
+        let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
+        if let Some(aside) = self.aside.clone()
+            && params["sessionId"].as_str() == Some(aside.as_str())
+        {
+            let reply = if asked.contains("Heard while working: Too soon") {
+                "\"Commit the changes\"\n"
+            } else {
+                "\"Run the tests again\"\n"
+            };
+            self.update_for(
+                &aside,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": reply } }),
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if self.antigravity
+            && let Some(earlier) = self.waiting.take()
+        {
+            answer(&earlier, json!({ "stopReason": "end_turn" }));
+            let said = asked.rsplit("\n\n").next().unwrap_or_default();
+            self.tool("t-heard", "read", "Read", "Read the message");
+            self.says(&format!("**Carried on.** Heard while working: {said}"));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("what were you told") {
+            self.says(&format!("Told: {}", self.prompted));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if !self.antigravity && asked.contains("most likely to send you next") {
+            self.says("\"Run the tests again\"\n");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("show the command") {
+            self.says(
+                "Run this from any terminal:\n\n```sh\ngit -C ~/Code/storefront worktree remove \
+                 ~/.alton/worktrees/w24/storefront && git -C ~/Code/storefront branch -d alton/w24\n```\n",
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        self.turns += 1;
+        let mut before = remembered(&self.session);
+        if self.cursors && !before.is_empty() {
+            let can = if self.rewinds { json!({ "fork": {}, "rewind": {} }) } else { json!({ "fork": {} }) };
+            let anchor = json!({ "type": "agent_message", "messageId": "a", "position": "after" });
+            let cursor = format!("before:{}", before.len());
+            self.update(
+                json!({ "sessionUpdate": "cursor_update", "cursorId": cursor, "capabilities": can, "anchor": anchor }),
+            );
+        }
+        let earlier = before.join(" / ");
+        before.push(asked.clone());
+        remember(&self.session, &before);
+        let said = asked.rsplit("\n\n").next().unwrap_or_default();
+        if let Some((_, name)) = said.split_once("call it ") {
+            self.update(json!({ "sessionUpdate": "session_info_update", "title": name.trim() }));
+        }
+        let delegated =
+            said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
+                ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
+            });
+        let used = said.lines().filter_map(|line| {
+            let (_, rest) = line.split_once("use alton.")?;
+            let (tool, given) = rest.split_once(' ')?;
+            Some((tool.to_owned(), serde_json::from_str::<Value>(given.trim()).ok()?))
+        });
+        let errands: Vec<(String, Value)> = match delegated {
+            Some(delegated) => vec![delegated],
+            None => used.collect(),
+        };
+        if let Some((tool, given)) = errands.first().cloned() {
+            self.errands = errands;
+            self.holds_on = said.contains("and hold on");
+            self.waits = !said.contains("without waiting");
+            let title = format!("mcp__alton__{tool}");
+            let call = json!({ "toolCallId": "t-errand", "title": title, "kind": "other", "rawInput": given });
+            let options = json!([
+                { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                { "optionId": "no", "name": "No", "kind": "reject_once" }
+            ]);
+            let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+            send(
+                &json!({ "jsonrpc": "2.0", "id": "ask-tool", "method": "session/request_permission", "params": params }),
+            );
+            self.waiting = Some(id.clone());
+            return;
+        }
+        if asked.contains("deliver")
+            && let Some(outbox) = &self.outbox
+        {
+            let built = std::path::Path::new(outbox).join(format!("tide tables {}.txt", self.turns));
+            let _ = std::fs::write(built, format!("Built in turn {}.\n", self.turns));
+        }
+        if asked.contains("crash") {
+            std::process::exit(3);
+        }
+        if asked.contains("propose") {
+            self.propose(id);
+            return;
+        }
+        if asked.contains("ask me") {
+            self.ask_questions(id);
+            return;
+        }
+        if asked.contains("look around while planning") && self.mode == "plan" {
+            self.looked.clear();
+            self.ask_while_planning("plan-ask-1", "ls -la");
+            self.ask_while_planning("plan-ask-2", "cat notes.md");
+            self.waiting = Some(id.clone());
+            return;
+        }
+        if asked.contains("in words") && self.mode == "plan" {
+            self.plan_in_words(id);
+            return;
+        }
+        if asked.contains("ponder") {
+            for words in ["Thinking it", " over, one", " word at a time.", " Done pondering."] {
+                self.says(words);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("wind down") {
+            self.tool("t-wind", "read", "Read", "Read notes.md");
+            self.waiting = Some(id.clone());
+            self.finishing = true;
+            return;
+        }
+        if asked.contains("plan") {
+            let plan = |second: &str, third: &str| {
+                json!({ "sessionUpdate": "plan", "entries": [
+                    { "content": "Read the tide tables", "status": "completed", "priority": "high" },
+                    { "content": "Fix the Tuesday times", "status": second, "priority": "high" },
+                    { "content": "Run the tests", "status": third, "priority": "medium" } ] })
+            };
+            self.update(plan("in_progress", "pending"));
+            self.tool("t-fix", "edit", "Edit", "Edit tides.csv");
+            self.update(plan("completed", "in_progress"));
+        }
+        if asked.contains("until the model changes") {
+            self.tool("t-slow", "execute", "Terminal", "sleep 600");
+            self.waiting = Some(id.clone());
+            self.switching = true;
+            return;
+        }
+        if asked.contains("slow") || asked.contains("steadily") {
+            if asked.contains("note") {
+                let notes = std::path::Path::new(&self.place).join("notes.txt");
+                let _ = std::fs::write(&notes, format!("Noted slowly in turn {}.\n", self.turns));
+            }
+            self.tool("t-slow", "execute", "Terminal", "sleep 600");
+            if self.antigravity {
+                self.says("Waiting for it to finish.");
+            }
+            self.waiting = Some(id.clone());
+            return;
+        }
+        if asked.contains("on its own") && self.tasks {
+            self.says("**Started.** Running on my own.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            let session = self.session.clone();
+            std::thread::spawn(move || {
+                let update = |update: Value| {
+                    send(
+                        &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }),
+                    );
+                };
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                update(json!({
+                    "sessionUpdate": "async_task_spawned", "asyncTaskId": "own-1", "name": "Working on its own",
+                    "taskType": "turn", "description": "Background capture"
+                }));
+                update(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Still capturing on my own." }
+                }));
+            });
+            return;
+        }
+        if asked.contains("background") && self.tasks {
+            let name = if asked.contains("everything") {
+                "Rebuild host and agent, run unit and project session tests"
+            } else {
+                "Build the app"
+            };
+            self.background(id, name, asked.contains("keep"));
+            return;
+        }
+        if asked.contains("watch") && self.tasks {
+            self.update(json!({
+                "sessionUpdate": "async_task_spawned", "asyncTaskId": "watch-1", "name": "Deploy finishing",
+                "taskType": "monitor", "canStop": false
+            }));
+            self.says("Watching the deploy; I will say when it is done.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("ask later") {
+            self.says("I will ask in a moment.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            let session = self.session.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let call = json!({ "toolCallId": "t-later", "title": "rm -rf build", "kind": "execute" });
+                let options = json!([
+                    { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                    { "optionId": "no", "name": "No", "kind": "reject_once" }
+                ]);
+                let params = json!({ "sessionId": session, "toolCall": call, "options": options });
+                send(
+                    &json!({ "jsonrpc": "2.0", "id": "ask-later", "method": "session/request_permission", "params": params }),
+                );
+            });
+            return;
+        }
+        if let Some((_, lines)) = said.split_once("Run these as Antigravity asks:") {
+            self.running = lines.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+            self.told.clear();
+            self.waiting = Some(id.clone());
+            return self.ask_to_run();
+        }
+        if asked.contains("allow") {
+            let mut options = json!([
+                { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                { "optionId": "always", "name": "Yes, and allow npm install commands in this folder", "kind": "allow_always" },
+                { "optionId": "no", "name": "No", "kind": "reject_once" }
+            ]);
+            if asked.contains("permanent denial") {
+                options
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, json!({"optionId":"never","name":"Never","kind":"reject_always"}));
+            }
+            let mut asking = vec![("ask-1", "t-ask", "npm install lru-cache")];
+            if asked.contains("allow both") {
+                asking.push(("ask-2", "t-ask-2", "cargo add serde"));
+            }
+            self.asked = asking.len();
+            self.told.clear();
+            for (ask, call, title) in asking {
+                let call = json!({ "toolCallId": call, "title": title, "kind": "execute" });
+                let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+                send(&json!({ "jsonrpc": "2.0", "id": ask, "method": "session/request_permission", "params": params }));
+            }
+            self.waiting = Some(id.clone());
+            return;
+        }
+        if asked.contains("lengthy") && self.compacts {
+            self.update(
+                json!({ "sessionUpdate": "compaction_update", "compactionId": "c-1", "status": "in_progress" }),
+            );
+            let kept = json!({ "type": "text", "text": "The person asked for a lengthy thing." });
+            self.update(json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c-1", "content": kept }));
+            self.update(json!({ "sessionUpdate": "compaction_update", "compactionId": "c-1", "status": "completed" }));
+        } else if asked.contains("lengthy") {
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c-1", "title": "Compact conversation", "kind": "think", "status": "in_progress" }));
+        }
+        if asked.contains("run the tests") && self.terminals {
+            let shown = json!({ "terminal_info": { "terminal_id": "t-run" } });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-run", "title": "Terminal", "kind": "execute", "rawInput": {}, "status": "pending", "_meta": shown }));
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-run", "title": "cargo test", "rawInput": { "command": "cargo test" } }));
+            let printed = json!({ "terminal_output_delta": { "terminal_id": "t-run", "data": "running 1 test
+test tides ... ok
+" } });
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-run", "_meta": printed }));
+            let ended = json!({ "terminal_exit": { "terminal_id": "t-run", "exit_code": 0, "signal": null } });
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-run", "status": "completed", "_meta": ended }));
+        }
+        if asked.contains("note") {
+            let notes = std::path::Path::new(&self.place).join("notes.txt");
+            let before = std::fs::read_to_string(&notes).unwrap_or_default();
+            let _ = std::fs::write(&notes, format!("{before}Noted in turn {}.\n", self.turns));
+            let tides = std::path::Path::new(&self.place).join("tides.csv");
+            if let Ok(table) = std::fs::read_to_string(&tides) {
+                let _ = std::fs::write(&tides, table.replace("tue,05:03", "tue,05:10") + "wed,05:51\n");
+            }
+        }
+        if asked.contains("push") {
+            let notes = std::path::Path::new(&self.place).join("notes.txt");
+            let before = std::fs::read_to_string(&notes).unwrap_or_default();
+            let _ = std::fs::write(&notes, format!("{before}Pushed in turn {}.\n", self.turns));
+            let git = |args: &[&str]| {
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&self.place)
+                    .args(["-c", "user.name=Scripted", "-c", "user.email=scripted@example.com"])
+                    .args(args)
+                    .output()
+            };
+            let _ = git(&["add", "--all"]);
+            let _ = git(&["commit", "--quiet", "-m", "Noted"]);
+            let _ = git(&["push", "--quiet", "-u", "origin", "HEAD"]);
+        }
+        if asked.contains("Open a pull request") {
+            let kept = Command::new("git")
+                .arg("-C")
+                .arg(&self.place)
+                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                .output();
+            let kept = kept.map(|done| String::from_utf8_lossy(&done.stdout).trim().to_owned()).unwrap_or_default();
+            let _ = std::fs::write(std::path::Path::new(&kept).join("fake-pr"), "OPEN");
+        }
+        self.says("I'll look around first.");
+        self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Look at the folder", "status": "in_progress" }] }));
+        self.tool("t-read", "read", "Read", "Read README.md");
+        self.tool("t-run", "execute", "Terminal", "ls");
+        if asked.contains("screenshot") {
+            let shot = std::path::Path::new(&self.place).join("shot.png");
+            let read = json!({ "file_path": shot.to_string_lossy() });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-shot", "title": "Read shot.png", "kind": "read", "rawInput": read, "status": "in_progress" }));
+            let image =
+                json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": DOT } });
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-shot", "status": "completed", "content": [image] }));
+        }
+        if asked.contains("view the image") {
+            let viewed = std::path::Path::new(&self.place).join("viewed.png");
+            let _ = std::fs::write(&viewed, base64_bytes(DOT));
+            let path = viewed.to_string_lossy().into_owned();
+            let link = json!({ "type": "content", "content": { "type": "resource_link", "name": path, "uri": path } });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-view", "title": format!("View Image {path}"), "kind": "read", "status": "completed", "rawInput": { "path": path }, "content": [link] }));
+        }
+        if asked.contains("show me the picture") {
+            let shot = std::path::Path::new(&self.place).join("shot.png");
+            let _ = std::fs::write(&shot, base64_bytes(DOT));
+            self.says(&format!("**Shown.** ![The shot]({})\n\n", shot.display()));
+        }
+        let from = if self.resumed { "a session picked up again" } else { "a new session" };
+        self.says(&format!(
+            "**Looked.** This is turn {} of {from}, in `{}` with {} more.",
+            self.turns, self.folder, self.more
+        ));
+        if asked.contains("remember") {
+            self.says(&format!("\n\nRemembered: {earlier}"));
+        }
+        self.says(&format!("\n\nYou said: {asked}"));
+        if let Some(later) = self.later.take() {
+            self.says(&format!("\n\nAfter my last turn I was told {later}."));
+        }
+        let links = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "resource_link");
+        for link in links {
+            let path = path_of(link["uri"].as_str().unwrap_or_default());
+            let holds = match std::fs::read(&path) {
+                Err(_) => "a folder".to_owned(),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) if text.len() <= 200 => text.trim().to_owned(),
+                    Ok(text) => format!("{} bytes", text.len()),
+                    Err(not_text) => format!("{} bytes", not_text.as_bytes().len()),
+                },
+            };
+            self.says(&format!("\n\nWith {}: {holds}", link["name"].as_str().unwrap_or_default()));
+        }
+        let shown = params["prompt"].as_array().into_iter().flatten().filter(|block| block["type"] == "image");
+        for picture in shown {
+            let (kind, data) = (picture["mimeType"].as_str().unwrap_or_default(), picture["data"].as_str());
+            self.says(&format!("\n\nShown a picture: {kind}, {} letters.", data.map_or(0, str::len)));
+        }
+        if (self.model.as_str(), self.mode.as_str()) != ("default", "ask") {
+            self.says(&format!("\n\nSet to: model {}, mode {}.", self.model, self.mode));
+        }
+        answer(id, json!({ "stopReason": "end_turn" }));
+        if self.predicts && !asked.contains("quiet") {
+            let next = json!([{ "prompt": [{ "type": "text", "text": "Show me the largest file" }] }]);
+            self.update(json!({ "sessionUpdate": "prompt_suggestions_update", "suggestions": next }));
+        }
+    }
+
+    /// Asks to carry out a plan as Claude does when it leaves plan mode: the plan is the input of the
+    /// call that asks.
+    fn propose(&mut self, prompt: &Value) {
+        let plan = format!(
+            "# Plan: Fix the Tuesday times\n\nThe Tuesday high tide is seven minutes early.\n\n1. Read the tide \
+             tables\n2. Fix the Tuesday times\n3. Run the tests\n\nProposed in turn {}.",
+            self.turns
+        );
+        let input = json!({ "plan": plan, "planFilePath": "/tmp/plans/tides.md" });
+        self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-plan", "title": "Approve Plan", "kind": "switch_mode", "rawInput": input, "status": "pending" }));
+        let call = json!({ "toolCallId": "t-plan", "title": "Approve Plan", "rawInput": input });
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": plan_choices() });
+        send(&json!({ "jsonrpc": "2.0", "id": "ask-plan", "method": "session/request_permission", "params": params }));
+        self.waiting = Some(prompt.clone());
+    }
+
+    /// Leaves plan mode for the mode the plan was approved with, telling its options as Claude does;
+    /// kept planning, it ends its turn as stopped, as Claude does.
+    fn planned(&mut self, chose: Option<&str>) {
+        let Some(prompt) = self.waiting.take() else { return };
+        let mode = match chose {
+            Some("exit-plan-auto") => "auto",
+            Some("exit-plan-bypass") => "bypass",
+            Some("exit-plan-default") => "ask",
+            _ => {
+                self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-plan", "status": "failed" }));
+                return answer(&prompt, json!({ "stopReason": "cancelled" }));
+            }
+        };
+        mode.clone_into(&mut self.mode);
+        self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
+        let options = config_options(&self.model, &self.mode);
+        self.update(json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
+        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-plan", "title": "Exited Plan Mode", "status": "completed" }));
+        self.says(&format!("**Building.** In mode {mode} from here on."));
+        answer(&prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    /// Plans as Antigravity does in plan mode: writes its plan to a file of its own for the person to
+    /// review, then asks for their approval only in words, and ends its turn.
+    fn plan_in_words(&mut self, prompt: &Value) {
+        let plan = format!(
+            "# Plan: Chart Staithes\n\nAdd Staithes to the tide chart.\n\n1. Read the Staithes table\n2. Chart it\n\n\
+             Written in turn {}.",
+            self.turns
+        );
+        let input = json!({ "ArtifactMetadata": { "RequestFeedback": true, "Summary": "Plan to chart Staithes", "UserFacing": true },
+            "Content": plan, "Overwrite": true, "Path": "/tmp/brain/implementation_plan.md" });
+        let call = |kind: &str, status: &str| {
+            json!({ "sessionUpdate": kind, "toolCallId": format!("t-artifact-{}", self.turns), "name": "write_file",
+                "status": status, "kind": "edit", "title": "File ../brain/implementation_plan.md", "rawInput": input })
+        };
+        self.update(call("tool_call", "in_progress"));
+        self.update(call("tool_call_update", "completed"));
+        self.says(
+            "I've written the plan for your review. No files have changed yet: please approve it and I'll proceed.",
+        );
+        answer(prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    /// Asks two questions as Claude asks with its AskUserQuestion tool: as a form, one pick of a
+    /// database and any number of ports, each with a field for the person's own words.
+    fn ask_questions(&mut self, prompt: &Value) {
+        let mine = |question: &str| json!({ "type": "string", "title": "Other", "_meta": { "jetbrains": { "air": { "customAnswer": { "questionId": question, "isCustomAnswer": true } } } } });
+        let picks =
+            |names: &[&str]| names.iter().map(|name| json!({ "const": name, "title": name })).collect::<Vec<_>>();
+        let schema = format!(
+            r#"{{"type":"object","properties":{{"question_0":{},"question_0_custom":{},"question_1":{},"question_1_custom":{}}}}}"#,
+            json!({ "type": "string", "title": "Database", "description": "Which database should hold the tide tables?", "oneOf": [
+                { "const": "Postgres", "title": "Postgres (Recommended)", "description": "The one in production, so the tables sit beside the rest" },
+                { "const": "SQLite", "title": "SQLite", "description": "A file next to tides.csv" }] }),
+            mine("question_0"),
+            json!({ "type": "array", "title": "Ports", "description": "Which ports should it chart?", "items": { "anyOf": picks(&["Whitby", "Staithes", "Robin Hood's Bay"]) } }),
+            mine("question_1"),
+        );
+        self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-ask", "title": "Asking for your input", "kind": "other", "rawInput": {}, "status": "pending" }));
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":"ask-form","method":"elicitation/create","params":{{"mode":"form","sessionId":"{}","toolCallId":"t-ask","message":"Please answer the following questions.","requestedSchema":{schema}}}}}"#,
+            self.session
+        );
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+        self.waiting = Some(prompt.clone());
+    }
+
+    /// Asks to run the next of its command lines as Antigravity asks, for this once only; with
+    /// none left, says what it was told to each and ends its turn.
+    fn ask_to_run(&mut self) {
+        let Some(line) = self.running.front() else {
+            let Some(prompt) = self.waiting.take() else { return };
+            let told: Vec<&str> = self.told.iter().map(|(_, chose)| chose.as_str()).collect();
+            self.says(&format!("I was told {}.", told.join(", then ")));
+            return answer(&prompt, json!({ "stopReason": "end_turn" }));
+        };
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_{}", self.told.len() + 1),
+            "name": "run_command", "status": "pending", "kind": "execute", "title": line,
+            "rawInput": { "CommandLine": line, "WaitMsBeforeAsync": 5000, "toolSummary": "Look at the repository" } });
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+        send(&json!({ "jsonrpc": "2.0", "id": "ask-run", "method": "session/request_permission", "params": params }));
+    }
+
+    /// Says what the form came back with, and ends its turn; called off, its turn stops.
+    fn answered(&mut self, result: &Value) {
+        let Some(prompt) = self.waiting.take() else { return };
+        match result["action"].as_str() {
+            Some("accept") => self.says(&format!("**Answered.** {}", result["content"])),
+            Some("decline") => self.says("**Skipped.** I will choose for myself."),
+            _ => return answer(&prompt, json!({ "stopReason": "cancelled" })),
+        }
+        answer(&prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    fn logins(&self) -> Value {
+        if !self.terminal_auth || self.signs_in.is_none() {
+            return json!([]);
+        }
+        json!([
+            { "id": "scripted-key", "name": "Key", "description": "Not one Alton runs" },
+            { "id": "scripted-login", "name": "Scripted account", "description": "Signs in from a terminal",
+              "type": "terminal", "args": [LOGIN] },
+        ])
+    }
+
+    fn hello(&self, id: &Value) {
+        answer(
+            id,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "promptCapabilities": { "image": true },
+                    "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} },
+                    "_meta": if self.antigravity { json!({ "antigravity": { "tier": true } }) } else { json!({}) }
+                },
+                "agentInfo": { "name": "scripted", "version": "0" },
+                "authMethods": self.logins(),
+                "_meta": if self.antigravity { json!({}) } else { json!({ "steering": { "supported": true } }) }
+            }),
+        );
+    }
+
+    fn background(&mut self, id: &Value, name: &str, keep: bool) {
+        let log = std::path::Path::new(&self.place).join("build.log");
+        let _ = std::fs::write(&log, "Compiling tide-tables\nLinking\n");
+        self.update(json!({
+            "sessionUpdate": "async_task_spawned", "asyncTaskId": "bg-1", "name": name, "taskType": "shell",
+            "canStop": true, "outputFilePath": log
+        }));
+        self.says("**Started.** The build runs in the background; I will carry on when it finishes.");
+        answer(id, json!({ "stopReason": "end_turn" }));
+        if keep {
+            return;
+        }
+        let session = self.session.clone();
+        std::thread::spawn(move || {
+            let update = |update: Value| {
+                send(
+                    &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }),
+                );
+            };
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let _ = std::fs::write(&log, "Compiling tide-tables\nLinking\nBuilt in 0.4s\n");
+            update(
+                json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "bg-1", "state": "completed", "summary": "Built" }),
+            );
+            update(
+                json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": "turn-1", "name": "Claude is working", "taskType": "turn", "description": "The build finished" }),
+            );
+            update(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": "t-log", "title": "Read build.log", "kind": "read", "rawInput": { "path": "build.log" }, "status": "in_progress" }),
+            );
+            update(
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "**Built.** The build finished, so I went on and checked it." } }),
+            );
+            update(
+                json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "turn-1", "state": "completed" }),
+            );
+        });
+    }
+
+    /// Asks to run `command` as Antigravity does while it plans, even one that only reads: allow
+    /// or deny, with no "always".
+    fn ask_while_planning(&self, ask: &str, command: &str) {
+        let call = json!({ "toolCallId": format!("t-{ask}"), "title": command, "kind": "execute" });
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+        send(&json!({ "jsonrpc": "2.0", "id": ask, "method": "session/request_permission", "params": params }));
+    }
+
+    /// Hears what it was told of a command it asked to run while it planned: once told of the
+    /// first two, it asks to run one more, and once told of that, it ends its turn.
+    fn looked_around(&mut self, result: &Value) {
+        self.looked.push(result["outcome"]["optionId"].as_str().unwrap_or("nothing").to_owned());
+        match self.looked.len() {
+            2 => self.ask_while_planning("plan-ask-3", "git log"),
+            3 => {
+                let Some(prompt) = self.waiting.take() else { return };
+                self.says(&format!("Allowed: {}.", self.looked.join(", ")));
+                answer(&prompt, json!({ "stopReason": "end_turn" }));
+            }
+            _ => {}
+        }
+    }
+
+    fn steer(&mut self, id: &Value, params: &Value) {
+        if std::mem::take(&mut self.finishing)
+            && let Some(prompt) = self.waiting.take()
+        {
+            self.says("**Wound down.**");
+            answer(&prompt, json!({ "stopReason": "end_turn" }));
+        }
+        let Some(prompt) = self.waiting.take() else {
+            return answer(id, json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }));
+        };
+        answer(id, json!({ "outcome": "injected" }));
+        let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
+        let said = asked.rsplit("\n\n").next().unwrap_or_default();
+        self.tool("t-heard", "read", "Read", "Read the message");
+        self.says(&format!("**Carried on.** Heard while working: {said}"));
+        answer(&prompt, json!({ "stopReason": "end_turn" }));
+    }
+
+    fn hear(&mut self, message: &Value) {
+        let (id, params) = (&message["id"], &message["params"]);
+        match message["method"].as_str() {
+            Some("initialize") => {
+                self.predicts =
+                    !self.antigravity && !params["clientCapabilities"]["session"]["promptSuggestions"].is_null();
+                self.compacts = params["clientCapabilities"]["session"]["compaction"].is_object();
+                let air = &params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"];
+                self.tasks = air.as_array().is_some_and(|all| all.iter().any(|said| said == "asyncTasks"));
+                self.terminals = params["clientCapabilities"]["_meta"]["terminal_output_delta"] == true;
+                self.rewinds = air.as_array().is_some_and(|all| all.iter().any(|said| said == "sessionRewind"));
+                self.cursors = params["clientCapabilities"]["session"]["cursors"].is_object();
+                self.terminal_auth = params["clientCapabilities"]["auth"]["terminal"] == true;
+                self.hello(id);
+            }
+            Some("session/new") => {
+                if self.opened {
+                    let aside = format!("{}-aside", self.session);
+                    self.aside = Some(aside.clone());
+                    let options = config_options(&self.model, "ask");
+                    answer(id, json!({ "sessionId": aside, "configOptions": options }));
+                    self.update_for(&aside, json!({ "sessionUpdate": "session_info_update", "title": "Aside Title" }));
+                    self.update_for(
+                        &aside,
+                        json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+                    );
+                    return;
+                }
+                self.opened = true;
+                self.place(params);
+                if self.folder == "signed-out" || self.signs_in.as_ref().is_some_and(|at| !at.exists()) {
+                    let error = json!({ "code": -32000, "message": "Authentication required" });
+                    return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
+                let options = config_options(&self.model, &self.mode);
+                answer(id, json!({ "sessionId": self.session, "configOptions": options }));
+                let commands = [
+                    json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
+                    json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),
+                ];
+                self.update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }));
+            }
+            Some("session/set_config_option") => {
+                let value = params["value"].as_str().unwrap_or_default().to_owned();
+                match (params["configId"].as_str(), value.as_str()) {
+                    (Some("model"), "default" | "large") => self.model = value,
+                    (Some("mode"), "ask" | "plan" | "auto" | "bypass") => self.mode = value,
+                    _ => {
+                        let error = json!({ "code": -32602, "message": "not a value this option takes" });
+                        return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                    }
+                }
+                answer(id, json!({ "configOptions": config_options(&self.model, &self.mode) }));
+                if params["configId"] == "model"
+                    && std::mem::take(&mut self.switching)
+                    && let Some(prompt) = self.waiting.take()
+                {
+                    self.says(&format!("**Switched.** Model {} from here on.", self.model));
+                    answer(&prompt, json!({ "stopReason": "end_turn" }));
+                }
+            }
+            Some("session/resume")
+                if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
+            {
+                self.opened = true;
+                self.place(params);
+                self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                self.resumed = true;
+                answer(id, json!({}));
+            }
+            Some("session/load")
+                if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
+            {
+                self.opened = true;
+                self.place(params);
+                self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                self.resumed = true;
+                for (at, said) in remembered(&self.session).iter().enumerate() {
+                    let message = format!("m{at}");
+                    let content = json!({ "type": "text", "text": said });
+                    self.update(
+                        json!({ "sessionUpdate": "user_message_chunk", "messageId": message, "content": content }),
+                    );
+                    if at > 0 && self.cursors {
+                        let can =
+                            if self.rewinds { json!({ "fork": {}, "rewind": {} }) } else { json!({ "fork": {} }) };
+                        let anchor = json!({ "type": "user_message", "messageId": message, "position": "before" });
+                        self.update(json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{at}"), "capabilities": can, "anchor": anchor }));
+                    }
+                }
+                answer(id, json!({}));
+            }
+            Some("session/fork") => {
+                let said = remembered(params["sessionId"].as_str().unwrap_or_default());
+                let cut = params["cursorId"].as_str().and_then(cut_at).unwrap_or(said.len()).min(said.len());
+                self.forks += 1;
+                let fork = format!("scripted-fork-{}-{}", std::process::id(), self.forks);
+                remember(&fork, &said[..cut]);
+                answer(id, json!({ "sessionId": fork }));
+            }
+            Some("_session/rewind") if params["sessionId"] == self.session.as_str() => {
+                let folder = std::path::Path::new(&self.place);
+                let gate = folder.join("hold-rewind");
+                if gate.is_file() {
+                    std::fs::write(folder.join("rewind-received"), "").unwrap();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while gate.is_file() && std::time::Instant::now() < until {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+                let mut said = remembered(&self.session);
+                match params["cursorId"].as_str().and_then(cut_at) {
+                    Some(cut) if cut > 0 && cut < said.len() && self.waiting.is_none() => {
+                        said.truncate(cut);
+                        remember(&self.session, &said);
+                        answer(id, json!({ "rewound": true }));
+                    }
+                    _ if self.waiting.is_some() => answer(id, json!({ "rewound": false, "reason": "busy" })),
+                    _ => answer(id, json!({ "rewound": false, "reason": "no such point" })),
+                }
+            }
+            Some("session/prompt") => self.prompt(id, params),
+            Some("_session/steering") => self.steer(id, params),
+            Some("_session/async_task/stop") => {
+                answer(id, json!({ "stopped": true }));
+                self.update(json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": params["asyncTaskId"], "state": "stopped" }));
+            }
+            Some("session/cancel") => {
+                if let Some(prompt) = self.waiting.take() {
+                    answer(&prompt, json!({ "stopReason": "cancelled" }));
+                }
+            }
+            Some(_) if !id.is_null() => {
+                send(
+                    &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "not in the script" } }),
+                );
+            }
+            Some(_) => {}
+            None if *id == "ask-tool" => {
+                let allowed = message["result"]["outcome"]["optionId"] == "yes";
+                let Some(prompt) = self.waiting.take() else { return };
+                if allowed {
+                    return self.run_errand(&prompt);
+                }
+                self.errands.clear();
+                self.says("I was not allowed Alton\u{2019}s tool.");
+                answer(&prompt, json!({ "stopReason": "end_turn" }));
+            }
+            None if *id == "ask-plan" => self.planned(message["result"]["outcome"]["optionId"].as_str()),
+            None if *id == "ask-run" => {
+                let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing").to_owned();
+                if let Some(line) = self.running.pop_front() {
+                    self.told.push((line, chose));
+                }
+                self.ask_to_run();
+            }
+            None if id.as_str().is_some_and(|id| id.starts_with("plan-ask-")) => self.looked_around(&message["result"]),
+            None if *id == "ask-form" => self.answered(&message["result"]),
+            None if *id == "ask-later" => {
+                let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing");
+                self.later = Some(chose.to_owned());
+            }
+            None if *id == "ask-1" || *id == "ask-2" => {
+                let outcome = &message["result"]["outcome"];
+                if outcome["outcome"] == "cancelled" {
+                    self.told.clear();
+                    if let Some(prompt) = self.waiting.take() {
+                        answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    }
+                    return;
+                }
+                let chose = outcome["optionId"].as_str().unwrap_or("nothing").to_owned();
+                self.told.push((id.as_str().unwrap_or_default().to_owned(), chose));
+                if self.told.len() < self.asked {
+                    return;
+                }
+                let Some(prompt) = self.waiting.take() else { return };
+                self.told.sort();
+                let told: Vec<&str> = self.told.iter().map(|(_, chose)| chose.as_str()).collect();
+                self.says(&format!("I was told {}.", told.join(", then ")));
+                answer(&prompt, json!({ "stopReason": "end_turn" }));
+            }
+            None => {}
+        }
+    }
+}
+
+fn main() {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let mut agent = Agent {
+        session: format!("scripted-{}-{stamp}", std::process::id()),
+        place: String::new(),
+        folder: String::new(),
+        more: 0,
+        outbox: None,
+        tools: None,
+        errands: Vec::new(),
+        holds_on: false,
+        waits: true,
+        resumed: false,
+        turns: 0,
+        waiting: None,
+        asked: 0,
+        told: Vec::new(),
+        running: std::collections::VecDeque::new(),
+        later: None,
+        finishing: false,
+        switching: false,
+        model: "default".to_owned(),
+        mode: "ask".to_owned(),
+        predicts: false,
+        compacts: false,
+        tasks: false,
+        terminals: false,
+        cursors: false,
+        rewinds: false,
+        forks: 0,
+        signs_in: None,
+        terminal_auth: false,
+        antigravity: false,
+        looked: Vec::new(),
+        prompted: String::new(),
+        opened: false,
+        aside: None,
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);
+    let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
+    agent.signs_in = at.map(std::path::PathBuf::from);
+    if args.iter().any(|arg| arg == LOGIN) {
+        if let Some(at) = &agent.signs_in {
+            std::fs::write(at, "signed in").expect("the sign-in is kept");
+        }
+        println!("Signed in as ada@example.com.");
+        return;
+    }
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { return };
+        if let Ok(message) = serde_json::from_str::<Value>(&line) {
+            agent.hear(&message);
+        }
+    }
+}

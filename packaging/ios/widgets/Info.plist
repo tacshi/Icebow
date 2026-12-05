@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Gannet Quota</string>
+	<string>Alton Quota</string>
 	<key>CFBundleExecutable</key>
-	<string>GannetWidgets</string>
+	<string>AltonWidgets</string>
 	<key>CFBundleIdentifier</key>
-	<string>app.capyvibe.gannet.widgets</string>
+	<string>app.capyvibe.alton.widgets</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>GannetWidgets</string>
+	<string>AltonWidgets</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>

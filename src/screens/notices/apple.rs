@@ -1,10 +1,10 @@
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
-use block2::RcBlock;
-use gannet_proto::{
+use alton_proto::{
     Call, SessionId,
     notice::{ANSWERED_HERE, Opens},
 };
+use block2::RcBlock;
 use nsh_core::notifications::Notification;
 use nsh_platform_apple::notifications::{
     ForeignNotification, ForeignNotificationHandler, Presentation, set_foreign_handler,
@@ -19,8 +19,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{ALLOW, Answers, DENY, Heard, Of};
 
-const ALLOWS: &str = "app.capyvibe.gannet.allow";
-const DENIES: &str = "app.capyvibe.gannet.deny";
+const ALLOWS: &str = "app.capyvibe.alton.allow";
+const DENIES: &str = "app.capyvibe.alton.deny";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
 const KEYS: [&str; 5] = ["home", "session", "request", "allow", "deny"];
@@ -44,7 +44,7 @@ fn tell(heard: Heard) {
     drop(told().tell.lock().unwrap_or_else(PoisonError::into_inner).send(heard));
 }
 
-/// Hears what is done with notices from now on. It runs where Gannet's UI set is made, before the
+/// Hears what is done with notices from now on. It runs where Alton's UI set is made, before the
 /// app launches, so a notice that starts the app is heard too, and its answer given with no screen
 /// made.
 pub(super) fn hear() {
@@ -87,7 +87,7 @@ fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
 }
 
 impl ForeignNotificationHandler for Hears {
-    /// A notice a host pushed shows nothing while Gannet is in front, where its news shows already.
+    /// A notice a host pushed shows nothing while Alton is in front, where its news shows already.
     fn presentation(&self, notification: &ForeignNotification) -> Presentation {
         let shown = Opens::read(&notification.user_info).is_none();
         Presentation::default().banner(shown).list(shown).sound(shown).badge(shown)
@@ -128,9 +128,10 @@ impl ForeignNotificationHandler for Hears {
             home,
             Call::Choose { session, request, choice, override_agent: None, override_chosen: Vec::new() },
             || {
-            let says = "Gannet could not reach your computer. Open it to answer there.";
-            post("unanswered", "Your answer did not get through", says, |_| {});
-        });
+                let says = "Alton could not reach your computer. Open it to answer there.";
+                post("unanswered", "Your answer did not get through", says, |_| {});
+            },
+        );
     }
 }
 

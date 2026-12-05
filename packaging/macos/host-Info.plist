@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>app.capyvibe.gannet.host</string>
+	<string>app.capyvibe.alton.host</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>An agent working in Gannet controls another app when you ask it to.</string>
+	<string>An agent working in Alton controls another app when you ask it to.</string>
 </dict>
 </plist>

@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use gannet_proto::SessionId;
+use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
 use crate::{

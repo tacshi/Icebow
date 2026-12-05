@@ -65,6 +65,134 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "alton"
+version = "0.1.0"
+dependencies = [
+ "alton-client",
+ "alton-link",
+ "alton-proto",
+ "altond",
+ "block2",
+ "dispatch2",
+ "env_logger",
+ "futures-executor",
+ "getrandom 0.3.4",
+ "ghostty-vt",
+ "log",
+ "ndk-context",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "nsh-extra",
+ "nsh-platform-android",
+ "nsh-platform-apple",
+ "nsh-platform-ios",
+ "nsh-platform-linux",
+ "nsh-platform-macos",
+ "nsh-platform-windows",
+ "nsh-system-controls",
+ "nsh-testing",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-ui-kit",
+ "png",
+ "qrcodegen",
+ "regex",
+ "rqrr",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows",
+]
+
+[[package]]
+name = "alton-client"
+version = "0.1.0"
+dependencies = [
+ "alton-link",
+ "alton-proto",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "alton-link"
+version = "0.1.0"
+dependencies = [
+ "alton-proto",
+ "alton-relay",
+ "anyhow",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "hmac",
+ "httparse",
+ "iroh",
+ "libc",
+ "mdns-sd",
+ "ndk-context",
+ "nsh-platform-android",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spake2",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "alton-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "alton-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "iroh-relay",
+ "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "altond"
+version = "0.1.0"
+dependencies = [
+ "alton-client",
+ "alton-link",
+ "alton-proto",
+ "alton-relay",
+ "anyhow",
+ "getrandom 0.3.4",
+ "httparse",
+ "jpeg-encoder",
+ "libc",
+ "portable-pty",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "vt100",
+ "vte",
+ "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ambient-authority"
 version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1650,134 +1778,6 @@ name = "g2poly"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
-
-[[package]]
-name = "gannet"
-version = "0.1.0"
-dependencies = [
- "block2",
- "dispatch2",
- "env_logger",
- "futures-executor",
- "gannet-client",
- "gannet-link",
- "gannet-proto",
- "gannetd",
- "getrandom 0.3.4",
- "ghostty-vt",
- "log",
- "ndk-context",
- "nsh-base",
- "nsh-core",
- "nsh-engine",
- "nsh-extra",
- "nsh-platform-android",
- "nsh-platform-apple",
- "nsh-platform-ios",
- "nsh-platform-linux",
- "nsh-platform-macos",
- "nsh-platform-windows",
- "nsh-system-controls",
- "nsh-testing",
- "objc2",
- "objc2-app-kit",
- "objc2-av-foundation",
- "objc2-core-foundation",
- "objc2-foundation",
- "objc2-quartz-core",
- "objc2-ui-kit",
- "png",
- "qrcodegen",
- "regex",
- "rqrr",
- "serde",
- "serde_json",
- "tokio",
- "windows",
-]
-
-[[package]]
-name = "gannet-client"
-version = "0.1.0"
-dependencies = [
- "gannet-link",
- "gannet-proto",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "gannet-link"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "gannet-proto",
- "gannet-relay",
- "getrandom 0.3.4",
- "hmac",
- "httparse",
- "iroh",
- "libc",
- "mdns-sd",
- "ndk-context",
- "nsh-platform-android",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "spake2",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "gannet-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "gannet-relay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "getrandom 0.3.4",
- "iroh-relay",
- "rustls",
- "tokio",
-]
-
-[[package]]
-name = "gannetd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gannet-client",
- "gannet-link",
- "gannet-proto",
- "gannet-relay",
- "getrandom 0.3.4",
- "httparse",
- "jpeg-encoder",
- "libc",
- "portable-pty",
- "reqwest",
- "ring",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "vt100",
- "vte",
- "webpki-roots 1.0.12",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "gdk-pixbuf"

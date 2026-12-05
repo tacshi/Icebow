@@ -624,8 +624,8 @@ mod tests {
                 places: vec![
                     Place {
                         key: "p1".into(),
-                        name: "Gannet".into(),
-                        path: "C:/Code/Gannet".into(),
+                        name: "Alton".into(),
+                        path: "C:/Code/Alton".into(),
                         repository: true,
                         chosen: true,
                     },
@@ -648,8 +648,8 @@ mod tests {
                 places: vec![
                     Place {
                         key: "m1".into(),
-                        name: "Gannet".into(),
-                        path: "~/Code/personal/rust/Gannet".into(),
+                        name: "Alton".into(),
+                        path: "~/Code/personal/rust/Alton".into(),
                         repository: true,
                         chosen: false,
                     },
@@ -676,7 +676,7 @@ mod tests {
         assert!(other.is_empty());
 
         // Query matching both devices splits into active first, then other devices.
-        let (active, other) = visible_entries(&computers, "gan");
+        let (active, other) = visible_entries(&computers, "alt");
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].computer_name, "ROCKYPC");
         assert_eq!(other.len(), 1);
@@ -785,7 +785,7 @@ mod tests {
 
         // Clear search returns to ROCKYPC's full list.
         app.press("label:Stop searching").unwrap();
-        app.wait_for("label:Gannet, chosen").unwrap();
+        app.wait_for("label:Alton, chosen").unwrap();
         app.wait_for("label:Leaflet, chosen").unwrap();
     }
 
@@ -799,7 +799,7 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("id:open-where").unwrap();
         app.press("id:open-where").unwrap();
-        app.wait_for("label:Gannet, chosen").unwrap();
+        app.wait_for("label:Alton, chosen").unwrap();
         app
     }
 
@@ -809,7 +809,7 @@ mod tests {
 
         // Nothing is highlighted before anything is typed, so Enter leaves the folders as they are.
         app.submit("label:Search folders").unwrap();
-        app.wait_for("label:Gannet, chosen").unwrap();
+        app.wait_for("label:Alton, chosen").unwrap();
         app.wait_for("label:Leaflet").unwrap();
 
         // Typing highlights the first match, MirrorPhone on This Mac: Enter takes it and makes This

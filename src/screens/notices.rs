@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use gannet_proto::{
+use alton_proto::{
     HostId, SessionId, SessionState,
     notice::{self, News, Notice, Seen},
 };
@@ -181,8 +181,8 @@ fn show(notice: Notification, answers: Option<Answers>) {
 }
 
 /// Gives each host elsewhere the token Apple's push service reaches this device by, so that it
-/// pushes its news here while Gannet sleeps. The token is asked for once a host is paired, while
-/// Gannet is in front, after leave to show notices. While the person has turned notifications off,
+/// pushes its news here while Alton sleeps. The token is asked for once a host is paired, while
+/// Alton is in front, after leave to show notices. While the person has turned notifications off,
 /// each host forgets the token instead, and is given it again once they turn them back on.
 #[cfg(target_os = "ios")]
 fn push_here(desk: Desk) {
@@ -209,7 +209,7 @@ fn push_here(desk: Desk) {
             given.with(|given| given.clear());
             for host in elsewhere {
                 if taken_back.with(|taken| taken.insert(host.place().home().clone())) {
-                    host.ask(gannet_proto::Call::Unpush {});
+                    host.ask(alton_proto::Call::Unpush {});
                 }
             }
             return;
@@ -227,7 +227,7 @@ fn push_here(desk: Desk) {
         for host in elsewhere {
             if given.with(|given| given.insert((host.place().home().clone(), token.hex.clone()))) {
                 let (hex, sandbox, key) = (token.hex.clone(), token.sandbox, token.key.clone());
-                host.ask(gannet_proto::Call::Push { token: hex, sandbox, key });
+                host.ask(alton_proto::Call::Push { token: hex, sandbox, key });
             }
         }
     });
@@ -261,8 +261,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             held_done.with(|held| {
                 held.retain(|key, _| {
                     sessions.iter().find(|listed| listed.key() == *key).is_some_and(|listed| {
-                        !desk.is_muted(&listed.host, &listed.session.id)
-                            && !notice::cancel_held_done(&listed.session)
+                        !desk.is_muted(&listed.host, &listed.session.id) && !notice::cancel_held_done(&listed.session)
                     })
                 });
             });
@@ -374,7 +373,7 @@ mod tests {
     #[test]
     fn an_answer_from_a_notification_names_the_choice_the_request_the_session_and_its_host() {
         let answers = Answers {
-            home: PathBuf::from("/Users/ada/.gannet/hosts/the studio: PC"),
+            home: PathBuf::from("/Users/ada/.alton/hosts/the studio: PC"),
             session: SessionId("w12".into()),
             request: "r1".into(),
             allow: "allow_once".into(),
@@ -388,21 +387,21 @@ mod tests {
         };
         assert_eq!(answer_naming(&answers.named(&answers.allow)), Some(chosen("allow_once")));
         assert_eq!(answer_naming(&answers.named(&answers.deny)), Some(chosen("reject")));
-        assert_eq!(answer_naming("session:w12:/Users/ada/.gannet"), None);
+        assert_eq!(answer_naming("session:w12:/Users/ada/.alton"), None);
     }
 
     #[test]
     fn a_computer_asking_is_named_by_its_hosts_folder_and_not_taken_for_a_session() {
-        let home = PathBuf::from("/Users/ada/.gannet/hosts/the studio: Mac");
+        let home = PathBuf::from("/Users/ada/.alton/hosts/the studio: Mac");
         let id = asking_named(&home);
         assert_eq!(asking_naming(&id), Some(home));
         assert_eq!(naming(&id), None);
-        assert_eq!(asking_naming("session:w12:/Users/ada/.gannet"), None);
+        assert_eq!(asking_naming("session:w12:/Users/ada/.alton"), None);
     }
 
     #[test]
     fn a_notification_names_its_session_and_its_hosts_folder() {
-        let home = "/Users/ada/.gannet/hosts/the studio: PC";
+        let home = "/Users/ada/.alton/hosts/the studio: PC";
         assert_eq!(naming(&format!("session:w12:{home}")), Some((PathBuf::from(home), SessionId("w12".into()))));
         assert_eq!(naming("something else"), None);
     }

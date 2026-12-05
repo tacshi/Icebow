@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gannet_proto::SessionState;
+use alton_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

@@ -2,7 +2,7 @@ mod finder;
 mod qr;
 mod screen;
 
-use gannet_link::{Invitation, Ticket};
+use alton_link::{Invitation, Ticket};
 use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, theme};
 use nsh_core::prelude::*;
 
@@ -152,7 +152,7 @@ where
                     .gap_2p5()
                     .p_1p5()
                     .child(muted(
-                        "On the other device, type this code into Gannet, or scan it. It works on this network, once, \
+                        "On the other device, type this code into Alton, or scan it. It works on this network, once, \
                          for five minutes.",
                     ))
                     .child(shown)
@@ -173,7 +173,7 @@ where
 
 fn no_scan(seen: &Seen) -> Option<&'static str> {
     match seen {
-        Seen::Refused => Some("Gannet may not use the camera. Allow it in Settings, or type the code."),
+        Seen::Refused => Some("Alton may not use the camera. Allow it in Settings, or type the code."),
         Seen::NoCamera => Some("This device has no camera to scan with. Type the code instead."),
         Seen::Code(_) => None,
     }

@@ -1,6 +1,6 @@
 //! The token Apple's push service reaches this iPhone or iPad by, which it gives each of its hosts
-//! (`Call::Push`) so that they push their news here while Gannet sleeps, with the key they seal what
-//! a notice says with: only Gannet's notice extension (packaging/ios/notices) opens it, here.
+//! (`Call::Push`) so that they push their news here while Alton sleeps, with the key they seal what
+//! a notice says with: only Alton's notice extension (packaging/ios/notices) opens it, here.
 
 #[cfg(target_os = "ios")]
 pub(crate) use self::system::{Token, ask, hear, tokens};
@@ -24,7 +24,7 @@ mod system {
     use tokio::sync::watch;
 
     /// The group whose folder the app shares with its notice extension.
-    const GROUP: &str = "group.app.capyvibe.gannet";
+    const GROUP: &str = "group.app.capyvibe.alton";
 
     /// A token, in hex, whether it is one of Apple's sandbox, as a development build's is, and the
     /// key, in hex, hosts seal what this device's notices say with: none where the app has no
@@ -42,7 +42,7 @@ mod system {
     }
 
     /// Listens for the token. UIKit tells the app only through what listened before it launched,
-    /// so this runs where Gannet's UI set is made, which the runner does first.
+    /// so this runs where Alton's UI set is made, which the runner does first.
     pub(crate) fn hear() {
         static HEARING: Once = Once::new();
         if MainThreadMarker::new().is_none() {

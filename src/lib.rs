@@ -21,7 +21,7 @@ use nsh_core::{
     prelude::*,
 };
 
-#[native_module("gannet/native")]
+#[native_module("alton/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.assets(assets!());
@@ -66,7 +66,7 @@ pub fn App() -> impl IntoElement {
     window.title_bar = Some(bar);
     app_window()
         .id("main")
-        .title("Gannet")
+        .title("Alton")
         .attributes(window)
         .open(shown)
         .on_open_change(move |change| shown.set(change.open))

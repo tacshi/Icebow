@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gannet_proto::SessionId;
+use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
 use super::{
@@ -20,7 +20,7 @@ use crate::{
     ui::{BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, quota_button_spoken},
 };
 
-/// The GitHub button's glyph on iOS, the one Gannet draws elsewhere: SF Symbols has no pull request.
+/// The GitHub button's glyph on iOS, the one Alton draws elsewhere: SF Symbols has no pull request.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
 
 /// What the system's bar over the list and over a session holds (phones and tablets).

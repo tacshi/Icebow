@@ -1,8 +1,8 @@
 # The mark
 
-A live dot held over the Line: a gannet holding still over the water before it
-dives, and the app's own two parts, what is alive over where you say what you
-want. A pill, and over its right half a dot, on a tile.
+A live dot held over the Line: a body poised over a calm surface before the turn,
+and the app's own two parts, what is alive over where you say what you want.
+A pill, and over its right half a dot, on a tile.
 
 ![The mark and its four icons](plate.png)
 

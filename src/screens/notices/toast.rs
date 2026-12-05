@@ -77,20 +77,20 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use gannet_proto::SessionId;
+    use alton_proto::SessionId;
 
     use super::*;
 
     #[test]
     fn a_toast_of_a_request_answers_it_with_its_buttons_and_opens_its_session_when_pressed() {
         let answers = Answers {
-            home: PathBuf::from(r"C:\Users\Ada\.gannet"),
+            home: PathBuf::from(r"C:\Users\Ada\.alton"),
             session: SessionId("w12".into()),
             request: "r1".into(),
             allow: "allow_once".into(),
             deny: "reject".into(),
         };
-        let notice = Notification::new("session:w12:C:\\Users\\Ada\\.gannet", "Tides & <moon>", "Needs you");
+        let notice = Notification::new("session:w12:C:\\Users\\Ada\\.alton", "Tides & <moon>", "Needs you");
         let toast = xml(&notice, &answers);
         assert!(toast.contains("<text>Tides &amp; &lt;moon&gt;</text>"), "{toast}");
         assert!(toast.contains(&format!("launch=\"{}\"", hex(&notice.id))), "{toast}");

@@ -1,0 +1,1215 @@
+//! This host's settings and the agents it may start: which one takes a session, what each offers
+//! to choose, and asking, installing and updating them.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsStr,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use tokio::sync::Notify;
+
+use alton_proto::{
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, Event, HostId, HostSettings, KeepAwake,
+    RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER,
+    TaskState,
+};
+use anyhow::{Result, bail};
+
+pub mod roles;
+mod told;
+
+pub(super) use told::Has;
+
+use super::{
+    pairing::Pairing,
+    shared::{Change, NAME, Screen, Shared},
+};
+use crate::{
+    agent::{self, Account, Agents, Login, TerminalLogin},
+    machine::{
+        sleep::WakeLock,
+        terminals::{self, Terminals},
+    },
+    projects,
+    store::Store,
+};
+
+const RELAYS: &str = "relays";
+const AGENT: &str = "agent";
+const COMMAND: &str = "command";
+const GUARDIAN: &str = "guardian";
+const KEEP_AWAKE: &str = "keep_awake";
+const ALLOW_TUNNELS: &str = "allow_tunnels";
+const AUTO_FAILOVER: &str = "auto_failover";
+const FAILOVER_ORDER: &str = "failover_order";
+const BRING_IN_NEW: &str = "bring_in_new";
+const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
+pub(super) const GITHUB: &str = "github";
+
+/// Whether GitHub integration is enabled on this host (on by default).
+pub(super) fn github_enabled(store: &Store) -> bool {
+    store.setting(GITHUB).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off")
+}
+/// The person's words in place of a piece of what Alton tells agents, by its id.
+const INSTRUCTION: &str = "instruction:";
+/// A piece of what Alton tells agents that the person turned off, by its id.
+const INSTRUCTION_OFF: &str = "instruction-off:";
+/// A template piece of what Alton tells agents that the person removed, by its id.
+const INSTRUCTION_DELETED: &str = "instruction-deleted:";
+/// LWW timestamp (ms) for a changeable instruction piece, by its id.
+const INSTRUCTION_AT: &str = "instruction-at:";
+/// The person's own words, told agents after Alton's.
+const OWN_WORDS: &str = "own-words";
+/// LWW timestamp (ms) for `own-words`.
+const OWN_WORDS_AT: &str = "own-words-at";
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |since| (since.as_millis() as u64).max(1))
+}
+
+fn bump_ms(prev: u64) -> u64 {
+    now_ms().max(prev.saturating_add(1))
+}
+
+const HOST_NAME: usize = 40;
+
+const OFFERS: &str = "offers:";
+const COMMANDS: &str = "commands:";
+const LOGINS: &str = "logins:";
+const OPTION: &str = "option:";
+const AGENT_DISABLED: &str = "agent-disabled:";
+
+#[derive(Debug, Clone)]
+enum Probe {
+    Asking,
+    Heard,
+    /// It said it must be signed in first.
+    SignedOut,
+    Failed(String),
+}
+
+pub(super) struct Setup {
+    shared: Arc<Shared>,
+    pairing: Arc<Pairing>,
+    given: Option<Vec<String>>,
+    agents: Arc<Agents>,
+    terminals: Arc<Terminals>,
+    probes: Mutex<HashMap<String, Probe>>,
+    /// Told each time an agent may have come to work again: a sign-in ended, or the person asked
+    /// the agents again.
+    signed: Notify,
+    wake: WakeLock,
+    /// How far bringing sessions in from the agents' own apps has come, while it does.
+    bringing: Mutex<Option<alton_proto::Bringing>>,
+}
+
+impl Setup {
+    pub(super) fn new(
+        shared: Arc<Shared>,
+        pairing: Arc<Pairing>,
+        given: Option<Vec<String>>,
+        agents: Arc<Agents>,
+        terminals: Arc<Terminals>,
+    ) -> Arc<Self> {
+        let probes = Mutex::new(HashMap::new());
+        Arc::new(Self {
+            shared,
+            pairing,
+            given,
+            agents,
+            terminals,
+            probes,
+            signed: Notify::new(),
+            wake: WakeLock::new(),
+            bringing: Mutex::new(None),
+        })
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.shared.store()
+    }
+
+    fn tell(&self, change: Change) {
+        self.shared.tell(change);
+    }
+
+    pub(super) fn relays(&self) -> Option<String> {
+        self.store().setting(RELAYS).ok().flatten()
+    }
+
+    pub(super) fn set_relays(&self, relays: &str) -> Result<()> {
+        let chosen = alton_link::Relays::named(relays).map_err(anyhow::Error::msg)?;
+        self.store().set(RELAYS, chosen.name())
+    }
+
+    fn called(&self, command: &[String]) -> String {
+        let line = command.join(" ");
+        if let Some(known) = self.agents.called(&line) {
+            return known;
+        }
+        let program = command.first().map(Path::new);
+        let ran = |program: &Path| {
+            let runs = |ending: &OsStr| ["exe", "cmd", "bat"].iter().any(|runs| ending.eq_ignore_ascii_case(runs));
+            cfg!(windows) && program.extension().is_some_and(runs)
+        };
+        let name = program.and_then(|program| if ran(program) { program.file_stem() } else { program.file_name() });
+        name.map_or(line, |name| name.to_string_lossy().into_owned())
+    }
+
+    fn choice(&self) -> String {
+        self.store().setting(AGENT).ok().flatten().unwrap_or_else(|| AGENT_AUTO.to_owned())
+    }
+
+    fn taking(&self) -> Option<(String, Vec<String>)> {
+        self.taking_by(&self.choice())
+    }
+
+    pub(super) fn taking_for(&self, session: &SessionId) -> Option<(String, Vec<String>)> {
+        self.taking_by(&self.choice_for(session))
+    }
+
+    /// Which agent a session takes: the one it was begun or switched to, else this host's.
+    pub(super) fn choice_for(&self, session: &SessionId) -> String {
+        let kept = self.store().agent_choice(session).ok().flatten();
+        kept.unwrap_or_else(|| self.choice())
+    }
+
+    /// Who is signed in to the agent a session takes, asked now, when it is one that says.
+    pub(super) async fn account(&self, choice: &str) -> Option<Account> {
+        self.agents.account(choice).await
+    }
+
+    /// Waits until an agent may have come to work again.
+    pub(super) async fn signed_in_again(&self) {
+        self.signed.notified().await;
+    }
+
+    fn disabled_agents(&self) -> HashSet<String> {
+        self.store()
+            .settings_under(AGENT_DISABLED)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, val)| {
+                (val == "true" || val == "1").then_some(key)?.strip_prefix(AGENT_DISABLED).map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn is_disabled(&self, id: &str) -> bool {
+        self.store()
+            .setting(&format!("{AGENT_DISABLED}{id}"))
+            .ok()
+            .flatten()
+            .is_some_and(|val| val == "true" || val == "1")
+    }
+
+    pub(super) fn profile(&self, id: &str) -> Option<agent::profiles::ResolvedProfile> {
+        let file = agent::profiles::load(self.shared.home()).ok()?;
+        file.resolve(id, |base| self.agents.start(base)).ok().flatten()
+    }
+
+    pub(super) fn profile_for(&self, session: &SessionId) -> Option<agent::profiles::ResolvedProfile> {
+        self.profile(&self.choice_for(session))
+    }
+
+    pub(super) fn role(&self, handle: &str) -> Result<Option<(String, RoleSpec)>> {
+        let key = handle.trim().to_ascii_lowercase();
+        let file = roles::load(self.shared.home())?;
+        Ok(file.roles.get(&key).cloned().map(|spec| (key, spec)))
+    }
+
+    pub(super) fn save_role(&self, handle: &str, role: Option<RoleSpec>) -> Result<()> {
+        match role {
+            Some(spec) => {
+                roles::upsert(self.shared.home(), handle, spec)?;
+            }
+            None => {
+                roles::remove(self.shared.home(), handle)?;
+            }
+        }
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) fn restore_default_roles(&self) -> Result<()> {
+        roles::restore_defaults(self.shared.home())?;
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    /// Builds the full cross-device LWW snapshot for this host (roles + instructions).
+    pub(super) fn shared_config(&self) -> SharedConfig {
+        let roles = roles::to_sync_entries(self.shared.home()).unwrap_or_default();
+        let store = self.store();
+        let mut instructions = BTreeMap::new();
+        for id in told::changeable_ids() {
+            let raw_words = store.setting(&format!("{INSTRUCTION}{id}")).ok().flatten();
+            let raw_off = store.setting(&format!("{INSTRUCTION_OFF}{id}")).ok().flatten();
+            let raw_deleted = store.setting(&format!("{INSTRUCTION_DELETED}{id}")).ok().flatten();
+            let raw_at = store.setting(&format!("{INSTRUCTION_AT}{id}")).ok().flatten();
+            if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
+                continue;
+            }
+            let decoded = raw_words.as_deref().and_then(told::decode_changed);
+            let emptied = raw_words.is_some() && decoded.is_none();
+            let (yours, from) = match decoded {
+                Some((w, f)) => (Some(w), f),
+                None => (None, String::new()),
+            };
+            let off = raw_off.is_some() || emptied;
+            let deleted = raw_deleted.is_some();
+            let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
+            instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });
+        }
+
+        let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
+        let own_at = store.setting(OWN_WORDS_AT).ok().flatten().and_then(|s| s.parse::<u64>().ok());
+        let own_words = match own_at {
+            Some(ts) => SyncedText { updated_ms: ts, text: own },
+            None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
+            None => SyncedText::default(),
+        };
+
+        SharedConfig { roles, instructions, own_words }
+    }
+
+    /// Merges incoming portable cross-device config (roles + instructions) into this host via LWW.
+    pub(super) fn sync_config(&self, incoming: &SharedConfig) -> Result<()> {
+        let before = self.shared_config();
+        let mut merged = before.clone();
+        if !merged.merge(incoming) {
+            return Ok(());
+        }
+
+        let mut any_applied = false;
+        if merged.roles != before.roles && roles::merge_sync(self.shared.home(), &merged.roles)? {
+            any_applied = true;
+        }
+
+        if merged.instructions != before.instructions || merged.own_words != before.own_words {
+            let mut store = self.store();
+            for (id, piece) in &merged.instructions {
+                if before.instructions.get(id) == Some(piece) {
+                    continue;
+                }
+                if told::switchable(id).is_err() {
+                    continue;
+                }
+                let words_key = format!("{INSTRUCTION}{id}");
+                let off_key = format!("{INSTRUCTION_OFF}{id}");
+                let del_key = format!("{INSTRUCTION_DELETED}{id}");
+                let at_key = format!("{INSTRUCTION_AT}{id}");
+                match piece.yours.as_deref() {
+                    Some(words) => match told::encode_changed(id, words, &piece.from)? {
+                        Some(encoded) => store.set(&words_key, &encoded)?,
+                        None => store.unset(&words_key)?,
+                    },
+                    None => store.unset(&words_key)?,
+                }
+                if piece.off {
+                    store.set(&off_key, "true")?;
+                } else {
+                    store.unset(&off_key)?;
+                }
+                if piece.deleted {
+                    store.set(&del_key, "true")?;
+                } else {
+                    store.unset(&del_key)?;
+                }
+                store.set(&at_key, &piece.updated_ms.to_string())?;
+                any_applied = true;
+            }
+
+            if merged.own_words != before.own_words {
+                let checked = told::own(&merged.own_words.text)?;
+                if checked.is_empty() {
+                    store.unset(OWN_WORDS)?;
+                } else {
+                    store.set(OWN_WORDS, checked)?;
+                }
+                store.set(OWN_WORDS_AT, &merged.own_words.updated_ms.to_string())?;
+                any_applied = true;
+            }
+        }
+
+        if any_applied {
+            self.shared.tell(Change::Settings);
+        }
+        Ok(())
+    }
+
+    fn role_offers(&self, all_agents: &[AgentOffer]) -> Vec<RoleOffer> {
+        let Ok(file) = roles::load(self.shared.home()) else { return Vec::new() };
+        file.roles
+            .into_iter()
+            .map(|(handle, spec)| {
+                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                    Some(choice) => {
+                        let matched = all_agents
+                            .iter()
+                            .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
+                        match matched {
+                            Some(offer) => (offer.name.clone(), offer.found && !offer.disabled),
+                            None => (choice.to_owned(), false),
+                        }
+                    }
+                    None => (String::new(), false),
+                };
+                RoleOffer {
+                    handle,
+                    label: spec.label,
+                    agent: spec.agent,
+                    agent_name,
+                    ready,
+                    access: spec.access,
+                    context_mode: spec.context_mode,
+                    system_prompt: spec.system_prompt,
+                    default_ask: spec.default_ask,
+                    disabled_tools: spec.disabled_tools,
+                    hooks: spec.hooks,
+                }
+            })
+            .collect()
+    }
+
+    fn profile_offers(&self) -> Vec<AgentOffer> {
+        let Ok(file) = agent::profiles::load(self.shared.home()) else { return Vec::new() };
+        let disabled = self.disabled_agents();
+        file.profiles
+            .keys()
+            .filter_map(|id| {
+                let resolved = file.resolve(id, |base| self.agents.start(base));
+                let (name, found, trouble, account) = match resolved {
+                    Ok(Some(profile)) => {
+                        let note = profile.notes.unwrap_or_else(|| {
+                            profile
+                                .base_agent
+                                .as_deref()
+                                .map(|base| format!("Profile extending {base}"))
+                                .unwrap_or_else(|| "Custom profile".to_owned())
+                        });
+                        (profile.name, true, String::new(), note)
+                    }
+                    Ok(None) => return None,
+                    Err(why) => {
+                        let label = file.profiles[id].label.clone().unwrap_or_else(|| id.clone());
+                        (label, false, format!("{why:#}"), String::new())
+                    }
+                };
+                Some(AgentOffer {
+                    id: id.clone(),
+                    name,
+                    found,
+                    trouble,
+                    account,
+                    signed_in: found.then_some(true),
+                    disabled: disabled.contains(id),
+                    ..AgentOffer::default()
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
+        match choice {
+            AGENT_CUSTOM => {
+                let written = self.store().setting(COMMAND).ok().flatten()?;
+                agent::command_line(&written).map(|command| (self.called(&command), command))
+            }
+            AGENT_AUTO => {
+                let given = self.given.clone().map(|command| (self.called(&command), command));
+                let disabled = self.disabled_agents();
+                given.or_else(|| self.agents.first_enabled(&disabled))
+            }
+            id => (!self.is_disabled(id))
+                .then(|| self.agents.start(id).or_else(|| self.profile(id).map(|p| (p.name, p.command))))
+                .flatten(),
+        }
+    }
+
+    pub(super) fn pin(&self, asked: Option<&str>) -> Result<String> {
+        let mut offers = self.agents.offers();
+        offers.extend(self.profile_offers());
+        let disabled = self.disabled_agents();
+        let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
+            let choice = self.choice();
+            let first = || {
+                offers.iter().find(|offer| offer.found && !disabled.contains(&offer.id)).map(|offer| offer.id.clone())
+            };
+            return Ok(if choice == AGENT_AUTO && self.given.is_none() { first().unwrap_or(choice) } else { choice });
+        };
+        let installed: Vec<&str> = offers
+            .iter()
+            .filter(|offer| offer.found && !disabled.contains(&offer.id))
+            .map(|offer| offer.name.as_str())
+            .collect();
+        let installed = match installed.as_slice() {
+            [] => "No agent is enabled on it.".to_owned(),
+            names => format!("Enabled on it: {}.", names.join(", ")),
+        };
+        let named = |offer: &&AgentOffer| offer.id == asked || offer.name.eq_ignore_ascii_case(asked);
+        let Some(offer) = offers.iter().find(named) else {
+            bail!("This computer has no agent called {asked}. {installed}")
+        };
+        if !offer.found {
+            bail!("{} is not installed on this computer. {installed}", offer.name)
+        }
+        if disabled.contains(&offer.id) {
+            bail!("{} is turned off on this computer. {installed}", offer.name)
+        }
+        Ok(offer.id.clone())
+    }
+
+    pub(super) fn options_of(&self, agent: &str) -> Vec<AgentOption> {
+        let store = self.store();
+        let said = store.setting(&format!("{OFFERS}{agent}")).ok().flatten();
+        let mut options: Vec<AgentOption> = said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default();
+        for option in &mut options {
+            let chosen = store.setting(&format!("{OPTION}{agent}:{}", option.id)).ok().flatten();
+            option.chosen =
+                chosen.filter(|value| option.choices.iter().any(|choice| choice.value == *value)).unwrap_or_default();
+        }
+        options
+    }
+
+    pub(super) fn keep_options(&self, agent: &str, said: &[AgentOption]) -> Result<()> {
+        self.store().set(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
+    }
+
+    fn commands_of(&self, agent: &str) -> Vec<AgentCommand> {
+        let said = self.store().setting(&format!("{COMMANDS}{agent}")).ok().flatten();
+        said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default()
+    }
+
+    pub(super) fn keep_commands(&self, agent: &str, said: &[AgentCommand]) -> Result<()> {
+        self.store().set(&format!("{COMMANDS}{agent}"), &serde_json::to_string(said)?)
+    }
+
+    /// Chooses an option of the agent new sessions start with, given as `id`, or of another agent
+    /// installed here, as `agent:id`.
+    fn choose_option(&self, key: &str, value: &str) -> Result<()> {
+        let named = key.split_once(':').filter(|(agent, _)| self.agents.knows(agent));
+        let (agent, id) = match named {
+            Some((agent, id)) => {
+                let Some((name, _)) = self.agents.start(agent) else { bail!("That agent is not installed here.") };
+                (name, id)
+            }
+            None => {
+                let Some((name, _)) = self.taking() else { bail!("No agent would start on this host now.") };
+                (name, key)
+            }
+        };
+        let options = self.options_of(&agent);
+        let Some(option) = options.iter().find(|option| option.id == id) else {
+            bail!("The agent on this host has not offered that to choose.")
+        };
+        let key = format!("{OPTION}{agent}:{id}");
+        if value.is_empty() {
+            return self.store().unset(&key);
+        }
+        if !option.choices.iter().any(|choice| choice.value == value) {
+            bail!("{} cannot be set to that.", option.name)
+        }
+        self.store().set(&key, value)
+    }
+
+    pub(super) fn offered(&self, agent: &str, option: &str, value: &str) -> Result<()> {
+        let options = self.options_of(agent);
+        let Some(known) = options.iter().find(|known| known.id == option) else {
+            bail!("The agent on this host has not offered that to choose.")
+        };
+        if !value.is_empty() && !known.choices.iter().any(|choice| choice.value == value) {
+            bail!("{} cannot be set to that.", known.name)
+        }
+        Ok(())
+    }
+
+    /// What Alton tells the agent of a session that `has` what it has, in the person's words.
+    pub(super) fn told(&self, has: &Has) -> String {
+        self.theirs().told(has)
+    }
+
+    /// The person's words for what Alton tells the agents it starts here.
+    fn theirs(&self) -> told::Theirs {
+        let store = self.store();
+        let under = |prefix: &str| {
+            let kept = store.settings_under(prefix).unwrap_or_default().into_iter();
+            kept.filter_map(|(key, kept)| Some((key.strip_prefix(prefix)?.to_owned(), kept))).collect::<Vec<_>>()
+        };
+        let off = under(INSTRUCTION_OFF).into_iter().map(|(id, _)| id);
+        let deleted = under(INSTRUCTION_DELETED).into_iter().map(|(id, _)| id);
+        let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
+        told::Theirs::from_kept(under(INSTRUCTION), off, deleted, own, told::own_file(self.shared.home()))
+    }
+
+    /// Keeps the person's words in place of a piece of what Alton tells agents (`instruction:<id>`),
+    /// whether they turned one off (`instruction-off:<id>`, `true` or empty), whether they removed
+    /// a template (`instruction-deleted:<id>`, `true` or empty, or `*` to restore all), or their
+    /// own words: from any of their devices, as what they say to a session is.
+    fn set_words(&self, key: &str, words: &str) -> Result<()> {
+        let stamp = |store: &mut Store, at_key: &str| -> Result<()> {
+            let prev = store.setting(at_key)?.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            store.set(at_key, &bump_ms(prev).to_string())
+        };
+        if let Some(id) = key.strip_prefix(INSTRUCTION_DELETED) {
+            if id == "*" {
+                return match words {
+                    "false" | "0" | "off" | "" => {
+                        let mut store = self.store();
+                        for piece_id in told::changeable_ids() {
+                            let del_key = format!("{INSTRUCTION_DELETED}{piece_id}");
+                            if store.setting(&del_key)?.is_some() {
+                                store.unset(&del_key)?;
+                                store.unset(&format!("{INSTRUCTION_OFF}{piece_id}"))?;
+                                store.unset(&format!("{INSTRUCTION}{piece_id}"))?;
+                                stamp(&mut store, &format!("{INSTRUCTION_AT}{piece_id}"))?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    other => bail!("All removed templates are restored with empty or false, not {other}."),
+                };
+            }
+            told::switchable(id)?;
+            let at_key = format!("{INSTRUCTION_AT}{id}");
+            return match words {
+                "true" | "1" | "on" => {
+                    let mut store = self.store();
+                    store.set(key, "true")?;
+                    stamp(&mut store, &at_key)
+                }
+                "false" | "0" | "off" | "" => {
+                    let mut store = self.store();
+                    store.unset(key)?;
+                    store.unset(&format!("{INSTRUCTION_OFF}{id}"))?;
+                    store.unset(&format!("{INSTRUCTION}{id}"))?;
+                    stamp(&mut store, &at_key)
+                }
+                other => bail!("A template is removed with true and restored with false, not {other}."),
+            };
+        }
+        if let Some(id) = key.strip_prefix(INSTRUCTION_OFF) {
+            told::switchable(id)?;
+            let at_key = format!("{INSTRUCTION_AT}{id}");
+            return match words {
+                "true" | "1" | "on" => {
+                    let mut store = self.store();
+                    store.set(key, "true")?;
+                    stamp(&mut store, &at_key)
+                }
+                "false" | "0" | "off" | "" => {
+                    let mut store = self.store();
+                    store.unset(key)?;
+                    stamp(&mut store, &at_key)
+                }
+                other => bail!("A piece is turned off with true and back on with false, not {other}."),
+            };
+        }
+        if let Some(id) = key.strip_prefix(INSTRUCTION) {
+            let off = format!("{INSTRUCTION_OFF}{id}");
+            let deleted = format!("{INSTRUCTION_DELETED}{id}");
+            let at_key = format!("{INSTRUCTION_AT}{id}");
+            let mut store = self.store();
+            match told::kept(id, words)? {
+                told::Kept::Theirs(kept) => {
+                    store.set(key, &kept)?;
+                    store.unset(&off)?;
+                    store.unset(&deleted)?;
+                }
+                told::Kept::Altons => {
+                    store.unset(key)?;
+                    store.unset(&off)?;
+                    store.unset(&deleted)?;
+                }
+                told::Kept::Off => {
+                    store.unset(key)?;
+                    store.set(&off, "true")?;
+                }
+            }
+            return stamp(&mut store, &at_key);
+        }
+        let mut store = self.store();
+        match told::own(words)? {
+            "" => store.unset(OWN_WORDS)?,
+            own => store.set(OWN_WORDS, own)?,
+        }
+        stamp(&mut store, OWN_WORDS_AT)
+    }
+
+    pub(super) fn settings(&self) -> HostSettings {
+        let kept = |key: &str| self.store().setting(key).ok().flatten();
+        let theirs = self.theirs();
+        let probe = self.taking().and_then(|(name, _)| self.probes().get(&name).cloned());
+        let system = match std::env::consts::OS {
+            "macos" => "macOS",
+            "windows" => "Windows",
+            "linux" => "Linux",
+            other => other,
+        };
+        let disabled = self.disabled_agents();
+        let agents = self.agents.offers().into_iter().map(|offer| {
+            let probed = match self.probes().get(&offer.name) {
+                Some(Probe::Heard) => Some(true),
+                Some(Probe::SignedOut) => Some(false),
+                _ => None,
+            };
+            let signed_in = offer.signed_in.or(probed);
+            let is_disabled = disabled.contains(&offer.id);
+            let can_sign_out = offer.found && signed_in != Some(false) && self.agents.can_sign_out(&offer.id);
+            AgentOffer {
+                options: self.options_of(&offer.name),
+                commands: self.commands_of(&offer.name),
+                signed_in,
+                sign_ins: self.logins(&offer.id).into_iter().map(|login| login.way).collect(),
+                disabled: is_disabled,
+                can_sign_out,
+                ..offer
+            }
+        });
+        let taking = self.taking().map(|(name, _)| name);
+        let mut all_agents: Vec<AgentOffer> = agents.collect();
+        all_agents.extend(self.profile_offers());
+        let roles = self.role_offers(&all_agents);
+        HostSettings {
+            name: self.shared.name().unwrap_or_default(),
+            checked_ms: self.agents.checked_ms(),
+            agents: all_agents,
+            updating: self.agents.updating(),
+            agent: kept(AGENT).unwrap_or_else(|| AGENT_AUTO.to_owned()),
+            command: kept(COMMAND).unwrap_or_default(),
+            options: taking.as_deref().map(|agent| self.options_of(agent)).unwrap_or_default(),
+            commands: taking.as_deref().map(|agent| self.commands_of(agent)).unwrap_or_default(),
+            taking,
+            asking: probe.as_ref().is_some_and(|probe| matches!(probe, Probe::Asking)),
+            unheard: match probe {
+                Some(Probe::Failed(why)) => why,
+                _ => String::new(),
+            },
+            relays: self.relays().unwrap_or_else(|| alton_link::Relays::Public.name().to_owned()),
+            tailnet: self.pairing.tailnet(),
+            build: env!("CARGO_PKG_VERSION").to_owned(),
+            system: system.to_owned(),
+            home: self.shared.home().to_string_lossy().into_owned(),
+            unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
+            instructions: theirs.listed(self.shared.home()),
+            own_words: theirs.own().to_owned(),
+            guardian: self.guardian(),
+            keep_awake: self.keep_awake(),
+            awake_now: self.wake.active(),
+            allow_tunnels: self.allow_tunnels(),
+            auto_failover: self.auto_failover(),
+            failover_order: self.failover_order(),
+            bring_in_new: self.bring_in_new(),
+            bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            roles,
+            github_disabled: !self.github(),
+            shared_config: Some(self.shared_config()),
+            errand_defaults_only: self.errand_defaults_only(),
+        }
+    }
+
+    pub(super) fn errand_defaults_only(&self) -> bool {
+        self.store().setting(ERRAND_DEFAULTS_ONLY).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn github(&self) -> bool {
+        github_enabled(&self.store())
+    }
+
+    pub(super) fn bring_in_new(&self) -> bool {
+        self.store().setting(BRING_IN_NEW).ok().flatten().is_some_and(|v| v == "true")
+    }
+
+    /// Marks bringing sessions in as begun, unless it is going on already.
+    pub(super) fn start_bringing(&self) -> bool {
+        let mut bringing = self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if bringing.is_some() {
+            return false;
+        }
+        *bringing = Some(alton_proto::Bringing::default());
+        drop(bringing);
+        self.tell(Change::Settings);
+        true
+    }
+
+    pub(super) fn is_bringing(&self) -> bool {
+        self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
+    }
+
+    /// Says how far bringing sessions in has come, or that it is over, to every device.
+    pub(super) fn bringing(&self, now: Option<alton_proto::Bringing>) {
+        *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = now;
+        self.tell(Change::Settings);
+    }
+
+    pub(super) fn allow_tunnels(&self) -> bool {
+        self.store().setting(ALLOW_TUNNELS).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn auto_failover(&self) -> bool {
+        self.store().setting(AUTO_FAILOVER).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn failover_order(&self) -> Vec<String> {
+        let Some(raw) = self.store().setting(FAILOVER_ORDER).ok().flatten() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for part in raw.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+            if !out.iter().any(|existing| existing == part) {
+                out.push(part.to_owned());
+            }
+        }
+        out
+    }
+
+    /// Picks the next healthy agent for automatic failover, skipping `failed_choice`/`failed_name`
+    /// and any agents already `tried` in the current failover chain.
+    pub(super) fn next_failover_agent(
+        &self,
+        failed_choice: &str,
+        failed_name: &str,
+        tried: &std::collections::HashSet<String>,
+    ) -> Option<(String, String)> {
+        let offers = self.settings().agents;
+        let eligible = |offer: &AgentOffer| {
+            offer.found
+                && !offer.disabled
+                && offer.id != failed_choice
+                && offer.name != failed_name
+                && !tried.contains(&offer.id)
+                && !tried.contains(&offer.name)
+                && offer.signed_in != Some(false)
+                && offer.quota.as_ref().is_none_or(|quota| !quota.is_spent())
+        };
+        let order = self.failover_order();
+        if !order.is_empty() {
+            for id in order {
+                if let Some(offer) = offers.iter().find(|offer| offer.id == id && eligible(offer)) {
+                    return Some((offer.id.clone(), offer.name.clone()));
+                }
+            }
+            return None;
+        }
+        offers.into_iter().find(eligible).map(|offer| (offer.id, offer.name))
+    }
+
+    pub(super) fn guardian(&self) -> bool {
+        self.store().setting(GUARDIAN).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn keep_awake(&self) -> KeepAwake {
+        self.store().setting(KEEP_AWAKE).ok().flatten().and_then(|v| KeepAwake::parse(&v)).unwrap_or_default()
+    }
+
+    /// Re-evaluates whether this host should hold an OS idle-sleep assertion.
+    /// Returns `true` if the live assertion state changed.
+    pub(super) fn sync_wake(&self) -> bool {
+        let want = match self.keep_awake() {
+            KeepAwake::Off => false,
+            KeepAwake::Always => true,
+            KeepAwake::WhileBusy => self.busy(),
+        };
+        self.wake.set(want)
+    }
+
+    /// Whether a session is running, waiting on its person, or holding a background task that runs.
+    fn busy(&self) -> bool {
+        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return false };
+        sessions.iter().filter(|session| !session.settled && !session.archived).any(|session| {
+            matches!(session.state, SessionState::Running | SessionState::Waiting)
+                || session.tasks.iter().any(|task| task.state == TaskState::Running)
+        })
+    }
+
+    pub(super) fn look_for_agents(self: &Arc<Self>) {
+        let host = self.clone();
+        self.agents.look(move || host.tell(Change::Settings));
+        self.check(false);
+        self.probe_agents();
+    }
+
+    /// Asks the agents again whether they are signed in, and those that said no what they offer.
+    pub(super) fn check_agents(self: &Arc<Self>) {
+        self.signed.notify_waiters();
+        self.check(true);
+        self.probe_agents();
+    }
+
+    fn check(self: &Arc<Self>, again: bool) {
+        let host = self.clone();
+        self.agents.check(again, move || host.tell(Change::Settings));
+    }
+
+    /// Resolves a session's agent choice (`auto` or a known agent id) to its concrete known id.
+    fn known_id(&self, choice: &str) -> Option<String> {
+        if self.agents.knows(choice) {
+            return Some(choice.to_owned());
+        }
+        if choice == AGENT_AUTO {
+            let (name, _) = self.taking_by(choice)?;
+            return self.agents.offers().into_iter().find(|offer| offer.found && offer.name == name).map(|o| o.id);
+        }
+        None
+    }
+
+    /// Records that the agent behind `choice` just hit a usage limit and broadcasts updated settings.
+    pub(super) fn mark_agent_spent(&self, choice: &str, until_ms: u64) {
+        if let Some(id) = self.known_id(choice)
+            && self.agents.mark_spent(&id, until_ms)
+        {
+            self.tell(Change::Settings);
+        }
+    }
+
+    /// Triggers a debounced quota refresh for the agent behind `choice` (e.g. after a turn ends).
+    pub(super) fn refresh_agent_quota(self: &Arc<Self>, choice: &str) {
+        if let Some(id) = self.known_id(choice) {
+            let host = self.clone();
+            self.agents.refresh_quota(&id, move || host.tell(Change::Settings));
+        }
+    }
+
+    pub(super) fn probe_agents(self: &Arc<Self>) {
+        let taking = self.taking();
+        let installed = self.agents.offers().into_iter().filter(|offer| offer.found);
+        let others: Vec<_> = installed.filter_map(|offer| self.agents.start(&offer.id)).collect();
+        let usual = taking.as_ref().map(|(name, _)| name.clone());
+        for (name, command) in taking.into_iter().chain(others) {
+            let probe = self.probes().get(&name).cloned();
+            let again = match probe {
+                None => !self.heard(&name),
+                Some(Probe::Failed(_)) => usual.as_ref() == Some(&name) && !self.heard(&name),
+                Some(Probe::SignedOut) => true,
+                Some(Probe::Asking | Probe::Heard) => false,
+            };
+            if again {
+                self.probe(name, command);
+            }
+        }
+    }
+
+    /// Whether the agent told Alton before what it offers to choose and how it signs in.
+    fn heard(&self, name: &str) -> bool {
+        let store = self.store();
+        [OFFERS, LOGINS].iter().all(|kept| store.setting(&format!("{kept}{name}")).ok().flatten().is_some())
+    }
+
+    /// Probes all enabled installed agents (or the specific agent matching `only`) immediately,
+    /// awaiting completion so callers like `list_agents(refresh: true)` see fresh model options.
+    pub(super) async fn probe_agents_now(self: &Arc<Self>, only: Option<&str>) {
+        let disabled = self.disabled_agents();
+        let wanted = only.map(str::trim).filter(|s| !s.is_empty());
+        let targets: Vec<(String, Vec<String>)> = self
+            .agents
+            .offers()
+            .into_iter()
+            .filter(|offer| {
+                offer.found
+                    && !disabled.contains(&offer.id)
+                    && wanted.is_none_or(|w| offer.id == w || offer.name.eq_ignore_ascii_case(w))
+            })
+            .filter_map(|offer| self.agents.start(&offer.id))
+            .collect();
+        let mut handles = Vec::with_capacity(targets.len());
+        for (name, command) in targets {
+            handles.push(self.probe_task(name, command));
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+    }
+
+    fn probe(self: &Arc<Self>, name: String, command: Vec<String>) {
+        let _ = self.probe_task(name, command);
+    }
+
+    fn probe_task(self: &Arc<Self>, name: String, command: Vec<String>) -> tokio::task::JoinHandle<()> {
+        self.probes().insert(name.clone(), Probe::Asking);
+        let host = self.clone();
+        tokio::spawn(async move {
+            let folder = host.shared.home().join("probe");
+            let _ = tokio::fs::create_dir_all(&folder).await;
+            let said = agent::probe(&command, &folder).await;
+            let keep = |key: &str, said: String| drop(host.store().set(&format!("{key}{name}"), &said));
+            let probe = match said {
+                Ok(probed) => {
+                    keep(LOGINS, serde_json::to_string(&probed.logins).unwrap_or_default());
+                    if !probed.options.is_empty() {
+                        keep(OFFERS, serde_json::to_string(&probed.options).unwrap_or_default());
+                    }
+                    if !probed.commands.is_empty() {
+                        keep(COMMANDS, serde_json::to_string(&probed.commands).unwrap_or_default());
+                    }
+                    if probed.signed_in { Probe::Heard } else { Probe::SignedOut }
+                }
+                Err(why) => Probe::Failed(format!("{why:#}")),
+            };
+            host.probes().insert(name, probe);
+            host.tell(Change::Settings);
+        })
+    }
+
+    /// The ways an agent installed here signs in: those its ACP server offers in a terminal, run as
+    /// it runs now, and one through a program of its own.
+    fn logins(&self, id: &str) -> Vec<Login> {
+        let Some((name, server)) = self.agents.start(id) else { return Vec::new() };
+        let kept = self.store().setting(&format!("{LOGINS}{name}")).ok().flatten();
+        let offered: Vec<TerminalLogin> = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
+        let run = |login: TerminalLogin| Login {
+            way: login.way,
+            argv: server.iter().cloned().chain(login.args).collect(),
+            env: login.env,
+        };
+        offered.into_iter().map(run).chain(agent::own_login(id, &server)).collect()
+    }
+
+    /// Runs one way an agent signs in, in a terminal of its own; once it ends, however it went, the
+    /// agent is asked again.
+    pub(super) async fn sign_in(self: &Arc<Self>, id: &str, way: &str, size: Cells) -> Result<Shell> {
+        let Some(login) = self.logins(id).into_iter().find(|login| login.way.id == way) else {
+            bail!("That way to sign in is not offered on this computer.")
+        };
+        let folder = projects::home_dir().unwrap_or_else(|| self.shared.home().to_path_buf());
+        let (line, terminals) = (terminals::line_of(&login.argv, &login.env), self.terminals.clone());
+        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, None, size, &line)).await??;
+        let (host, id) = (Arc::downgrade(self), id.to_owned());
+        tokio::spawn(async move {
+            let Ok(_) = ran.await else { return };
+            let Some(host) = host.upgrade() else { return };
+            host.check(true);
+            host.signed.notify_waiters();
+            if let Some((name, server)) = host.agents.start(&id) {
+                host.probe(name, server);
+            }
+        });
+        Ok(shell)
+    }
+
+    fn probes(&self) -> MutexGuard<'_, HashMap<String, Probe>> {
+        self.probes.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn install_agent(self: &Arc<Self>, id: &str) -> Result<()> {
+        let (host, told) = (self.clone(), self.clone());
+        let done = move || {
+            host.tell(Change::Settings);
+            host.probe_agents();
+        };
+        self.agents.install(id, move || told.tell(Change::Settings), done)
+    }
+
+    pub(super) async fn sign_out_agent(self: &Arc<Self>, id: &str) -> Result<()> {
+        let name = self.agents.sign_out(id).await?;
+        self.probes().insert(name, Probe::SignedOut);
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) async fn use_reset_ticket(self: &Arc<Self>, id: &str, ticket_id: Option<&str>) -> Result<()> {
+        let _ = self.agents.use_reset_ticket(id, ticket_id).await?;
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) async fn uninstall_agent(self: &Arc<Self>, id: &str) -> Result<()> {
+        let name = self.agents.uninstall(id).await?;
+        self.probes().remove(&name);
+        if self.choice() == id && self.agents.start(id).is_none() {
+            let _ = self.store().unset(AGENT);
+        }
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(super) fn update_agents(self: &Arc<Self>) {
+        let host = self.clone();
+        self.agents.update(move || host.tell(Change::Settings));
+    }
+
+    pub(super) fn keep_agents_up_to_date(self: &Arc<Self>) {
+        let host = Arc::downgrade(self);
+        self.agents.keep_up_to_date(move || {
+            if let Some(host) = host.upgrade() {
+                host.tell(Change::Settings);
+            }
+        });
+    }
+
+    pub(super) fn set(&self, key: &str, value: &str, screen: Screen) -> Result<()> {
+        let value = value.trim();
+        if let Some(option) = key.strip_prefix(OPTION) {
+            return self.choose_option(option, value);
+        }
+        if key.starts_with(INSTRUCTION)
+            || key.starts_with(INSTRUCTION_OFF)
+            || key.starts_with(INSTRUCTION_DELETED)
+            || key == OWN_WORDS
+        {
+            self.set_words(key, value)?;
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if key == GUARDIAN {
+            return match value {
+                "true" | "1" | "on" => self.store().set(GUARDIAN, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(GUARDIAN),
+                other => bail!("Guardian must be on or off, not {other}."),
+            };
+        }
+        if key == AUTO_FAILOVER {
+            return match value {
+                "true" | "1" | "on" => self.store().set(AUTO_FAILOVER, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(AUTO_FAILOVER),
+                other => bail!("Auto failover must be on or off, not {other}."),
+            };
+        }
+        if key == ERRAND_DEFAULTS_ONLY {
+            match value {
+                "true" | "1" | "on" => self.store().set(ERRAND_DEFAULTS_ONLY, "true")?,
+                "false" | "0" | "off" | "" => self.store().unset(ERRAND_DEFAULTS_ONLY)?,
+                other => bail!("Agent model guardrail must be on or off, not {other}."),
+            }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if key == GITHUB {
+            match value {
+                "true" | "1" | "on" => self.store().unset(GITHUB)?,
+                "false" | "0" | "off" | "" => self.store().set(GITHUB, "false")?,
+                other => bail!("GitHub integration must be on or off, not {other}."),
+            }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if key == FAILOVER_ORDER {
+            let mut ids = Vec::new();
+            for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+                if !self.agents.knows(part) && self.profile(part).is_none() {
+                    bail!("This host does not know an agent called {part}.");
+                }
+                if !ids.iter().any(|existing| existing == part) {
+                    ids.push(part.to_owned());
+                }
+            }
+            return if ids.is_empty() {
+                self.store().unset(FAILOVER_ORDER)
+            } else {
+                self.store().set(FAILOVER_ORDER, &ids.join(","))
+            };
+        }
+        if key == KEEP_AWAKE {
+            let Some(mode) = KeepAwake::parse(value) else {
+                bail!("Keep awake must be off, while_busy, or always, not {value}.");
+            };
+            self.store().set(KEEP_AWAKE, mode.as_str())?;
+            self.sync_wake();
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if let Some(id) = key.strip_prefix(AGENT_DISABLED) {
+            if !self.agents.knows(id) && self.profile(id).is_none() {
+                bail!("This host does not know an agent called {id}.");
+            }
+            if value == "true" || value == "1" {
+                self.store().set(key, "true")?;
+                if self.choice() == id {
+                    let _ = self.store().unset(AGENT);
+                }
+            } else {
+                self.store().unset(key)?;
+            }
+            return Ok(());
+        }
+        if screen == Screen::Elsewhere {
+            bail!("A host's settings are changed on the host's own screen.")
+        }
+        match key {
+            NAME if value.is_empty() => self.store().unset(NAME),
+            NAME if value.chars().count() > HOST_NAME => {
+                bail!("That name is too long: a computer's name is {HOST_NAME} characters at most.")
+            }
+            NAME => self.store().set(NAME, value),
+            AGENT => {
+                let known = value == AGENT_AUTO || value == AGENT_CUSTOM;
+                if !known && !self.agents.knows(value) && self.profile(value).is_none() {
+                    bail!("This host does not know an agent called {value}.")
+                }
+                self.store().set(AGENT, value)
+            }
+            COMMAND => self.store().set(COMMAND, value),
+            ALLOW_TUNNELS => match value {
+                "true" | "1" | "on" => self.store().set(ALLOW_TUNNELS, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(ALLOW_TUNNELS),
+                other => bail!("Allow tunnels must be on or off, not {other}."),
+            },
+            RELAYS => self.set_relays(value),
+            BRING_IN_NEW => match value {
+                "true" | "1" | "on" => self.store().set(BRING_IN_NEW, "true"),
+                "false" | "0" | "off" | "" => self.store().unset(BRING_IN_NEW),
+                other => bail!("Bringing in new sessions must be on or off, not {other}."),
+            },
+            _ => bail!("This host has no setting called {key}. It may need updating."),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::*;
+
+    #[test]
+    fn choice_for_falls_back_to_host_choice_without_deadlocking() {
+        let home = std::env::temp_dir().join(format!("mf-setup-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        shared.store().set(AGENT, "quill-acp").unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        let (done, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            let chosen = setup.choice_for(&SessionId("w999".into()));
+            let _ = done.send(chosen);
+        });
+        let chosen = heard
+            .recv_timeout(Duration::from_secs(2))
+            .expect("choice_for deadlocked while falling back to host choice");
+        assert_eq!(chosen, "quill-acp");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn github_setting_defaults_on_and_toggles_from_any_screen() {
+        let home = std::env::temp_dir().join(format!("mf-setup-github-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        assert!(setup.github());
+        assert!(!setup.settings().github_disabled);
+
+        setup.set(GITHUB, "false", Screen::Elsewhere).unwrap();
+        assert!(!setup.github());
+        assert!(setup.settings().github_disabled);
+
+        setup.set(GITHUB, "true", Screen::Own).unwrap();
+        assert!(setup.github());
+        assert!(!setup.settings().github_disabled);
+
+        assert!(setup.set(GITHUB, "maybe", Screen::Own).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

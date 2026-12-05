@@ -2,7 +2,7 @@
 //! person reads it, quotes what they would change and says how, and approves it, or sends it back
 //! with what they said; one the session keeps from before is there to read again.
 
-use gannet_proto::{Request, SessionId};
+use alton_proto::{Request, SessionId};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 

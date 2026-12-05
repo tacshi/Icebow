@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gannet_proto::{
+use alton_proto::{
     Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId, SessionSummary, Task,
 };
 use nsh_base::{PopoverEvent, popover, theme};
@@ -67,7 +67,7 @@ impl Kind {
         }
     }
 
-    /// Checks open on the forge, in the browser; the rest in Gannet.
+    /// Checks open on the forge, in the browser; the rest in Alton.
     fn leaves(&self) -> bool {
         *self == Kind::Checks
     }
@@ -342,7 +342,7 @@ fn lines(
 }
 
 /// The button in a computer's bar, while the open session has something to list: it opens the
-/// list under it, as Gannet's other popovers do (the session stays uncovered and its Line keeps
+/// list under it, as Alton's other popovers do (the session stays uncovered and its Line keeps
 /// the keyboard), and a line pressed closes it as its view opens.
 pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open) -> impl IntoElement {
     let session = move || host().open_session();
@@ -613,7 +613,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::{Handed, PullRequest, SessionState, TaskState};
+    use alton_proto::{Handed, PullRequest, SessionState, TaskState};
 
     use super::*;
 
@@ -777,7 +777,7 @@ mod tests {
             title: "Rex-inspired UX improvements".into(),
             url: "https://example.com/pull/112".into(),
             state: "merged".into(),
-            repo: "tacshi/Gannet".into(),
+            repo: "tacshi/Alton".into(),
             head_sha: None,
             draft: false,
         }];
@@ -803,7 +803,7 @@ mod tests {
             title: "Fix PR status".into(),
             url: "https://example.com/pull/153".into(),
             state: "open".into(),
-            repo: "tacshi/Gannet".into(),
+            repo: "tacshi/Alton".into(),
             head_sha: None,
             draft: false,
         };
@@ -871,7 +871,7 @@ mod tests {
             title: "Add MCP role config".into(),
             url: "https://example.com/pull/183".into(),
             state: "open".into(),
-            repo: "tacshi/Gannet".into(),
+            repo: "tacshi/Alton".into(),
             head_sha: None,
             draft: false,
         };

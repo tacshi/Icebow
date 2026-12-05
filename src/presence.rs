@@ -1,4 +1,4 @@
-//! Gannet's presence outside its window: its app icon, the menu bar or system tray icon on a
+//! Alton's presence outside its window: its app icon, the menu bar or system tray icon on a
 //! computer, and the quota widgets on an iPhone or iPad. The tray and the widgets follow the desk
 //! by themselves; the icon is the one people choose, in Settings.
 
@@ -21,7 +21,7 @@ pub(crate) fn watch(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     watch_widgets(desk);
 }
 
-/// Whether this system lets Gannet change its app icon, so Settings offers the choice.
+/// Whether this system lets Alton change its app icon, so Settings offers the choice.
 pub(crate) fn can_change_icon() -> bool {
     app_icon::can_change()
 }

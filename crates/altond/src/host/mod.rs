@@ -1,0 +1,746 @@
+//! The host on this computer: its sessions, the devices and computers it is paired with, its
+//! settings and agents, and what its sessions leave to look at. A device's call comes in through
+//! `answer`, which hands it to the part that owns it.
+
+mod activity;
+mod asking;
+mod branches;
+mod ci_watch;
+mod claims;
+mod github;
+mod github_db;
+mod jobs;
+mod landings;
+mod pairing;
+mod pushes;
+mod results;
+mod sessions;
+pub(crate) mod setup;
+mod shared;
+mod simulators;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use alton_proto::{
+    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
+    SessionSummary, Shell, Simulator,
+};
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, oneshot};
+
+use self::{
+    activity::Activity,
+    ci_watch::CiWatch,
+    claims::Claims,
+    github::GitHub,
+    jobs::{Jobs, StartRequest},
+    pairing::Pairing,
+    pushes::Pushes,
+    results::Results,
+    sessions::Sessions,
+    setup::Setup,
+    shared::Shared,
+    simulators::Simulators,
+};
+pub(crate) use self::{
+    asking::CallerAnswer,
+    sessions::MOST_HOPS,
+    shared::{Change, Screen},
+};
+use crate::{
+    agent::{Agents, KnownAgent},
+    machine::{editors::Editor, program::Program, screen, terminals::Terminals},
+    store::Timed,
+};
+
+pub(crate) struct Host {
+    shared: Arc<Shared>,
+    sessions: Arc<Sessions>,
+    pairing: Arc<Pairing>,
+    setup: Arc<Setup>,
+    results: Arc<Results>,
+    jobs: Arc<Jobs>,
+    ci: Arc<CiWatch>,
+    github: Arc<GitHub>,
+    simulators: Arc<Simulators>,
+    claims: Arc<Claims>,
+    activity: Arc<Activity>,
+    pushes: Arc<Pushes>,
+    asking: AtomicBool,
+}
+
+fn own_screen(screen: Screen, what: &str) -> Result<()> {
+    if screen == Screen::Elsewhere {
+        bail!("{what} on the host's own screen.")
+    }
+    Ok(())
+}
+
+impl Host {
+    pub(crate) fn open(
+        home: &Path,
+        pace: Duration,
+        given: Option<Vec<String>>,
+        agents: Vec<KnownAgent>,
+        editors: Vec<Editor>,
+        tool: Option<Program>,
+        terminals: Arc<Terminals>,
+    ) -> Result<Arc<Self>> {
+        let shared = Shared::open(home)?;
+        let pairing = Pairing::new(shared.clone());
+        let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents), terminals.clone());
+        let results = Results::new(shared.clone(), editors);
+        let jobs = Jobs::new(shared.clone());
+        let ci = CiWatch::new(shared.clone());
+        let github = GitHub::new(shared.clone());
+        let simulators = Simulators::new(shared.clone());
+        let sessions =
+            Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
+        let claims = Claims::new(shared.clone(), sessions.clone());
+        let activity = Activity::new(shared.clone());
+        let pushes = Pushes::new(shared.clone(), pushes::service());
+        let asking = AtomicBool::new(false);
+        Ok(Arc::new(Self {
+            shared,
+            sessions,
+            pairing,
+            setup,
+            results,
+            jobs,
+            ci,
+            github,
+            simulators,
+            claims,
+            activity,
+            pushes,
+            asking,
+        }))
+    }
+
+    /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
+    /// computers of devices removed here, pushing its news to phones, and watching for the system's
+    /// prompts, for changes that landed, for CI and for branches switched in its projects.
+    pub(crate) fn begin(self: &Arc<Self>) {
+        self.setup.keep_agents_up_to_date();
+        self.watch_wake();
+        self.pushes.watch();
+        self.pairing.disown_later();
+        self.watch_prompts();
+        self.sessions.watch_landings();
+        self.sessions.watch_waiting();
+        self.sessions.watch_kept();
+        let wake_sessions = Arc::downgrade(&self.sessions);
+        let settle_sessions = Arc::downgrade(&self.sessions);
+        let ci_fail_sessions = Arc::downgrade(&self.sessions);
+        self.ci.watch(
+            move |session, prompt| {
+                if let Some(sessions) = wake_sessions.upgrade() {
+                    let said = Saying { text: prompt, session: Some(session), ..Saying::default() };
+                    let _ = sessions.send(&said, Screen::Own);
+                }
+            },
+            move |session| {
+                if let Some(sessions) = settle_sessions.upgrade() {
+                    let _ = sessions.settle_seen(&session);
+                }
+            },
+            move |failure| {
+                if let Some(sessions) = ci_fail_sessions.upgrade() {
+                    sessions.role_hooks_ci_failed(
+                        failure.session,
+                        failure.pr,
+                        failure.failed,
+                        failure.url,
+                        failure.head_sha,
+                        failure.folder,
+                    );
+                }
+            },
+        );
+        branches::watch(&self.shared);
+        self.simulators.watch();
+        self.activity.watch();
+    }
+
+    pub(crate) fn activity(&self) -> HostActivity {
+        self.activity.current()
+    }
+
+    pub(crate) fn note_screen(&self) {
+        self.activity.note_screen();
+    }
+
+    fn watch_wake(self: &Arc<Self>) {
+        self.setup.sync_wake();
+        let mut heard = self.shared.listen();
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let check = match heard.recv().await {
+                    Ok(Change::Shell(_) | Change::Busy { .. } | Change::Settings) => true,
+                    Ok(_) => false,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if !check {
+                    continue;
+                }
+                let Some(host) = host.upgrade() else { return };
+                if host.setup.sync_wake() {
+                    host.shared.tell(Change::Settings);
+                }
+            }
+        });
+    }
+
+    fn watch_prompts(self: &Arc<Self>) {
+        let host = Arc::downgrade(self);
+        screen::watch(move |asking| {
+            let Some(host) = host.upgrade() else { return false };
+            if host.asking.swap(asking, Ordering::AcqRel) != asking {
+                host.shared.tell(Change::Asking(asking));
+            }
+            true
+        });
+    }
+
+    /// Answers a call from the host's own screen, or from the device `from` elsewhere.
+    pub(crate) async fn answer(&self, call: Call, from: Option<&DeviceId>) -> Result<Value> {
+        let screen = if from.is_some() { Screen::Elsewhere } else { Screen::Own };
+        let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
+        let done = |()| Value::Null;
+        match call {
+            Call::Send(said) => {
+                let sessions = sessions.clone();
+                Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
+            }
+            Call::InvokeRole(req) => {
+                let sessions = sessions.clone();
+                tokio::task::spawn_blocking(move || sessions.invoke_role(&req, screen)).await?
+            }
+            Call::ResetRole { session, role } => sessions.reset_role(&session, &role).map(done),
+            Call::MuteRoleHooks { session, muted } => sessions.mute_role_hooks(&session, muted).map(done),
+            Call::ListRoles { session } => sessions.list_roles(&session),
+            Call::ReadRoleResult { session, role, include_history } => {
+                sessions.read_role_result(&session, &role, include_history)
+            }
+            Call::SaveRole { handle, role } => setup.save_role(&handle, role).map(done),
+            Call::RestoreDefaultRoles {} => setup.restore_default_roles().map(done),
+            Call::SyncConfig { config } => setup.sync_config(&config).map(done),
+            Call::ListRoleConfigs { include_templates } => sessions.list_role_configs(include_templates),
+            Call::ConfigureRole { session, proposal, wait } => {
+                let told = sessions.configure_role(&session, proposal, wait).await?;
+                Ok(json!({ "told": told }))
+            }
+            Call::Describe { session } => sessions.describe(&session),
+            Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
+            Call::SwitchAgent { session, agent, resume } => sessions.switch_agent(&session, &agent, resume).map(done),
+            Call::Withdraw { session, held } => sessions.withdraw(&session, &held).map(done),
+            Call::Release { session } => {
+                if !sessions.release(&session)? {
+                    bail!("Nothing is waiting to be sent there, or it is still running.")
+                }
+                Ok(Value::Null)
+            }
+            Call::Attach { id, name, at, data } => {
+                let sessions = sessions.clone();
+                tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
+            }
+            Call::Settle { session } => sessions.settle_seen(&session).map(done),
+            Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
+            Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
+            Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
+            Call::Choose { session, request, choice, override_agent, override_chosen } => {
+                sessions.choose(&session, &request, &choice, override_agent.as_deref(), &override_chosen).map(done)
+            }
+            Call::ProbeAgents {} => {
+                self.setup.probe_agents_now(None).await;
+                Ok(Value::Null)
+            }
+            Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
+            Call::Stop { session } => sessions.stop(&session).map(done),
+            Call::Fork { session, before } => sessions.fork(&session, before).await,
+            Call::Rewind { session, to, then } => sessions.rewind(&session, to, then, screen).await,
+            Call::TaskOutput { session, task } => sessions.task_output(&session, &task),
+            Call::StopTask { session, task } => sessions.stop_task(&session, &task).map(done),
+            Call::Find { session, projects, query } => sessions.find(session.as_ref(), &projects, query).await,
+            Call::Patch { session, turn, all_turns, project, file } => {
+                results.patched(&session, turn, all_turns, project, file).await
+            }
+            Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
+            Call::CanvasOpen { session, producer, id, title, html, state, focus } => {
+                sessions.canvas_open(&session, &producer, &id, &title, &html, state, focus)
+            }
+            Call::CanvasUpdate { session, producer, id, title, html, patches, state } => {
+                sessions.canvas_update(&session, &producer, &id, title.as_deref(), html.as_deref(), &patches, state)
+            }
+            Call::CanvasRead { session, producer, id, include_html } => {
+                sessions.canvas_read(&session, &producer, &id, include_html)
+            }
+            Call::CanvasEvent { session, producer, id, action, payload } => {
+                sessions.canvas_event(session.as_ref(), &producer, &id, &action, payload, screen)
+            }
+            Call::CanvasSetState { session, producer, id, patch } => {
+                sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
+            }
+            Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
+            Call::Busy { session, text, call } => {
+                sessions.tool_busy(&session, text, call);
+                Ok(Value::Null)
+            }
+            Call::Kept { since_ms } => Ok(json!({ "kept": sessions.kept(since_ms).await? })),
+            Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
+            Call::AddProject { path } => sessions.add_project(&path).map(done),
+            Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
+            Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
+            Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
+            Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
+            Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
+                Some((text, offered)) => {
+                    match sessions.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen) {
+                        Ok(sent) => Ok(sent.answer()),
+                        Err(why) => {
+                            self.ci.restore_pr(&session, &offered);
+                            Err(why)
+                        }
+                    }
+                }
+                None => Ok(Value::Null),
+            },
+            Call::GitHubList { project, kind, state, query } => {
+                Ok(json!({ "list": self.github.list(project.as_ref(), kind, &state, &query).await? }))
+            }
+            Call::GitHubDetail { project, kind, number } => {
+                Ok(json!({ "detail": self.github.detail(&project, kind, number).await? }))
+            }
+            Call::GitHubLink { session, link } => {
+                let linked = self.github.link(&session, link).await?;
+                if linked.kind == alton_proto::GitHubKind::PullRequest
+                    && let Ok(folder) = self.github.session_folder(&session)
+                {
+                    self.ci.attach_pr_for_session(
+                        &session,
+                        linked.number,
+                        &linked.url,
+                        linked.head_sha.as_deref().unwrap_or_default(),
+                        &folder,
+                        None,
+                    );
+                }
+                Ok(json!({ "link": linked }))
+            }
+            Call::GitHubUnlink { session, kind, number } => self.github.unlink(&session, kind, number).map(done),
+            Call::GitHubMerge { project, number, expected_head_sha, method, session } => {
+                let folder = self.github.project_folder(&project)?;
+                let mut to_settle = self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
+                if let Some(s) = session
+                    && !to_settle.contains(&s)
+                {
+                    to_settle.push(s);
+                }
+                for s in &to_settle {
+                    self.ci.landed(s);
+                }
+                if !to_settle.is_empty() {
+                    sessions.settle_and_tidy(&to_settle).await;
+                } else {
+                    let sync_folder = folder.clone();
+                    let busy = sessions.busy_paths();
+                    tokio::spawn(async move {
+                        crate::files::sync_trunk(&sync_folder, None, busy).await;
+                    });
+                }
+                self.in_front();
+                let merged = self.github.after(&project, number, &format!("PR #{number} is merged")).await?;
+                Ok(json!({ "acted": merged }))
+            }
+            Call::GitHubDeleteBranch { project, number } => {
+                self.github.delete_branch(&project, number).await?;
+                let left = self.github.after(&project, number, &format!("PR #{number}'s branch is deleted")).await?;
+                Ok(json!({ "acted": left }))
+            }
+            Call::GitHubRevert { project, number } => {
+                let reverting = self.github.revert(&project, number).await?;
+                let opened = format!("PR #{reverting} is opened to revert it");
+                Ok(json!({ "acted": self.github.after(&project, reverting, &opened).await? }))
+            }
+            Call::GitHubComment { project, kind, number, body } => {
+                let updated = self.github.comment(&project, kind, number, &body).await?;
+                Ok(json!({ "acted": updated }))
+            }
+            Call::GitHubCheckLog { project, commit, check, url, tail_lines } => {
+                let log = self.github.check_log(&project, &commit, &check, &url, tail_lines).await?;
+                Ok(json!({ "check_log": { "commit": commit, "check": check, "url": url, "log": log } }))
+            }
+            Call::GitHubPullFiles { project, number, head } => {
+                let (repo, files) = self.github.pull_files(&project, number, &head).await?;
+                Ok(json!({ "pull_files": { "repo": repo, "number": number, "head": head, "files": files } }))
+            }
+            Call::GitHubReview { project, number, verdict, body, expected_head_sha, session } => {
+                let folder = self.github.project_folder(&project)?;
+                let sha = self
+                    .github
+                    .review_in(&folder, number, verdict, &body, expected_head_sha.as_deref(), session.as_ref())
+                    .await?;
+                Ok(json!({ "head_sha": sha }))
+            }
+            Call::GitHubWatchPr { session, number, auto_wake, watch } => {
+                self.ci.configure_pr_watch(&session, number, auto_wake, watch).map(done)
+            }
+            Call::GitHubDismissOffer { session } => self.ci.dismiss_pr_offer(&session).map(done),
+            Call::GitHubCiLogs { session, check, tail_lines } => {
+                let logs = self.github.ci_logs(&session, check.as_deref(), tail_lines).await?;
+                Ok(json!({ "told": logs }))
+            }
+            Call::GitHubRequestApproval { session, approval, wait } => {
+                let told = self.github.request_approval(&self.sessions, &self.ci, &session, approval, wait).await?;
+                Ok(json!({ "told": told }))
+            }
+            Call::InFront {} => {
+                self.in_front();
+                Ok(Value::Null)
+            }
+            Call::LookAtSimulator { simulator, width } => {
+                Ok(json!({ "simulator_picture": self.simulators.look(&simulator, width).await? }))
+            }
+            Call::TouchSimulator { simulator, touch } => self.simulators.touch(&simulator, touch).await.map(done),
+            Call::Attached { session } => {
+                let base = results.open_attached(&session)?;
+                Ok(json!({ "attached": results.attached_files(&session), "from": base, "by": session }))
+            }
+            Call::Files { session } => {
+                let base = results.open_files(&session)?;
+                Ok(json!({ "handed": results.handed_files(&session), "from": base, "by": session }))
+            }
+            Call::StartJob { command, folder, shell, sync, env, artifacts, timeout_secs } => {
+                let job = self
+                    .jobs
+                    .start(StartRequest { command, folder, shell, sync, env, artifacts, timeout_secs })
+                    .await?;
+                Ok(json!({ "job": job }))
+            }
+            Call::JobStatus { job, wait } => Ok(json!({ "status": self.jobs.status(&job, wait).await? })),
+            Call::StopJob { job } => Ok(json!({ "status": self.jobs.stop(&job).await? })),
+            Call::JobFiles { job } => {
+                let (base, handed) = self.jobs.open_files(&job)?;
+                Ok(json!({ "handed": handed, "from": base, "job": job }))
+            }
+            Call::Open { session } => {
+                results.ensure_changes(&session)?;
+                let (openers, opener) = (results.openers(screen), results.opener(screen));
+                Ok(json!({ "of": session, "openers": openers, "opener": opener }))
+            }
+            Call::OpenIn { session, opener } => {
+                let results = results.clone();
+                tokio::task::spawn_blocking(move || results.open_in(&session, &opener, screen)).await??;
+                Ok(Value::Null)
+            }
+            Call::OpenFile { session, path } => {
+                let results = results.clone();
+                tokio::task::spawn_blocking(move || results.open_file(&session, &path, screen)).await??;
+                Ok(Value::Null)
+            }
+            Call::ReadFile { session, path } => {
+                let results = results.clone();
+                let of = session.clone();
+                let file = tokio::task::spawn_blocking(move || results.read_file(&of, &path, screen)).await??;
+                Ok(json!({ "file": file, "of": session }))
+            }
+            Call::Settings {} => {
+                setup.look_for_agents();
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::CheckAgents {} => {
+                setup.check_agents();
+                Ok(Value::Null)
+            }
+            Call::Set { key, value } => {
+                setup.set(&key, &value, screen)?;
+                if key == "agent" || key == "command" {
+                    setup.probe_agents();
+                }
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::InstallAgent { agent } => {
+                own_screen(screen, "Agents are installed")?;
+                setup.install_agent(&agent)?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::UninstallAgent { agent } => {
+                own_screen(screen, "Agents are uninstalled")?;
+                setup.uninstall_agent(&agent).await?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::SignOutAgent { agent } => {
+                setup.sign_out_agent(&agent).await?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::UseResetTicket { agent, ticket_id } => {
+                setup.use_reset_ticket(&agent, ticket_id.as_deref()).await?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::UpdateAgents {} => {
+                own_screen(screen, "Agents are updated")?;
+                setup.update_agents();
+                Ok(json!({ "settings": setup.settings() }))
+            }
+            Call::SetRelays { relays } => {
+                own_screen(screen, "A host's settings are changed")?;
+                setup.set_relays(&relays)?;
+                Ok(json!({ "relays": relays }))
+            }
+            Call::Devices {} => Ok(json!({ "devices": pairing.devices()? })),
+            Call::Push { token, sandbox, key } => {
+                let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
+                Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref())? }))
+            }
+            Call::Unpush {} => {
+                let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
+                self.pushes.drop_token(device)?;
+                Ok(json!({ "pushes": false }))
+            }
+            Call::Invite {} => {
+                own_screen(screen, "Devices are added and removed")?;
+                let mut answer = pairing.invite().await?;
+                answer["devices"] = json!(pairing.devices()?);
+                Ok(answer)
+            }
+            Call::RemoveDevice { device } => {
+                own_screen(screen, "Devices are added and removed")?;
+                pairing.remove_device(&device)?;
+                Ok(json!({ "devices": pairing.devices()? }))
+            }
+            Call::NameDevice { device, name } => {
+                own_screen(screen, "Devices are added and removed")?;
+                pairing.name_device(&device, &name)?;
+                Ok(json!({ "devices": pairing.devices()? }))
+            }
+            Call::Trust { device, name } => {
+                own_screen(screen, "Devices are added and removed")?;
+                pairing.trust_device(&device, &name)?;
+                Ok(json!({ "devices": pairing.devices()? }))
+            }
+            Call::Reach {} => {
+                own_screen(screen, "Where a host is reached is asked")?;
+                pairing.reach().await
+            }
+            Call::Computers {} => Ok(json!({ "computers": pairing.computers() })),
+            Call::Unasked { host, unasked } => {
+                own_screen(screen, "Which computers a host\u{2019}s agents may ask is chosen")?;
+                pairing.set_unasked(&host, unasked)?;
+                Ok(json!({ "computers": pairing.computers() }))
+            }
+            Call::Introduce { host, device, name } => {
+                let Some(asking) = from else { bail!("This computer\u{2019}s own screen sees its computers already.") };
+                pairing.introduce(asking, &host, &device, &name).await?;
+                Ok(json!({ "introduced": host }))
+            }
+            Call::Vouch { device, name, of } => {
+                let Some(asking) = from else { bail!("Only another computer vouches for a device.") };
+                pairing.vouch(asking, &device, &name, &of)?;
+                Ok(json!({ "vouched": device }))
+            }
+            Call::Disown { of } => {
+                let Some(asking) = from else { bail!("Only another computer takes back a device.") };
+                pairing.disown(asking, &of)?;
+                Ok(Value::Null)
+            }
+            Call::Join { host, reach, name } => {
+                let Some(asking) = from else { bail!("A host's own screen has no other host to bring.") };
+                Ok(json!({ "screen": pairing.join(asking, &host, &reach, &name)?, "name": self.name() }))
+            }
+            _ => bail!("The host's own connection answers that, not the host."),
+        }
+    }
+
+    pub(crate) fn listen(&self) -> broadcast::Receiver<Change> {
+        self.shared.listen()
+    }
+
+    pub(crate) fn home(&self) -> &Path {
+        self.shared.home()
+    }
+
+    pub(crate) fn name(&self) -> Option<String> {
+        self.shared.name()
+    }
+
+    pub(crate) fn asking(&self) -> bool {
+        self.asking.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn simulators(&self) -> Vec<Simulator> {
+        self.simulators.running()
+    }
+
+    /// Alton came to the front on a device, or a device connected: what waits to land is looked
+    /// for now, as the person may come from merging it.
+    pub(crate) fn in_front(&self) {
+        self.sessions.in_front();
+        self.ci.nudge_pr_watch();
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Event> {
+        self.sessions.snapshot()
+    }
+
+    pub(crate) fn busy(&self, session: &SessionId) -> Option<String> {
+        self.sessions.busy_now(session)
+    }
+
+    pub(crate) fn look_handed(&self, session: &SessionId) {
+        self.results.look_handed(session);
+    }
+
+    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<alton_proto::Seq>) -> Result<Vec<Timed>> {
+        self.sessions.items_after(session, cursor)
+    }
+
+    pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
+        self.sessions.summary(session)
+    }
+
+    pub(crate) fn hops(&self, session: &SessionId) -> Result<u32> {
+        self.sessions.hops(session)
+    }
+
+    pub(crate) fn attended(&self, session: &SessionId) -> bool {
+        self.sessions.attended(session)
+    }
+
+    pub(crate) fn was_stopped(&self, session: &SessionId) -> bool {
+        self.sessions.was_stopped(session)
+    }
+
+    pub(crate) fn step(&self, session: &SessionId, text: &str) {
+        self.sessions.step(session, text);
+    }
+
+    pub(crate) fn record_spawned(&self, session: &SessionId, item: alton_proto::Item) {
+        self.sessions.record_spawned(session, item);
+    }
+
+    pub(crate) fn record_child(&self, parent: &SessionId, host: &HostId, child: &SessionId) {
+        let _ = self.shared.store().add_child(parent, host, child);
+    }
+
+    pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
+        self.sessions.raise(session, request)
+    }
+
+    pub(crate) fn raise_with_overrides(
+        &self,
+        session: &SessionId,
+        request: Request,
+    ) -> Result<oneshot::Receiver<CallerAnswer>> {
+        self.sessions.raise_with_overrides(session, request)
+    }
+
+    pub(crate) fn errand_defaults_only(&self) -> bool {
+        self.setup.errand_defaults_only()
+    }
+
+    pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {
+        self.setup.probe_agents_now(only).await;
+    }
+
+    pub(crate) fn program(&self) -> Option<PathBuf> {
+        self.sessions.program()
+    }
+
+    /// Gives `what` to the session's agent, so that no other session here uses it until its turn
+    /// ends, waiting up to `wait` seconds while another holds it; what the sessions it works for
+    /// (`asking`) hold is its own too. Says how it stands, in words for the agent.
+    pub(crate) async fn claim(
+        &self,
+        session: &SessionId,
+        what: &str,
+        why: &str,
+        wait: u64,
+        asking: &[SessionId],
+    ) -> Result<String> {
+        self.claims.claim(session, what, why, wait, asking).await
+    }
+
+    /// Lets go of what the session's agent claimed: `what`, or else all of it.
+    pub(crate) fn release_claim(&self, session: &SessionId, what: Option<&str>) -> Result<String> {
+        self.claims.release(session, what)
+    }
+
+    pub(crate) fn shell_folder(&self, session: Option<&SessionId>, chosen: &[ProjectId]) -> Result<PathBuf> {
+        self.sessions.shell_folder(session, chosen)
+    }
+
+    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<alton_proto::Canvas>> {
+        self.sessions.canvases_for(session)
+    }
+
+    pub(crate) async fn run(&self, session: &SessionId, command: &str, size: Cells, screen: Screen) -> Result<Shell> {
+        self.sessions.run(session, command, size, screen).await
+    }
+
+    /// Runs one way an agent signs in, in a terminal of its own.
+    pub(crate) async fn sign_in(&self, agent: &str, way: &str, size: Cells) -> Result<Shell> {
+        self.setup.sign_in(agent, way, size).await
+    }
+
+    pub(crate) fn inbox(&self, session: &SessionId) -> Result<PathBuf> {
+        self.results.inbox(session)
+    }
+
+    pub(crate) fn serves(&self, port: u16) -> bool {
+        self.results.serves(port) || self.jobs.serves(port)
+    }
+
+    pub(crate) fn allows_tunnels(&self) -> bool {
+        self.setup.allow_tunnels()
+    }
+
+    pub(crate) fn settings(&self) -> HostSettings {
+        self.setup.settings()
+    }
+
+    pub(crate) fn relays(&self) -> Option<String> {
+        self.setup.relays()
+    }
+
+    pub(crate) fn linked(&self, linked: alton_link::Linked) {
+        self.pairing.linked(linked);
+    }
+
+    pub(crate) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
+        self.pairing.whereabouts()
+    }
+
+    pub(crate) fn present(&self, device: &DeviceId, came: bool) {
+        self.pairing.present(device, came);
+    }
+
+    pub(crate) fn trusts(&self, device: &DeviceId) -> bool {
+        self.pairing.trusts(device)
+    }
+
+    pub(crate) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
+        self.pairing.trust_device(device, name)
+    }
+
+    pub(crate) fn computers(&self) -> Vec<Computer> {
+        self.pairing.computers()
+    }
+
+    pub(crate) fn unasked(&self, computer: &HostId) -> bool {
+        self.pairing.unasked(computer)
+    }
+
+    pub(crate) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
+        self.pairing.set_unasked(computer, unasked)
+    }
+}

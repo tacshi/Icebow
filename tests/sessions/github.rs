@@ -63,7 +63,7 @@ impl Opened {
 fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item() -> Result<(), String> {
     let bench = Bench::new("github-stays");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -101,7 +101,7 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
 fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_it() -> Result<(), String> {
     let bench = Bench::new("github-narrow");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     on_github(&bench, "tide-tables", true);
     let mut app = bench.mac(COLUMN);
@@ -121,7 +121,7 @@ fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_
 fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_revert_it() -> Result<(), String> {
     let bench = Bench::new("github-merged");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -158,7 +158,7 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
 fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Result<(), String> {
     let bench = Bench::new("github-conflict-auto-wake");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -173,8 +173,8 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     app.wait_for("label:Where: tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
-    let watch = gannet_proto::Call::GitHubWatchPr {
-        session: gannet_proto::SessionId("w1".into()),
+    let watch = alton_proto::Call::GitHubWatchPr {
+        session: alton_proto::SessionId("w1".into()),
         number: Some(12),
         auto_wake: Some(false),
         watch: true,
@@ -182,7 +182,7 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     // Asked as the agent would, once the session is there with its folder.
     let watched = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
-        gannet_client::ask_once(&bench.home, watch.clone()).is_ok()
+        alton_client::ask_once(&bench.home, watch.clone()).is_ok()
     });
     assert!(watched, "the host never watched #12");
 
@@ -198,7 +198,7 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
 -> Result<(), String> {
     let bench = Bench::new("github-tablet-bounds");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;
@@ -267,7 +267,7 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
 fn on_a_phone_the_github_kind_segmented_control_expands_to_align_with_open_all_below() -> Result<(), String> {
     let bench = Bench::new("github-phone-align");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     on_github(&bench, "tide-tables", true);
     on_github(&bench, "harbour-lights", false);
@@ -309,7 +309,7 @@ fn on_a_phone_the_github_kind_segmented_control_expands_to_align_with_open_all_b
 fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Result<(), String> {
     let bench = Bench::new("github-pr-chip");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -318,10 +318,10 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     app.press("label:Work in tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
-    let link = gannet_proto::Call::GitHubLink {
-        session: gannet_proto::SessionId("w1".into()),
-        link: gannet_proto::GitHubLink {
-            kind: gannet_proto::GitHubKind::PullRequest,
+    let link = alton_proto::Call::GitHubLink {
+        session: alton_proto::SessionId("w1".into()),
+        link: alton_proto::GitHubLink {
+            kind: alton_proto::GitHubKind::PullRequest,
             number: 12,
             title: "Fix the Tuesday times".into(),
             url: "https://github.com/ada/tide-tables/pull/12".into(),
@@ -333,7 +333,7 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     };
     let linked = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
-        gannet_client::ask_once(&bench.home, link.clone()).is_ok()
+        alton_client::ask_once(&bench.home, link.clone()).is_ok()
     });
     assert!(linked, "the host never linked #12");
 
@@ -358,7 +358,7 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
         ("phone", false, (|b: &Bench| b.touch(COLUMN)) as fn(&Bench) -> Headless),
     ] {
         let bench = Bench::new(&format!("github-merge-footer-{name}"));
-        let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+        let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
         let _host = bench.host(5);
         on_github(&bench, "tide-tables", true);
         let mut app = make_app(&bench);
@@ -411,7 +411,7 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
 fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() -> Result<(), String> {
     let bench = Bench::new("github-tablet-swipes");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;
@@ -463,7 +463,7 @@ fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() 
 fn on_a_phone_github_detail_pushes_on_nav_stack_and_supports_tab_swipe() -> Result<(), String> {
     let bench = Bench::new("github-phone-swipes");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     on_github(&bench, "tide-tables", true);
     let mut app = bench.touch(PHONE);

@@ -1,10 +1,10 @@
-//! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering Gannet's Held Moment mark.
+//! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering Alton's Held Moment mark.
 
 use std::cell::RefCell;
 
+use alton_proto::KeepAwake;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use gannet_proto::KeepAwake;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -27,7 +27,7 @@ struct TargetIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "GannetTrayTarget"]
+    #[name = "AltonTrayTarget"]
     #[ivars = TargetIvars]
     struct TrayTarget;
 
@@ -97,14 +97,14 @@ fn mark_image(tone: TrayTone) -> Retained<NSImage> {
             TrayTone::Running => {
                 NSColor::labelColor().setFill();
                 pill.fill();
-                // Vibrant Gannet live teal legible on both light and dark menu bars.
+                // Vibrant Alton live teal legible on both light and dark menu bars.
                 NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.65, 0.58, 1.0).setFill();
                 dot.fill();
             }
             TrayTone::Attention => {
                 NSColor::labelColor().setFill();
                 pill.fill();
-                // Gannet attention amber (#EFC52E).
+                // Alton attention amber (#EFC52E).
                 NSColor::colorWithSRGBRed_green_blue_alpha(0.937, 0.773, 0.180, 1.0).setFill();
                 dot.fill();
             }
@@ -229,7 +229,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
 
     // 5. Core app actions
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Open Gannet", TrayAction::OpenApp));
+    menu.addItem(&action_item(mtm, target, &mut actions, "Open Alton", TrayAction::OpenApp));
     menu.addItem(&action_item(mtm, target, &mut actions, "New session\u{2026}", TrayAction::NewSession));
     menu.addItem(&action_item(
         mtm,
@@ -239,7 +239,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
         TrayAction::OpenSettings { section: None },
     ));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Gannet", TrayAction::Quit));
+    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Alton", TrayAction::Quit));
 
     target.set_actions(actions);
     menu

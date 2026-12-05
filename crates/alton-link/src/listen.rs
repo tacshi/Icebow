@@ -1,0 +1,292 @@
+use std::{
+    collections::HashMap,
+    future::Future,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use alton_proto::{DeviceId, HostId};
+use anyhow::{Context, Result, bail};
+use iroh::{
+    endpoint::{Connection, RecvStream, SendStream},
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
+
+use crate::{
+    Code, Ticket,
+    carrier::{self, ALPN, Open, Relays},
+    pairing::Offers,
+};
+
+pub type Hears = Box<dyn AsyncRead + Unpin + Send>;
+pub type Says = Box<dyn AsyncWrite + Unpin + Send>;
+
+pub trait Gate: Send + Sync + 'static {
+    fn trusts(&self, device: &DeviceId) -> bool;
+
+    fn trust(&self, device: &DeviceId, name: &str) -> bool;
+
+    fn speak(&self, device: DeviceId, hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
+    fn opens(&self, device: &DeviceId, port: u16) -> bool;
+}
+
+pub type Reached = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
+
+const RELAY_WAIT: Duration = Duration::from_secs(6);
+const OPEN_WAIT: Duration = Duration::from_secs(10);
+const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
+const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
+const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
+const UNTRUSTED_CONNECTIONS: usize = 32;
+const UNTRUSTED_STREAMS: usize = 4;
+const TRUSTED_STREAMS: usize = 128;
+
+#[derive(Clone)]
+pub struct Linked {
+    pub host: HostId,
+    endpoint: iroh::Endpoint,
+    relays: Relays,
+    offers: Arc<Offers>,
+    connections: Arc<Mutex<HashMap<usize, Connection>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invitation {
+    pub code: Code,
+    pub long: Ticket,
+}
+
+impl Linked {
+    pub fn disconnect(&self, device: &DeviceId) {
+        let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for connection in connections.values() {
+            if carrier::name_of(connection.remote_id()) == device.0 {
+                connection.close(0u32.into(), b"device removed");
+            }
+        }
+    }
+
+    pub fn reach(&self) -> Reached {
+        let (endpoint, relays) = (self.endpoint.clone(), self.relays.clone());
+        Box::pin(async move {
+            if relays != Relays::Off {
+                let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
+            }
+            carrier::reach(&endpoint, &relays)
+        })
+    }
+
+    pub async fn whereabouts(&self) -> Option<Vec<String>> {
+        let reach = self.reach().await;
+        (self.relays == Relays::Off || carrier::relays_of(&reach) != Relays::Off).then_some(reach)
+    }
+
+    pub async fn invite(&self) -> Invitation {
+        let reach = self.reach().await;
+        let (code, secret) = self.offers.make(&self.host, &carrier::near(&self.endpoint));
+        Invitation { code, long: Ticket { host: self.host.clone(), reach, secret } }
+    }
+
+    pub fn tailnet(&self) -> Vec<IpAddr> {
+        carrier::tailnet(&self.endpoint).iter().map(SocketAddr::ip).collect()
+    }
+}
+
+pub struct Listening {
+    linked: Linked,
+    router: Router,
+}
+
+impl Listening {
+    pub fn linked(&self) -> Linked {
+        self.linked.clone()
+    }
+
+    pub async fn close(self) {
+        self.linked.offers.end();
+        let _ = self.router.shutdown().await;
+    }
+}
+
+#[derive(Clone)]
+struct Door {
+    gate: Arc<dyn Gate>,
+    linked: Linked,
+    untrusted: Arc<tokio::sync::Semaphore>,
+}
+
+impl std::fmt::Debug for Door {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("a host's door on the link")
+    }
+}
+
+impl ProtocolHandler for Door {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let device = DeviceId(carrier::name_of(connection.remote_id()));
+        let trusted = self.gate.trusts(&device);
+        let _untrusted_permit = if trusted {
+            None
+        } else {
+            let Ok(permit) = self.untrusted.clone().try_acquire_owned() else {
+                connection.close(0u32.into(), b"busy");
+                return Ok(());
+            };
+            Some(permit)
+        };
+        let id = connection.stable_id();
+        if trusted {
+            self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
+        }
+        let cap = if trusted { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
+        let limit = Arc::new(tokio::sync::Semaphore::new(cap));
+        loop {
+            let accepted = if trusted || self.gate.trusts(&device) {
+                connection.accept_bi().await.ok()
+            } else {
+                match tokio::time::timeout(UNTRUSTED_IDLE, connection.accept_bi()).await {
+                    Ok(Ok(streams)) => Some(streams),
+                    Ok(Err(_)) => None,
+                    Err(_) => {
+                        connection.close(0u32.into(), b"idle");
+                        None
+                    }
+                }
+            };
+            let Some((send, recv)) = accepted else { break };
+            let Ok(permit) = limit.clone().try_acquire_owned() else {
+                connection.close(0u32.into(), b"too many streams");
+                break;
+            };
+            let (door, device, connection) = (self.clone(), device.clone(), connection.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = door.stream(&connection, device, send, recv).await;
+            });
+        }
+        if trusted {
+            self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        }
+        Ok(())
+    }
+}
+
+impl Door {
+    async fn stream(
+        &self,
+        connection: &Connection,
+        device: DeviceId,
+        mut send: SendStream,
+        mut recv: RecvStream,
+    ) -> Result<()> {
+        let open = match tokio::time::timeout(OPEN_WAIT, carrier::recv_open(&mut recv)).await {
+            Ok(Ok(open)) => open,
+            Ok(Err(why)) => {
+                if !self.gate.trusts(&device) {
+                    connection.close(0u32.into(), b"bad header");
+                }
+                return Err(why);
+            }
+            Err(_) => {
+                if !self.gate.trusts(&device) {
+                    connection.close(0u32.into(), b"timed out");
+                }
+                bail!("a stream did not say what it wants in time");
+            }
+        };
+        match open {
+            Open::Control {} => {
+                if !self.gate.trusts(&device) {
+                    send.write_all(&[0]).await?;
+                    send.finish()?;
+                    bail!("a device this host does not trust");
+                }
+                send.write_all(&[1]).await?;
+                self.gate.speak(device, Box::new(recv), Box::new(send)).await;
+                Ok(())
+            }
+            Open::Pair { name, far } => {
+                let admit = async || {
+                    if self.gate.trust(&device, &name) { Some(self.linked.reach().await) } else { None }
+                };
+                let sides = (&self.linked.host, &device);
+                self.linked.offers.answer(sides, far, connection, (send, recv), admit).await
+            }
+            Open::Tcp { port } => {
+                if !self.gate.opens(&device, port) {
+                    if !self.gate.trusts(&device) {
+                        connection.close(0u32.into(), b"untrusted");
+                    }
+                    bail!("that port is not open to this device");
+                }
+                let mut result = tokio::time::timeout(LOCAL_CONNECT_WAIT, connect_loopback(port))
+                    .await
+                    .context("timed out reaching that port")?
+                    .context("nothing answers on that port")?;
+                let mut device = tokio::io::join(recv, send);
+                tokio::io::copy_bidirectional(&mut result, &mut device).await?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Connects to a local server listening on `port`, preferring IPv4 loopback (`127.0.0.1`) and
+/// falling back to IPv6 loopback (`::1`) after a brief head start (or immediately if IPv4 refuses).
+async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
+    let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    tokio::pin!(v4);
+    match tokio::time::timeout(LOOPBACK_IPV4_HEAD_START, &mut v4).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(v4_err)) => return TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.map_err(|_| v4_err),
+        Err(_) => {}
+    }
+    let v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port));
+    tokio::pin!(v6);
+    tokio::select! {
+        res = &mut v4 => match res {
+            Ok(stream) => Ok(stream),
+            Err(v4_err) => v6.await.map_err(|_| v4_err),
+        },
+        res = &mut v6 => match res {
+            Ok(stream) => Ok(stream),
+            Err(_) => v4.await,
+        },
+    }
+}
+
+pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<Listening> {
+    let kept = key.with_extension("port");
+    let before = std::fs::read_to_string(&kept).ok().and_then(|port| port.trim().parse::<u16>().ok());
+    let secret = carrier::identity(key)?;
+    let endpoint = match before {
+        Some(port) => match carrier::endpoint(secret.clone(), true, relays, Some(port)).await {
+            Ok(endpoint) => endpoint,
+            Err(_) => carrier::endpoint(secret, true, relays, None).await?,
+        },
+        None => carrier::endpoint(secret, true, relays, None).await?,
+    };
+    if let Some(port) = carrier::port_of(&endpoint) {
+        let _ = std::fs::write(&kept, port.to_string());
+    }
+    let host = HostId(carrier::name_of(endpoint.id()));
+    let linked = Linked {
+        host,
+        endpoint: endpoint.clone(),
+        relays: relays.clone(),
+        offers: Arc::default(),
+        connections: Arc::default(),
+    };
+    let door =
+        Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
+    let router = Router::builder(endpoint).accept(ALPN, door).spawn();
+    Ok(Listening { linked, router })
+}

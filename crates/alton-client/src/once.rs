@@ -1,0 +1,154 @@
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use alton_link::DialError;
+use alton_proto::{Answer, Bytes, Call, Frame, Hello, Reader, SessionId, agree, encode};
+use serde_json::Value;
+
+use crate::client::{Host, VERSIONS, next};
+
+const PART: usize = 256 * 1024;
+
+struct Asking {
+    line: alton_link::Line,
+    reader: Reader,
+    asked: u64,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        (self.line.hang_up)();
+    }
+}
+
+impl Asking {
+    fn open(host: &Host) -> Result<Self, String> {
+        let gone = |_| "The connection to the host was lost.".to_owned();
+        let line = match host {
+            Host::Here(home) => alton_link::reach_locally(home)
+                .map_err(|_| "Alton\u{2019}s host is not running on this computer.".to_owned())?,
+            Host::Linked { home, .. } => alton_link::dial(home).map_err(|why| match why {
+                DialError::Unpaired => "This device is not paired with that computer.".to_owned(),
+                DialError::Device(why) => format!("This device could not start: {why}."),
+                _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
+            })?,
+        };
+        let mut asking = Self { line, reader: Reader::default(), asked: 0 };
+        let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
+        let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
+        asking.line.write.write_all(&encode(&hello)).map_err(gone)?;
+        match next(&mut *asking.line.read, &mut asking.reader)? {
+            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => Ok(asking),
+            Frame::Bye { reason } => Err(reason),
+            _ => Err(VERSIONS.into()),
+        }
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Value, String> {
+        match self.answer(call) {
+            Delivered::Taken(value) => Ok(value),
+            Delivered::Refused(why) | Delivered::Unreached(why) => Err(why),
+        }
+    }
+
+    fn answer(&mut self, call: Call) -> Delivered {
+        self.asked += 1;
+        let asked = match serde_json::to_value(Frame::Req { id: self.asked, call }) {
+            Ok(asked) => asked,
+            Err(why) => return Delivered::Refused(why.to_string()),
+        };
+        if self.line.write.write_all(&encode(&asked)).is_err() {
+            return Delivered::Unreached("The connection to the host was lost.".to_owned());
+        }
+        loop {
+            match next(&mut *self.line.read, &mut self.reader) {
+                Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),
+                Ok(Frame::Res { id, answer: Answer::Error(why) }) if id == self.asked => {
+                    return Delivered::Refused(why);
+                }
+                Ok(Frame::Bye { reason }) | Err(reason) => return Delivered::Unreached(reason),
+                Ok(_) => {}
+            }
+        }
+    }
+}
+
+/// What became of a call given on a connection of its own ([`deliver`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivered {
+    /// The host took it, answering this.
+    Taken(Value),
+    /// The host refused it, saying why.
+    Refused(String),
+    /// The host was not reached, or the connection went before it answered.
+    Unreached(String),
+}
+
+/// Gives `call` to the host on a connection of its own and says what became of it: for what is
+/// given while the app's own connection may be down, as an answer from a notice's button.
+pub fn deliver(host: &Host, call: Call) -> Delivered {
+    match Asking::open(host) {
+        Ok(mut asking) => asking.answer(call),
+        Err(why) => Delivered::Unreached(why),
+    }
+}
+
+pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
+    ask(&Host::Here(home.to_path_buf()), call)
+}
+
+pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
+    Asking::open(host)?.ask(call)
+}
+
+pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), String> {
+    let said = Asking::open(host)?.ask(Call::Describe { session: session.clone() })?;
+    match (said["title"].as_str(), said["told"].as_str()) {
+        (Some(title), Some(told)) => Ok((title.to_owned(), told.to_owned())),
+        _ => Err("That computer did not say what the session is.".to_owned()),
+    }
+}
+
+pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
+    attach_uploaded(host, files).map(|all| all.into_iter().map(|(_, _, path)| path).collect())
+}
+
+/// Uploads `files` via `files.put` and returns `(attachment_id, file_name)` for each file.
+pub fn attach_ids(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    attach_uploaded(host, files).map(|all| all.into_iter().map(|(id, name, _)| (id, name)).collect())
+}
+
+fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String, String)>, String> {
+    let mut asking = Asking::open(host)?;
+    let mut sent = Vec::new();
+    for file in files {
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let unread = |_| format!("{name} could not be read to attach it.");
+        if file.is_dir() {
+            return Err(format!("{name} is a folder. A folder is attached only on the computer it is on."));
+        }
+        let mut from = std::fs::File::open(file).map_err(unread)?;
+        let (mut id, mut at, mut part) = (None::<String>, 0_u64, vec![0_u8; PART]);
+        let mut put = None::<String>;
+        loop {
+            let read = from.read(&mut part).map_err(unread)?;
+            if read == 0 && id.is_some() {
+                break;
+            }
+            let call = Call::Attach { id: id.clone(), name: name.clone(), at, data: Bytes(part[..read].to_vec()) };
+            let answer = asking.ask(call)?;
+            at += read as u64;
+            id = answer["id"].as_str().map(str::to_owned);
+            put = answer["path"].as_str().map(str::to_owned);
+            if id.is_none() || read < PART {
+                break;
+            }
+        }
+        let id = id.ok_or_else(|| "The host did not say the id of the uploaded file.".to_owned())?;
+        let put = put.ok_or_else(|| "The host did not say where it put the file.".to_owned())?;
+        sent.push((id, name, put));
+    }
+    Ok(sent)
+}

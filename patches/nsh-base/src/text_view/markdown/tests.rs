@@ -844,7 +844,7 @@ fn variables_are_no_formulas() {
     // next line's or two on one line.
     let script = concat!(
         "SELF=\"$1\"\n",
-        "DB=\"$HOME/.gannet/state.sqlite\"\n",
+        "DB=\"$HOME/.alton/state.sqlite\"\n",
         "DOMAIN=\"gui/$(id -u)\"\n",
         "n=$(sqlite3 -readonly \"$DB\" \"select count(id) from sessions where id != $SELF\")\n",
         "[ \"$n\" != 0 ]\n",
@@ -852,7 +852,7 @@ fn variables_are_no_formulas() {
         "quiet=$((quiet + 1))\n",
         "if [ $(( $(date +%s) - begun )) -gt 86400 ]; then\n",
         "pkill -KILL -f \"$APP\"; pkill -KILL -f \"$OLD\"\n",
-        "\"$NEW/MacOS/gannetd\" start || { sleep 3; \"$NEW/MacOS/gannetd\" start; }\n",
+        "\"$NEW/MacOS/altond\" start || { sleep 3; \"$NEW/MacOS/altond\" start; }\n",
         "echo ${x}${y}",
     );
     let doc = md(script);

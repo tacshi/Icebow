@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use gannet_client::{Client, Update};
-use gannet_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
+use alton_client::{Client, Update};
+use alton_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
 use nsh_core::prelude::*;
 
 const AGAIN: Duration = Duration::from_millis(400);
@@ -294,7 +294,7 @@ impl Simulators {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::{Bytes, System};
+    use alton_proto::{Bytes, System};
 
     use super::*;
 

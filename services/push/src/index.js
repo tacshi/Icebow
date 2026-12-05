@@ -1,11 +1,11 @@
-// Gannet's push service. A host hands it a notice for one device's push token, and it passes the
-// notice on to Apple's push service (APNs), signed with Gannet's APNs key, which hosts never hold.
+// Alton's push service. A host hands it a notice for one device's push token, and it passes the
+// notice on to Apple's push service (APNs), signed with Alton's APNs key, which hosts never hold.
 //
 // POST /v1/push {"token": hex, "sandbox": bool, "payload": {"aps": …, …}, "collapse"?: string}
 //   200 {"status": what APNs answered, "reason"?: why it refused, "gone": whether to forget the token}
 //   400 {"error": why the notice was not sent}
 
-const TOPIC = "app.capyvibe.gannet";
+const TOPIC = "app.capyvibe.alton";
 const APNS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
 /** APNs refuses a payload larger than this, in bytes. */
 const LARGEST = 4096;
@@ -17,7 +17,7 @@ const GONE = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"
 export default {
   async fetch(request, env) {
     if (new URL(request.url).pathname !== "/v1/push") {
-      return Response.json({ error: "Gannet's push service takes POST /v1/push" }, { status: 404 });
+      return Response.json({ error: "Alton's push service takes POST /v1/push" }, { status: 404 });
     }
     if (request.method !== "POST") {
       return Response.json({ error: "POST only" }, { status: 405 });

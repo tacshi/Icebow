@@ -13,7 +13,7 @@ use objc2_foundation::NSString;
 
 use super::QuotaSnapshot;
 
-const GROUP: &str = "group.app.capyvibe.gannet";
+const GROUP: &str = "group.app.capyvibe.alton";
 const FILE: &str = "quota.json";
 
 fn shared_folder() -> Option<PathBuf> {
@@ -51,11 +51,11 @@ fn reload_widgets() {
     static RELOAD: OnceLock<Option<extern "C" fn()>> = OnceLock::new();
     let reload = RELOAD.get_or_init(|| unsafe {
         let framework =
-            dlopen(c"@executable_path/Frameworks/GannetWidgetReload.framework/GannetWidgetReload".as_ptr(), RTLD_LAZY);
+            dlopen(c"@executable_path/Frameworks/AltonWidgetReload.framework/AltonWidgetReload".as_ptr(), RTLD_LAZY);
         if framework.is_null() {
             return None;
         }
-        let symbol = dlsym(framework, c"gannet_reload_widgets".as_ptr());
+        let symbol = dlsym(framework, c"alton_reload_widgets".as_ptr());
         (!symbol.is_null()).then(|| std::mem::transmute::<*mut c_void, extern "C" fn()>(symbol))
     });
     if let Some(reload) = reload {

@@ -4,7 +4,7 @@
 //! opened via "Open beside") alongside the primary conversation, with inline approvals/requests,
 //! a compact reply bar, and a one-click swap to the main pane.
 
-use gannet_proto::{RoleAccess, SessionId, SessionState, SessionSummary};
+use alton_proto::{RoleAccess, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -434,7 +434,7 @@ mod tests {
         let mut session = gone(&SessionId("w72".into()));
         assert_eq!(format_origin_subtitle(&session, None), "w72");
 
-        session.from = Some(gannet_proto::Asker {
+        session.from = Some(alton_proto::Asker {
             session: SessionId("w67".into()),
             on: "ROCKYPC".into(),
             hops: 1,

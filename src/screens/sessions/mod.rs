@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use gannet_client::Link;
-use gannet_proto::{
+use alton_client::Link;
+use alton_proto::{
     AgentCommand, Base, Branching, CiState, HandedFile, HostSettings, ProjectId, Quote, RoleAccess, SessionId,
     SessionState, SessionSummary,
 };
@@ -32,17 +32,16 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
-        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PaneSwipes, Pick,
-        Place, Corner, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop,
-        TILE, Taker, Top,
-        Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
-        border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
-        following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home, home_around_line,
-        label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card,
-        offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark, project_mark,
-        quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button, rule,
-        search_field, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
+        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Corner,
+        FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink,
+        PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size,
+        Stop, TILE, Taker, Top, Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
+        away_mark, bar, border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
+        following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home,
+        home_around_line, label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice,
+        offer_card, offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark,
+        project_mark, quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button,
+        rule, search_field, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
         todos_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, where_chip_group,
         worktree_check,
     },
@@ -148,7 +147,10 @@ impl Ways {
             || self.gh.with(Option::is_some)
             || self.quota.get()
             || self.palette.with(Option::is_some);
-        self.open.with(Option::is_some) || over || host.pictures().is_some() || looking::active_host(self.desk).is_some()
+        self.open.with(Option::is_some)
+            || over
+            || host.pictures().is_some()
+            || looking::active_host(self.desk).is_some()
     }
 
     /// Whether a higher overlay (Settings, Quota, Palette, Background, pictures, or screen look)
@@ -289,7 +291,7 @@ fn top(
         _ if desk.glancing() => BarTitle::plain(glance::title(desk)),
         _ if !host().connected() => BarTitle::default(),
         Some(session) => bar_title(&session),
-        None => BarTitle::plain("Gannet"),
+        None => BarTitle::plain("Alton"),
     };
     let toggle = panes().then(|| {
         let name = move || {
@@ -476,7 +478,7 @@ fn updates_of(settings: &HostSettings) -> Updates {
     if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
-fn show_in_quota_strip(agent: &gannet_proto::AgentOffer) -> bool {
+fn show_in_quota_strip(agent: &alton_proto::AgentOffer) -> bool {
     agent.found
         && !agent.disabled
         && (agent.signed_in == Some(true) || (agent.signed_in != Some(false) && agent.quota.is_some()))
@@ -594,7 +596,7 @@ fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
         .child(agents_update(desk))
 }
 
-fn pushed_line(ci: &gannet_proto::Ci) -> SharedString {
+fn pushed_line(ci: &alton_proto::Ci) -> SharedString {
     let short: String = ci.commit.chars().take(7).collect();
     if ci.branch.is_empty() {
         format!("Pushed {short}").into()
@@ -628,7 +630,7 @@ fn handed(host: Host) -> impl IntoElement {
                     return named_row(Icon::Folder, named, SharedString::from(place), || false, None::<View>)
                         .into_element();
                 }
-                let key = stored(file.with_untracked(gannet_client::asked_by));
+                let key = stored(file.with_untracked(alton_client::asked_by));
                 let state = computed(move || host.saved(&key.get()));
                 let end = dynamic(move || {
                     let state = state.get();
@@ -668,14 +670,14 @@ fn handed(host: Host) -> impl IntoElement {
                     move || {
                         let address = move || {
                             let from = open().and_then(|open| open.from).unwrap_or_default();
-                            SharedString::from(file.with(|file| gannet_client::address(&from, file)))
+                            SharedString::from(file.with(|file| alton_client::address(&from, file)))
                         };
                         let look = move || {
                             let from = open().and_then(|open| open.from).unwrap_or_default();
                             let pictures: Vec<(SharedString, SharedString)> = files()
                                 .iter()
                                 .filter(|file| file.place.is_empty() && is_picture(&file.name))
-                                .map(|file| (file.name.clone().into(), gannet_client::address(&from, file).into()))
+                                .map(|file| (file.name.clone().into(), alton_client::address(&from, file).into()))
                                 .collect();
                             let first =
                                 pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
@@ -692,7 +694,7 @@ fn handed(host: Host) -> impl IntoElement {
                 view().child(named).child(shown).into_element()
             };
             let known = |file: &HandedFile| {
-                if file.place.is_empty() { gannet_client::asked_by(file) } else { file.place.clone() }
+                if file.place.is_empty() { alton_client::asked_by(file) } else { file.place.clone() }
             };
             let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
             let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
@@ -704,7 +706,7 @@ fn handed(host: Host) -> impl IntoElement {
                 move || {
                     button(Variant::Default, Size::Sm, "Save all").on_press(move || {
                         for file in to_save() {
-                            let key = gannet_client::asked_by(&file);
+                            let key = alton_client::asked_by(&file);
                             if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
                                 host.save(&key);
                             }
@@ -857,7 +859,7 @@ pub(super) fn opened_feed(
         move || {
             let pushed = watch_offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
             let watch = button(Variant::Primary, Size::Sm, "Watch CI").on_press(move || host.watch_ci(&id(), true));
-            let what = "Gannet asks GitHub how its checks went, says if they fail, and offers to fix them.";
+            let what = "Alton asks GitHub how its checks went, says if they fail, and offers to fix them.";
             offer_card("Watch the CI of this push?", pushed, what, watch, move || host.watch_ci(&id(), false))
         },
     );
@@ -866,7 +868,7 @@ pub(super) fn opened_feed(
         move || {
             let pushed = pr_offered.get_untracked().map(|ci| pushed_line(&ci)).unwrap_or_default();
             let open = button(Variant::Primary, Size::Sm, "Open PR").on_press(move || host.open_pr(&id(), true));
-            let what = "The agent writes it. Gannet follows its checks, and settles this session once it is merged.";
+            let what = "The agent writes it. Alton follows its checks, and settles this session once it is merged.";
             offer_card("Open a pull request for this branch?", pushed, what, open, move || host.open_pr(&id(), false))
         },
     );
@@ -937,7 +939,7 @@ pub(super) fn opened_feed(
                 state: shown_state(&summary),
                 says: SharedString::from(summary.says),
                 viewing: desk.is_beside(&host, child),
-                read_only: summary.role.as_ref().is_none_or(|role| role.access == gannet_proto::RoleAccess::ReadOnly),
+                read_only: summary.role.as_ref().is_none_or(|role| role.access == alton_proto::RoleAccess::ReadOnly),
             })
         }),
         open: Rc::new(move |child: &SessionId| desk.open_beside(&host, child)),
@@ -961,7 +963,7 @@ pub(super) fn opened_feed(
             let parent = role.parent;
             let handle = role.handle;
             Rc::new(move |words: &str| {
-                host.ask_about(&parent, gannet_proto::Quote::from(words.trim()));
+                host.ask_about(&parent, alton_proto::Quote::from(words.trim()));
                 let draft = desk.draft();
                 if draft.get_untracked().trim().is_empty() {
                     let lead = match handle.as_str() {
@@ -1113,11 +1115,9 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
         Showing::NoHost => dynamic(move || match desk.start_failed() {
             Some(why) => untracked(|| {
                 let again = button(Variant::Primary, Size::Md, "Try again").on_press(move || desk.start_host());
-                notice("Gannet\u{2019}s host did not start", why, again).into_element()
+                notice("Alton\u{2019}s host did not start", why, again).into_element()
             }),
-            None => {
-                untracked(|| view().flex_1().child(waiting("Starting Gannet\u{2019}s host\u{2026}")).into_element())
-            }
+            None => untracked(|| view().flex_1().child(waiting("Starting Alton\u{2019}s host\u{2026}")).into_element()),
         })
         .into_element(),
         Showing::Lost => notice(
@@ -1132,19 +1132,19 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
         Showing::Unpaired if desk.asking_mode() => settings::role(desk).into_element(),
         Showing::Unpaired => {
             let asking = desk.asking_mode();
-            let title = if asking { "How will you use Gannet here?" } else { "Pair with your computer" };
+            let title = if asking { "How will you use Alton here?" } else { "Pair with your computer" };
             let about = if asking {
-                "Connect to a computer that already runs Gannet, or start a local host on this one. You can change \
+                "Connect to a computer that already runs Alton, or start a local host on this one. You can change \
                  this anytime in Settings \u{2192} General."
                     .to_owned()
             } else if scans() {
                 format!(
-                    "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                    "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the \
                      code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                     this_device()
                 )
             } else {
-                "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows. On another network, paste its long code instead."
                     .to_owned()
             };
@@ -1182,7 +1182,7 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
         Showing::Unreachable => notice(
             "Your computer is out of reach",
             "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
-             Gannet keeps trying.",
+             Alton keeps trying.",
             None::<View>,
         )
         .into_element(),
@@ -1345,7 +1345,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             });
         }
     }
-    let project = move |known: ReadSignal<(Host, gannet_proto::Project, u64)>| {
+    let project = move |known: ReadSignal<(Host, alton_proto::Project, u64)>| {
         let (there, project, _) = known.get_untracked();
         let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
         let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
@@ -1353,11 +1353,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let under = view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path);
         let used = move || {
             let at = known.with(|known| known.2);
-            if at == 0 {
-                SharedString::from("")
-            } else {
-                SharedString::from(timeline::brief(there.now_ms(), at))
-            }
+            if at == 0 { SharedString::from("") } else { SharedString::from(timeline::brief(there.now_ms(), at)) }
         };
         let ago = note(used).number_of_lines(1).tabular_nums();
         let picked = {
@@ -1387,7 +1383,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             .unwrap_or(0);
         Some((here, active, used))
     });
-    let key = |(host, project, _): &(Host, gannet_proto::Project, u64)| (host.key(), project.id.clone());
+    let key = |(host, project, _): &(Host, alton_proto::Project, u64)| (host.key(), project.id.clone());
     let all = move || desk.projects().len();
     let more = move || SharedString::from(format!("All projects ({})", all()));
     let where_listed = use_context::<WhereListed>();
@@ -1404,9 +1400,10 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             let shortcut = if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" };
             note(shortcut).number_of_lines(1)
         });
-        let just_chat = picked_tile_row(glyph_tile(Icon::Chat), "Just chat", chat_under, view().child(chat_key), folderless)
-            .accessibility_label("Just chat, no folder")
-            .on_press(choose_chat);
+        let just_chat =
+            picked_tile_row(glyph_tile(Icon::Chat), "Just chat", chat_under, view().child(chat_key), folderless)
+                .accessibility_label("Just chat, no folder")
+                .on_press(choose_chat);
         let pinned_row = dynamic(move || match pinned.get() {
             Some(entry) => project(signal(entry).read_only()).into_element(),
             None => view().into_element(),
@@ -1510,7 +1507,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         let current = desk.current();
         let computer = |host: Host| {
             let chosen = host == current;
-            let place = |(project, ticked): (gannet_proto::Project, bool)| Place {
+            let place = |(project, ticked): (alton_proto::Project, bool)| Place {
                 key: project.id.0.into(),
                 name: project.name.into(),
                 path: host.written(&project.path),
@@ -1896,12 +1893,12 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
 /// configured `failover_order` first (when set), then healthy/unlimited quota over low quota,
 /// confirmed signed-in over unknown, higher remaining % first, preserving the host's order on ties.
 fn fallback_agents(
-    agents: &[gannet_proto::AgentOffer],
+    agents: &[alton_proto::AgentOffer],
     current_name: &str,
     paused_agent: &str,
     failover_order: &[String],
-) -> Vec<gannet_proto::AgentOffer> {
-    let mut ranked: Vec<(usize, gannet_proto::AgentOffer)> = agents
+) -> Vec<alton_proto::AgentOffer> {
+    let mut ranked: Vec<(usize, alton_proto::AgentOffer)> = agents
         .iter()
         .enumerate()
         .filter(|(_, agent)| {
@@ -1932,7 +1929,7 @@ fn fallback_agents(
     ranked.into_iter().map(|(_, agent)| agent).collect()
 }
 
-fn paused_failover_note(paused: &gannet_proto::Paused, now_ms: f64, primary_name: &str, count: usize) -> String {
+fn paused_failover_note(paused: &alton_proto::Paused, now_ms: f64, primary_name: &str, count: usize) -> String {
     let reset =
         (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
     let head = match reset {
@@ -1947,7 +1944,7 @@ fn paused_failover_note(paused: &gannet_proto::Paused, now_ms: f64, primary_name
     format!("{head} {tail}")
 }
 
-fn model_picks(options: &[gannet_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
+fn model_picks(options: &[alton_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
     let found = options.iter().find(|o| {
         o.category.eq_ignore_ascii_case("model")
             || o.id.eq_ignore_ascii_case("model")
@@ -1980,7 +1977,7 @@ fn agent(desk: Desk) -> impl IntoElement {
             if matches!(open.state, SessionState::Running | SessionState::Waiting) {
                 return Vec::new();
             }
-            let taker = |agent: gannet_proto::AgentOffer| {
+            let taker = |agent: alton_proto::AgentOffer| {
                 let chosen = agent.name == open.agent;
                 let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
                 let (model_option, models) = model_picks(&agent.options);
@@ -1998,7 +1995,7 @@ fn agent(desk: Desk) -> impl IntoElement {
         }
         let usual = host.settings().and_then(|settings| settings.taking);
         let next = host.next_agent();
-        let taker = |agent: gannet_proto::AgentOffer| {
+        let taker = |agent: alton_proto::AgentOffer| {
             let is_usual = usual.as_deref() == Some(agent.name.as_str());
             let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
             let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
@@ -2027,7 +2024,7 @@ fn agent(desk: Desk) -> impl IntoElement {
     let all = move || {
         let host = host();
         let preferred = host.preferred();
-        let option = |option: gannet_proto::AgentOption| {
+        let option = |option: alton_proto::AgentOption| {
             let named =
                 |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
             let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
@@ -2168,11 +2165,8 @@ fn role_route_pill(desk: Desk) -> impl IntoElement {
                         .bg(|| theme().muted)
                         .test_id("role-route-pill")
                         .child(
-                            label(
-                                SharedString::from(format!("No agent installed for @{handle}")),
-                                Type::Micro,
-                            )
-                            .text_color(|| theme().muted_foreground),
+                            label(SharedString::from(format!("No agent installed for @{handle}")), Type::Micro)
+                                .text_color(|| theme().muted_foreground),
                         )
                         .child(button(Variant::Default, Size::Sm, "Open Settings").on_press(move || {
                             desk.request_settings(Some("agents"));
@@ -2783,11 +2777,11 @@ mod tests {
 
     #[test]
     fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
-        let agent = |name: &str, version: &str, latest: &str| gannet_proto::AgentOffer {
+        let agent = |name: &str, version: &str, latest: &str| alton_proto::AgentOffer {
             name: name.into(),
             version: version.into(),
             latest: latest.into(),
-            ..gannet_proto::AgentOffer::default()
+            ..alton_proto::AgentOffer::default()
         };
         let mut settings =
             HostSettings { agents: vec![agent("Claude Code", "0.113.0", "")], ..HostSettings::default() };
@@ -2798,7 +2792,7 @@ mod tests {
         let looking = Updating { doing: "Checking for updates".into(), share: None, said: "".into() };
         assert_eq!(updates_of(&settings), Updates::Busy(looking));
         settings.agents[0].installing = true;
-        settings.agents[0].fetched = Some(gannet_proto::Fetched { done: 23_100_000, of: 46_200_000 });
+        settings.agents[0].fetched = Some(alton_proto::Fetched { done: 23_100_000, of: 46_200_000 });
         let updating = Updating { doing: "Updating Claude Code".into(), share: Some(0.5), said: "50%".into() };
         assert_eq!(updates_of(&settings), Updates::Busy(updating));
         settings.agents = vec![agent("Codex", "", "")];
@@ -2823,11 +2817,11 @@ mod tests {
 
     #[test]
     fn quota_strip_shows_only_logged_in_providers() {
-        let offer = |found, signed_in, has_quota: bool| gannet_proto::AgentOffer {
+        let offer = |found, signed_in, has_quota: bool| alton_proto::AgentOffer {
             found,
             signed_in,
-            quota: has_quota.then(gannet_proto::AgentQuota::default),
-            ..gannet_proto::AgentOffer::default()
+            quota: has_quota.then(alton_proto::AgentQuota::default),
+            ..alton_proto::AgentOffer::default()
         };
         assert!(!show_in_quota_strip(&offer(false, Some(true), true)), "uninstalled providers stay hidden");
         assert!(!show_in_quota_strip(&offer(true, Some(false), false)), "signed-out providers stay hidden");
@@ -2845,9 +2839,9 @@ mod tests {
         let used = keep_order(&mut kept, vec!["harbour", "build", "tides"], |name| *name);
         assert_eq!(used, ["tides", "harbour", "build"], "harbour used since moves nothing, build comes after it");
         assert_eq!(keep_order(&mut kept, vec!["build", "tides"], |name| *name), ["tides", "build"], "one removed goes");
-        let added = keep_order(&mut kept, vec!["gannet", "build", "tides"], |name| *name);
-        assert_eq!(added, ["gannet", "tides", "build"], "one just added, ranked first, comes first");
-        assert_eq!(kept, ["gannet", "tides", "build"]);
+        let added = keep_order(&mut kept, vec!["alton", "build", "tides"], |name| *name);
+        assert_eq!(added, ["alton", "tides", "build"], "one just added, ranked first, comes first");
+        assert_eq!(kept, ["alton", "tides", "build"]);
     }
 
     #[test]
@@ -2865,9 +2859,9 @@ mod tests {
 
     #[test]
     fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
-        let with_pct = |pct: u8, spent: bool| gannet_proto::AgentQuota {
+        let with_pct = |pct: u8, spent: bool| alton_proto::AgentQuota {
             spent,
-            windows: vec![gannet_proto::QuotaWindow {
+            windows: vec![alton_proto::QuotaWindow {
                 id: "5h".into(),
                 label: "5h".into(),
                 remaining_pct: pct,
@@ -2875,17 +2869,17 @@ mod tests {
                 resets_at_ms: 0,
                 ..Default::default()
             }],
-            ..gannet_proto::AgentQuota::default()
+            ..alton_proto::AgentQuota::default()
         };
         let agent = |id: &str, name: &str, found: bool, disabled: bool, signed_in: Option<bool>, quota| {
-            gannet_proto::AgentOffer {
+            alton_proto::AgentOffer {
                 id: id.into(),
                 name: name.into(),
                 found,
                 disabled,
                 signed_in,
                 quota,
-                ..gannet_proto::AgentOffer::default()
+                ..alton_proto::AgentOffer::default()
             }
         };
         let agents = vec![
@@ -2912,7 +2906,7 @@ mod tests {
 
     #[test]
     fn paused_failover_note_includes_reset_countdown_when_known() {
-        let paused = gannet_proto::Paused {
+        let paused = alton_proto::Paused {
             agent: "claude".into(),
             name: "Claude Code".into(),
             why: String::new(),
@@ -2922,7 +2916,7 @@ mod tests {
         let with_reset = paused_failover_note(&paused, 1_000.0, "Codex", 1);
         assert_eq!(with_reset, "Claude Code resets in 45m. Codex picks up from what came before.");
 
-        let no_reset = gannet_proto::Paused { until_ms: 0, ..paused };
+        let no_reset = alton_proto::Paused { until_ms: 0, ..paused };
         let multi = paused_failover_note(&no_reset, 1_000.0, "Codex", 2);
         assert_eq!(multi, "Claude Code cannot work right now. The next agent picks up from what came before.");
     }

@@ -1,7 +1,7 @@
 //! A session as a tile of Glance: its row's top line and its title, then what it is doing or
 //! asks, what its agent said last, how far through its to-dos it is, and where it runs.
 
-use gannet_proto::SessionState;
+use alton_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

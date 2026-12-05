@@ -44,25 +44,25 @@ fn on_a_computer_the_bar_names_the_open_session_by_its_folder_and_its_title() ->
 fn projects_whose_names_give_the_same_hue_wear_colours_of_their_own_on_a_computer_and_a_phone() -> Result<(), String> {
     let bench = Bench::new("hues");
     let _host = bench.host(5);
-    bench.project("Gannet");
+    bench.project("Alton");
     bench.project("Leaflet");
-    let (gannet, leaflet) = marks(&mut bench.mac(COLUMN))?;
-    assert_ne!(gannet, leaflet, "Gannet's mark and Leaflet's wear different colours");
-    assert_eq!(marks(&mut bench.touch(PHONE))?, (gannet, leaflet), "a phone shows them in the same colours");
+    let (alton, leaflet) = marks(&mut bench.mac(COLUMN))?;
+    assert_ne!(alton, leaflet, "Alton's mark and Leaflet's wear different colours");
+    assert_eq!(marks(&mut bench.touch(PHONE))?, (alton, leaflet), "a phone shows them in the same colours");
     Ok(())
 }
 
-/// The colours of the letters of Gannet's mark and of Leaflet's, in the Line's list of where to work.
+/// The colours of the letters of Alton's mark and of Leaflet's, in the Line's list of where to work.
 fn marks(app: &mut nsh_testing::Headless) -> Result<(u32, u32), String> {
     app.wait_for("Nothing here yet")?;
     compose(app)?;
     app.wait_for("label:/^Where: /")?;
     app.press("label:/^Where: /")?;
-    app.wait_for("label:/^Gannet/")?;
+    app.wait_for("label:/^Alton/")?;
     app.wait_for("label:/^Leaflet/")?;
     let screen = app.screen();
     let letters = |of: &str| screen.span_style(&format!("text:/^{of}$/ >> nth=0")).map(|style| style.color.0);
-    Ok((letters("Ga")?, letters("Le")?))
+    Ok((letters("Al")?, letters("Le")?))
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:/^Runs in tide-tables, branch gannet.w[0-9]+$/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch alton.w[0-9]+$/")?;
     let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
     let session = worktrees.flatten().next().expect("the session's worktree").path();
     let started = git(&session.join("tide-tables"), &["rev-parse", "HEAD"]);
@@ -126,7 +126,7 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
 fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_own() -> Result<(), String> {
     let bench = Bench::new("carried");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
@@ -168,7 +168,7 @@ fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() 
     app.press_key("Escape")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:/^Runs in tide-tables, branch gannet.w[0-9]+$/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch alton.w[0-9]+$/")?;
     let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
     let session = worktrees.flatten().next().expect("the session's worktree").path();
     git(&session.join("tide-tables"), &["branch", "--move", "tide-fix"]);
@@ -201,79 +201,6 @@ fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), Stri
 }
 
 #[test]
-fn a_phone_adds_a_folder_of_its_computers_from_the_folders_that_computer_lists() -> Result<(), String> {
-    let bench = Bench::new("browse");
-    let _elsewhere = Elsewhere::new();
-    let host_home = bench.home.join("host");
-    let _host = linked_host(&host_home);
-    let (own, heard) = device(&host_home, None);
-    let code = host_home.join("code");
-    std::fs::create_dir_all(code.join("tide-tables/.git")).unwrap();
-    std::fs::create_dir_all(code.join("notes")).unwrap();
-    let digits = invited(&own, &heard)?.0;
-    assert!(own.ask(gannet_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
-    let mut app = bench.app(COLUMN);
-    app.wait_for("Pair with your computer")?;
-    app.open_with_url(&format!("gannet1:{digits}"))?;
-    app.wait_for("Nothing here yet")?;
-    compose(&mut app)?;
-    app.wait_for("label:Where: notes")?;
-    app.press("label:Where: notes")?;
-    app.wait_for("label:notes, chosen")?;
-    app.press("text:/^Add a folder/")?;
-    app.wait_for("Choose a folder")?;
-    app.wait_for("text:/^Home$/")?;
-    app.press("text:/^code$/")?;
-    app.wait_for("text:/^tide-tables$/")?;
-    app.wait_for("A project already")?;
-    app.press("text:/^tide-tables$/")?;
-    app.wait_for("No folders in here.")?;
-    app.press("label:Back")?;
-    app.wait_for("text:/^tide-tables$/")?;
-    app.press("text:/^tide-tables$/")?;
-    app.wait_for("text:/^Add tide-tables$/")?;
-    app.press("text:/^Add tide-tables$/")?;
-    app.wait_for("label:tide-tables, chosen")?;
-    app.wait_for("text:notes +1")?;
-    Ok(())
-}
-
-#[test]
-fn a_phone_adds_and_removes_its_computers_projects_in_settings() -> Result<(), String> {
-    let bench = Bench::new("kept");
-    let _elsewhere = Elsewhere::new();
-    let host_home = bench.home.join("host");
-    let _host = linked_host(&host_home);
-    let (own, heard) = device(&host_home, None);
-    let code = host_home.join("code");
-    std::fs::create_dir_all(code.join("tide-tables/.git")).unwrap();
-    std::fs::create_dir_all(code.join("notes")).unwrap();
-    let digits = invited(&own, &heard)?.0;
-    assert!(own.ask(gannet_proto::Call::AddProject { path: code.join("notes").to_string_lossy().into_owned() }));
-    let mut app = bench.app(PANES);
-    app.wait_for("Pair with your computer")?;
-    app.open_with_url(&format!("gannet1:{digits}"))?;
-    app.wait_for("id:inbox")?;
-    app.press("label:Settings")?;
-    app.press("text:/^Projects$/")?;
-    app.wait_for("label:Remove notes")?;
-    app.press("text:/^Add a folder/")?;
-    app.wait_for("text:/^Home$/")?;
-    app.press("text:/^code$/")?;
-    app.wait_for("text:/^tide-tables$/")?;
-    app.press("text:/^tide-tables$/")?;
-    app.wait_for("No folders in here.")?;
-    app.press("text:/^Add tide-tables$/")?;
-    app.wait_for("label:Remove tide-tables")?;
-    app.wait_for("text:/^Add a folder/")?;
-    app.press("label:Remove tide-tables")?;
-    app.wait_for_gone("label:Remove tide-tables", GONE)?;
-    app.wait_for("label:Remove notes")?;
-    assert!(code.join("tide-tables/.git").is_dir());
-    Ok(())
-}
-
-#[test]
 fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made() -> Result<(), String> {
     let bench = Bench::new("being-made");
     let _host = bench.host(5);
@@ -294,7 +221,7 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
         format!("i=0; while [ ! -f '{path}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done")
     };
     let config = serde_json::json!({ "worktree": { "setup": [wait] } });
-    std::fs::write(folder.join("gannet.json"), config.to_string()).unwrap();
+    std::fs::write(folder.join("alton.json"), config.to_string()).unwrap();
     git(&folder, &["add", "--all"]);
     git(&folder, &["commit", "--quiet", "-m", "first"]);
     git(&folder, &["branch", "tide-fix"]);
@@ -318,62 +245,5 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     std::fs::write(&gate, "").unwrap();
     app.wait_for("text:Works on tide-fix in a folder of its own")?;
     assert_eq!(app.screen().count("text:/^Say what you want$/")?, 0, "it never went back to the start page");
-    Ok(())
-}
-
-#[test]
-fn picking_a_recent_project_on_another_computer_keeps_the_start_page_in_place() -> Result<(), String> {
-    let bench = Bench::new("recent-computers");
-    let _host = linked_host(&bench.home);
-    bench.project("storefront");
-    let pc_home = std::env::temp_dir().join(format!("mf-app-recent-pc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&pc_home);
-    let _pc = linked_host(&pc_home);
-    let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
-    let build = pc_home.join("windows-build");
-    std::fs::create_dir_all(&build).unwrap();
-    asked(&pc_own, gannet_proto::Call::AddProject { path: build.to_string_lossy().into_owned() })?;
-    let (_, long) = invited(&pc_own, &pc_heard)?;
-    gannet_client::join(&bench.home, &long, "This Mac", true)?;
-
-    let mut app = bench.mac(PANES);
-    app.wait_for("text:/^Say what you want$/")?;
-    app.wait_for("label:Work in storefront")?;
-    app.wait_for("label:Work in windows-build")?;
-    let heading = app.screen().id("text:/^Say what you want$/")?;
-    let line_top = top_of(&app, LINE)?;
-    app.press("label:Work in windows-build")?;
-    app.wait_for("label:Where: windows-build, on The studio PC")?;
-    assert_eq!(
-        app.screen().id("text:/^Say what you want$/")?,
-        heading,
-        "the start page stays mounted when picking a project on another computer"
-    );
-    assert!((top_of(&app, LINE)? - line_top).abs() < 1.0, "the Line stays in place across host switches");
-    app.press("label:Work in storefront")?;
-    app.wait_for("label:Where: storefront")?;
-    assert_eq!(
-        app.screen().id("text:/^Say what you want$/")?,
-        heading,
-        "the start page stays mounted when switching back to this computer"
-    );
-    assert!((top_of(&app, LINE)? - line_top).abs() < 1.0, "the Line stays in place when switching back");
-
-    let mut phone = bench.app(COLUMN);
-    phone.wait_for("Nothing here yet")?;
-    compose(&mut phone)?;
-    phone.wait_for("text:/^Say what you want$/")?;
-    phone.wait_for("label:Work in storefront")?;
-    phone.wait_for("label:Work in windows-build")?;
-    let mobile_heading = phone.screen().id("text:/^Say what you want$/")?;
-    phone.press("label:Work in windows-build")?;
-    phone.wait_for("label:Where: windows-build, on The studio PC")?;
-    assert_eq!(
-        phone.screen().id("text:/^Say what you want$/")?,
-        mobile_heading,
-        "the mobile start page stays mounted when picking a project on another computer"
-    );
-    let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }

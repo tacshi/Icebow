@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gannet_proto::{Task, TaskState};
+use alton_proto::{Task, TaskState};
 use nsh_core::{prelude::*, time::unix_ms};
 
 use crate::{

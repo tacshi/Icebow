@@ -1,6 +1,6 @@
 import { open, test } from "nsh/test";
 
-// Setting Gannet up the first time it opens on a computer: where agents work, then each step.
+// Setting Alton up the first time it opens on a computer: where agents work, then each step.
 test("welcome, where agents work", async () => {
   const app = await open("..", { width: 1100, height: 700, colorScheme: "light" });
   await app.waitFor("Where will your agents work?");
