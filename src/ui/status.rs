@@ -85,64 +85,72 @@ fn tidal_shader() -> Option<Shader> {
 /// stretches a smooth liquid neck, glides around its edge, and coalesces in a calm 2.4s rhythm,
 /// resting as a still droplet with a soft halo under reduced motion.
 pub fn tidal_drop(ink: Ink) -> View {
-    let halo_box = view().absolute().size(px(motion::TIDE_HALO_SIZE)).rounded_full().bg(move || tokens::ink(ink));
-    let core_box = view().absolute().size(px(motion::TIDE_CORE_SIZE)).rounded_full().bg(move || tokens::ink(ink));
-    if reduce_motion() {
-        return view()
+    view().size(px(TIDE_SLOT)).flex_shrink_0().child(dynamic(move || {
+        let halo_box = view().absolute().size(px(motion::TIDE_HALO_SIZE)).rounded_full().bg(move || tokens::ink(ink));
+        let core_box = view().absolute().size(px(motion::TIDE_CORE_SIZE)).rounded_full().bg(move || tokens::ink(ink));
+        if reduce_motion() {
+            return view()
+                .relative()
+                .size(px(TIDE_SLOT))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(halo_box.opacity(0.20))
+                .child(core_box)
+                .into_element();
+        }
+
+        if shaders_available()
+            && let Some(program) = tidal_shader()
+        {
+            return view()
+                .size(px(TIDE_SLOT))
+                .flex_shrink_0()
+                .child(
+                    shader()
+                        .size(px(TIDE_SLOT))
+                        .source(program)
+                        .uniform("color", move || color(tokens::ink(ink)))
+                        .accessibility_elements_hidden(true),
+                )
+                .into_element();
+        }
+
+        let halo = motion();
+        let core = motion();
+        let neck = motion();
+        let satellite = motion();
+        let _ = halo.play(motion::tide_halo());
+        let _ = core.play(motion::tide_core());
+        let _ = neck.play(motion::tide_neck());
+        let _ = satellite.play(motion::tide_satellite());
+
+        view()
             .relative()
             .size(px(TIDE_SLOT))
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .child(halo_box.opacity(0.20))
-            .child(core_box);
-    }
-
-    if shaders_available()
-        && let Some(program) = tidal_shader()
-    {
-        return view().size(px(TIDE_SLOT)).flex_shrink_0().child(
-            shader()
-                .size(px(TIDE_SLOT))
-                .source(program)
-                .uniform("color", move || color(tokens::ink(ink)))
-                .accessibility_elements_hidden(true),
-        );
-    }
-
-    let halo = motion();
-    let core = motion();
-    let neck = motion();
-    let satellite = motion();
-    let _ = halo.play(motion::tide_halo());
-    let _ = core.play(motion::tide_core());
-    let _ = neck.play(motion::tide_neck());
-    let _ = satellite.play(motion::tide_satellite());
-
-    view()
-        .relative()
-        .size(px(TIDE_SLOT))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .child(halo_box.bind_motion(&halo))
-        .child(
-            view()
-                .absolute()
-                .size(px(motion::TIDE_NECK_SIZE))
-                .rounded_full()
-                .bg(move || tokens::ink(ink))
-                .bind_motion(&neck),
-        )
-        .child(core_box.bind_motion(&core))
-        .child(
-            view()
-                .absolute()
-                .size(px(motion::TIDE_SATELLITE_SIZE))
-                .rounded_full()
-                .bg(move || tokens::ink(ink))
-                .bind_motion(&satellite),
-        )
+            .child(halo_box.bind_motion(&halo))
+            .child(
+                view()
+                    .absolute()
+                    .size(px(motion::TIDE_NECK_SIZE))
+                    .rounded_full()
+                    .bg(move || tokens::ink(ink))
+                    .bind_motion(&neck),
+            )
+            .child(core_box.bind_motion(&core))
+            .child(
+                view()
+                    .absolute()
+                    .size(px(motion::TIDE_SATELLITE_SIZE))
+                    .rounded_full()
+                    .bg(move || tokens::ink(ink))
+                    .bind_motion(&satellite),
+            )
+            .into_element()
+    }))
 }
 
 pub fn breathing_dot(ink: Ink) -> View {

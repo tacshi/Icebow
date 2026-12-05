@@ -4,7 +4,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::Write,
     path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{
@@ -17,7 +16,7 @@ use std::{
 use alton_proto::{HandedFile, JobId, JobShell, JobState, JobStatus, JobSync};
 use anyhow::{Context, Result, bail};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
     sync::{Notify, mpsc, watch},
 };
@@ -31,6 +30,7 @@ use crate::{
 };
 
 const MAX_TAIL: usize = 64 * 1024;
+const MAX_LOG_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 1800;
 const MAX_TIMEOUT_SECS: u64 = 14_400;
 const MAX_WAIT_SECS: u64 = 600;
@@ -110,9 +110,20 @@ impl Jobs {
         terminal.sort_by_key(|(seq, _)| *seq);
         let to_drop = entries.len().saturating_sub(MAX_RETAINED_JOBS);
         let mut doors = self.doors.lock().unwrap_or_else(|p| p.into_inner());
+        let mut evicted_dirs = Vec::new();
         for (_, id) in terminal.into_iter().take(to_drop) {
             entries.remove(&id);
             doors.remove(&id);
+            evicted_dirs.push(self.job_dir(&id));
+        }
+        drop(doors);
+        drop(entries);
+        if !evicted_dirs.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                for dir in evicted_dirs {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            });
         }
     }
 
@@ -357,21 +368,55 @@ fn shell_command(shell: JobShell, command: &str) -> Command {
     cmd
 }
 
+fn safe_job_env_key(key: &str) -> bool {
+    if key.is_empty() || key.contains('=') || key.contains('\0') {
+        return false;
+    }
+    let upper = key.to_ascii_uppercase();
+    if upper.starts_with("LD_") || upper.starts_with("DYLD_") || upper.starts_with("ALTON_") {
+        return false;
+    }
+    !matches!(
+        upper.as_str(),
+        "BASH_ENV"
+            | "ENV"
+            | "ZDOTDIR"
+            | "GIT_SSH_COMMAND"
+            | "GIT_EXEC_PATH"
+            | "NODE_OPTIONS"
+            | "PYTHONSTARTUP"
+            | "PYTHONPATH"
+            | "RUBYOPT"
+            | "PERL5OPT"
+            | "IFS"
+            | "CDPATH"
+            | "PROMPT_COMMAND"
+    )
+}
+
 #[cfg(unix)]
 async fn terminate_tree(pid: Option<u32>, _tree: &Option<Tree>) {
-    let Some(pid) = pid else { return };
-    let pgid = format!("-{pid}");
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-TERM", &pgid])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-KILL", &pgid])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()).filter(|&p| p > 1) else { return };
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    const SIGKILL: i32 = 9;
+    if unsafe { kill(-pid, 0) } != 0 {
+        return;
+    }
+    unsafe {
+        let _ = kill(-pid, SIGTERM);
+    }
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if unsafe { kill(-pid, 0) } != 0 {
+            return;
+        }
+    }
+    unsafe {
+        let _ = kill(-pid, SIGKILL);
+    }
 }
 
 #[cfg(windows)]
@@ -400,7 +445,9 @@ async fn run_job(
     let mut cmd = shell_command(shell, &command);
     cmd.current_dir(&workdir);
     for (k, v) in env {
-        cmd.env(k, v);
+        if safe_job_env_key(&k) {
+            cmd.env(k, v);
+        }
     }
 
     let mut child = match cmd.spawn() {
@@ -447,14 +494,22 @@ async fn run_job(
     let log_handle = tokio::spawn({
         let log_path = log_path.clone();
         async move {
-            let mut file = std::fs::File::create(&log_path).ok();
+            let mut file = tokio::fs::File::create(&log_path).await.ok();
+            let mut written: usize = 0;
             let mut tail = Vec::<u8>::new();
             let mut cut = false;
             while let Some(chunk) = rx.recv().await {
-                if let Some(f) = file.as_mut() {
-                    let _ = f.write_all(&chunk);
+                if let Some(f) = file.as_mut()
+                    && written < MAX_LOG_BYTES
+                {
+                    let room = (MAX_LOG_BYTES - written).min(chunk.len());
+                    let _ = f.write_all(&chunk[..room]).await;
+                    written += room;
                 }
                 append_tail(&mut tail, &chunk, &mut cut);
+            }
+            if let Some(mut f) = file {
+                let _ = f.flush().await;
             }
             (String::from_utf8_lossy(&tail).into_owned(), cut)
         }
@@ -467,7 +522,10 @@ async fn run_job(
     }
 
     let outcome = tokio::select! {
-        status = child.wait() => Outcome::Exited(status),
+        status = child.wait() => {
+            terminate_tree(pid, &tree).await;
+            Outcome::Exited(status)
+        }
         () = entry.cancel.notified() => {
             terminate_tree(pid, &tree).await;
             let _ = child.kill().await;
@@ -482,10 +540,15 @@ async fn run_job(
         }
     };
 
-    for reader in readers {
-        let _ = reader.await;
+    for mut reader in readers {
+        if tokio::time::timeout(Duration::from_secs(2), &mut reader).await.is_err() {
+            reader.abort();
+        }
     }
-    let (tail, cut) = log_handle.await.unwrap_or_default();
+    let (tail, cut) = match tokio::time::timeout(Duration::from_secs(2), log_handle).await {
+        Ok(Ok(pair)) => pair,
+        _ => (String::new(), false),
+    };
 
     // Collect matched artifacts + output.log into out_dir.
     let files = tokio::task::spawn_blocking({
@@ -567,7 +630,13 @@ fn validate_glob(raw: &str) -> Result<()> {
 
 /// Matches a normalized relative path (`a/b/c.dmg`) against a normalized glob (`build/**/*.dmg`).
 fn glob_matches(pattern: &str, path: &str) -> bool {
-    let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let mut pat = Vec::new();
+    for part in pattern.split('/').filter(|s| !s.is_empty()) {
+        if part == "**" && pat.last() == Some(&"**") {
+            continue;
+        }
+        pat.push(part);
+    }
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match_segments(&pat, &seg)
 }

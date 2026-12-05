@@ -130,14 +130,17 @@ pub fn valid_host(host: &HostId) -> bool {
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(folder) = path.parent()
-        && !folder.exists()
-    {
-        std::fs::create_dir_all(folder).with_context(|| format!("could not make {}", folder.display()))?;
+    if let Some(folder) = path.parent() {
+        if !folder.exists() {
+            std::fs::create_dir_all(folder).with_context(|| format!("could not make {}", folder.display()))?;
+        }
         #[cfg(unix)]
-        {
+        if let Ok(meta) = std::fs::metadata(folder) {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+            let tightened = meta.permissions().mode() & 0o700;
+            if (meta.permissions().mode() & 0o777) != tightened {
+                let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(tightened));
+            }
         }
     }
     #[cfg(unix)]
@@ -165,6 +168,24 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 
 pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
     if let Ok(kept) = std::fs::read_to_string(path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(folder) = path.parent()
+                && let Ok(meta) = std::fs::metadata(folder)
+            {
+                let tightened = meta.permissions().mode() & 0o700;
+                if (meta.permissions().mode() & 0o777) != tightened {
+                    let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(tightened));
+                }
+            }
+            if let Ok(meta) = std::fs::metadata(path) {
+                let tightened = meta.permissions().mode() & 0o600;
+                if (meta.permissions().mode() & 0o777) != tightened {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(tightened));
+                }
+            }
+        }
         return SecretKey::from_str(kept.trim()).ok().with_context(|| format!("{} is not a key", path.display()));
     }
     let key = SecretKey::generate();
@@ -244,8 +265,40 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays) -> Vec<String> {
     reach
 }
 
+pub(crate) fn invite_reach(reach: &[String]) -> Vec<String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let bucket = now_secs / 300;
+    reach
+        .iter()
+        .map(|place| {
+            if let Some((scheme, rest)) = place.split_once("://")
+                && matches!(scheme, "http" | "https")
+                && let Some((token, at)) = rest.split_once('@')
+                && !token.is_empty()
+                && !token.contains('/')
+                && !token.starts_with("invite_")
+                && RelayUrl::from_str(&format!("{scheme}://{at}")).is_ok()
+                && let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(token.as_bytes())
+            {
+                mac.update(format!("alton-relay-invite:{bucket}").as_bytes());
+                let full = mac.finalize().into_bytes();
+                let tag: String = full[..16].iter().map(|b| format!("{b:02x}")).collect();
+                format!("{scheme}://invite_{bucket}_{tag}@{at}")
+            } else {
+                place.clone()
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn relays_of(reach: &[String]) -> Relays {
-    reach.iter().find(|place| relay(place).is_some()).map_or(Relays::Off, |relay| Relays::Own(relay.clone()))
+    reach
+        .iter()
+        .find(|place| matches!(relay(place), Some((_, Some(_)))))
+        .or_else(|| reach.iter().find(|place| relay(place).is_some()))
+        .map_or(Relays::Off, |relay| Relays::Own(relay.clone()))
 }
 
 pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {

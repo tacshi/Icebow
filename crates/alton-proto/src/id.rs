@@ -22,6 +22,6 @@ pub struct Seq(pub u64);
 
 impl Seq {
     pub fn next(self) -> Seq {
-        Seq(self.0 + 1)
+        Seq(self.0.saturating_add(1))
     }
 }

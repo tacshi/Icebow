@@ -4,15 +4,20 @@
 
 use std::rc::Rc;
 
-use alton_proto::{CiState, PrOffer, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, CiState, PrOffer, SessionId, SessionState, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::{Desk, Folds, Listed},
     host::Host,
     timeline::{self, brief},
-    ui::{Act, Face, Icon, Origin, RowSwipes, SessionRow, SwipeAct, SwipeTone, Tone, fold, group, offering},
+    ui::{
+        Act, Face, Icon, Origin, RowSwipes, SessionRow, Size, SwipeAct, SwipeTone, Tone, Variant, button, fold, group,
+        offering,
+    },
 };
+
+const INBOX_PAGE_CAP: usize = 60;
 
 type Holds = fn(Desk, &Listed) -> bool;
 
@@ -52,6 +57,33 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
         let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
         in_settled(&listed.session) && open
     };
+    let show_all_done = signal(false);
+    let show_all_settled = signal(false);
+    let capped_rows = move |holds: Holds, show_all: Signal<bool>| {
+        let items = move || {
+            let all = held(holds)();
+            if show_all.get() || all.len() <= INBOX_PAGE_CAP {
+                all
+            } else {
+                all.into_iter().take(INBOX_PAGE_CAP).collect()
+            }
+        };
+        let more = move || {
+            let total = count(holds)();
+            (!show_all.get() && total > INBOX_PAGE_CAP).then(|| total - INBOX_PAGE_CAP)
+        };
+        view().child(each(items, Listed::key, listed_row(desk, open_row))).child(when(
+            move || more().is_some(),
+            move || {
+                view().pt_1().items_center().child(
+                    button(Variant::Default, Size::Sm, move || {
+                        SharedString::from(format!("Show {} more", more().unwrap_or(0)))
+                    })
+                    .on_press(move || show_all.set(true)),
+                )
+            },
+        ))
+    };
     let groups = view()
         .gap_3()
         .child(when(
@@ -74,12 +106,21 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
                 )
             },
         ))
-        .child(when(move || count(done)() > 0, move || group("Done", Tone::Neutral, count(done), None, rows(done))));
+        .child(when(
+            move || count(done)() > 0,
+            move || group("Done", Tone::Neutral, count(done), None, capped_rows(done, show_all_done)),
+        ));
     let folds = view().gap_3().child(when(
         move || count(settled)() > 0,
         move || {
             let open = move || desk.unfolded(Folds::Settled);
-            fold("Settled", count(settled), open, move || desk.fold(Folds::Settled), rows(settled_shown))
+            fold(
+                "Settled",
+                count(settled),
+                open,
+                move || desk.fold(Folds::Settled),
+                capped_rows(settled_shown, show_all_settled),
+            )
         },
     ));
     let found = computed(move || desk.found());
@@ -147,7 +188,7 @@ fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>
                     label: "Bring back",
                     glyph: Icon::Rewind,
                     tone: SwipeTone::Success,
-                    on_press: Rc::new(move || host.archive(&id(), false)),
+                    on_press: Rc::new(move || host.command(Call::Archive { session: id(), archived: false })),
                 })
             } else if ended(&session) && !session.settled {
                 Some(SwipeAct {
@@ -155,7 +196,7 @@ fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>
                     label: "Settle",
                     glyph: Icon::Settle,
                     tone: SwipeTone::Success,
-                    on_press: Rc::new(move || host.settle(&id())),
+                    on_press: Rc::new(move || host.command(Call::Settle { session: id() })),
                 })
             } else {
                 None
@@ -193,7 +234,7 @@ fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>
                     label: "Archive",
                     glyph: Icon::Archive,
                     tone: SwipeTone::Danger,
-                    on_press: Rc::new(move || host.archive(&id(), true)),
+                    on_press: Rc::new(move || host.command(Call::Archive { session: id(), archived: true })),
                 });
             }
             items
@@ -203,7 +244,7 @@ fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>
         &key,
         move || host.is_open(&id()),
         open,
-        move || host.settle(&id()),
+        move || host.command(Call::Settle { session: id() }),
         Some(swipes),
     );
     acted_on(desk, host, id, row)
@@ -221,14 +262,14 @@ pub(super) fn acted_on(
         let session = id();
         match key {
             BESIDE => desk.open_beside(&host, &session),
-            PIN => host.pin(&session, true),
-            UNPIN => host.pin(&session, false),
-            SETTLE => host.settle(&session),
-            ARCHIVE => host.archive(&session, true),
-            RESTORE => host.archive(&session, false),
+            PIN => host.command(Call::Pin { session, pinned: true }),
+            UNPIN => host.command(Call::Pin { session, pinned: false }),
+            SETTLE => host.command(Call::Settle { session }),
+            ARCHIVE => host.command(Call::Archive { session, archived: true }),
+            RESTORE => host.command(Call::Archive { session, archived: false }),
             MUTE | UNMUTE => desk.toggle_mute(&host, &session),
-            PAUSE_HOOKS => host.mute_role_hooks(&session, true),
-            RESUME_HOOKS => host.mute_role_hooks(&session, false),
+            PAUSE_HOOKS => drop(host.ask(Call::MuteRoleHooks { session, muted: true })),
+            RESUME_HOOKS => drop(host.ask(Call::MuteRoleHooks { session, muted: false })),
             _ => {}
         }
     };

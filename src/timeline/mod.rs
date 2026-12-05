@@ -37,6 +37,7 @@ pub(crate) enum Going {
     Fork { before: Option<u64>, words: Option<SharedString> },
     Rewind(u64),
     Edit(u64, SharedString),
+    Canvas { producer: SharedString, id: SharedString },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,122 +573,132 @@ fn answered(text: &str) -> Vec<Block> {
 
 pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block> {
     let attached = now.attached.as_ref();
-    let first = first.map(|first| {
-        let (pictures, files) =
-            attached.map(|attached| sent(Some(attached), attached.first(steps))).unwrap_or_default();
-        Said { pictures, files, ..first }
-    });
-    let shown = |text: &str| attached.map_or_else(|| text.to_owned(), |attached| attached.shown_in(text));
+    let first = first.map(|first| attach_first_said(first, attached, steps));
     let mut built =
         Building { blocks: first.map(Block::Said).into_iter().collect(), work: Vec::new(), from_ms: 0, last_ms: 0 };
     built.mark(now.begun_ms);
     for step in steps {
-        if step.at > 0 {
-            built.last_ms = step.at;
-        }
-        match step.by {
-            By::Person => {
-                built.close(step.at, Stands::Done);
-                let loads = |address: &str| attached.and_then(|attached| attached.loads(address));
-                let about = step.about.iter().map(|quote| quote.picture_at(loads)).collect();
-                let from = step.from.clone().map(Into::into);
-                let (pictures, files) = sent(attached, &step.files);
-                let back = step.point.as_ref().map(|point| Back {
-                    said: step.seq,
-                    fork: point.fork,
-                    rewind: point.rewind && now.idle,
-                });
-                let text = step.text.clone().into();
-                let said = Said { text, about, from, pictures, files, mentions: Vec::new(), at: step.at, back };
-                built.blocks.push(Block::Said(said));
-                built.mark(step.at);
-            }
-            By::Answer => {
-                built.close(step.at, Stands::Done);
-                let mut blocks = answered(&shown(&step.text));
-                let last = blocks.iter_mut().rev().find_map(|block| match block {
-                    Block::Answer(answer) => Some(answer),
-                    _ => None,
-                });
-                if let Some(last) = last {
-                    last.reply = Some(Reply { whole: step.text.clone().into(), at: step.at, fork: None });
-                }
-                built.blocks.extend(blocks);
-                built.mark(step.at);
-            }
-            By::Visual => {
-                built.close(step.at, Stands::Done);
-                let svg = step.drawn.clone().unwrap_or_default().into();
-                built.blocks.push(Block::Visual(Visual { title: step.text.clone().into(), svg }));
-                built.mark(step.at);
-            }
-            By::Canvas => {
-                built.close(step.at, Stands::Done);
-                if let Some(canvas) = &step.canvas {
-                    built.blocks.push(Block::Canvas(CanvasCard {
-                        producer: canvas.producer.clone().into(),
-                        id: canvas.id.clone().into(),
-                        title: step.text.clone().into(),
-                        rev: canvas.rev,
-                    }));
-                }
-                built.mark(step.at);
-            }
-            By::Role => {
-                built.close(step.at, Stands::Done);
-                if let Some(role) = &step.role {
-                    built.blocks.push(Block::Role(RoleCard {
-                        handle: role.handle.clone().into(),
-                        label: role.label.clone().into(),
-                        agent: role.agent.clone().into(),
-                        child: role.child.clone(),
-                        asked: step.text.clone().into(),
-                    }));
-                }
-                built.mark(step.at);
-            }
-            By::Spawned => {
-                built.close(step.at, Stands::Done);
-                if let Some(spawned) = &step.spawned {
-                    built.blocks.push(Block::Spawned(SpawnedCard {
-                        child: spawned.child.clone(),
-                        computer: spawned.computer.clone().into(),
-                        here: spawned.here,
-                        agent: spawned.agent.clone().into(),
-                        model: spawned.model.clone().into(),
-                        effort: spawned.effort.clone().into(),
-                        swapped_from: spawned.swapped_from.clone().into(),
-                        asked: step.text.clone().into(),
-                    }));
-                }
-                built.mark(step.at);
-            }
-            By::RoleOffer => {
-                built.close(step.at, Stands::Done);
-                if let Some(offer) = &step.offer {
-                    built.blocks.push(Block::RoleOffer(RoleOfferCard {
-                        handle: offer.handle.clone().into(),
-                        label: offer.label.clone().into(),
-                        event: offer.event,
-                        why: offer.why.clone().into(),
-                        ask: step.text.clone().into(),
-                        at: step.at,
-                    }));
-                }
-                built.mark(step.at);
-            }
-            By::Agent => built.step(&step.text),
-            By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
-            By::Mentions => built.mention(&step.mentions),
-            By::Todos => built.todos(&step.todos),
-            By::Picture => {
-                let shown = attached.map(|attached| attached.pictures(&step.files)).unwrap_or_default();
-                built.work.extend(shown.into_iter().map(Entry::Picture));
-            }
-            By::AgentSaid => built.work.push(Entry::Note(shown(&step.text).into())),
-            By::Proposal => built.work.push(Entry::Proposal(step.text.clone().into())),
-        }
+        record_step(&mut built, step, attached, now.idle);
     }
+    finish_building(&mut built, now);
+    built.blocks
+}
+
+fn attach_first_said(first: Said, attached: Option<&Attached>, steps: &[Step]) -> Said {
+    let (pictures, files) = attached.map(|a| sent(Some(a), a.first(steps))).unwrap_or_default();
+    Said { pictures, files, ..first }
+}
+
+fn person_said_block(step: &Step, attached: Option<&Attached>, idle: bool) -> Block {
+    let loads = |address: &str| attached.and_then(|a| a.loads(address));
+    let about = step.about.iter().map(|quote| quote.picture_at(loads)).collect();
+    let from = step.from.clone().map(Into::into);
+    let (pictures, files) = sent(attached, &step.files);
+    let back = step.point.as_ref().map(|point| Back { said: step.seq, fork: point.fork, rewind: point.rewind && idle });
+    let text = step.text.clone().into();
+    Block::Said(Said { text, about, from, pictures, files, mentions: Vec::new(), at: step.at, back })
+}
+
+fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, idle: bool) {
+    let shown = |text: &str| attached.map_or_else(|| text.to_owned(), |a| a.shown_in(text));
+    if step.at > 0 {
+        built.last_ms = step.at;
+    }
+    match step.by {
+        By::Person => {
+            built.close(step.at, Stands::Done);
+            built.blocks.push(person_said_block(step, attached, idle));
+            built.mark(step.at);
+        }
+        By::Answer => {
+            built.close(step.at, Stands::Done);
+            let mut blocks = answered(&shown(&step.text));
+            let last = blocks.iter_mut().rev().find_map(|block| match block {
+                Block::Answer(answer) => Some(answer),
+                _ => None,
+            });
+            if let Some(last) = last {
+                last.reply = Some(Reply { whole: step.text.clone().into(), at: step.at, fork: None });
+            }
+            built.blocks.extend(blocks);
+            built.mark(step.at);
+        }
+        By::Visual => {
+            built.close(step.at, Stands::Done);
+            let svg = step.drawn.clone().unwrap_or_default().into();
+            built.blocks.push(Block::Visual(Visual { title: step.text.clone().into(), svg }));
+            built.mark(step.at);
+        }
+        By::Canvas => {
+            built.close(step.at, Stands::Done);
+            if let Some(canvas) = &step.canvas {
+                built.blocks.push(Block::Canvas(CanvasCard {
+                    producer: canvas.producer.clone().into(),
+                    id: canvas.id.clone().into(),
+                    title: step.text.clone().into(),
+                    rev: canvas.rev,
+                }));
+            }
+            built.mark(step.at);
+        }
+        By::Role => {
+            built.close(step.at, Stands::Done);
+            if let Some(role) = &step.role {
+                built.blocks.push(Block::Role(RoleCard {
+                    handle: role.handle.clone().into(),
+                    label: role.label.clone().into(),
+                    agent: role.agent.clone().into(),
+                    child: role.child.clone(),
+                    asked: step.text.clone().into(),
+                }));
+            }
+            built.mark(step.at);
+        }
+        By::Spawned => {
+            built.close(step.at, Stands::Done);
+            if let Some(spawned) = &step.spawned {
+                built.blocks.push(Block::Spawned(SpawnedCard {
+                    child: spawned.child.clone(),
+                    computer: spawned.computer.clone().into(),
+                    here: spawned.here,
+                    agent: spawned.agent.clone().into(),
+                    model: spawned.model.clone().into(),
+                    effort: spawned.effort.clone().into(),
+                    swapped_from: spawned.swapped_from.clone().into(),
+                    asked: step.text.clone().into(),
+                }));
+            }
+            built.mark(step.at);
+        }
+        By::RoleOffer => {
+            built.close(step.at, Stands::Done);
+            if let Some(offer) = &step.offer {
+                built.blocks.push(Block::RoleOffer(RoleOfferCard {
+                    handle: offer.handle.clone().into(),
+                    label: offer.label.clone().into(),
+                    event: offer.event,
+                    why: offer.why.clone().into(),
+                    ask: step.text.clone().into(),
+                    at: step.at,
+                }));
+            }
+            built.mark(step.at);
+        }
+        By::Agent => built.step(&step.text),
+        By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
+        By::Mentions => built.mention(&step.mentions),
+        By::Todos => built.todos(&step.todos),
+        By::Picture => {
+            let shown = attached.map(|a| a.pictures(&step.files)).unwrap_or_default();
+            built.work.extend(shown.into_iter().map(Entry::Picture));
+        }
+        By::AgentSaid => built.work.push(Entry::Note(shown(&step.text).into())),
+        By::Proposal => built.work.push(Entry::Proposal(step.text.clone().into())),
+    }
+}
+
+fn finish_building(built: &mut Building, now: Now) {
+    let forks_latest = now.forks && now.idle;
     if now.live {
         if let Some(saying) = now.saying.filter(|saying| !saying.trim().is_empty()) {
             built.work.push(Entry::Note(saying.into()));
@@ -706,8 +717,7 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
         let at = built.last_ms;
         built.close(at, stands);
     }
-    aim_forks(&mut built.blocks, now.forks && now.idle);
-    built.blocks
+    aim_forks(&mut built.blocks, forks_latest);
 }
 
 fn aim_forks(blocks: &mut [Block], latest: bool) {

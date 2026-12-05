@@ -134,7 +134,8 @@ fn create_mark_icon(tone: TrayTone) -> Option<HICON> {
         }
     }
 
-    let mask_bmp = unsafe { CreateBitmap(SIDE, SIDE, 1, 1, None) };
+    let mask_bits = [0u8; ((SIDE * SIDE) / 8) as usize];
+    let mask_bmp = unsafe { CreateBitmap(SIDE, SIDE, 1, 1, Some(mask_bits.as_ptr().cast())) };
     let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask_bmp, hbmColor: color_bmp };
     let hicon = unsafe { CreateIconIndirect(&info).ok() };
     unsafe {
@@ -284,7 +285,7 @@ fn show_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_TRAY_UPDATE => {
             if let Some(state) = shared().latest.lock().ok().and_then(|mut s| s.take()) {
                 apply_state(hwnd, state);
@@ -301,7 +302,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    }))
+    .unwrap_or(LRESULT(0))
 }
 
 fn run_loop() {

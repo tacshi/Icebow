@@ -129,8 +129,9 @@ nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/ink.png"
 [[ -d "$APP" ]] || die "nsh package made no $APP"
 echo "Building its host, altond"
 quiet cargo build --release -p altond --manifest-path "$ROOT/Cargo.toml"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 HOST="$APP/Contents/MacOS/altond"
-cp "$ROOT/target/release/altond" "$HOST"
+cp "$TARGET_DIR/release/altond" "$HOST"
 
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2
@@ -143,7 +144,7 @@ SIGNING=(--force --sign "$IDENTITY")
 HOST_INFO="$ROOT/packaging/macos/host-Info.plist"
 quiet plutil -replace NSAppleEventsUsageDescription -string   "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
-quiet codesign "${SIGNING[@]}" "$APP"
+quiet codesign "${SIGNING[@]}" --preserve-metadata=entitlements "$APP"
 quiet codesign --verify --deep --strict "$APP"
 
 if [[ "$MODE" == debug ]]; then

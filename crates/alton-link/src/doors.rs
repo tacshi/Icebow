@@ -59,7 +59,9 @@ impl Doors {
         }
         if let Some(previous) = open.remove(&remote) {
             previous.task.abort();
-            let _ = runtime().block_on(previous.task);
+            if tokio::runtime::Handle::try_current().is_err() {
+                let _ = runtime().block_on(previous.task);
+            }
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, remote)).or_else(|err| {
             if err.kind() == io::ErrorKind::AddrInUse { TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) } else { Err(err) }
@@ -79,10 +81,20 @@ impl Doors {
 
     pub fn reopen(&self) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let can_block = tokio::runtime::Handle::try_current().is_err();
         open.retain(|remote, door| {
             door.task.abort();
-            let _ = runtime().block_on(&mut door.task);
+            if can_block {
+                let _ = runtime().block_on(&mut door.task);
+            }
             match TcpListener::bind((Ipv4Addr::LOCALHOST, door.local))
+                .or_else(|err| {
+                    if err.kind() == io::ErrorKind::AddrInUse {
+                        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    } else {
+                        Err(err)
+                    }
+                })
                 .and_then(|again| self.door(again, *remote, door.remap))
             {
                 Ok(again) => {
@@ -118,10 +130,18 @@ async fn serve(
     remap: bool,
     way: watch::Receiver<Option<Connection>>,
 ) {
+    let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(128));
     loop {
         match listener.accept().await {
             Ok((here, _)) => {
-                tokio::spawn(carry(here, remote, local, remap, way.clone()));
+                let Ok(permit) = limit.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let way = way.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    carry(here, remote, local, remap, way).await;
+                });
             }
             Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
         }

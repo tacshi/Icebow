@@ -109,20 +109,23 @@ pub fn host(home: &Path, pace_ms: u64) -> Running {
     .unwrap()
 }
 
-pub fn scripted_agent() -> Vec<String> {
+pub fn built_example(stem: &str) -> PathBuf {
     let tests = std::env::current_exe().unwrap();
-    let program = format!("scripted_agent{}", std::env::consts::EXE_SUFFIX);
+    let program = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent);
     let profile = if tests.to_string_lossy().contains("release") { "release" } else { "debug" };
     let candidates = workspace
         .map(|root| root.join("target").join(profile).join("examples").join(&program))
         .into_iter()
         .chain(tests.ancestors().map(|above| above.join("examples").join(&program)));
-    let agent = candidates
-        .filter(|agent| agent.is_file())
-        .max_by_key(|agent| std::fs::metadata(agent).and_then(|meta| meta.modified()).ok())
-        .expect("the scripted agent is built with the tests");
-    vec![agent.to_string_lossy().into_owned()]
+    candidates
+        .filter(|bin| bin.is_file())
+        .max_by_key(|bin| std::fs::metadata(bin).and_then(|meta| meta.modified()).ok())
+        .unwrap_or_else(|| panic!("the example `{stem}` is built with the tests"))
+}
+
+pub fn scripted_agent() -> Vec<String> {
+    vec![built_example("scripted_agent").to_string_lossy().into_owned()]
 }
 
 pub fn editor(home: &Path) -> altond::Editor {

@@ -1,25 +1,21 @@
-mod agents;
 mod button;
 mod chip;
 mod devices;
 mod github;
-mod glow;
 mod icons;
 mod layout;
 mod line;
 mod motion;
-mod open;
-mod quota;
 mod session;
 mod settings;
 mod status;
 mod text;
 mod tokens;
+mod widgets;
 
-pub(crate) use agents::{AgentRow, agent_list, agent_split};
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
-    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, picked_tile_row, picker_button,
+    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, picked_tile_row, picker_button, pressable,
     small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
     way_button,
 };
@@ -34,7 +30,6 @@ pub(crate) use github::{
     gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link,
     gh_state, gh_status,
 };
-pub(crate) use glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, column_list, dialog_frame, feed, filling, fold,
@@ -52,22 +47,15 @@ pub(crate) use motion::{
     INSTANT, SwipeRule, animate_popover, glides, palette_closes, palette_opens, result_closes, result_opens,
     stage_slides_in, stage_slides_out, swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
-pub(crate) use open::open_in;
-pub(crate) use quota::{
-    QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
-    quota_subtitle,
-};
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
     SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering, picture,
     plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
+    prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
     todos::todos_card,
-    turn::{
-        OpenLink, QuoteCover, Quoting, Unfolded, history, is_shell_language, printout, reading, reading_document,
-        reply_card,
-    },
+    turn::{Unfolded, history, reading, reading_document},
 };
 pub(crate) use settings::{
     Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, allowances, danger_row_button,
@@ -76,8 +64,15 @@ pub(crate) use settings::{
     toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
-pub(crate) use text::{STRONG, Type, label, mono, path_line, quoted};
+pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, grouped_here, ink,
     take_the_systems_colours, wide_stage,
+};
+pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
+pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
+pub(crate) use widgets::open::open_in;
+pub(crate) use widgets::quota::{
+    QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
+    quota_subtitle,
 };

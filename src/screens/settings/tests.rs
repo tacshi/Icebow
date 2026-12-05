@@ -1,0 +1,181 @@
+use super::*;
+
+fn offered(name: &str, found: bool) -> AgentOffer {
+    AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
+}
+
+fn rows(settings: &HostSettings, changes: bool) -> Vec<(String, String, bool, String)> {
+    let rows = agent_rows(settings, changes).into_iter();
+    rows.map(|row| (row.name.to_string(), row.says.to_string(), row.usual, row.act.to_string())).collect()
+}
+
+#[test]
+fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_new_sessions_take_is_marked() {
+    let signed = AgentOffer {
+        version: "0.113.0".into(),
+        signed_in: Some(true),
+        account: "ada@example.com \u{b7} Max 20x".into(),
+        ..offered("Claude", true)
+    };
+    let way = alton_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
+    let out = AgentOffer { signed_in: Some(false), sign_ins: vec![way], ..offered("Codex", true) };
+    let settings = HostSettings {
+        agents: vec![signed, out, offered("Quill", false)],
+        agent: AGENT_AUTO.to_owned(),
+        taking: Some("Claude".to_owned()),
+        ..HostSettings::default()
+    };
+    let own = "Alton\u{2019}s own copy";
+    assert_eq!(
+        rows(&settings, true),
+        [
+            ("Claude".into(), format!("ada@example.com \u{b7} Max 20x \u{b7} {own}"), true, String::new()),
+            ("Codex".into(), "Not signed in \u{b7} Your own install".into(), false, "Sign in".into()),
+            ("Quill".into(), "Not installed".into(), false, String::new()),
+        ]
+    );
+    assert_eq!(
+        custom_agent_row(&settings).says,
+        "Any agent that speaks the Agent Client Protocol, started by a command you give."
+    );
+    assert_eq!(rows(&settings, false)[1].3, "Sign in", "an agent signs in from a phone too");
+    assert_eq!(usual_agent(&settings), "claude-acp");
+    let picked = HostSettings { agent: AGENT_CUSTOM.to_owned(), command: "node agent.js".into(), ..settings };
+    assert_eq!(usual_agent(&picked), AGENT_CUSTOM);
+    assert_eq!(rows(&picked, true)[3], ("Another agent".into(), "node agent.js".into(), true, String::new()));
+    let none = HostSettings { agents: vec![offered("Claude", false)], ..HostSettings::default() };
+    assert_eq!(usual_agent(&HostSettings { agent: AGENT_AUTO.to_owned(), ..none.clone() }), "");
+    let given = HostSettings { agent: AGENT_AUTO.to_owned(), taking: Some("scripted_agent".into()), ..none };
+    assert_eq!(usual_agent(&given), AGENT_CUSTOM, "one given as the host started stands as another agent");
+    assert_eq!(rows(&given, true)[1], ("Another agent".into(), "scripted_agent".into(), true, String::new()));
+}
+
+#[test]
+fn a_computer_on_a_tailnet_says_it_is_reached_there_whichever_way_is_chosen() {
+    let only_here = |tailnet: bool| reach_ways(false, tailnet)[1].about.to_string();
+    assert!(only_here(false).ends_with("and not from anywhere else."));
+    assert!(only_here(true).contains("through Tailscale from anywhere else"));
+    assert_eq!(tailnet_says(&[]), None);
+    let says = tailnet_says(&["100.77.132.90".to_owned(), "fd7a:115c:a1e0::1".to_owned()]).unwrap();
+    assert!(says.starts_with("This computer is on a tailnet, at 100.77.132.90."), "{says}");
+}
+
+#[test]
+fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
+    let permission = |id: &str, allowed: Option<bool>, askable: bool| alton_proto::Permission {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        allowed,
+        askable,
+        ..alton_proto::Permission::default()
+    };
+    let stand = Permissions {
+        program: "altond".to_owned(),
+        needed: vec![
+            permission("accessibility", Some(true), true),
+            permission("screen", Some(false), true),
+            permission("files", None, true),
+            permission("input", Some(false), false),
+        ],
+    };
+    let acts = |changes: bool| -> Vec<String> {
+        allowances_of(&stand, changes).into_iter().map(|row| row.act.to_string()).collect()
+    };
+    assert_eq!(acts(true), ["", "Allow\u{2026}", "Allow\u{2026}", ""]);
+    assert!(acts(false).iter().all(String::is_empty));
+}
+
+#[test]
+fn the_permissions_page_says_whom_the_system_asks_about() {
+    assert_eq!(standing(None, "this computer"), "Asking this computer what its system allows\u{2026}");
+    let none = Permissions::default();
+    assert_eq!(standing(Some(&none), "Studio"), "Alton knows of nothing Studio has to allow first.");
+    let windows = Permissions { needed: vec![alton_proto::Permission::default()], ..Permissions::default() };
+    assert_eq!(standing(Some(&windows), "this computer"), "Every agent Alton starts on this computer can do these.");
+    let mac = Permissions { program: "Alton".to_owned(), ..windows };
+    assert!(standing(Some(&mac), "this computer").contains("as \u{201c}Alton\u{201d}: what it allows Alton,"));
+}
+
+#[test]
+fn with_none_of_an_agents_settings_yet_the_page_says_it_is_asking_or_why_it_did_not_hear() {
+    assert_eq!(unheard("Codex", true, ""), "Asking Codex what it lets you choose\u{2026}");
+    assert_eq!(
+        unheard("Codex", false, "The agent could not open its own session: not signed in."),
+        "Codex did not say what it lets you choose: The agent could not open its own session: not signed in. \
+         Alton asks again when this page opens."
+    );
+    assert!(unheard("Codex", false, "").starts_with("What Codex lets you choose"));
+}
+
+#[test]
+fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it() {
+    let row = |agent: AgentOffer, changes: bool| {
+        let settings = HostSettings { agents: vec![agent], agent: AGENT_AUTO.to_owned(), ..HostSettings::default() };
+        let row = agent_rows(&settings, changes).remove(0);
+        (row.says.to_string(), row.act.to_string())
+    };
+    let claude = AgentOffer { installable: true, latest: "0.113.0".into(), ..offered("Claude", false) };
+    assert_eq!(row(claude.clone(), true), ("Not installed".into(), "Install".into()));
+    assert_eq!(row(claude.clone(), false).1, "");
+    let installing = AgentOffer { installing: true, ..claude.clone() };
+    assert_eq!(row(installing, true), ("Installing\u{2026}".into(), String::new()));
+    let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
+    assert_eq!(row(installed.clone(), true), ("Alton\u{2019}s own copy".into(), String::new()));
+    let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
+    assert_eq!(row(behind.clone(), true), ("Alton\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
+    assert_eq!(row(AgentOffer { installing: true, ..behind }, true), ("Updating\u{2026}".into(), String::new()));
+    let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
+    assert_eq!(row(failed, true), ("npm could not install Claude: offline.".into(), "Install".into()));
+    let own = AgentOffer { installable: true, latest: "2.12.1".into(), ..offered("Codex", true) };
+    assert_eq!(row(own.clone(), true), ("Your own install".into(), "Install".into()));
+    let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
+    assert_eq!(row(theirs, true), ("Your own install".into(), String::new()));
+}
+
+#[test]
+fn read_log_tail_returns_last_lines_and_handles_missing_files() {
+    let dir = std::env::temp_dir().join(format!("alton-log-tail-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("host.log");
+    assert_eq!(read_log_tail(&path, 5), None);
+    let content = (1..=10).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    std::fs::write(&path, content).unwrap();
+    assert_eq!(read_log_tail(&path, 3), Some("line 8\nline 9\nline 10".to_owned()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
+    let make = |id: &str, name: &str, found: bool, disabled: bool| AgentOffer {
+        id: id.into(),
+        name: name.into(),
+        found,
+        disabled,
+        ..AgentOffer::default()
+    };
+    let settings = HostSettings {
+        agents: vec![
+            make("claude", "Claude Code", true, false),
+            make("codex", "Codex", true, false),
+            make("agy", "Antigravity", true, false),
+            make("off", "Off", true, true),
+            make("missing", "Missing", false, false),
+        ],
+        ..HostSettings::default()
+    };
+    let (inc, exc) = resolved_failover_order(&settings);
+    assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["claude", "codex", "agy"]);
+    assert!(exc.is_empty());
+
+    let custom = HostSettings { failover_order: vec!["codex".into(), "claude".into()], ..settings };
+    let (inc, exc) = resolved_failover_order(&custom);
+    assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["codex", "claude"]);
+    assert_eq!(exc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["agy"]);
+
+    let ids = vec!["claude".to_owned(), "codex".to_owned(), "agy".to_owned()];
+    assert_eq!(move_in_order(&ids, 1, -1), "codex,claude,agy");
+    assert_eq!(move_in_order(&ids, 1, 1), "claude,agy,codex");
+    assert_eq!(remove_from_order(&ids, "codex"), "claude,agy");
+    assert_eq!(add_to_order(&["claude".to_owned()], "codex"), "claude,codex");
+    assert_eq!(add_to_order(&["claude".to_owned()], "claude"), "claude");
+}

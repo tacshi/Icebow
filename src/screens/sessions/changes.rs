@@ -82,7 +82,7 @@ pub(super) fn result(host: Host) -> impl IntoElement {
                         files,
                         move || host.close_result(),
                         full,
-                        move || host.set_changes_full_screen(!full),
+                        move || host.diff_prefs().2.set(!full),
                         elsewhere,
                         page,
                     ),
@@ -93,7 +93,7 @@ pub(super) fn result(host: Host) -> impl IntoElement {
                 build(None)
             } else {
                 dynamic(move || {
-                    let full = host.changes_full_screen();
+                    let full = host.diff_prefs().2.get();
                     untracked(move || build(Some(full)))
                 })
                 .into_element()
@@ -186,8 +186,9 @@ fn viewed_key(project_at: u32, path: &str) -> String {
 
 fn changed(host: Host, state: ChangesState) -> impl IntoElement {
     let patched = computed(move || host.patched());
-    let beside = move || host.side_by_side().unwrap_or(!compact());
-    let wrap = move || host.wrap_lines().unwrap_or(compact());
+    let (side_pref, wrap_pref, _) = host.diff_prefs();
+    let beside = move || side_pref.get().unwrap_or(!compact());
+    let wrap = move || wrap_pref.get().unwrap_or(compact());
     let all_turns = move || patched.with(|p| p.as_ref().is_some_and(|p| p.all_turns));
     let current_turn = move || patched.with(|p| p.as_ref().map(|p| p.turn));
 
@@ -317,14 +318,14 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
         )
         .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .selected(wrap)
-        .on_press(move || host.set_wrap_lines(!wrap()));
+        .on_press(move || wrap_pref.set(Some(!wrap())));
 
     let ways = vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")];
     let laid = segmented(
         "How the changes are laid out",
         ways,
         move || if beside() { BESIDE } else { INLINE },
-        move |way| host.lay_side_by_side(way == BESIDE),
+        move |way| side_pref.set(Some(way == BESIDE)),
     );
 
     let sidebar_toggle =
@@ -389,7 +390,7 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
 
             let all_row = {
                 let is_all = move || selected_file.get().is_none();
-                nsh_base::button()
+                crate::ui::pressable()
                     .on_press(move || choose_file(None))
                     .flex_row()
                     .items_center()
@@ -426,7 +427,7 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
                         });
                         let stats = diffstat_text(file.added, file.removed);
                         let kind = file.kind;
-                        nsh_base::button()
+                        crate::ui::pressable()
                             .on_press(move || choose_file(Some(path_click.clone())))
                             .flex_row()
                             .items_start()

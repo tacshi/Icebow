@@ -1,0 +1,465 @@
+use super::*;
+
+impl Host {
+    pub(super) fn hear(&self, update: Update) {
+        match update {
+            Update::Link(link) => self.hear_link(link),
+            Update::Host(name) => self.host_name.set(Some(name.into())),
+            Update::Home(home) => self.home.set(Some(home)),
+            Update::ShowsScreen(shows) => self.shows_screen.set(shows),
+            Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
+            Update::Sessions(sessions) => self.hear_sessions(sessions),
+            Update::Projects(projects) => self.heard_projects(projects),
+            Update::Steps { session, steps } => self.hear_steps(session, steps),
+            Update::Message { session, .. } => self.fleeting.update(|all| drop(all.remove(&session))),
+            Update::Printed(printed) => self.hear_printed(printed),
+            Update::Saying { session, text } => self.hear_saying(session, text),
+            Update::Busy { session, text } => self.hear_busy(session, text),
+            Update::Started(session) => self.hear_started(session),
+            Update::Sent { .. } | Update::Delivery { .. } => {}
+            Update::Taken(said) => self.hear_taken(said),
+            Update::Unsent { said, why } => self.hear_unsent(said, why),
+            Update::Folders(listing) => self.listing.set(Some(listing)),
+            Update::Kept(kept) => self.kept.set(Some(kept)),
+            Update::Branches(branches) => self.branches.set(Some(branches)),
+            Update::GitHubList(list) => self.hear_github_list(*list),
+            Update::GitHubDetail(detail) => self.hear_github_detail(*detail),
+            Update::GitHubActed(detail) => self.hear_github_acted(*detail),
+            Update::GitHubCheckLog { commit, check, url, log } => self.hear_github_check_log(commit, check, url, log),
+            Update::GitHubPullFiles { repo, number, head, files } => {
+                self.hear_github_pull_files(repo, number, head, files)
+            }
+            Update::Found(found) => self.found.set(Some(found)),
+            Update::Patched(patched) => self.patched.set(Some(*patched)),
+            Update::Opened { session, openers, opener } => self.hear_opened(session, openers, opener),
+            Update::Devices(devices) => self.hear_devices(devices),
+            Update::Invited(offered) => self.offered(offered),
+            Update::Relays(_) => {}
+            Update::Pushes(pushes) => self.pushes.set(pushes),
+            Update::Settings(settings) => self.hear_settings(*settings),
+            Update::Permissions(stand) => self.hear_permissions(stand),
+            Update::Picture(picture) => self.hear_picture(*picture),
+            Update::Asking(asking) => self.asking.set(asking),
+            Update::Activity(activity) => self.activity.set(activity),
+            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
+                self.shells.hear(update)
+            }
+            Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
+            Update::Canvas(canvas) => self.hear_canvas(*canvas),
+            Update::CanvasRemoved { scope, producer, id } => self.hear_canvas_removed(scope, producer, id),
+            Update::RoleInvoked { parent, child, role } => self.hear_role_invoked(parent, child, role),
+            Update::Reach { .. }
+            | Update::Joined { .. }
+            | Update::RunsJobs(_)
+            | Update::JobStarted(_)
+            | Update::JobStatus(_)
+            | Update::JobFiles { .. } => {}
+            Update::Computers(computers) => self.computers.set(computers),
+            Update::Files { session, from, files } => self.hear_session_files(session, from, files),
+            Update::FileRead { session, file } => self.hear_file_read(session, *file),
+            Update::Attached { session, from, files } => self.hear_attached(session, from, files),
+            Update::Refused(why) => self.hear_refused(why),
+        }
+    }
+
+    fn hear_link(&self, link: Link) {
+        let back = link == Link::Connected;
+        if back {
+            self.shells.connected();
+            self.simulators.connected();
+            self.look_settings();
+        }
+        let known = link != Link::Connecting;
+        let let_go = link == Link::Unpaired;
+        if !back {
+            self.reset_transient_on_disconnect();
+        }
+        self.link.set(link);
+        if let_go {
+            self.forget();
+            alton_link::ask_leave_to_look();
+        }
+        self.trying.set(false);
+        if known && let Some(code) = self.arrived.get_untracked() {
+            self.arrived.set(None);
+            self.opened(code);
+        }
+        if back {
+            self.resubscribe_on_reconnect();
+        }
+    }
+
+    fn reset_transient_on_disconnect(&self) {
+        // Whatever the computer's system was asking may be answered before the link is back.
+        self.asking.set(false);
+        self.activity.set(HostActivity::default());
+        self.fleeting.set(HashMap::new());
+    }
+
+    fn resubscribe_on_reconnect(&self) {
+        if let Some(shown) = self.shown.get_untracked() {
+            self.ask(Call::Open { session: shown.session });
+        }
+        if let Some(files) = self.files.get_untracked() {
+            self.ask(files.asks());
+        }
+        if self.looking.with_untracked(Option::is_some) {
+            self.looking.update(|looking| looking.iter_mut().for_each(Looking::lost));
+            self.look();
+        }
+        self.ask(Call::Settings {});
+        self.ask(Call::Computers {});
+        if let Some(session) = self.open.get_untracked()
+            && self.sent_along.with_untracked(|all| all.contains_key(&session))
+        {
+            self.ask(Call::Attached { session });
+        }
+    }
+
+    fn count_ended_sessions(sessions: &[SessionSummary]) -> usize {
+        sessions.iter().filter(|s| matches!(s.state, SessionState::Done | SessionState::Stopped)).count()
+    }
+
+    fn is_session_running(sessions: &[SessionSummary], id: &SessionId) -> bool {
+        sessions.iter().any(|s| s.id == *id && s.state == SessionState::Running)
+    }
+
+    fn is_session_known(sessions: &[SessionSummary], id: &SessionId) -> bool {
+        sessions.iter().any(|s| s.id == *id)
+    }
+
+    fn should_retain_steps(sessions: &[SessionSummary], open_now: Option<&SessionId>, id: &SessionId) -> bool {
+        open_now == Some(id) || sessions.iter().any(|s| s.id == *id && !s.archived)
+    }
+
+    fn prune_session_caches(&self, sessions: &[SessionSummary]) {
+        let open_now = self.open.get_untracked();
+        if self.fleeting.with_untracked(|all| all.keys().any(|id| !Self::is_session_running(sessions, id))) {
+            self.fleeting.update(|all| all.retain(|id, _| Self::is_session_running(sessions, id)));
+        }
+        if self
+            .steps
+            .with_untracked(|all| all.keys().any(|id| !Self::should_retain_steps(sessions, open_now.as_ref(), id)))
+        {
+            self.steps.update(|all| all.retain(|id, _| Self::should_retain_steps(sessions, open_now.as_ref(), id)));
+        }
+        if self.sent_along.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
+            self.sent_along.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        }
+        if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !Self::is_session_known(sessions, id))) {
+            self.saved.update(|all| all.retain(|(id, _, _), _| Self::is_session_known(sessions, id)));
+        }
+        self.unfolded.with(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+    }
+
+    fn hear_sessions(&self, sessions: Vec<SessionSummary>) {
+        self.now_ms.set(unix_ms());
+        let more = Self::count_ended_sessions(&sessions)
+            > self.sessions.with_untracked(|prev| Self::count_ended_sessions(prev));
+        self.prune_session_caches(&sessions);
+        let started_known = self.starting.with_untracked(|starting| {
+            starting
+                .as_ref()
+                .and_then(|pending| pending.session.as_ref())
+                .is_some_and(|id| Self::is_session_known(&sessions, id))
+        });
+        batch(|| {
+            if started_known {
+                self.starting.set(None);
+            }
+            self.sessions.set(sessions);
+        });
+        if more {
+            self.ask(Call::Settings {});
+        }
+    }
+
+    fn hear_steps(&self, session: SessionId, steps: Vec<Step>) {
+        batch(|| {
+            self.fleeting.update(|all| {
+                if let Some(now) = all.get_mut(&session) {
+                    now.saying = None;
+                }
+            });
+            self.steps.update(|all| drop(all.insert(session, steps)));
+        });
+    }
+
+    fn hear_printed(&self, printed: Printed) {
+        let shown = |open: &Option<Background>| {
+            open.as_ref().is_some_and(|open| {
+                open.session == printed.session && open.task.as_deref() == Some(printed.task.as_str())
+            })
+        };
+        if self.background.with_untracked(shown) {
+            self.background.update(|open| {
+                if let Some(open) = open {
+                    open.printed = Some(printed);
+                }
+            });
+        }
+    }
+
+    fn hear_saying(&self, session: SessionId, text: String) {
+        self.fleeting.update(|all| all.entry(session).or_default().saying = Some(text));
+    }
+
+    fn hear_busy(&self, session: SessionId, text: Option<String>) {
+        match text {
+            Some(text) => self.fleeting.update(|all| all.entry(session).or_default().busy = Some(text)),
+            None => self.fleeting.update(|all| {
+                if let Some(now) = all.get_mut(&session) {
+                    now.busy = None;
+                }
+            }),
+        }
+    }
+
+    fn take_quiet_send(&self, session: &SessionId) -> bool {
+        self.quiet_sends.with(|all| all.iter().position(|id| id == session).map(|at| all.remove(at)).is_some())
+    }
+
+    fn hear_started(&self, session: SessionId) {
+        if self.take_quiet_send(&session) {
+            return;
+        }
+        batch(|| {
+            let known = self.sessions.with_untracked(|all| Self::is_session_known(all, &session));
+            let mut follow = true;
+            if self.starting.with_untracked(Option::is_some) {
+                self.starting.update(|starting| {
+                    follow = resolve_started(starting, &session, known);
+                });
+            }
+            if follow {
+                self.open_as(Some(session));
+                self.drafts.fork_opened();
+            }
+        });
+    }
+
+    fn hear_taken(&self, said: Said) {
+        if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said))
+            && let Some(session) = outgoing.line.1
+        {
+            self.quiet_sends.with(|all| all.push(session));
+        }
+    }
+
+    fn hear_unsent(&self, said: Said, why: String) {
+        if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said)) {
+            self.put_back(outgoing, why);
+        }
+    }
+
+    fn hear_github_list(&self, list: GitHubList) {
+        self.github.update(|g| {
+            g.list = Some(list);
+            g.list_loading = false;
+        });
+    }
+
+    fn hear_github_detail(&self, detail: GitHubDetail) {
+        self.github.update(|g| {
+            if let Some(list) = &mut g.list {
+                list.freshen(&detail);
+            }
+            let key = g.remember_detail(&detail);
+            if g.target_matches(&key) {
+                g.detail = Some(detail);
+                g.detail_loading = false;
+            }
+        });
+    }
+
+    fn hear_github_acted(&self, detail: GitHubDetail) {
+        if self.github.with_untracked(|g| g.asked.is_some()) {
+            self.github.update(|g| {
+                if let Some(list) = &mut g.list {
+                    list.freshen(&detail);
+                }
+                let key = g.remember_detail(&detail);
+                g.detail_target = Some(key);
+                g.detail = Some(detail);
+                g.detail_loading = false;
+                g.asked = None;
+            });
+        }
+    }
+
+    fn insert_bounded<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, cap: usize, key: K, val: V) {
+        if map.len() >= cap && !map.contains_key(&key) {
+            map.clear();
+        }
+        map.insert(key, val);
+    }
+
+    fn hear_github_check_log(&self, commit: String, check: String, url: String, log: String) {
+        self.github.update(|g| {
+            let key = (commit, check, url);
+            g.check_log_errors.remove(&key);
+            if g.check_log_loading.as_ref() == Some(&key) {
+                g.check_log_loading = None;
+            }
+            Self::insert_bounded(&mut g.check_logs, 16, key, log);
+        });
+    }
+
+    fn hear_github_pull_files(&self, repo: String, number: u64, head: String, files: Vec<alton_proto::PullFile>) {
+        self.github.update(|g| {
+            let key = (repo, number, head);
+            g.pull_files_errors.remove(&key);
+            if g.pull_files_loading.as_ref() == Some(&key) {
+                g.pull_files_loading = None;
+            }
+            Self::insert_bounded(&mut g.pull_files, 16, key, files);
+        });
+    }
+
+    fn hear_opened(&self, session: SessionId, openers: Vec<Opener>, opener: Option<String>) {
+        let heard = Shown { session, loaded: true, openers, opener };
+        let news = |shown: &Option<Shown>| {
+            shown.as_ref().is_some_and(|shown| shown.session == heard.session && *shown != heard)
+        };
+        if self.shown.with_untracked(news) {
+            self.shown.set(Some(heard));
+        }
+    }
+
+    fn device_ids(devices: &[alton_proto::Device]) -> Vec<DeviceId> {
+        devices.iter().map(|device| device.id.clone()).collect()
+    }
+
+    fn hear_devices(&self, devices: Vec<alton_proto::Device>) {
+        if devices.len() > self.devices.with_untracked(Vec::len) {
+            self.invited.set(None);
+        }
+        if self.devices.with_untracked(|prev| Self::device_ids(prev)) != Self::device_ids(&devices) {
+            self.ask(Call::Computers {});
+        }
+        self.devices.set(devices);
+    }
+
+    fn hear_settings(&self, settings: HostSettings) {
+        self.checking_agents.set(false);
+        self.heard_updating(&settings);
+        self.settings.set(Some(settings));
+    }
+
+    fn hear_permissions(&self, stand: Permissions) {
+        if self.permissions.with_untracked(|now| now.as_ref() != Some(&stand)) {
+            self.permissions.set(Some(stand));
+        }
+    }
+
+    fn hear_picture(&self, picture: alton_proto::Picture) {
+        if self.looking.with_untracked(Option::is_some) {
+            self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.shown(picture.clone())));
+            self.look_in(LOOK_AGAIN);
+        }
+    }
+
+    fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> bool {
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|c| c.scope == incoming.scope && c.producer == incoming.producer && c.id == incoming.id)
+        {
+            *existing = incoming.clone();
+            false
+        } else {
+            list.push(incoming.clone());
+            true
+        }
+    }
+
+    fn hear_canvas(&self, incoming: Canvas) {
+        let mut is_new = false;
+        self.canvases.update(|list| {
+            is_new = Self::upsert_canvas(list, &incoming);
+        });
+        if is_new {
+            self.canvas_arrived.set(Some((
+                incoming.scope,
+                incoming.producer,
+                incoming.id,
+                incoming.focus,
+                incoming.rev,
+            )));
+        }
+    }
+
+    fn hear_canvas_removed(&self, scope: CanvasScope, producer: String, id: String) {
+        self.canvases.update(|list| {
+            list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
+        });
+    }
+
+    fn hear_role_invoked(&self, parent: SessionId, child: SessionId, role: String) {
+        let next = self.role_invoked.with_untracked(|cur| cur.as_ref().map_or(1, |(_, _, _, t)| t + 1));
+        self.role_invoked.set(Some((parent, child, role, next)));
+    }
+
+    fn hear_session_files(&self, session: SessionId, from: String, files: Vec<HandedFile>) {
+        self.heard_files(Files { session, from: Some(from), files, attached: false });
+    }
+
+    fn hear_file_read(&self, session: SessionId, file: ShownFile) {
+        let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
+        if matches {
+            if alton_proto::shows_kept_pictures(&file.text)
+                && self.sent_along.with_untracked(|all| !all.contains_key(&session))
+            {
+                self.ask(Call::Attached { session: session.clone() });
+            }
+            let name = SharedString::from(file.name.clone());
+            let path = file.path.clone();
+            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file) }));
+        }
+    }
+
+    fn hear_attached(&self, session: SessionId, from: String, files: Vec<HandedFile>) {
+        let along = timeline::Attached { from: from.clone(), files: files.clone() };
+        self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
+        self.heard_files(Files { session, from: Some(from), files, attached: true });
+    }
+
+    fn fail_github_loading(&self, why: &str) {
+        self.github.update(|g| {
+            g.list_loading = false;
+            g.detail_loading = false;
+            g.asked = None;
+            if let Some(key) = g.check_log_loading.take() {
+                g.check_log_errors.insert(key, why.to_owned());
+            }
+            if let Some(key) = g.pull_files_loading.take() {
+                g.pull_files_errors.insert(key, why.to_owned());
+            }
+        });
+    }
+
+    fn clear_unloaded_views(&self, why: &str) {
+        if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {
+            let msg = SharedString::from(why.to_owned());
+            self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(msg.clone())));
+        }
+        if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| !shown.loaded)) {
+            self.shown.set(None);
+        }
+        if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
+            self.files.set(None);
+        }
+        if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
+            self.opened_file.set(None);
+        }
+    }
+
+    fn hear_refused(&self, why: String) {
+        self.trying.set(false);
+        self.adding.set(false);
+        self.fail_github_loading(&why);
+        self.drafts.hold_for_fork(None);
+        self.simulators.refused(&why);
+        self.clear_unloaded_views(&why);
+        self.say(why);
+    }
+}

@@ -5,7 +5,7 @@ use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
 use super::{
-    turn::{kept_lines, quotable},
+    prose::{kept_lines, numbered_code_blocks, quotable},
     words,
 };
 use crate::{
@@ -79,19 +79,24 @@ pub struct RoleCardStatus {
     pub read_only: bool,
 }
 
+type RoleStatusFn = Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>;
+type RoleRanSinceFn = Rc<dyn Fn(&str, u64) -> Option<SessionId>>;
+type RoleRunFn = Rc<dyn Fn(&str, &str)>;
+type SendToMainFn = Rc<dyn Fn(&str)>;
+
 /// How role cards in a timeline learn of their sidecars and open them beside the chat.
 #[derive(Clone)]
 pub struct RoleCards {
-    pub status: Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>,
+    pub status: RoleStatusFn,
     pub open: Rc<dyn Fn(&SessionId)>,
     /// The sidecar of a role (by handle) in this session that has begun a turn since a moment
     /// (ms): the run an offer from then led to.
-    pub ran_since: Rc<dyn Fn(&str, u64) -> Option<SessionId>>,
+    pub ran_since: RoleRanSinceFn,
     /// Runs a role (by handle) in this session with what it is asked.
-    pub run: Rc<dyn Fn(&str, &str)>,
+    pub run: RoleRunFn,
     /// When the timeline is a `@role` sidecar, hands a reply's words back to the parent main
     /// session's composer as a quoted draft. `None` on non-sidecar timelines.
-    pub send_to_main: Option<Rc<dyn Fn(&str)>>,
+    pub send_to_main: Option<SendToMainFn>,
 }
 
 /// A role's hook offering to run it, in the same grammar: `@reviewer · After changes`, why, what
@@ -496,7 +501,7 @@ pub(super) fn automated_card(
                     .px_3()
                     .py_2p5()
                     .child(quotable(
-                        super::turn::numbered_code_blocks(words::reading(
+                        numbered_code_blocks(words::reading(
                             text_view(),
                             move || kept_lines(&prompt()).into(),
                             Vec::new(),

@@ -173,6 +173,7 @@ impl Worktree {
         initialized
     }
 
+    #[cfg(test)]
     pub(crate) fn remove(&self) -> bool {
         self.remove_settled(false)
     }

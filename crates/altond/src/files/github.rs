@@ -134,7 +134,10 @@ pub(crate) async fn check_quota(home: &Path, folder: &Path) -> Option<QuotaStatu
     let told = ask(folder, &["api", "rate_limit"]).await?;
     let status = parse_rate_limit(&told, now)?;
     if let Ok(raw) = serde_json::to_string(&status) {
-        let _ = std::fs::write(&cache_path, raw);
+        let tmp = home.join(format!("github-rate.json.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, raw).is_ok() {
+            let _ = std::fs::rename(&tmp, &cache_path);
+        }
     }
     Some(status)
 }
@@ -299,10 +302,35 @@ pub(crate) struct PrSnapshot {
 pub(crate) struct PrRemark {
     pub id: String,
     pub author: String,
+    pub author_association: Option<String>,
     pub body: String,
     pub path: Option<String>,
     pub line: Option<u32>,
     pub updated_ms: u64,
+}
+
+impl PrRemark {
+    /// Whether this remark comes from a trusted repository collaborator or known review bot
+    /// eligible to wake a local session unattended when `auto_wake` is enabled.
+    pub(crate) fn trusted_for_auto_wake(&self) -> bool {
+        let author = self.author.trim().to_ascii_lowercase();
+        let known_bot = matches!(
+            author.as_str(),
+            "coderabbitai"
+                | "coderabbitai[bot]"
+                | "copilot-pull-request-reviewer"
+                | "copilot-pull-request-reviewer[bot]"
+                | "github-actions"
+                | "github-actions[bot]"
+        );
+        if known_bot {
+            return true;
+        }
+        match self.author_association.as_deref() {
+            None => true,
+            Some(assoc) => matches!(assoc, "OWNER" | "MEMBER" | "COLLABORATOR"),
+        }
+    }
 }
 
 const PR_DETAIL_GRAPHQL: &str = r#"
@@ -379,11 +407,11 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 50) {
         nodes {
           id isResolved path line
-          comments(last: 1) { nodes { id body updatedAt author { login } } }
+          comments(last: 1) { nodes { id body updatedAt authorAssociation author { login } } }
         }
       }
       comments(last: 20) {
-        nodes { id body updatedAt author { login } }
+        nodes { id body updatedAt authorAssociation author { login } }
       }
     }
   }
@@ -1200,26 +1228,37 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
     let number = pr["number"].as_u64()?;
     let viewer = told["data"]["viewer"]["login"].as_str().unwrap_or_default().to_owned();
     let checks = graphql_checks(pr);
-    let mut remarks: Vec<PrRemark> = graphql_threads(pr)
-        .into_iter()
-        .filter(|t| !t.resolved)
-        .map(|t| PrRemark {
-            id: t.id,
-            author: t.author,
-            body: t.body,
-            path: (!t.path.is_empty()).then_some(t.path),
-            line: t.line,
-            updated_ms: t.updated_ms,
+    let mut remarks: Vec<PrRemark> = pr["reviewThreads"]["nodes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|t| !t["isResolved"].as_bool().unwrap_or(false))
+        .filter_map(|t| {
+            let last = t["comments"]["nodes"].as_array()?.last()?;
+            let id = last["id"].as_str().or_else(|| t["id"].as_str())?.to_owned();
+            let path = t["path"].as_str().unwrap_or_default().to_owned();
+            Some(PrRemark {
+                id,
+                author: last["author"]["login"].as_str().unwrap_or_default().to_owned(),
+                author_association: last["authorAssociation"].as_str().map(str::to_owned),
+                body: last["body"].as_str().unwrap_or_default().to_owned(),
+                path: (!path.is_empty()).then_some(path),
+                line: t["line"].as_u64().map(|n| n as u32),
+                updated_ms: parse_iso_ms(last["updatedAt"].as_str()),
+            })
         })
         .collect();
-    for comment in parse_comments(pr["comments"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default()) {
+    for node in pr["comments"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(id) = node["id"].as_str().filter(|id| !id.is_empty()) else { continue };
         remarks.push(PrRemark {
-            id: comment.id,
-            author: comment.author,
-            body: comment.body,
+            id: id.to_owned(),
+            author: node["author"]["login"].as_str().unwrap_or_default().to_owned(),
+            author_association: node["authorAssociation"].as_str().map(str::to_owned),
+            body: node["body"].as_str().unwrap_or_default().to_owned(),
             path: None,
             line: None,
-            updated_ms: comment.updated_ms,
+            updated_ms: parse_iso_ms(node["updatedAt"].as_str()),
         });
     }
     Some(PrSnapshot {

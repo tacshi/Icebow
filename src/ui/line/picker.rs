@@ -522,7 +522,7 @@ where
                 .shadow_lg()
                 .child(shown)
         };
-        crate::ui::motion::animate_popover(
+        super::motion::animate_popover(
             popover()
                 .open(move || Some(listed.get()))
                 // Escape clears what is typed first, and only then closes the popover.

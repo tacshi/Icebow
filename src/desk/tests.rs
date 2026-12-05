@@ -1,0 +1,222 @@
+use nsh_core::prelude::PastedFile;
+
+use alton_proto::{AgentCommand, Project, ProjectId};
+
+use super::{
+    asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
+    pasted_name, picked_name, search_words, written_in,
+};
+
+fn project(name: &str, added_ms: u64) -> Project {
+    Project {
+        id: ProjectId(name.into()),
+        name: name.into(),
+        path: format!("/code/{name}"),
+        repository: true,
+        branch: None,
+        github: false,
+        github_repo: None,
+        added_ms,
+    }
+}
+
+#[test]
+fn quota_link_opens_the_quota_sheet() {
+    assert!(super::is_quota_link("alton1://quota"));
+    assert!(super::is_quota_link("alton1://quota/"));
+    assert!(super::is_quota_link("ALTON1://QUOTA?source=widget"));
+    assert!(!super::is_quota_link("alton1://quotas"));
+    assert!(!super::is_quota_link("alton1://pair/abc"));
+}
+
+#[test]
+fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
+    let session = |projects: &[&str], updated_ms| alton_proto::SessionSummary {
+        role_hooks_muted: false,
+        pinned: false,
+        id: alton_proto::SessionId(format!("w{updated_ms}")),
+        title: String::new(),
+        asked: None,
+        projects: projects.iter().map(|name| (*name).to_owned()).collect(),
+        state: alton_proto::SessionState::Done,
+        says: String::new(),
+        updated_ms,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 0,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let sessions = [session(&["tides"], 500), session(&["tides", "harbour"], 900), session(&[], 950)];
+    assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");
+    assert_eq!(last_used(&project("harbour", 100), &sessions), 900, "one of several folders a session works in");
+    assert_eq!(last_used(&project("build", 300), &sessions), 300, "no session yet: when it was added");
+    assert_eq!(last_used(&project("alton", 1000), &sessions), 1000, "added after its last session");
+    let ranked = most_recent_first(vec![
+        ("mac", project("build", 300), 300),
+        ("mac", project("tides", 100), 900),
+        ("pc", project("harbour", 100), 900),
+        ("pc", project("alton", 1000), 1000),
+    ]);
+    let names: Vec<String> = ranked.into_iter().map(|(_, project, _)| project.name).collect();
+    assert_eq!(names, ["alton", "tides", "harbour", "build"], "used at once, they keep their order");
+}
+
+#[test]
+fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
+    // As the computers list them: this Mac's, then the PC's. Alton and build came before
+    // hosts kept when a project was added.
+    let listed = vec![
+        ("mac", project("alton", 0)),
+        ("mac", project("tides", 300)),
+        ("pc", project("build", 0)),
+        ("pc", project("harbour", 200)),
+    ];
+    let names: Vec<String> = in_order_added(listed).into_iter().map(|(_, project)| project.name).collect();
+    assert_eq!(names, ["alton", "build", "harbour", "tides"]);
+}
+
+#[test]
+fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_does() {
+    let command =
+        |name: &str, about: &str| AgentCommand { name: name.into(), about: about.into(), hint: String::new() };
+    let review = command("code-review", "Review the changes since a fixed point");
+    assert_eq!(found_by(&review, "code"), Some(0));
+    assert_eq!(found_by(&review, "review"), Some(1));
+    assert_eq!(found_by(&review, "fixed point"), Some(2));
+    assert_eq!(found_by(&review, "deploy"), None);
+}
+
+#[test]
+fn a_pasted_picture_or_video_with_no_name_of_its_own_is_numbered_beside_the_others() {
+    let shot = PastedFile::image(vec![0x89, b'P', b'N', b'G']);
+    assert_eq!(pasted_name(&shot, &[]), "Pasted image.png");
+    let taken = ["Pasted image.png".to_owned(), "Pasted image 2.png".to_owned()];
+    assert_eq!(pasted_name(&shot, &taken[..1]), "Pasted image 2.png");
+    assert_eq!(pasted_name(&shot, &taken), "Pasted image 3.png");
+    let clip = PastedFile::new("video.mov", "video/quicktime", Vec::new());
+    assert_eq!(pasted_name(&clip, &[]), "Pasted video.mov");
+    assert_eq!(pasted_name(&clip, &["Pasted video.mov".to_owned()]), "Pasted video 2.mov");
+    let named_clip = PastedFile::new("demo.mp4", "video/mp4", Vec::new());
+    assert_eq!(pasted_name(&named_clip, &[]), "demo.mp4");
+    let chart = PastedFile::new("tide chart.png", "image/png", Vec::new());
+    assert_eq!(pasted_name(&chart, &[]), "tide chart.png");
+    let document = PastedFile::new("tides.pdf", "application/pdf", Vec::new());
+    assert_eq!(pasted_name(&document, &["tides.pdf".to_owned()]), "tides 2.pdf");
+    let nameless = PastedFile::new("", "application/octet-stream", Vec::new());
+    assert_eq!(pasted_name(&nameless, &[]), "Pasted file");
+}
+
+#[test]
+fn a_gallery_pick_keeps_its_suggested_name_and_extension_without_doubling_it() {
+    assert_eq!(picked_name("IMG_0349", "/tmp/item/IMG_0349.MOV", "Video"), "IMG_0349.MOV");
+    assert_eq!(picked_name("clip.mov", "/tmp/item/clip.mov", "Video"), "clip.mov");
+    assert_eq!(picked_name("clip.MOV", "/tmp/item/clip.mov", "Video"), "clip.MOV");
+    assert_eq!(picked_name("screen.recording", "/tmp/item/out.mp4", "Video"), "screen.recording.mp4");
+    assert_eq!(picked_name("", "/tmp/item/RPReplay_Final.mp4", "Video"), "RPReplay_Final.mp4");
+    assert_eq!(picked_name("../clip", "/tmp/item/temp.mov", "Video"), "clip.mov");
+    assert_eq!(picked_name("..", "/tmp/item/temp.mov", "Video"), "temp.mov");
+    assert_eq!(picked_name("", "", "Video"), "Video");
+}
+
+#[test]
+fn staged_gallery_picks_keep_their_order_and_number_duplicates() {
+    let root = std::env::temp_dir().join(format!("mf-gallery-stage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut count = 0;
+    let first = fresh_slot(&root, 42, &mut count, "IMG_0001.MOV").unwrap();
+    let second = fresh_slot(&root, 42, &mut count, "IMG_0001.MOV").unwrap();
+    std::fs::write(first.join(".picked"), b"one").unwrap();
+    std::fs::write(second.join(".picked"), b"two").unwrap();
+    let kept = finish_staged(
+        vec![(first, "IMG_0001.MOV".into()), (second, "IMG_0001.MOV".into())],
+        vec!["IMG_0001.MOV".into()],
+    )
+    .unwrap();
+    let names: Vec<_> = kept.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+    assert_eq!(names, ["IMG_0001 2.MOV", "IMG_0001 3.MOV"]);
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), b"one");
+    assert_eq!(std::fs::read(&kept[1]).unwrap(), b"two");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
+    let (title, about) = ("Fix the tide table", "tide-tables\nHigh water at Whitby is now right.");
+    let found = |typed: &str| found_in(title, about, &search_words(typed));
+    assert_eq!(found("TIDE"), Some(0));
+    assert_eq!(found("  fix   table "), Some(0));
+    assert_eq!(found("whitby"), Some(1));
+    assert_eq!(found("tide whitby"), Some(1));
+    assert_eq!(found("tide harbour"), None);
+}
+
+#[test]
+fn an_at_that_begins_a_word_and_ends_what_is_typed_asks_for_a_session() {
+    assert_eq!(asked_for("@"), Some(""));
+    assert_eq!(asked_for("Do the same as @Buil"), Some("Buil"));
+    assert_eq!(asked_for("line one\n@ti"), Some("ti"));
+    assert_eq!(asked_for("write to ada@example.com"), None);
+    assert_eq!(asked_for("@Build the"), None);
+    assert_eq!(asked_for("no at here"), None);
+}
+
+#[test]
+fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
+    assert_eq!(written_in("Check @sta", "w12"), "Check w12 ");
+    assert_eq!(written_in("@", "[@moon.rs](src/moon.rs)"), "[@moon.rs](src/moon.rs) ");
+    assert_eq!(written_in("Check", "w7 on The studio PC"), "Check w7 on The studio PC ");
+    assert_eq!(written_in("mail ada@example.com ", "w4"), "mail ada@example.com w4 ");
+}
+
+#[test]
+fn auto_pick_role_agent_prefers_different_signed_in_agent_with_quota() {
+    let make = |id: &str, name: &str, signed_in: Option<bool>, remaining: u8| alton_proto::AgentOffer {
+        id: id.into(),
+        name: name.into(),
+        found: true,
+        signed_in,
+        quota: Some(alton_proto::AgentQuota {
+            windows: vec![alton_proto::QuotaWindow {
+                id: "5h".into(),
+                label: "5-hour".into(),
+                remaining_pct: remaining,
+                window_mins: 300,
+                ..Default::default()
+            }],
+            spent: remaining == 0,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let agents = vec![
+        make("agy", "Antigravity", Some(true), 80),
+        make("claude-agent-acp", "Claude Code", Some(true), 25),
+        make("codex-acp", "Codex", Some(true), 70),
+    ];
+    // Main session is Antigravity -> picks Codex (different provider, healthier quota than Claude).
+    assert_eq!(super::auto_pick_role_agent(&agents, "Antigravity").unwrap().id, "codex-acp");
+    // Main session is Codex -> picks Antigravity.
+    assert_eq!(super::auto_pick_role_agent(&agents, "Codex").unwrap().id, "agy");
+    // Only one agent -> falls back to it.
+    assert_eq!(super::auto_pick_role_agent(&agents[..1], "Antigravity").unwrap().id, "agy");
+}

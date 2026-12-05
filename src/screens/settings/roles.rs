@@ -83,7 +83,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 SharedString::from(format!("{agent} \u{00b7} {access}"))
             })
         };
-        let header = nsh_base::button()
+        let header = crate::ui::pressable()
             .w_full()
             .flex_row()
             .items_center()

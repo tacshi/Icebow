@@ -1,20 +1,8 @@
 use std::{rc::Rc, time::Duration};
 
 use alton_proto::{HandedFile, Mention, Quote, SessionId};
-use nsh_base::{
-    ButtonElement, TextViewElement, TextViewLinkPressEvent, TextViewLinks, TextViewPart, TextViewParts,
-    TextViewSelectionEvent, TextViewStyles, button as base_button, input, text_view,
-    text_view::{Block as TextBlock, CodeBlock, CustomNode, Document},
-    theme,
-};
-use nsh_core::{
-    ResizeMode,
-    element::{ImageSrc, Style, StyleRefinement, desktop::MenuItem},
-    keymap::Modifiers,
-    platform::Os,
-    prelude::*,
-    time::unix_ms,
-};
+use nsh_base::{ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view, text_view::CustomNode, theme};
+use nsh_core::{ResizeMode, element::ImageSrc, prelude::*, time::unix_ms};
 
 use super::{
     asking::plan_tile,
@@ -23,29 +11,29 @@ use super::{
         AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice,
         spawned_notice,
     },
-    pictures, words,
+    pictures,
+    prose::{Held, kept_lines, numbered_code_blocks, quotable, runnable},
+    words,
 };
 use crate::{
-    stage::{Stage, SurfaceId},
     timeline::{
         Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, RoleCard, Said, SpawnedCard,
         Stands, Visual, Work, ago, is_video, lasted,
     },
     ui::{
-        button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
+        button::{Size as ButtonSize, Variant, button, focus_ring, message_act},
         icons::{Icon, icon, icon_of},
-        layout::kept_in_view,
         line::{Along, Fill, Naming, Shown, went_along},
         motion,
         status::breathing_dot,
-        text::{STRONG, Type, label, mono, quoted},
+        text::{STRONG, Type, label, quoted},
         tokens::{self, Corner, Ink},
     },
 };
 
 const DOT_SLOT: f32 = 14.0;
 
-fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, stage: Option<Stage>) -> View {
+fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(Going) + Copy + 'static) -> View {
     let title = move || {
         let card = shown();
         if card.title.is_empty() { card.id } else { card.title }
@@ -70,10 +58,8 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, stage: Option<St
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("Open canvas {}", title()))))
         .on_press(move || {
-            if let Some(stage) = stage {
-                let card = untracked(shown);
-                stage.open(SurfaceId::canvas(card.producer.as_ref(), card.id.as_ref()));
-            }
+            let card = untracked(shown);
+            on_go(Going::Canvas { producer: card.producer, id: card.id });
         })
         .child(
             view()
@@ -111,13 +97,6 @@ const FORK_SAID: &str = "A new session goes on from just before this. This one s
 const FORK_REPLY: &str = "A new session goes on from here. This one stays as it is.";
 const REWIND: &str = "Takes this message, and all that came after it, out of the conversation.";
 const EDIT: &str = "Change it and send. It takes the place of this message and all after it.";
-const SHELLS: [&str; 11] = ["sh", "bash", "zsh", "shell", "fish", "powershell", "pwsh", "ps1", "cmd", "bat", "batch"];
-const CODE_SIZE: f32 = 13.0;
-const CODE_LINE: f32 = 1.6;
-const CODE_LINE_HEIGHT: f32 = CODE_SIZE * CODE_LINE;
-const CODE_ACTIONS_INSET: f32 = 6.0;
-const CODE_ACTION_SIZE: f32 = 24.0;
-const CODE_COPIED: Duration = Duration::from_millis(1500);
 
 fn clock() -> ReadSignal<f64> {
     every(TICKS)
@@ -274,146 +253,6 @@ fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
 
 fn styled(shown: TextViewElement) -> TextViewElement {
     shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(|| theme().foreground)
-}
-
-pub(crate) fn is_shell_language(language: Option<&str>) -> bool {
-    let Some(lang) = language.map(str::trim).filter(|lang| !lang.is_empty()) else {
-        return false;
-    };
-    SHELLS.iter().any(|shell| shell.eq_ignore_ascii_case(lang))
-}
-
-fn trimmed_code(code: &str) -> &str {
-    code.strip_suffix('\n').unwrap_or(code)
-}
-
-fn code_line_numbers(code: &str) -> String {
-    let lines = trimmed_code(code).split('\n').count().max(1);
-    let mut out = String::with_capacity(lines * 4);
-    for n in 1..=lines {
-        if n > 1 {
-            out.push('\n');
-        }
-        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{n}"));
-    }
-    out
-}
-
-fn mono_font() -> SharedString {
-    theme().font_mono.clone().unwrap_or_else(|| SharedString::from("monospace"))
-}
-
-fn code_action_button(
-    icon_el: impl IntoElement,
-    label: impl Fn() -> SharedString + 'static,
-    on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    base_button()
-        .w(px(CODE_ACTION_SIZE))
-        .h(px(CODE_ACTION_SIZE))
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().accent).text_color(|| theme().foreground))
-        .active(|s| s.bg(|| theme().accent.opacity(0.8)).scale(0.95))
-        .focus_visible(focus_ring)
-        .transition_transform()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .accessibility_label(move || Some(label()))
-        .on_press(on_press)
-        .child(icon_el)
-}
-
-fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy + 'static>) -> AnyElement {
-    let hover = is_desktop();
-    let copied = signal(false);
-    let copy_text = code.code.clone();
-    let copy_btn = code_action_button(
-        icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 14.0),
-        move || SharedString::from(if copied.get() { "Copied" } else { "Copy" }),
-        move || {
-            drop(set_clipboard(copy_text.clone()));
-            copied.set(true);
-            spawn(async move {
-                timer(CODE_COPIED).await;
-                let _ = copied.try_set(false);
-            });
-        },
-    );
-    let run_btn = on_run.filter(|_| is_shell_language(code.language.as_deref())).map(|run| {
-        let command: SharedString = code.code.clone().into();
-        code_action_button(icon(Icon::Run, 14.0), || SharedString::from("Run"), move || run(command.clone()))
-    });
-    let header = view()
-        .flex_row()
-        .items_center()
-        .gap(px(2.0))
-        .when(hover, |h| {
-            h.absolute()
-                .top(px(CODE_ACTIONS_INSET))
-                .right(px(CODE_ACTIONS_INSET))
-                .rounded(px(6.0))
-                .bg(|| theme().muted)
-                .opacity(0.0)
-                .group_hover(|s| s.opacity(1.0))
-                .transition_opacity()
-                .duration(motion::INSTANT)
-        })
-        .when(!hover, |h| h.justify_end().pt(px(CODE_ACTIONS_INSET)).px(px(CODE_ACTIONS_INSET)))
-        .child(copy_btn)
-        .child(run_btn);
-    let (above, over) = if hover { (None, Some(header)) } else { (Some(header), None) };
-    let top_pad = if above.is_some() { 4.0 } else { 14.0 };
-
-    let numbers = text(code_line_numbers(&code.code))
-        .font_family(mono_font)
-        .text_size(px(CODE_SIZE))
-        .line_height(px(CODE_LINE_HEIGHT))
-        .tabular_nums()
-        .text_right()
-        .text_color(|| theme().muted_foreground)
-        .selectable(false);
-    let gutter = view().flex_none().items_end().pl(px(14.0)).pr(px(12.0)).pt(px(top_pad)).pb(px(14.0)).child(numbers);
-
-    let mut inner_code = code.clone();
-    inner_code.code = trimmed_code(&code.code).to_owned();
-    let inner_doc = Document::new(vec![TextBlock::CodeBlock(inner_code)]);
-    let inner = text_view().document(move || Some(inner_doc.clone())).styles(move || {
-        let mut styles = TextViewStyles::default();
-        styles.code_block = Some(
-            Style::from(StyleRefinement::default().border(px(0.0)).rounded(px(0.0)).bg(theme().muted.opacity(0.0)))
-                .into(),
-        );
-        styles.code_block_code =
-            Some(Style::from(StyleRefinement::default().pl(px(12.0)).pr(px(16.0)).pt(px(top_pad)).pb(px(14.0))).into());
-        styles
-    });
-    let body = view().flex_row().items_start().child(gutter).child(view().flex_1().min_w(px(0.0)).child(inner));
-
-    view()
-        .relative()
-        .flex_col()
-        .when(hover, |b| b.group())
-        .rounded(|| tokens::corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
-        .text_size(px(CODE_SIZE))
-        .line_height(px(CODE_LINE_HEIGHT))
-        .child(above)
-        .child(body)
-        .child(over)
-        .into_element()
-}
-
-pub(super) fn numbered_code_blocks(shown: TextViewElement) -> TextViewElement {
-    shown.render_code_block(|code: &CodeBlock| code_block_view(code, None::<fn(SharedString)>))
-}
-
-fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
-    shown.render_code_block(move |code: &CodeBlock| code_block_view(code, Some(on_run)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -758,13 +597,6 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         ))
 }
 
-pub type LinkHandler = Rc<dyn Fn(&str, Modifiers) -> bool>;
-
-/// Intercepts link presses inside Markdown prose, returning `true` when the app handled the URL
-/// itself instead of opening it in the external browser.
-#[derive(Clone)]
-pub struct OpenLink(pub LinkHandler);
-
 /// The stretches of a conversation's work the person opened to their steps or folded ([`Folds`]),
 /// as whoever keeps the conversation remembers them. Provided over [`history`], they show as the
 /// person left them when the conversation is drawn anew, as when they come back to its session;
@@ -779,76 +611,6 @@ impl Unfolded {
 
     fn fold(self, at: usize, live: bool) {
         self.0.update(|folds| folds.turn(at, live));
-    }
-}
-
-/// Whether an overlay (such as Settings) covers the surface a quote reply card sits on. While
-/// covered, the reply card releases keyboard focus so Escape dismisses the overlay instead of the
-/// quote, keeps an empty draft open, and takes focus back once the overlay closes.
-#[derive(Clone, Copy)]
-pub struct QuoteCover(Memo<bool>);
-
-impl QuoteCover {
-    pub fn new(covered: impl Fn() -> bool + 'static) -> Self {
-        Self(computed(covered))
-    }
-
-    pub fn get(self) -> bool {
-        self.0.get()
-    }
-
-    pub fn get_untracked(self) -> bool {
-        self.0.get_untracked()
-    }
-}
-
-/// How many passages of a conversation are being quoted right now: words selected to quote, or a
-/// reply card open on them. Provided over [`history`], floating controls such as `Latest` can step
-/// aside while the person is quoting.
-#[derive(Clone, Copy)]
-pub struct Quoting {
-    active: Signal<usize>,
-    kept: Stored<usize>,
-}
-
-impl Default for Quoting {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Quoting {
-    pub fn new() -> Self {
-        Self { active: signal(0), kept: stored(0) }
-    }
-
-    pub fn active(self) -> bool {
-        self.active.get() > 0
-    }
-
-    fn set(self, now: bool) {
-        if let Some(next) = self.kept.try_with(|count| {
-            *count = if now { *count + 1 } else { count.saturating_sub(1) };
-            *count
-        }) {
-            let _ = self.active.try_set(next);
-        }
-    }
-
-    fn track(self, active: impl Fn() -> bool + 'static) {
-        let was = Rc::new(std::cell::Cell::new(false));
-        let held = was.clone();
-        effect(move || {
-            let now = active();
-            if held.replace(now) != now {
-                self.set(now);
-            }
-        });
-        cleanup(move || {
-            if was.replace(false) {
-                self.set(false);
-            }
-        });
     }
 }
 
@@ -963,8 +725,13 @@ pub fn history(
     let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Folds::default())));
     words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
-    let keyed =
-        move || blocks().into_iter().enumerate().map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>();
+    let window_limit = signal(120usize);
+    let hidden_count = computed(move || blocks().len().saturating_sub(window_limit.get()));
+    let keyed = move || {
+        let all = blocks();
+        let skip = all.len().saturating_sub(window_limit.get());
+        all.into_iter().enumerate().skip(skip).map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>()
+    };
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
         let said_of =
             move || block.with(|(_, block)| if let Block::Said(said) = block { Some(said.clone()) } else { None });
@@ -1027,8 +794,7 @@ pub fn history(
                         },
                     })
                 };
-                let stage = use_context::<Stage>();
-                canvas_card(shown, stage).into_element()
+                canvas_card(shown, on_go).into_element()
             }
             Shape::Role => {
                 let shown = move || {
@@ -1135,6 +901,23 @@ pub fn history(
             }
         })
         .on_mouse_up(move |_: &MouseEvent| held.set(false))
+        .child(when(
+            move || hidden_count.get() > 0,
+            move || {
+                view().items_center().py_1().child(
+                    button(Variant::Default, ButtonSize::Sm, move || {
+                        let hidden = hidden_count.get();
+                        let chunk = hidden.min(120);
+                        if hidden <= 120 {
+                            SharedString::from(format!("Show {hidden} earlier items"))
+                        } else {
+                            SharedString::from(format!("Show {chunk} earlier items ({hidden} older)"))
+                        }
+                    })
+                    .on_press(move || window_limit.update(|limit| *limit = limit.saturating_add(120))),
+                )
+            },
+        ))
         .child(each(keyed, |keyed: &((usize, Shape), Block)| keyed.0, block))
 }
 
@@ -1171,14 +954,6 @@ pub fn reading_document(
     reading(words, on_ask, on_run)
 }
 
-pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
-    scroll()
-        .max_h(px(320.0))
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .child(view().p_2p5().child(mono(text, Type::Micro).selectable(true).text_color(|| theme().foreground)))
-}
-
 fn said(
     of: impl Fn() -> Said + Copy + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
@@ -1193,6 +968,7 @@ fn said(
         let said = of();
         said.files.iter().map(sent_file).chain(said.mentions.iter().map(pointed_at)).collect::<Vec<_>>()
     };
+    let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
     let bubble = when(has_bubble, move || {
         view()
@@ -1202,7 +978,11 @@ fn said(
             .gap_2()
             .rounded(|| tokens::corner(Corner::Largest))
             .bg(|| theme().muted)
-            .child(each(about, |quote: &Quote| quote.words.clone(), move |quote, _| sent_quote(quote, on_look)))
+            .child(each(
+                about_keyed,
+                |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
+                move |item, _| sent_quote(item, on_look),
+            ))
             .child(when(
                 move || !words().trim().is_empty(),
                 move || {
@@ -1356,37 +1136,16 @@ fn pointed_at(session: &Mention) -> Along {
 }
 
 const BUBBLE: f32 = 0.8;
-const FENCES: [&str; 2] = ["```", "~~~"];
-
-pub(super) fn kept_lines(words: &str) -> String {
-    let mut fenced = None;
-    let mut kept = String::with_capacity(words.len() + 16);
-    let mut lines = words.split('\n').peekable();
-    while let Some(line) = lines.next() {
-        kept.push_str(line);
-        let Some(next) = lines.peek() else { break };
-        if let Some(fence) = FENCES.into_iter().find(|fence| line.trim_start().starts_with(fence)) {
-            fenced = match fenced {
-                None => Some(fence),
-                Some(open) if open == fence => None,
-                open => open,
-            };
-        }
-        let flows_on = fenced.is_none() && !line.trim().is_empty() && !next.trim().is_empty();
-        kept.push_str(if flows_on { "  \n" } else { "\n" });
-    }
-    kept
-}
 /// A quote sent with a message, and what the person said about it under it. A picture quoted
 /// shows small, opened by `on_look` when pressed.
 fn sent_quote(
-    quote: ReadSignal<Quote>,
+    quote: ReadSignal<(usize, Quote)>,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> View {
-    let words = move || SharedString::from(quote.with(|quote| quote.words.clone()));
-    let reply = move || SharedString::from(quote.with(|quote| quote.reply.clone()));
+    let words = move || SharedString::from(quote.with(|(_, quote)| quote.words.clone()));
+    let reply = move || SharedString::from(quote.with(|(_, quote)| quote.reply.clone()));
     // A quote is known by its words, so what it quotes stays what it was.
-    let picture = quote.with_untracked(|quote| {
+    let picture = quote.with_untracked(|(_, quote)| {
         quote
             .quoted_picture()
             .map(|(name, at)| (SharedString::from(name.to_owned()), SharedString::from(at.to_owned())))
@@ -1396,7 +1155,7 @@ fn sent_quote(
         None => quoted(words),
     };
     view().gap_1p5().child(shown).child(when(
-        move || quote.with(|quote| !quote.reply.is_empty()),
+        move || quote.with(|(_, quote)| !quote.reply.is_empty()),
         move || {
             text(reply)
                 .text_size(px(tokens::prose()))
@@ -1474,290 +1233,12 @@ fn sent_pictures(
     )
 }
 
-#[derive(Clone, PartialEq)]
-struct Marked {
-    words: SharedString,
-    over: Span,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Span {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl Span {
-    const REACH: f32 = 12.0;
-
-    fn holds(self, (x, y): (f32, f32)) -> bool {
-        (self.left - Self::REACH..=self.right + Self::REACH).contains(&x)
-            && (self.top - Self::REACH..=self.bottom + Self::REACH).contains(&y)
-    }
-
-    fn quote_at(self, let_go: Option<(f32, f32)>, room: f32) -> (f32, f32) {
-        let middle = (self.left + self.right) / 2.0;
-        let x = let_go.filter(|&at| self.holds(at)).map_or(middle, |(x, _)| x);
-        let left = (x - QUOTE_WIDTH / 2.0).min(room - QUOTE_WIDTH).max(0.0);
-        (left, self.top - QUOTE_HEIGHT - 8.0)
-    }
-}
-
-/// The words being replied to, and where the Quote button that opened the reply stood: the reply
-/// grows out of it, up and to the right, as far as there is room.
-#[derive(Clone, PartialEq)]
-struct Replying {
-    words: SharedString,
-    at: (f32, f32),
-}
-
-impl Replying {
-    fn left(&self, room: f32) -> f32 {
-        self.at.0.min(room - REPLY_WIDTH).max(0.0)
-    }
-
-    fn bottom(&self, tall: f32) -> f32 {
-        tall - self.at.1 - QUOTE_HEIGHT
-    }
-}
-
-/// Whether a mouse button is down over the conversation: words a drag is still selecting are
-/// offered for quoting once it lets go.
-#[derive(Clone, Copy)]
-struct Held(Signal<bool>);
-
-const QUOTE_WIDTH: f32 = 84.0;
-const QUOTE_HEIGHT: f32 = 30.0;
-const REPLY_WIDTH: f32 = 320.0;
-const LINGER: Duration = Duration::from_millis(400);
-
 fn answer(
     words: impl Fn() -> SharedString + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
     quotable(told(words, on_run).gap_2p5(), on_ask)
-}
-
-pub(super) fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
-    let held = use_context::<Held>().map(|held| held.0);
-    let held = move || held.is_some_and(|held| held.get());
-    let marked = signal(None::<Marked>);
-    let settled = signal(true);
-    let replying = signal(None::<Replying>);
-    if let Some(quoting) = use_context::<Quoting>() {
-        quoting.track(move || marked.with(Option::is_some) || replying.with(Option::is_some));
-    }
-    let typed = signal(String::new());
-    let let_go = signal(None::<(f32, f32)>);
-    let room = signal((f32::INFINITY, 0.0_f32));
-    effect(move || {
-        if !held() {
-            settled.set(true);
-        }
-    });
-    let selected = move |text: &str, bounds: Option<Bounds<Points>>| {
-        let words = SharedString::from(text.split_whitespace().collect::<Vec<_>>().join(" "));
-        match bounds {
-            Some(bounds) if !words.is_empty() => {
-                let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
-                let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
-                settled.set(!untracked(held));
-                marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
-            }
-            _ => {
-                let was = marked.get_untracked();
-                spawn(async move {
-                    timer(LINGER).await;
-                    if marked.get_untracked() == was {
-                        marked.set(None);
-                    }
-                });
-            }
-        }
-    };
-    let at = move || {
-        let over = marked.with(|marked| marked.as_ref().map(|marked| marked.over));
-        over.map_or((0.0, 0.0), |over| over.quote_at(let_go.get(), room.get().0))
-    };
-    let quote = move || {
-        if let Some(marked) = marked.get_untracked() {
-            typed.set(String::new());
-            replying.set(Some(Replying { words: marked.words, at: untracked(at) }));
-        }
-        marked.set(None);
-    };
-    let open_link = use_context::<OpenLink>();
-    let shown = shown
-        .links(TextViewLinks::Report)
-        .on_link_press(move |event: &TextViewLinkPressEvent| {
-            if event.url.starts_with('#') {
-                return;
-            }
-            let handled = open_link.as_ref().is_some_and(|open| (open.0)(&event.url, event.modifiers));
-            if !handled {
-                drop(open_url(event.url.to_string()));
-            }
-        })
-        .selectable(true);
-    // iPhone and iPad have an edit menu over a selection, so Quote is in it, after Select All: the
-    // selection is the outer view's, which holds the menu's items and reports what is selected.
-    let in_menu = os() == Os::Ios;
-    let shown = if in_menu {
-        view()
-            .selectable(true)
-            .selection_menu(vec![MenuItem::new("Quote").on_select(quote)])
-            .on_text_selection_change(move |event: &TextSelectionEvent| selected(&event.text, event.bounds))
-            .child(shown)
-            .into_element()
-    } else {
-        shown
-            .on_selection_change(move |event: &TextViewSelectionEvent| selected(&event.text, event.bounds))
-            .into_element()
-    };
-    let close = move || {
-        replying.set(None);
-        typed.set(String::new());
-    };
-    let keep = move || {
-        if let Some(replying) = replying.get_untracked() {
-            on_ask(Quote { words: replying.words.to_string(), reply: typed.get_untracked().trim().to_owned() });
-        }
-        close();
-    };
-    let offered = move || !in_menu && replying.with(Option::is_none) && marked.with(Option::is_some) && settled.get();
-    let ask = when(offered, move || {
-        view().absolute().left(move || px(at().0)).top(move || px(at().1)).child(
-            nsh_base::button()
-                .w(px(QUOTE_WIDTH))
-                .h(px(QUOTE_HEIGHT))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_1p5()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .text_color(|| theme().foreground)
-                .shadow_lg()
-                .transition_all()
-                .duration(motion::INSTANT)
-                .hover(|s| s.bg(|| theme().muted))
-                .focus_visible(focus_ring)
-                .accessibility_label(|| Some(SharedString::from("Quote this and say something about it")))
-                .on_press(quote)
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
-                .child(label("Quote", Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)),
-        )
-    });
-    let reply = when(
-        move || replying.with(Option::is_some),
-        move || {
-            let shown =
-                move || replying.get().map(|replying| (replying.left(room.get().0), replying.bottom(room.get().1)));
-            let words = move || {
-                replying.with(|replying| replying.as_ref().map(|replying| replying.words.clone()).unwrap_or_default())
-            };
-            view()
-                .absolute()
-                .left(move || px(shown().map_or(0.0, |(left, _)| left)))
-                .bottom(move || px(shown().map_or(0.0, |(_, bottom)| bottom)))
-                .w(px(REPLY_WIDTH))
-                .max_w(relative(1.0))
-                .child(kept_in_view(reply_card(words, typed, keep, close)))
-        },
-    );
-    view()
-        .relative()
-        .on_layout(move |bounds: &Bounds<Points>| room.set((bounds.size.width.0, bounds.size.height.0)))
-        .on_mouse_up(move |event: &MouseEvent| let_go.set(Some((event.position.x.0, event.position.y.0))))
-        .child(shown)
-        .child(ask)
-        .child(reply)
-}
-
-/// The Quote button grown into a card: the words it quotes, and a field for what the person says
-/// about them. Enter keeps both for the next message; Escape, or leaving it empty, lets them go.
-pub(crate) fn reply_card(
-    words: impl Fn() -> SharedString + 'static,
-    typed: Signal<String>,
-    keep: impl Fn() + Copy + 'static,
-    close: impl Fn() + Copy + 'static,
-) -> View {
-    let field_ref = element_ref();
-    let focused = signal(true);
-    let returns = Rc::new(std::cell::Cell::new(false));
-    let covered = use_context::<QuoteCover>();
-    let is_covered = move || covered.is_some_and(QuoteCover::get);
-    if let Some(covered) = covered {
-        let was = std::cell::Cell::new(covered.get_untracked());
-        let returns = returns.clone();
-        effect(move || {
-            let now = covered.get();
-            if was.replace(now) == now {
-                return;
-            }
-            if now {
-                let had = focused.get_untracked();
-                returns.set(had);
-                if had {
-                    field_ref.blur();
-                }
-            } else if returns.replace(false) {
-                field_ref.focus();
-            }
-        });
-    }
-    let field = input()
-        .element_ref(&field_ref)
-        .value(move || typed.get())
-        .on_change(move |text: &str| typed.set(text.to_owned()))
-        .on_submit(move |_: &str| keep())
-        .on_key_press(move |key: &str| {
-            if key == "Escape" && !untracked(is_covered) {
-                close();
-            }
-        })
-        .on_focus(move || focused.set(true))
-        .on_blur(move || {
-            focused.set(false);
-            spawn(async move {
-                timer(LINGER).await;
-                if !focused.get_untracked()
-                    && !untracked(is_covered)
-                    && typed.with_untracked(|typed| typed.trim().is_empty())
-                {
-                    close();
-                }
-            });
-        })
-        .auto_focus(true)
-        .placeholder("Say something about it")
-        .placeholder_color(|| color(theme().muted_foreground))
-        .caret_color(|| color(theme().ring))
-        .label("What you say about the quoted words")
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(LINE_BUTTON))
-        // A Mac's field reaches 2 points past the input on each side, where its cell starts the
-        // text: padded by as much, text longer than the field stops inside it, a whole gap before
-        // the send button.
-        .px_0p5()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
-    let send = commit_icon_button(|| Icon::Send, || "Quote it").on_press(keep);
-    view()
-        .w_full()
-        .p_2()
-        .gap_2()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .shadow_lg()
-        .child(quoted(words))
-        .child(view().flex_row().items_center().gap_2().pl_0p5().child(field).child(send))
 }
 
 #[cfg(test)]
@@ -1770,42 +1251,12 @@ mod tests {
     }
 
     #[test]
-    fn what_the_person_said_keeps_each_line_they_broke_but_not_inside_code() {
-        assert_eq!(kept_lines("this default state.\nWhat do you think?"), "this default state.  \nWhat do you think?");
-        assert_eq!(kept_lines("one\n\ntwo"), "one\n\ntwo");
-        assert_eq!(kept_lines("run\n```\nmake a\nmake b\n```\nthen"), "run  \n```\nmake a\nmake b\n```  \nthen");
-        assert_eq!(kept_lines("only"), "only");
-    }
-
-    #[test]
     fn quote_snippet_collapses_whitespace_and_truncates_cleanly() {
         assert_eq!(quote_snippet("  First line\n\n  second   line  "), "First line second line");
         let long = "word ".repeat(80);
         let clipped = quote_snippet(&long);
         assert!(clipped.ends_with('\u{2026}'));
         assert!(clipped.chars().count() <= QUICK_QUOTE_MAX_CHARS);
-    }
-
-    #[test]
-    fn a_reply_grows_up_and_right_out_of_the_quote_button_and_stays_inside() {
-        let replying = Replying { words: "at 02:14".into(), at: (100.0, 12.0) };
-        assert_eq!(replying.left(600.0), 100.0);
-        assert_eq!(replying.left(380.0), 380.0 - REPLY_WIDTH, "kept inside on the right");
-        assert_eq!(replying.left(200.0), 0.0, "narrower than it, from the left");
-        assert_eq!(replying.bottom(300.0), 300.0 - 12.0 - QUOTE_HEIGHT, "its foot where the button's was");
-    }
-
-    #[test]
-    fn quote_goes_above_where_the_pointer_let_go_or_else_the_middle() {
-        let two_lines = Span { left: 0.0, top: 40.0, right: 600.0, bottom: 82.0 };
-        let at = |let_go| two_lines.quote_at(let_go, 600.0).0;
-        assert_eq!(two_lines.quote_at(None, 600.0).1, 40.0 - QUOTE_HEIGHT - 8.0);
-        assert_eq!(at(Some((180.0, 75.0))), 180.0 - QUOTE_WIDTH / 2.0);
-        assert_eq!(at(None), 300.0 - QUOTE_WIDTH / 2.0);
-        assert_eq!(at(Some((180.0, 400.0))), 300.0 - QUOTE_WIDTH / 2.0, "a press elsewhere");
-        assert_eq!(at(Some((10.0, 60.0))), 0.0, "kept inside on the left");
-        assert_eq!(at(Some((595.0, 60.0))), 600.0 - QUOTE_WIDTH, "kept inside on the right");
-        assert_eq!(two_lines.quote_at(Some((40.0, 60.0)), 50.0).0, 0.0, "narrower than it, from the left");
     }
 
     #[test]
@@ -1847,52 +1298,11 @@ mod tests {
     }
 
     #[test]
-    fn quoting_stays_active_across_passages_and_clears_when_done() {
-        let runtime = nsh_core::element::Runtime::default();
-        let _entered = runtime.enter();
-        let quoting = Quoting::new();
-        assert!(!quoting.active());
-
-        let first = signal(false);
-        let second = signal(false);
-        quoting.track(move || first.get());
-        quoting.track(move || second.get());
-        assert!(!quoting.active());
-
-        first.set(true);
-        assert!(quoting.active());
-        second.set(true);
-        assert!(quoting.active());
-        first.set(false);
-        assert!(quoting.active(), "still active while another passage is being quoted");
-        second.set(false);
-        assert!(!quoting.active());
-    }
-
-    #[test]
     fn step_line_change_stats_split_without_touching_commands() {
         assert_eq!(split_step_changes("Edit src/main.rs +12 -4"), ("Edit src/main.rs", Some("+12"), Some("-4")));
         assert_eq!(split_step_changes("Write notes.md +8"), ("Write notes.md", Some("+8"), None));
         assert_eq!(split_step_changes("Edit old.rs -3"), ("Edit old.rs", None, Some("-3")));
         assert_eq!(split_step_changes("Read scripts/publish.sh"), ("Read scripts/publish.sh", None, None));
         assert_eq!(split_step_changes("Run git log -5"), ("Run git log -5", None, None));
-    }
-
-    #[test]
-    fn code_line_numbers_count_lines_without_trailing_blank_line() {
-        assert_eq!(code_line_numbers(""), "1");
-        assert_eq!(code_line_numbers("git status"), "1");
-        assert_eq!(code_line_numbers("fn a() {}\nfn b() {}"), "1\n2");
-        assert_eq!(code_line_numbers("fn a() {}\nfn b() {}\n"), "1\n2");
-        assert_eq!(code_line_numbers("a\n\nc"), "1\n2\n3");
-    }
-
-    #[test]
-    fn shell_languages_match_case_insensitively() {
-        assert!(is_shell_language(Some("bash")));
-        assert!(is_shell_language(Some(" SH ")));
-        assert!(is_shell_language(Some("pwsh")));
-        assert!(!is_shell_language(Some("rust")));
-        assert!(!is_shell_language(None));
     }
 }

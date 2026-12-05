@@ -1,18 +1,18 @@
 mod desk;
 mod drafts;
 mod host;
-mod looking;
 mod prefs;
 mod presence;
+mod remote;
 mod scanner;
 mod screens;
-mod simulator;
 mod stage;
 mod terminal;
 mod timeline;
 mod ui;
-mod unlock;
 mod voice;
+
+pub(crate) use remote::{looking, simulator, unlock};
 
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowPlacement},

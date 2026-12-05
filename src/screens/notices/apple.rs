@@ -109,6 +109,16 @@ impl ForeignNotificationHandler for Hears {
         type Home = Box<dyn Fn() -> Option<std::path::PathBuf> + Send>;
         let asked = match Opens::read(&notification.user_info) {
             Some(Opens::Session { host, session, answers: Some(answers) }) => {
+                #[cfg(target_os = "ios")]
+                if !super::push_token::verify_pushed_answers(
+                    &host,
+                    &session,
+                    &answers,
+                    notification.user_info["verified"].as_str(),
+                ) {
+                    log::warn!("notices: rejected unverified interactive push action for {}", session.0);
+                    return;
+                }
                 let home: Home = Box::new(move || crate::desk::home_of(&host));
                 Some((home, session, answers.request, answers.allow, answers.deny))
             }

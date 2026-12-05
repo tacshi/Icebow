@@ -192,7 +192,7 @@ extern "C" fn browsed(
         (owned(name), owned(kind), owned(domain))
     };
     let (name, kind, domain) = owned;
-    if !browsing.found.iter().any(|found| found.name == name) {
+    if !browsing.found.iter().any(|found| found.interface == interface && found.name == name) {
         browsing.found.push(Found { interface, name, kind, domain });
     }
     browsing.last = Some(Instant::now());

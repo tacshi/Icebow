@@ -68,23 +68,36 @@ fn own_host(home: &Path) -> Result<Own, String> {
     Ok(Own { client, updates, host, reach, name })
 }
 
-fn reached(folder: &Path, name: &str) -> Result<(Client, Receiver<Update>, Option<String>), String> {
+fn reached(
+    folder: &Path,
+    name: &str,
+    remove_if_unpaired: bool,
+) -> Result<(Client, Receiver<Update>, Option<String>), String> {
     let (other, updates) = connected(Host::Linked { home: folder.to_path_buf(), code: None, name: name.to_owned() });
     let mut called = None;
+    let mut unpaired = false;
     let paired = heard(&updates, |update| match update {
         Update::Host(name) => {
             called = Some(name.clone());
             None
         }
-        Update::Link(Link::Connected) => Some(()),
+        Update::Link(Link::Connected) => Some(Ok(())),
+        Update::Link(Link::Unpaired) => {
+            unpaired = true;
+            Some(Err("That computer did not keep this device.".to_owned()))
+        }
         _ => None,
     });
-    if let Err(why) = paired {
-        drop(other);
-        let _ = std::fs::remove_dir_all(folder);
-        return Err(why);
+    match paired {
+        Ok(Ok(())) => Ok((other, updates, called)),
+        Ok(Err(why)) | Err(why) => {
+            drop(other);
+            if unpaired && remove_if_unpaired {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+            Err(why)
+        }
     }
-    Ok((other, updates, called))
 }
 
 fn bring(
@@ -123,8 +136,12 @@ pub fn join(home: &Path, code: &str, name: &str, hosts: bool) -> Result<Joined, 
         }
         Ok(folder)
     };
+    let existed = match &given {
+        alton_link::Given::Far(t) => alton_link::other(home, &t.host).exists(),
+        alton_link::Given::Near(_) => false,
+    };
     let folder = pair::pair(&given, name, place)?;
-    let (other, updates, called) = reached(&folder, name)?;
+    let (other, updates, called) = reached(&folder, name, !existed)?;
     if let Some(own) = own {
         bring(own, &folder, &other, &updates, called.clone(), name)?;
     }
@@ -138,11 +155,12 @@ pub fn introduce(home: &Path, via: &Host, computer: &Computer, name: &str, hosts
     if itself.as_ref() == Some(&computer.id) || alton_link::paired(&folder) {
         return Err("This device already sees that computer.".to_owned());
     }
+    let existed = folder.exists();
     let device = alton_link::device_of(&folder).map_err(|why| format!("This device could not keep its key: {why}."))?;
     crate::ask(via, Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() })?;
     alton_link::pair_with(&folder, &computer.id, &computer.reach, &computer.name)
         .map_err(|why| format!("This device could not keep that computer: {why}."))?;
-    let (other, updates, called) = reached(&folder, name)?;
+    let (other, updates, called) = reached(&folder, name, !existed)?;
     if let Some(own) = own {
         bring(own, &folder, &other, &updates, called.clone(), name)?;
     }

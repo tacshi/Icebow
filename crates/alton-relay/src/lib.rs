@@ -1,7 +1,7 @@
 mod token;
 
 use std::{
-    net::{Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     path::PathBuf,
     sync::Arc,
 };
@@ -52,9 +52,16 @@ impl Relay {
                     acme = acme.contact(vec![format!("mailto:{contact}")]);
                 }
                 let certificate = CertConfig::LetsEncrypt { acme_config: acme, server_config_builder: tls };
-                let mut relay = RelayConfig::new((Ipv6Addr::UNSPECIFIED, 80));
-                relay.tls = Some(TlsConfig::new((Ipv6Addr::UNSPECIFIED, 443), certificate));
-                config.quic = Some(QuicConfig::new((Ipv6Addr::UNSPECIFIED, DEFAULT_RELAY_QUIC_PORT)));
+                let force_v4 = cfg!(any(windows, target_os = "openbsd"))
+                    || std::env::var_os("ALTON_RELAY_BIND_IPV4").is_some_and(|v| v == "1" || v == "true");
+                let bind_ip: IpAddr = if force_v4 || UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_err() {
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                } else {
+                    IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                };
+                let mut relay = RelayConfig::new((bind_ip, 80));
+                relay.tls = Some(TlsConfig::new((bind_ip, 443), certificate));
+                config.quic = Some(QuicConfig::new((bind_ip, DEFAULT_RELAY_QUIC_PORT)));
                 relay
             }
         };

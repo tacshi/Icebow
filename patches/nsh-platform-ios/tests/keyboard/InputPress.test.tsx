@@ -6,7 +6,7 @@
 import { expect, open, test } from "nsh/test";
 
 test("a tap on an input presses it after its focus, and not the row around it", async () => {
-  const app = await open("./InputPress.tsx");
+  const app = await open("./fixtures/InputPress.tsx");
   await app.press("id:field");
   await app.waitFor("text:log:focus field,press field");
   // A second tap, on the focused field's padding.
@@ -20,7 +20,7 @@ test("a tap on an input presses it after its focus, and not the row around it", 
 });
 
 test("an input that does not listen leaves the tap to no one", async () => {
-  const app = await open("./InputPress.tsx");
+  const app = await open("./fixtures/InputPress.tsx");
   // A real touch: `press` needs a pressable view.
   await app.drag("id:quiet", { x: 0, y: 0 });
   await app.waitFor("text:log:focus quiet");
@@ -29,7 +29,7 @@ test("an input that does not listen leaves the tap to no one", async () => {
 });
 
 test("a drag or a touch held on an input's text is no press", async () => {
-  const app = await open("./InputPress.tsx");
+  const app = await open("./fixtures/InputPress.tsx");
   await app.press("id:field");
   await app.waitFor("text:log:focus field,press field");
   await app.drag("id:field", { x: 60, y: 0 });

@@ -84,11 +84,24 @@ pub fn stop() -> Result<String> {
 
 #[cfg(unix)]
 fn terminate_pid(pid: u32) {
+    let Ok(comm) = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output() else { return };
+    let name = String::from_utf8_lossy(&comm.stdout);
+    if !name.to_ascii_lowercase().contains("altond") {
+        return;
+    }
     let _ = Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).output();
 }
 
 #[cfg(windows)]
 fn terminate_pid(pid: u32) {
+    let mut check = Command::new("tasklist");
+    check.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+    std::os::windows::process::CommandExt::creation_flags(&mut check, CREATE_NO_WINDOW);
+    if let Ok(out) = check.output()
+        && !String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("altond")
+    {
+        return;
+    }
     let mut cmd = Command::new("taskkill");
     cmd.args(["/PID", &pid.to_string(), "/F"]);
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
@@ -154,13 +167,14 @@ fn shell_path() -> Option<OsString> {
     use std::io::Read;
     const MARK: &str = "__ALTON_PATH__";
     let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    let mut shell = Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("echo {MARK}; printenv PATH; echo {MARK}")])
+    let mut cmd = Command::new(shell);
+    cmd.args(["-l", "-c", &format!("echo {MARK}; printenv PATH; echo {MARK}")])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut shell = cmd.spawn().ok()?;
+    let pid = shell.id();
     let mut out = shell.stdout.take()?;
     let (said, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -169,6 +183,13 @@ fn shell_path() -> Option<OsString> {
         let _ = said.send(text);
     });
     let text = heard.recv_timeout(SHELL_ANSWERS);
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 1
+    {
+        unsafe {
+            let _ = libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
     let _ = shell.kill();
     let _ = shell.wait();
     let path = text.ok()?.split(MARK).nth(1)?.trim().to_owned();

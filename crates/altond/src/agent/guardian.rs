@@ -103,8 +103,11 @@ const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".dock
 pub(super) fn review_read_only(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
     let call = &params["toolCall"];
     let kind = call["kind"].as_str().unwrap_or("");
-    if let Some(summary) = super::tool::auto_allow(call) {
+    if let Some(summary) = super::tool::auto_allow_read_only(call) {
         return Verdict::Allow(summary.to_owned());
+    }
+    if super::tool::auto_allow(call).is_some() {
+        return Verdict::Deny("This role runs read-only; mutating Alton tools are blocked.".into());
     }
     match kind {
         "read" | "search" => match classify_file_tool(call, kind, allowed_roots) {
@@ -204,10 +207,12 @@ fn is_read_only_git(command: &[String]) -> bool {
     }
     let Some(sub) = command.get(i).map(String::as_str) else { return false };
     let rest = &command[i + 1..];
-    // `--output=<file>` writes a file; `-O<cmd>` / `--open-files-in-pager` and `--ext-diff` run one.
+    // `--output=<file>` writes a file; `-O<cmd>` / `--open-files-in-pager` and `--ext-diff` run one;
+    // `--no-index` compares arbitrary files outside the repository.
     let runs_or_writes = rest.iter().any(|a| {
         let a = a.as_str();
-        a.starts_with("--output")
+        a == "--no-index"
+            || a.starts_with("--output")
             || a.starts_with("--open-files-in-pager")
             || a == "--ext-diff"
             || (sub == "grep" && a.starts_with("-O"))
@@ -313,6 +318,9 @@ fn classify_execute(params: &Value, allowed_roots: &[PathBuf]) -> Classification
 fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> bool {
     let Some(raw_prog) = command.first() else { return false };
     let prog = base_program(raw_prog);
+    if prog == "git" {
+        return git_touches_disallowed_path(command, allowed_roots);
+    }
     let inspects_paths = matches!(
         prog,
         "cat"
@@ -351,31 +359,90 @@ fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> boo
         let candidate = if let Some((_, rhs)) = arg.split_once('=') {
             if arg.starts_with('-') { rhs } else { arg.as_str() }
         } else if arg.starts_with('-') {
-            continue;
+            // Check attached path on short flags like `grep -f/etc/passwd` or `jq -f~/.ssh/config`.
+            let rest = if !arg.starts_with("--") && arg.len() > 2 { &arg[2..] } else { "" };
+            if rest.starts_with('~') || rest.contains('/') || rest.contains('\\') {
+                rest
+            } else {
+                continue;
+            }
         } else {
             arg.as_str()
         };
-        if candidate.is_empty() {
+        if is_disallowed_candidate(candidate, &roots) {
+            return true;
+        }
+    }
+    false
+}
+
+fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> bool {
+    let roots = expanded_roots(allowed_roots);
+    let mut i = 1;
+    let mut after_double_dash = false;
+    while i < command.len() {
+        let arg = command[i].as_str();
+        if after_double_dash {
+            if is_disallowed_candidate(arg, &roots) {
+                return true;
+            }
+            i += 1;
             continue;
         }
-        if candidate.starts_with('~') {
-            return true;
+        if arg == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
         }
-        let path = Path::new(candidate);
-        if is_sensitive_path(path) {
-            return true;
-        }
-        let has_parent = path.components().any(|c| matches!(c, Component::ParentDir));
-        if path.is_absolute() || has_parent {
-            if roots.is_empty() {
+        if matches!(arg, "-C" | "--git-dir" | "--work-tree") {
+            let Some(dir) = command.get(i + 1).map(String::as_str) else { return true };
+            if is_disallowed_candidate(dir, &roots) {
                 return true;
             }
-            let resolved = resolve_target_path(candidate, &roots[0]).unwrap_or_else(|| {
-                if path.is_absolute() { normalize_lexical(path) } else { normalize_lexical(&roots[0].join(path)) }
-            });
-            if is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root)) {
-                return true;
-            }
+            i += 2;
+            continue;
+        }
+        if let Some(dir) = arg
+            .strip_prefix("--git-dir=")
+            .or_else(|| arg.strip_prefix("--work-tree="))
+            .or_else(|| arg.strip_prefix("-C"))
+            .filter(|rest| !rest.is_empty() && (arg.contains('=') || arg.starts_with("-C")))
+            && is_disallowed_candidate(dir, &roots)
+        {
+            return true;
+        }
+        if !arg.starts_with('-')
+            && (arg.starts_with('~') || arg.starts_with('/') || arg.contains(".."))
+            && is_disallowed_candidate(arg, &roots)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_disallowed_candidate(candidate: &str, roots: &[PathBuf]) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if candidate.starts_with('~') {
+        return true;
+    }
+    let path = Path::new(candidate);
+    if is_sensitive_path(path) {
+        return true;
+    }
+    let has_parent = path.components().any(|c| matches!(c, Component::ParentDir));
+    if path.is_absolute() || has_parent {
+        if roots.is_empty() {
+            return true;
+        }
+        let resolved = resolve_target_path(candidate, &roots[0]).unwrap_or_else(|| {
+            if path.is_absolute() { normalize_lexical(path) } else { normalize_lexical(&roots[0].join(path)) }
+        });
+        if is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root)) {
+            return true;
         }
     }
     false
@@ -660,7 +727,7 @@ fn is_safe_command(command: &[String]) -> bool {
     let sub = command.get(1).map(String::as_str);
     let args = if command.len() > 1 { &command[1..] } else { &[] };
 
-    if READ_ONLY_PROGRAMS.contains(&prog) {
+    if READ_ONLY_PROGRAMS.contains(&prog) && !writes_or_runs(prog, args) {
         return true;
     }
     match prog {
@@ -921,9 +988,31 @@ mod tests {
             "sed -i '' 's/a/b/g' foo.txt",
             "cat ~/.ssh/id_rsa",
             "cat /etc/passwd",
+            "cat $HOME/.ssh/id_rsa",
+            "rg $'--pre=sh' needle",
+            "grep -f/etc/passwd needle",
+            "git -C /etc log -n 1",
+            "git diff -- /etc/passwd",
             "rg secret ../outside.txt",
         ] {
             assert_eq!(classify(&exec_req(cmd), &roots), Classification::HardGate, "expected HardGate for `{cmd}`");
+        }
+        for not_safe in [
+            "rg --pre=sh needle",
+            "fd -x rm",
+            "fd --exec-batch touch",
+            "yq -i .a=1 file.yaml",
+            "sort -o out.txt src/lib.rs",
+            "tree -o out.txt",
+            "file -C -m magic",
+            "git fetch --upload-pack=sh origin",
+            "git diff --no-index a b",
+            "git diff --output=out.patch",
+        ] {
+            assert!(
+                !matches!(classify(&exec_req(not_safe), &roots), Classification::Safe(_)),
+                "`{not_safe}` must never classify as Safe"
+            );
         }
     }
 
@@ -1057,9 +1146,35 @@ mod tests {
             "uniq src.rs out.txt",
             "file -C -m magic",
             "date 0101000026",
+            "cat $HOME/.ssh/id_rsa",
+            "rg $'--pre=touch' needle",
+            "grep -f/etc/passwd needle",
+            "git diff --no-index /etc/passwd /dev/null",
+            "git -C /etc show HEAD",
         ] {
             assert!(matches!(runs(writes_or_runs), Verdict::Deny(_)), "{writes_or_runs} must be blocked");
         }
+        assert!(matches!(
+            review_read_only(
+                &json!({ "toolCall": { "name": "mcp__alton__list_computers" } }),
+                std::slice::from_ref(&root)
+            ),
+            Verdict::Allow(_)
+        ));
+        assert!(matches!(
+            review_read_only(
+                &json!({ "toolCall": { "name": "mcp__alton__start_session" } }),
+                std::slice::from_ref(&root)
+            ),
+            Verdict::Deny(_)
+        ));
+        assert!(matches!(
+            review_read_only(
+                &json!({ "toolCall": { "name": "mcp__alton__run_on_computer" } }),
+                std::slice::from_ref(&root)
+            ),
+            Verdict::Deny(_)
+        ));
         for reads in [
             "git -C . log --oneline -5",
             "git diff HEAD --stat",

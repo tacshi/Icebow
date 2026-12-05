@@ -46,9 +46,10 @@ nsh_package() {
 }
 
 remove_stale_builds() {
+  local target_dir="${CARGO_TARGET_DIR:-$ROOT/target}"
   local info line output dep stale deps removed=""
   local sep=$'\x1f' escaped='\ '
-  for info in "$ROOT"/target/*/nsh-app-*.d "$ROOT"/target/*/*/nsh-app-*.d; do
+  for info in "$target_dir"/*/nsh-app-*.d "$target_dir"/*/*/nsh-app-*.d; do
     [[ -f "$info" ]] || continue
     IFS= read -r line <"$info" || true
     line="${line//"$escaped"/$sep}"

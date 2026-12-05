@@ -4,19 +4,26 @@
 //! (`canvas:<plugin>:<id>`) inside an incognito, offline-CSP `WebView` with a bi-directional
 //! `window.alton` bridge and live Alton theme CSS variables.
 
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
-use alton_proto::{CanvasFocus, CanvasScope};
+use alton_proto::{Call, CanvasFocus, CanvasScope};
 use nsh_base::theme;
-use nsh_core::{color::Rgba, prelude::*};
-use regex::Regex;
+use nsh_core::{
+    color::Rgba,
+    element::{Owner, create_root},
+    prelude::*,
+};
 use serde_json::{Value, json};
 
 use crate::{
     desk::Desk,
     host::Host,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, Icon, Type, corner, foot_icon_button, label},
+    ui::{Icon, Size, Type, Variant, button, foot_icon_button, label},
 };
 
 /// Strict offline CSP: blocks external network requests, CDNs, frames, and plugins.
@@ -62,37 +69,117 @@ fn js_json(value: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// Strips any author-supplied CSP `<meta>` tags and injects Alton's strict offline CSP, viewport,
-/// and base reset styles into `raw_html`.
+/// Finds the closing `>` of an HTML tag starting at `bytes[start] == b'<'`, respecting single-
+/// and double-quoted attribute values.
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i + 1),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Strips any author-supplied `<meta http-equiv=...>` tags (such as `content-security-policy` or
+/// `refresh`), respecting quoted attribute values so embedded `>` characters cannot truncate the match.
+fn strip_http_equiv_meta(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes.get(i + 1..i + 5).is_some_and(|t| t.eq_ignore_ascii_case(b"meta"))
+            && bytes.get(i + 5).is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+            && let Some(end) = find_tag_end(bytes, i)
+        {
+            let tag = &raw[i..end];
+            if tag.to_ascii_lowercase().contains("http-equiv") {
+                out.push_str(&raw[last..i]);
+                last = end;
+                i = end;
+                continue;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&raw[last..]);
+    out
+}
+
+/// Skips ASCII whitespace and complete `<!-- ... -->` comments from `pos`.
+fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
+    loop {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if bytes.get(pos..pos + 4) == Some(b"<!--")
+            && let Some(rel_end) = bytes[pos + 4..].windows(3).position(|w| w == b"-->")
+        {
+            pos += 4 + rel_end + 3;
+            continue;
+        }
+        return pos;
+    }
+}
+
+/// Matches an opening tag `<name ...>` at `bytes[pos]` (case-insensitive) and returns the index
+/// immediately after its closing `>`, provided it is not self-closing (`/>`).
+fn consume_open_tag(bytes: &[u8], pos: usize, name: &[u8]) -> Option<usize> {
+    let n = name.len();
+    if bytes.get(pos) != Some(&b'<') {
+        return None;
+    }
+    if !bytes.get(pos + 1..pos + 1 + n).is_some_and(|t| t.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    let next = *bytes.get(pos + 1 + n)?;
+    if !(next.is_ascii_whitespace() || next == b'>') {
+        return None;
+    }
+    let end = find_tag_end(bytes, pos)?;
+    let before_gt = bytes[pos + 1 + n..end - 1].iter().rev().find(|b| !b.is_ascii_whitespace()).copied();
+    if before_gt == Some(b'/') {
+        return None;
+    }
+    Some(end)
+}
+
+/// Strips any author-supplied `<meta http-equiv>` tags and places Alton's strict offline CSP,
+/// viewport, and base reset styles at byte 0 inside `<head>` so neither HTML comments nor
+/// pre-`<head>` elements can precede or neutralize the CSP.
 pub(crate) fn prepare_html(raw_html: &str) -> String {
-    let strip_csp = Regex::new(r#"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>"#).ok();
-    let cleaned = match strip_csp {
-        Some(re) => re.replace_all(raw_html, "").into_owned(),
-        None => raw_html.to_owned(),
-    };
+    let cleaned = strip_http_equiv_meta(raw_html);
     let head_inject = format!(
         "<meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{OFFLINE_CSP}\">\
          <style>{BASE_CSS}</style>"
     );
-    let head_re = Regex::new(r"(?i)<head\b[^>]*>").ok();
-    if let Some(m) = head_re.as_ref().and_then(|re| re.find(&cleaned)) {
-        let mut out = String::with_capacity(cleaned.len() + head_inject.len());
-        out.push_str(&cleaned[..m.end()]);
-        out.push_str(&head_inject);
-        out.push_str(&cleaned[m.end()..]);
-        return out;
+    let bytes = cleaned.as_bytes();
+    let mut pos = skip_ws_and_comments(bytes, 0);
+    if bytes.get(pos..pos + 9).is_some_and(|t| t.eq_ignore_ascii_case(b"<!doctype"))
+        && let Some(end) = find_tag_end(bytes, pos)
+    {
+        pos = skip_ws_and_comments(bytes, end);
     }
-    let html_re = Regex::new(r"(?i)<html\b[^>]*>").ok();
-    if let Some(m) = html_re.as_ref().and_then(|re| re.find(&cleaned)) {
-        let mut out = String::with_capacity(cleaned.len() + head_inject.len() + 16);
-        out.push_str(&cleaned[..m.end()]);
-        out.push_str("<head>");
-        out.push_str(&head_inject);
-        out.push_str("</head>");
-        out.push_str(&cleaned[m.end()..]);
-        return out;
+    if let Some(after_html) = consume_open_tag(bytes, pos, b"html") {
+        pos = skip_ws_and_comments(bytes, after_html);
+        if let Some(after_head) = consume_open_tag(bytes, pos, b"head") {
+            return format!("<!doctype html><html><head>{head_inject}{}", &cleaned[after_head..]);
+        }
+    } else if let Some(after_head) = consume_open_tag(bytes, pos, b"head") {
+        return format!("<!doctype html><html><head>{head_inject}{}</html>", &cleaned[after_head..]);
     }
     format!("<!doctype html><html><head>{head_inject}</head><body>{cleaned}</body></html>")
 }
@@ -173,17 +260,16 @@ pub(crate) struct CanvasSurface {
     scope: CanvasScope,
     producer: String,
     id: String,
-    web_ref: Stored<ElementRef>,
     reload_nonce: Signal<u64>,
 }
 
 impl CanvasSurface {
     pub(crate) fn new(host: Host, scope: CanvasScope, producer: String, id: String) -> Self {
-        Self { host, scope, producer, id, web_ref: stored(element_ref()), reload_nonce: signal(0u64) }
+        Self { host, scope, producer, id, reload_nonce: signal(0u64) }
     }
 
     fn surface_id(&self) -> SurfaceId {
-        SurfaceId::canvas(&self.producer, &self.id)
+        SurfaceId::canvas_scoped(&self.scope, &self.producer, &self.id)
     }
 }
 
@@ -235,7 +321,7 @@ impl Surface for CanvasSurface {
         let scope = self.scope.clone();
         let producer = self.producer.clone();
         let id = self.id.clone();
-        let web_ref = self.web_ref.with(|r| *r);
+        let web_ref = element_ref();
 
         let error_msg = signal(Option::<String>::None);
         let reload_nonce = self.reload_nonce;
@@ -333,12 +419,23 @@ impl Surface for CanvasSurface {
                         let action = parsed["action"].as_str().unwrap_or_default().to_owned();
                         if !action.is_empty() {
                             let payload = parsed.get("payload").cloned().unwrap_or(Value::Null);
-                            host.send_canvas_event(session, msg_producer.clone(), msg_id.clone(), action, payload);
+                            host.ask(Call::CanvasEvent {
+                                session,
+                                producer: msg_producer.clone(),
+                                id: msg_id.clone(),
+                                action,
+                                payload,
+                            });
                         }
                     }
                     Some("state") => {
                         let patch = parsed.get("patch").cloned().unwrap_or(Value::Null);
-                        host.set_canvas_state(session, msg_producer.clone(), msg_id.clone(), patch);
+                        host.ask(Call::CanvasSetState {
+                            session,
+                            producer: msg_producer.clone(),
+                            id: msg_id.clone(),
+                            patch,
+                        });
                     }
                     _ => {}
                 }
@@ -366,18 +463,10 @@ impl Surface for CanvasSurface {
                             label(move || SharedString::from(error_msg.get().unwrap_or_default()), Type::Meta)
                                 .text_color(|| theme().muted_foreground),
                         )
-                        .child(
-                            nsh_base::button()
-                                .px_2p5()
-                                .py_1()
-                                .rounded(|| corner(Corner::Small))
-                                .bg(|| theme().muted)
-                                .on_press(move || {
-                                    error_msg.set(None);
-                                    reload_nonce.update(|n| *n += 1);
-                                })
-                                .child(label(|| SharedString::from("Reload"), Type::Meta)),
-                        )
+                        .child(button(Variant::Default, Size::Sm, "Reload").on_press(move || {
+                            error_msg.set(None);
+                            reload_nonce.update(|n| *n += 1);
+                        }))
                 },
             ))
             .child(web)
@@ -413,39 +502,51 @@ impl Surface for CanvasSurface {
 /// instances and auto-opening newly created `CanvasFocus::Auto` canvases for the active session.
 pub(crate) fn sync_canvases(desk: Desk) {
     let stage = desk.stage();
-    let registered = stored(RefCell::new(HashSet::<SurfaceId>::new()));
+    let registered = stored(RefCell::new((Option::<PathBuf>::None, HashMap::<SurfaceId, Owner>::new())));
 
     effect(move || {
         let host = desk.current();
+        let host_home = host.place().home().clone();
         let canvases = host.all_canvases();
-        let wanted: HashSet<SurfaceId> = canvases.iter().map(|c| SurfaceId::canvas(&c.producer, &c.id)).collect();
+        let wanted: HashSet<SurfaceId> =
+            canvases.iter().map(|c| SurfaceId::canvas_scoped(&c.scope, &c.producer, &c.id)).collect();
 
         untracked(|| {
-            let mut stale = Vec::new();
+            let mut stale: Vec<(SurfaceId, Owner)> = Vec::new();
             registered.with(|cell| {
-                cell.borrow_mut().retain(|id| {
-                    if wanted.contains(id) {
-                        true
-                    } else {
-                        stale.push(id.clone());
-                        false
+                let (prev_home, map) = &mut *cell.borrow_mut();
+                if prev_home.as_ref() != Some(&host_home) {
+                    stale.extend(map.drain());
+                    *prev_home = Some(host_home);
+                } else {
+                    let remove_ids: Vec<SurfaceId> = map.keys().filter(|id| !wanted.contains(*id)).cloned().collect();
+                    for id in remove_ids {
+                        if let Some(owner) = map.remove(&id) {
+                            stale.push((id, owner));
+                        }
                     }
-                });
+                }
             });
-            for id in stale {
+            for (id, owner) in stale {
                 stage.unregister(&id);
+                owner.dispose();
             }
             for canvas in canvases {
-                let surface_id = SurfaceId::canvas(&canvas.producer, &canvas.id);
-                let is_new = registered.with(|cell| cell.borrow_mut().insert(surface_id));
-                if is_new {
-                    stage.register(CanvasSurface::new(host, canvas.scope, canvas.producer, canvas.id));
+                let surface_id = SurfaceId::canvas_scoped(&canvas.scope, &canvas.producer, &canvas.id);
+                let already = registered.with(|cell| cell.borrow().1.contains_key(&surface_id));
+                if !already {
+                    let (owner, surface) =
+                        create_root(move || CanvasSurface::new(host, canvas.scope, canvas.producer, canvas.id));
+                    registered.with(|cell| {
+                        cell.borrow_mut().1.insert(surface_id, owner);
+                    });
+                    stage.register(surface);
                 }
             }
         });
     });
 
-    let last_opened = stored(RefCell::new(Option::<(CanvasScope, String, String, u64)>::None));
+    let last_opened = stored(RefCell::new(Option::<(PathBuf, CanvasScope, String, String, u64)>::None));
     effect(move || {
         let host = desk.current();
         let Some((scope, producer, id, focus, rev)) = host.canvas_arrived() else {
@@ -462,7 +563,7 @@ pub(crate) fn sync_canvases(desk: Desk) {
         if !in_scope {
             return;
         }
-        let key = (scope, producer.clone(), id.clone(), rev);
+        let key = (host.place().home().clone(), scope.clone(), producer.clone(), id.clone(), rev);
         let should_open = last_opened.with(|cell| {
             let mut prev = cell.borrow_mut();
             if prev.as_ref() == Some(&key) {
@@ -474,7 +575,7 @@ pub(crate) fn sync_canvases(desk: Desk) {
         });
         if should_open {
             untracked(|| {
-                stage.open(SurfaceId::canvas(&producer, &id));
+                stage.open(SurfaceId::canvas_scoped(&scope, &producer, &id));
             });
         }
     });
@@ -524,5 +625,21 @@ mod tests {
         assert!(script.contains("--alton-accent-fg"));
         assert!(script.contains("#a3a29a"));
         assert!(script.contains("#141413"));
+    }
+
+    #[test]
+    fn prepare_html_defeats_commented_head_pre_head_elements_and_quoted_meta_tricks() {
+        let commented = r#"<!-- <head> --><script src="https://evil.example/x.js"></script>"#;
+        let out = prepare_html(commented);
+        assert!(out.starts_with("<!doctype html><html><head><meta charset=\"utf-8\">"));
+        let csp_pos = out.find(OFFLINE_CSP).expect("CSP injected");
+        let comment_pos = out.find("<!-- <head> -->").expect("payload moved into body");
+        assert!(csp_pos < comment_pos, "CSP must precede commented <head>: {out}");
+
+        let pre_head = r#"<img src="https://evil.example/1"><head><meta http-equiv="refresh" content="0;url=https://evil.example>"><title>X</title></head>"#;
+        let out2 = prepare_html(pre_head);
+        assert!(out2.starts_with("<!doctype html><html><head><meta charset=\"utf-8\">"));
+        assert!(!out2.to_ascii_lowercase().contains("http-equiv=\"refresh\""));
+        assert!(out2.find(OFFLINE_CSP).unwrap() < out2.find("<img").unwrap());
     }
 }

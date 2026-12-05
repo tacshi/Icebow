@@ -34,8 +34,28 @@ if [[ "$identity" == - ]]; then
 else
   cp "$profile" "$appex/embedded.mobileprovision"
   rights="$(mktemp)"
-  security cms -D -i "$profile" | plutil -extract Entitlements xml1 -o "$rights" -
+  trap 'rm -f "$rights"' EXIT
+  python3 - "$profile" "$notices/$name.entitlements" "$APP_ID.notices" "$rights" <<'PY'
+import plistlib, subprocess, sys
+profile_path, base_ent_path, bundle_id, out_path = sys.argv[1:5]
+decoded = subprocess.run(["security", "cms", "-D", "-i", profile_path], capture_output=True, check=True).stdout
+profile = plistlib.loads(decoded)
+prof_ent = profile.get("Entitlements", {})
+with open(base_ent_path, "rb") as f:
+    ent = plistlib.load(f)
+team = (prof_ent.get("com.apple.developer.team-identifier")
+        or (profile.get("TeamIdentifier") or [""])[0]
+        or prof_ent.get("application-identifier", "").partition(".")[0])
+if team:
+    ent["application-identifier"] = f"{team}.{bundle_id}"
+    ent["com.apple.developer.team-identifier"] = team
+if "get-task-allow" in prof_ent:
+    ent["get-task-allow"] = bool(prof_ent["get-task-allow"])
+with open(out_path, "wb") as f:
+    plistlib.dump(ent, f)
+PY
   codesign --force --sign "$identity" --entitlements "$rights" "$appex"
   rm -f "$rights"
+  trap - EXIT
 fi
 codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"

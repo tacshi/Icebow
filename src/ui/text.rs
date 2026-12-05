@@ -65,6 +65,14 @@ pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
     text(content).text_size(px(22.0)).font_weight(FontWeight::BOLD).font_family(DISPLAY.family)
 }
 
+pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
+    scroll()
+        .max_h(px(320.0))
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .child(view().p_2p5().child(mono(text, Type::Micro).selectable(true).text_color(|| theme().foreground)))
+}
+
 #[cfg(test)]
 mod tests {
     use nsh_base::Theme;

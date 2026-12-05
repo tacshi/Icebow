@@ -1,13 +1,44 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use hmac::{Hmac, Mac};
 use iroh_relay::server::{Access, AccessControl, ClientRequest};
+use sha2::{Digest, Sha256};
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let ha = Sha256::digest(a);
+    let hb = Sha256::digest(b);
+    ha.iter().zip(hb.iter()).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+fn invite_tag(secret: &str, bucket: u64) -> Option<String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
+    mac.update(format!("alton-relay-invite:{bucket}").as_bytes());
+    let full = mac.finalize().into_bytes();
+    Some(full[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
 
 pub(crate) fn kept(home: &Path) -> Result<String> {
     let path = home.join("token");
     if let Ok(kept) = std::fs::read_to_string(&path) {
         let kept = kept.trim();
         if !kept.is_empty() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(home) {
+                    let _ = std::fs::set_permissions(
+                        home,
+                        std::fs::Permissions::from_mode(meta.permissions().mode() & 0o700),
+                    );
+                }
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    let _ = std::fs::set_permissions(
+                        &path,
+                        std::fs::Permissions::from_mode(meta.permissions().mode() & 0o600),
+                    );
+                }
+            }
             return Ok(kept.to_owned());
         }
     }
@@ -47,8 +78,23 @@ impl Asked {
     }
 
     fn is(&self, brought: &str) -> bool {
-        let (ours, theirs) = (self.0.as_bytes(), brought.as_bytes());
-        ours.len() == theirs.len() && ours.iter().zip(theirs).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
+        if ct_eq(self.0.as_bytes(), brought.as_bytes()) {
+            return true;
+        }
+        let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.is_valid_invite(brought, now_secs)
+    }
+
+    fn is_valid_invite(&self, brought: &str, now_secs: u64) -> bool {
+        let Some(rest) = brought.strip_prefix("invite_") else { return false };
+        let Some((bucket_str, given_tag)) = rest.split_once('_') else { return false };
+        let Ok(bucket) = bucket_str.parse::<u64>() else { return false };
+        let now_bucket = now_secs / 300;
+        if now_bucket.abs_diff(bucket) > 1 {
+            return false;
+        }
+        let Some(expected) = invite_tag(&self.0, bucket) else { return false };
+        ct_eq(expected.as_bytes(), given_tag.as_bytes())
     }
 }
 
@@ -97,5 +143,12 @@ mod tests {
         assert!(!asked.is("00112233445566778899aabbccddee"));
         assert!(!asked.is(""));
         assert_eq!(format!("{asked:?}"), "a relay's token");
+
+        let tag_b10 = invite_tag("00112233445566778899aabbccddeeff", 10).unwrap();
+        let invite = format!("invite_10_{tag_b10}");
+        assert!(asked.is_valid_invite(&invite, 10 * 300));
+        assert!(asked.is_valid_invite(&invite, 11 * 300 + 50));
+        assert!(!asked.is_valid_invite(&invite, 12 * 300), "expired invite bucket must be rejected");
+        assert!(!asked.is_valid_invite("invite_10_00000000000000000000000000000000", 10 * 300));
     }
 }

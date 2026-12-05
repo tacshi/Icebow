@@ -6,7 +6,7 @@
 //! says: it is sealed with a key the phone gave with its token, and opened on the phone by Alton's
 //! notice extension (packaging/ios/notices); what goes in the clear is the host and session it opens.
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use alton_proto::{
     Bytes, DeviceId, Event, HostId, SessionId,
@@ -14,7 +14,6 @@ use alton_proto::{
 };
 use anyhow::{Result, bail};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
-use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -70,13 +69,7 @@ impl Pushes {
         if self.service.is_none() {
             return Ok(false);
         }
-        let db = open(self.shared.home())?;
-        db.execute("DELETE FROM push_tokens WHERE token = ?1 AND device != ?2", params![token, device.0])?;
-        db.execute(
-            "INSERT INTO push_tokens (device, token, sandbox, key, given_ms) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (device) DO UPDATE SET token = ?2, sandbox = ?3, key = ?4, given_ms = ?5",
-            params![device.0, token, sandbox, key, now_ms()],
-        )?;
+        crate::store::pushes::save_token(&mut self.shared.store(), device, token, sandbox, key)?;
         Ok(true)
     }
 
@@ -85,8 +78,7 @@ impl Pushes {
         if self.service.is_none() {
             return Ok(());
         }
-        open(self.shared.home())?.execute("DELETE FROM push_tokens WHERE device = ?1", [&device.0])?;
-        Ok(())
+        crate::store::pushes::drop_device_token(&mut self.shared.store(), device)
     }
 
     /// Pushes this host's news from now on: what its sessions come to, and its system asking.
@@ -209,23 +201,16 @@ impl Pushes {
 
     /// The phones of the devices this host still trusts.
     fn phones(&self) -> Result<Vec<Phone>> {
-        let db = open(self.shared.home())?;
-        let mut given =
-            db.prepare("SELECT p.token, p.sandbox, p.key FROM push_tokens p JOIN devices d ON d.id = p.device")?;
-        let phones = given.query_map([], |row| {
-            let key: Option<String> = row.get(2)?;
-            Ok(Phone { token: row.get(0)?, sandbox: row.get(1)?, key: key.as_deref().and_then(key_of) })
-        })?;
-        Ok(phones.collect::<rusqlite::Result<_>>()?)
+        let rows = crate::store::pushes::phones(&self.shared.store())?;
+        Ok(rows
+            .into_iter()
+            .map(|p| Phone { token: p.token, sandbox: p.sandbox, key: p.key.as_deref().and_then(key_of) })
+            .collect())
     }
 
     /// Forgets a token Apple will not deliver to again, as of an app removed from its phone.
     fn forget(&self, token: &str) {
-        let forgotten = open(self.shared.home()).and_then(|db| {
-            db.execute("DELETE FROM push_tokens WHERE token = ?1", [token])?;
-            Ok(())
-        });
-        if let Err(why) = forgotten {
+        if let Err(why) = crate::store::pushes::drop_token(&mut self.shared.store(), token) {
             crate::host_log!("a phone's push token that no longer works was not forgotten: {why:#}");
         }
     }
@@ -248,23 +233,18 @@ fn key_of(hex: &str) -> Option<[u8; 32]> {
     Some(key)
 }
 
-fn open(home: &Path) -> Result<Connection> {
-    let db = Connection::open(home.join("state.sqlite"))?;
-    db.pragma_update(None, "busy_timeout", 5000)?;
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS push_tokens (device TEXT PRIMARY KEY, token TEXT NOT NULL,
-           sandbox INTEGER NOT NULL, key TEXT, given_ms INTEGER NOT NULL)",
-        [],
-    )?;
-    Ok(db)
-}
+const MAX_ANSWERS_BYTES: usize = 512;
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+fn aad_of(opens: &Opens) -> String {
+    match opens {
+        Opens::Session { host, session, .. } => format!("session:{}:{}", host.0, session.0),
+        Opens::Screen { host } => format!("screen:{}", host.0),
+    }
 }
 
 /// What goes to Apple of `notice`: what it opens for the phone when pressed, and, sealed with the
-/// phone's key, what it says and the answers its buttons give.
+/// phone's key and bound to the routing envelope via AEAD AAD, what it says and the answers its
+/// buttons give.
 fn payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
     let mut payload = serde_json::to_value(opens).unwrap_or_else(|_| json!({}));
     let (host, of) = of(opens);
@@ -273,7 +253,8 @@ fn payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
         "sound": "default",
         "thread-id": format!("{of}@{}", host.0),
     });
-    if let Some(sealed) = key.and_then(|key| seal(key, &told(notice))) {
+    let aad = aad_of(opens);
+    if let Some(sealed) = key.and_then(|key| seal(key, aad.as_bytes(), &told(notice))) {
         payload["aps"]["mutable-content"] = json!(1);
         payload["sealed"] = json!(sealed);
     }
@@ -283,7 +264,10 @@ fn payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
 /// What a notice says, for its phone alone.
 fn told(notice: &Notice) -> Value {
     let mut told = json!({ "title": notice.title, "body": notice.body });
-    if let Some(answers) = &notice.answers {
+    if let Some(answers) = &notice.answers
+        && answers.request.len().saturating_add(answers.allow.len()).saturating_add(answers.deny.len())
+            <= MAX_ANSWERS_BYTES
+    {
         told["category"] = json!(notice::ANSWERED_HERE);
         told["request"] = json!(answers.request);
         told["allow"] = json!(answers.allow);
@@ -292,14 +276,14 @@ fn told(notice: &Notice) -> Value {
     told
 }
 
-/// `told`, sealed with `key` by ChaCha20-Poly1305: the nonce, then what it says and its tag, in
-/// base64, as CryptoKit opens a sealed box.
-fn seal(key: &[u8; 32], told: &Value) -> Option<String> {
+/// `told`, sealed with `key` by ChaCha20-Poly1305 authenticating `aad`: the nonce, then what it
+/// says and its tag, in base64, as CryptoKit opens a sealed box.
+fn seal(key: &[u8; 32], aad: &[u8], told: &Value) -> Option<String> {
     let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).ok()?);
     let mut nonce = [0; 12];
     getrandom::fill(&mut nonce).ok()?;
     let mut sealed = serde_json::to_vec(told).ok()?;
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut sealed).ok()?;
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut sealed).ok()?;
     Some(Bytes([nonce.as_slice(), &sealed].concat()).base64())
 }
 
@@ -408,6 +392,9 @@ mod tests {
         (url, hears)
     }
 
+    #[cfg(test)]
+    use std::path::Path;
+
     fn host(home: &Path) -> Arc<Shared> {
         let shared = Shared::open(home).unwrap();
         std::fs::write(home.join("host.key"), "07".repeat(32)).unwrap();
@@ -417,14 +404,23 @@ mod tests {
     const KEY: [u8; 32] = [42; 32];
 
     /// What a phone with `key` reads of a payload's sealed part, as its notice extension opens it.
-    fn opened(key: &[u8; 32], payload: &Value) -> Value {
-        let sealed: Bytes = serde_json::from_value(payload["sealed"].clone()).unwrap();
+    fn try_open(key: &[u8; 32], payload: &Value) -> Option<Value> {
+        let opens = Opens::read(payload)?;
+        let aad = aad_of(&opens);
+        let sealed: Bytes = serde_json::from_value(payload["sealed"].clone()).ok()?;
+        if sealed.0.len() < 12 {
+            return None;
+        }
         let (nonce, said) = sealed.0.split_at(12);
-        let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).unwrap());
+        let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).ok()?);
         let mut said = said.to_vec();
-        let nonce = Nonce::try_assume_unique_for_key(nonce).unwrap();
-        let opened = key.open_in_place(nonce, Aad::empty(), &mut said).unwrap();
-        serde_json::from_slice(opened).unwrap()
+        let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let opened = key.open_in_place(nonce, Aad::from(aad.as_bytes()), &mut said).ok()?;
+        serde_json::from_slice(opened).ok()
+    }
+
+    fn opened(key: &[u8; 32], payload: &Value) -> Value {
+        try_open(key, payload).unwrap()
     }
 
     #[test]
@@ -438,6 +434,12 @@ mod tests {
         assert_eq!(done["aps"]["alert"], json!({"title": "Alton", "body": "A session has news."}));
         assert_eq!(done["aps"]["mutable-content"], 1);
         assert_eq!(opened(&KEY, &done), json!({"title": "Ship the push service", "body": "Done \u{b7} Deployed it."}));
+        let mut spliced_host = done.clone();
+        spliced_host["host"] = json!("other-host");
+        assert!(try_open(&KEY, &spliced_host).is_none(), "splicing ciphertext onto another host must fail AAD");
+        let mut spliced_session = done.clone();
+        spliced_session["session"] = json!("w99");
+        assert!(try_open(&KEY, &spliced_session).is_none(), "splicing ciphertext onto another session must fail AAD");
         assert_eq!(Opens::read(&done), Some(opens.clone()));
         assert!(!done.to_string().contains("Deployed"), "nothing it says is in the clear");
         assert_eq!(done["aps"]["thread-id"], format!("w7@{}", host.0));

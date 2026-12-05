@@ -4,7 +4,7 @@ use std::{
 };
 
 use alton_link::DialError;
-use alton_proto::{Answer, Bytes, Call, Frame, Hello, Reader, SessionId, agree, encode};
+use alton_proto::{Answer, Bytes, Call, Frame, Hello, Reader, SessionId, agree, encode, try_encode};
 use serde_json::Value;
 
 use crate::client::{Host, VERSIONS, next};
@@ -59,7 +59,11 @@ impl Asking {
             Ok(asked) => asked,
             Err(why) => return Delivered::Refused(why.to_string()),
         };
-        if self.line.write.write_all(&encode(&asked)).is_err() {
+        let bytes = match try_encode(&asked) {
+            Ok(bytes) => bytes,
+            Err(why) => return Delivered::Refused(why.to_string()),
+        };
+        if self.line.write.write_all(&bytes).is_err() {
             return Delivered::Unreached("The connection to the host was lost.".to_owned());
         }
         loop {
@@ -133,16 +137,23 @@ fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String
         let (mut id, mut at, mut part) = (None::<String>, 0_u64, vec![0_u8; PART]);
         let mut put = None::<String>;
         loop {
-            let read = from.read(&mut part).map_err(unread)?;
-            if read == 0 && id.is_some() {
+            let mut filled = 0;
+            while filled < PART {
+                let n = from.read(&mut part[filled..]).map_err(unread)?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 && id.is_some() {
                 break;
             }
-            let call = Call::Attach { id: id.clone(), name: name.clone(), at, data: Bytes(part[..read].to_vec()) };
+            let call = Call::Attach { id: id.clone(), name: name.clone(), at, data: Bytes(part[..filled].to_vec()) };
             let answer = asking.ask(call)?;
-            at += read as u64;
+            at += filled as u64;
             id = answer["id"].as_str().map(str::to_owned);
             put = answer["path"].as_str().map(str::to_owned);
-            if id.is_none() || read < PART {
+            if id.is_none() || filled < PART {
                 break;
             }
         }

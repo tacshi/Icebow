@@ -1,0 +1,1335 @@
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+
+use alton_client::{Client, Link, Printed, Said, Step, Update};
+use alton_link::{Given, Invitation};
+use alton_proto::{
+    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
+    Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
+    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, Project, ProjectId,
+    Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile,
+};
+use nsh_core::{
+    element::create_root,
+    file_dialog::OpenDialog,
+    platform::{Idiom, Lifecycle},
+    prelude::*,
+    time::unix_ms,
+};
+
+use crate::{
+    drafts::{Drafts, LineOf, Unsent},
+    looking::Looking,
+    simulator::Simulators,
+    terminal::{Shells, Start},
+    timeline::{self, Block, Folds, Going, Now},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Place {
+    Here(PathBuf),
+    Elsewhere { home: PathBuf, code: Option<String> },
+}
+
+fn fallback_device_name() -> &'static str {
+    let tablet = || idiom() == Idiom::Pad;
+    if cfg!(target_os = "ios") {
+        if tablet() { "iPad" } else { "iPhone" }
+    } else if cfg!(target_os = "android") {
+        if tablet() { "Android tablet" } else { "Android phone" }
+    } else {
+        "Another computer"
+    }
+}
+
+pub(crate) fn device_name() -> String {
+    alton_link::machine_name().unwrap_or_else(|| fallback_device_name().to_owned())
+}
+
+pub(crate) fn this_computer() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "This Mac"
+    } else if cfg!(windows) {
+        "This PC"
+    } else {
+        "This computer"
+    }
+}
+
+pub(crate) fn this_device() -> &'static str {
+    match (idiom() == Idiom::Pad, cfg!(target_os = "ios")) {
+        (false, _) => "phone",
+        (true, true) => "iPad",
+        (true, false) => "tablet",
+    }
+}
+
+impl Place {
+    pub(crate) fn home(&self) -> &PathBuf {
+        match self {
+            Place::Here(home) | Place::Elsewhere { home, .. } => home,
+        }
+    }
+
+    pub(crate) fn host(&self) -> alton_client::Host {
+        match self {
+            Place::Here(home) => alton_client::Host::Here(home.clone()),
+            Place::Elsewhere { home, code } => {
+                alton_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
+            }
+        }
+    }
+}
+
+pub(crate) async fn off_thread<T: Send + 'static>(session: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    nsh_core::prelude::blocking(session).await.ok()
+}
+
+fn from_home(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    match path.strip_prefix(home).filter(|_| !home.is_empty()) {
+        Some("") => "~".to_owned(),
+        Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+fn folder_name(file: &std::path::Path) -> String {
+    file.parent()
+        .and_then(|folder| folder.file_name())
+        .map_or_else(|| "this device".to_owned(), |folder| folder.to_string_lossy().into_owned())
+}
+
+const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
+const TICK: Duration = Duration::from_secs(20);
+const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(400);
+const LOOK_AFTER: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub session: SessionId,
+    pub loaded: bool,
+    pub openers: Vec<Opener>,
+    pub opener: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub session: SessionId,
+    pub from: Option<String>,
+    pub files: Vec<HandedFile>,
+    pub attached: bool,
+}
+
+impl Files {
+    fn asks(&self) -> Call {
+        let session = self.session.clone();
+        if self.attached { Call::Attached { session } } else { Call::Files { session } }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Saved {
+    Saving,
+    At(PathBuf),
+    Failed,
+}
+
+pub(crate) fn downloads() -> PathBuf {
+    if let Some(named) = std::env::var_os("ALTON_DOWNLOADS") {
+        return PathBuf::from(named);
+    }
+    let phone = cfg!(any(target_os = "ios", target_os = "android"));
+    let user = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    match (data_dir(), user) {
+        (Some(own), _) if phone => own.join("Downloads"),
+        (_, Some(user)) => user.join("Downloads"),
+        (own, None) => own.unwrap_or_default().join("Downloads"),
+    }
+}
+
+fn where_they_are(files: &[PathBuf]) -> Vec<String> {
+    files.iter().map(|file| file.to_string_lossy().into_owned()).collect()
+}
+
+fn first_new_agent_trouble<'a>(before: &[AgentOffer], now: &'a [AgentOffer]) -> Option<&'a str> {
+    let was = |agent: &AgentOffer| before.iter().find(|was| was.id == agent.id);
+    now.iter()
+        .find(|agent| !agent.trouble.is_empty() && was(agent).is_none_or(|was| was.trouble != agent.trouble))
+        .map(|agent| agent.trouble.as_str())
+}
+
+fn brought_agent_versions(before: &[AgentOffer], now: &[AgentOffer]) -> Vec<String> {
+    let was = |agent: &AgentOffer| before.iter().find(|was| was.id == agent.id);
+    now.iter()
+        .filter(|agent| !agent.version.is_empty() && was(agent).is_none_or(|was| was.version != agent.version))
+        .map(|agent| format!("{} to {}", agent.name, agent.version))
+        .collect()
+}
+
+fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
+    if let Some(trouble) = first_new_agent_trouble(before, now) {
+        return trouble.to_owned();
+    }
+    match brought_agent_versions(before, now).as_slice() {
+        [] if now.iter().all(|agent| agent.version.is_empty()) => {
+            "Alton has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
+        }
+        [] => "The agents Alton installed are up to date.".to_owned(),
+        brought => format!("Updated {}.", brought.join(" and ")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pictures {
+    pub all: Vec<(SharedString, SharedString)>,
+    pub first: usize,
+    /// The session whose conversation shows them, where they can be quoted.
+    pub said_in: Option<SessionId>,
+}
+
+/// A session the words sent name, to go along with them: the home of the host it is on, how that
+/// host is reached, and what that computer is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pointed {
+    pub home: PathBuf,
+    pub session: SessionId,
+    pub host: alton_client::Host,
+    pub on: SharedString,
+}
+
+/// What was said and is on its way to the host, kept to be put back in the Line it was said in
+/// if it is not sent, with where the new session it starts was to work.
+struct Outgoing {
+    line: LineOf,
+    said: Unsent,
+    branching: Option<Branching>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Shared {
+    pictures: Signal<Option<Pictures>>,
+    drafts: Drafts,
+    trouble: Signal<Option<SharedString>>,
+    sending: Signal<bool>,
+    side_by_side: Signal<Option<bool>>,
+    wrap_lines: Signal<Option<bool>>,
+    changes_full_screen: Signal<bool>,
+}
+
+impl Shared {
+    pub(crate) fn new() -> Self {
+        Self {
+            pictures: signal(None),
+            drafts: Drafts::new(),
+            trouble: signal(None),
+            sending: signal(false),
+            side_by_side: signal(None),
+            wrap_lines: signal(None),
+            changes_full_screen: signal(false),
+        }
+    }
+
+    pub(crate) fn drafts(&self) -> Drafts {
+        self.drafts
+    }
+
+    pub(crate) fn trouble(&self) -> Option<SharedString> {
+        self.trouble.get()
+    }
+}
+
+/// The plan open to read whole: one the session keeps, else the one its agent asks to carry out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reviewing {
+    session: SessionId,
+    kept: Option<SharedString>,
+}
+
+/// A plan open to read whole, with the request that asks to carry it out, while it asks.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reviewed {
+    pub session: SessionId,
+    pub plan: SharedString,
+    pub asks: Option<Request>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tunnel {
+    pub remote: u16,
+    pub local: u16,
+}
+
+/// A linked file (such as an Antigravity artifact or workspace file) open to display in Alton.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenedFile {
+    pub session: SessionId,
+    pub path: String,
+    pub name: SharedString,
+    pub loaded: Option<ShownFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Background {
+    pub session: SessionId,
+    pub task: Option<String>,
+    pub printed: Option<Printed>,
+}
+
+fn handle_lifecycle(client: Stored<Client>, away: Stored<bool>, behind: Stored<bool>, state: Lifecycle) {
+    match state {
+        Lifecycle::Background => {
+            away.with(|away| *away = true);
+            behind.with(|behind| *behind = true);
+        }
+        Lifecycle::Inactive => behind.with(|behind| *behind = true),
+        Lifecycle::Active => {
+            if away.replace(false) {
+                client.with(|client| client.awake());
+            }
+            if behind.replace(false) {
+                client.with(|client| client.ask(Call::InFront {}));
+            }
+        }
+    }
+}
+
+/// Opens the way to the host again when Alton comes back from the background or a sleep, and tells
+/// the host whenever Alton comes to the front, so it looks at once for work merged meanwhile.
+fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
+    let (away, behind) = (stored(false), stored(false));
+    effect(move || {
+        if !ended.get_untracked() {
+            handle_lifecycle(client, away, behind, lifecycle());
+        }
+    });
+    effect(move || {
+        if !ended.get_untracked() && wake_count() > 0 {
+            client.with(|client| client.awake());
+        }
+    });
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GitHubCache {
+    pub list: Option<GitHubList>,
+    pub detail: Option<GitHubDetail>,
+    /// Cached PR/issue details keyed by `(repo_slug_lowercase, kind, number)` for instant switching.
+    pub details: HashMap<(String, alton_proto::GitHubKind, u64), GitHubDetail>,
+    /// The item currently targeted by the detail pane, used to ignore stale responses.
+    pub detail_target: Option<(String, alton_proto::GitHubKind, u64)>,
+    /// The list is on its way; what was listed before stays until it comes.
+    pub list_loading: bool,
+    /// The pull request or issue opened is on its way.
+    pub detail_loading: bool,
+    /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
+    /// none once the GitHub view turns to another page, which then takes no answer to it.
+    pub asked: Option<GitHubAct>,
+    /// Cached failing CI logs keyed by `(commit_sha, check_name, url)`.
+    pub check_logs: HashMap<(String, String, String), String>,
+    /// Inline error messages for checks whose logs could not be fetched, keyed by `(commit_sha, check_name, url)`.
+    pub check_log_errors: HashMap<(String, String, String), String>,
+    /// The check whose failure log is currently being fetched.
+    pub check_log_loading: Option<(String, String, String)>,
+    /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number, head_sha)`.
+    pub pull_files: HashMap<(String, u64, String), Vec<alton_proto::PullFile>>,
+    /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number, head_sha)`.
+    pub pull_files_errors: HashMap<(String, u64, String), String>,
+    /// The PR whose changed files are currently being fetched.
+    pub pull_files_loading: Option<(String, u64, String)>,
+}
+
+impl GitHubCache {
+    fn detail_key(detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
+        match detail {
+            GitHubDetail::Pull(p) => {
+                (p.summary.repo.to_lowercase(), alton_proto::GitHubKind::PullRequest, p.summary.number)
+            }
+            GitHubDetail::Issue(i) => (i.summary.repo.to_lowercase(), alton_proto::GitHubKind::Issue, i.summary.number),
+        }
+    }
+
+    fn target_matches(&self, key: &(String, alton_proto::GitHubKind, u64)) -> bool {
+        match &self.detail_target {
+            None => true,
+            Some((repo, kind, number)) => {
+                *kind == key.1 && *number == key.2 && (repo.is_empty() || key.0.is_empty() || *repo == key.0)
+            }
+        }
+    }
+
+    fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
+        let key = Self::detail_key(detail);
+        if self.details.len() >= 32 && !self.details.contains_key(&key) {
+            self.details.clear();
+        }
+        self.details.insert(key.clone(), detail.clone());
+        key
+    }
+}
+
+/// What the GitHub view asks GitHub to do with the pull request or issue it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitHubAct {
+    Merge,
+    DeleteBranch,
+    Revert,
+    Comment,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Fleeting {
+    saying: Option<String>,
+    busy: Option<String>,
+}
+
+const STARTING_ID: &str = "__starting__";
+
+#[derive(Clone, PartialEq)]
+struct PendingStart {
+    /// Set once the host answers with `Update::Started(id)`, until `Update::Sessions` includes `id`.
+    session: Option<SessionId>,
+    summary: SessionSummary,
+    /// False once the person left it before the host answered: it is no longer drawn, another
+    /// session still cannot start until it is answered, and once answered it does not pull them
+    /// back to it.
+    shown: bool,
+}
+
+/// Applies `Update::Started(session)` to any pending optimistic start, returning whether the UI
+/// should open `session`.
+///
+/// When the person already left the starting session (`shown == false`), the pending start is
+/// cleared without pulling them back to `session`.
+fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, known: bool) -> bool {
+    let follow = starting.as_ref().is_none_or(|pending| pending.shown);
+    if !follow || known {
+        *starting = None;
+    } else if let Some(pending) = starting {
+        pending.session = Some(session.clone());
+        pending.summary.id = session.clone();
+    }
+    follow
+}
+
+pub(crate) type CanvasArrival = (CanvasScope, String, String, CanvasFocus, u64);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Host {
+    link: Signal<Link>,
+    sessions: Signal<Vec<SessionSummary>>,
+    projects: Signal<Vec<Project>>,
+    chosen: Signal<Vec<ProjectId>>,
+    agent: Signal<Option<String>>,
+    branching: Signal<Option<Branching>>,
+    branches: Signal<Option<Branches>>,
+    chooses_branches: Signal<bool>,
+    github: Signal<GitHubCache>,
+    adding: Signal<bool>,
+    listing: Signal<Option<FolderListing>>,
+    /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
+    kept: Signal<Option<Vec<KeptFolder>>>,
+    found: Signal<Option<Found>>,
+    patched: Signal<Option<Patched>>,
+    steps: Signal<HashMap<SessionId, Vec<Step>>>,
+    fleeting: Signal<HashMap<SessionId, Fleeting>>,
+    sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
+    /// The stretches of each session's work the person opened to their steps or folded, by their
+    /// place in its conversation.
+    unfolded: Stored<HashMap<SessionId, Signal<Folds>>>,
+    background: Signal<Option<Background>>,
+    /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
+    tray: Signal<Option<SessionId>>,
+    pictures: Signal<Option<Pictures>>,
+    open: Signal<Option<SessionId>>,
+    /// Optimistic summary shown while a newly submitted session is starting, so the composer does
+    /// not flash back to the empty start page before `Update::Started` and `Update::Sessions` land.
+    starting: Signal<Option<PendingStart>>,
+    drafts: Drafts,
+    trouble: Signal<Option<SharedString>>,
+    sending: Signal<bool>,
+    outgoing: Stored<HashMap<Said, Outgoing>>,
+    /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) or follow-up
+    /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
+    /// hijack the main open session.
+    quiet_sends: Stored<Vec<SessionId>>,
+    side_by_side: Signal<Option<bool>>,
+    wrap_lines: Signal<Option<bool>>,
+    changes_full_screen: Signal<bool>,
+    shown: Signal<Option<Shown>>,
+    /// The plan open to read whole.
+    reviewing: Signal<Option<Reviewing>>,
+    /// A linked file open to display in Alton.
+    opened_file: Signal<Option<OpenedFile>>,
+    files: Signal<Option<Files>>,
+    saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
+    place: Stored<Place>,
+    elsewhere: bool,
+    settings: Signal<Option<HostSettings>>,
+    checking_agents: Signal<bool>,
+    updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
+    permissions: Signal<Option<Permissions>>,
+    looking: Signal<Option<Looking>>,
+    asking: Signal<bool>,
+    activity: Signal<HostActivity>,
+    /// Whether the host pushes its news to this device itself, from the push token it was given.
+    pushes: Signal<bool>,
+    host_name: Signal<Option<SharedString>>,
+    home: Signal<Option<String>>,
+    shows_screen: Signal<bool>,
+    devices: Signal<Vec<Device>>,
+    computers: Signal<Vec<Computer>>,
+    invited: Signal<Option<Invitation>>,
+    pairing: Signal<String>,
+    arrived: Signal<Option<String>>,
+    trying: Signal<bool>,
+    now_ms: Signal<f64>,
+    tunnels: Signal<Vec<Tunnel>>,
+    client: Stored<Client>,
+    shells: Shells,
+    simulators: Simulators,
+    canvases: Signal<Vec<Canvas>>,
+    canvas_arrived: Signal<Option<CanvasArrival>>,
+    role_invoked: Signal<Option<(SessionId, SessionId, String, u64)>>,
+    ended: Signal<bool>,
+    owner: Owner,
+    root_owner: Stored<Option<Owner>>,
+}
+
+impl PartialEq for Host {
+    fn eq(&self, other: &Self) -> bool {
+        self.place().home() == other.place().home()
+    }
+}
+
+impl Host {
+    pub(crate) fn start(place: Place, shared: Shared) -> Self {
+        let root_owner = stored(None);
+        let (root, host) = create_root(|| {
+            let (heard, updates) = tokio::sync::mpsc::unbounded_channel();
+            let elsewhere = matches!(place, Place::Elsewhere { .. });
+            let client = Client::connect(place.host(), move |update| {
+                let _ = heard.send(update);
+            });
+            let client = stored(client);
+            let host = Self {
+                shells: Shells::new(client),
+                simulators: Simulators::new(client),
+                canvases: signal(Vec::new()),
+                canvas_arrived: signal(None),
+                role_invoked: signal(None),
+                link: signal(Link::Connecting),
+                sessions: signal(Vec::new()),
+                projects: signal(Vec::new()),
+                chosen: signal(Vec::new()),
+                agent: signal(None),
+                branching: signal(None),
+                branches: signal(None),
+                chooses_branches: signal(false),
+                github: signal(GitHubCache::default()),
+                adding: signal(false),
+                listing: signal(None),
+                kept: signal(None),
+                found: signal(None),
+                patched: signal(None),
+                steps: signal(HashMap::new()),
+                fleeting: signal(HashMap::new()),
+                sent_along: signal(HashMap::new()),
+                unfolded: stored(HashMap::new()),
+                background: signal(None),
+                tray: signal(None),
+                pictures: shared.pictures,
+                open: signal(None),
+                drafts: shared.drafts,
+                trouble: shared.trouble,
+                sending: shared.sending,
+                outgoing: stored(HashMap::new()),
+                quiet_sends: stored(Vec::new()),
+                starting: signal(None),
+                side_by_side: shared.side_by_side,
+                wrap_lines: shared.wrap_lines,
+                changes_full_screen: shared.changes_full_screen,
+                shown: signal(None),
+                reviewing: signal(None),
+                opened_file: signal(None),
+                files: signal(None),
+                saved: signal(HashMap::new()),
+                place: stored(place),
+                elsewhere,
+                settings: signal(None),
+                checking_agents: signal(false),
+                updating: signal(None),
+                permissions: signal(None),
+                looking: signal(None),
+                asking: signal(false),
+                activity: signal(HostActivity::default()),
+                pushes: signal(false),
+                host_name: signal(None),
+                home: signal(None),
+                shows_screen: signal(false),
+                devices: signal(Vec::new()),
+                computers: signal(Vec::new()),
+                invited: signal(None),
+                pairing: signal(String::new()),
+                arrived: signal(None),
+                trying: signal(false),
+                now_ms: signal(unix_ms()),
+                tunnels: signal(Vec::new()),
+                client,
+                ended: signal(false),
+                owner: Owner::current(),
+                root_owner,
+            };
+            host.spawn_update_loop(updates);
+            host.spawn_clock_loop();
+            awake_on_return(client, host.ended);
+            host.ask_branches_when_chosen();
+            host
+        });
+        root_owner.replace(Some(root));
+        host
+    }
+
+    fn spawn_update_loop(self, mut updates: tokio::sync::mpsc::UnboundedReceiver<Update>) {
+        spawn(async move {
+            while let Some(update) = updates.recv().await {
+                if self.ended.get_untracked() {
+                    break;
+                }
+                self.hear(update);
+            }
+        });
+    }
+
+    fn spawn_clock_loop(self) {
+        spawn(async move {
+            loop {
+                timer(TICK).await;
+                if self.ended.get_untracked() {
+                    break;
+                }
+                self.now_ms.set(unix_ms());
+            }
+        });
+    }
+
+    pub(crate) fn trying(&self) -> bool {
+        self.trying.get()
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        self.place.get()
+    }
+
+    pub(crate) fn screen(&self) -> Option<DeviceId> {
+        alton_link::screen_of(self.place().home())
+    }
+
+    pub(crate) fn unpair(&self) {
+        self.client.with(|client| client.forget());
+    }
+
+    pub(crate) fn end(&self) {
+        let Some(root) = self.root_owner.replace(None) else { return };
+        self.ended.set(true);
+        self.client.with(|client| {
+            client.forget();
+            client.close();
+        });
+        self.forget();
+        root.dispose();
+    }
+
+    pub(crate) fn opened(&self, code: String) {
+        match self.link.get_untracked() {
+            Link::Unpaired => self.try_code(&code),
+            Link::Connecting => self.arrived.set(Some(code)),
+            _ if self.elsewhere => self.say("This device already has a host, and keeps it."),
+            _ => self.say("That pairing code is for another device. Open it there."),
+        }
+    }
+
+    fn forget(&self) {
+        batch(|| {
+            self.forget_sessions_and_drafts();
+            self.forget_views_and_files();
+            self.forget_host_state();
+        });
+    }
+
+    fn forget_sessions_and_drafts(&self) {
+        self.sessions.set(Vec::new());
+        self.projects.set(Vec::new());
+        self.chosen.set(Vec::new());
+        self.agent.set(None);
+        self.branching.set(None);
+        self.branches.set(None);
+        self.chooses_branches.set(false);
+        self.steps.set(HashMap::new());
+        self.fleeting.set(HashMap::new());
+        self.sent_along.set(HashMap::new());
+        self.unfolded.with(HashMap::clear);
+        self.open_as(None);
+        self.starting.set(None);
+        self.outgoing.with(HashMap::clear);
+        self.quiet_sends.with(Vec::clear);
+    }
+
+    fn forget_views_and_files(&self) {
+        self.github.set(GitHubCache::default());
+        self.adding.set(false);
+        self.listing.set(None);
+        self.kept.set(None);
+        self.found.set(None);
+        self.patched.set(None);
+        self.background.set(None);
+        self.tray.set(None);
+        self.canvases.set(Vec::new());
+        self.canvas_arrived.set(None);
+        self.role_invoked.set(None);
+        self.shown.set(None);
+        self.reviewing.set(None);
+        self.opened_file.set(None);
+        self.files.set(None);
+        self.saved.set(HashMap::new());
+    }
+
+    fn forget_host_state(&self) {
+        self.settings.set(None);
+        self.checking_agents.set(false);
+        self.updating.set(None);
+        self.permissions.set(None);
+        self.looking.set(None);
+        self.asking.set(false);
+        self.activity.set(HostActivity::default());
+        self.pushes.set(false);
+        self.host_name.set(None);
+        self.home.set(None);
+        self.shows_screen.set(false);
+        self.devices.set(Vec::new());
+        self.computers.set(Vec::new());
+        self.invited.set(None);
+        self.tunnels.set(Vec::new());
+    }
+
+    fn heard_files(&self, heard: Files) {
+        let open = |open: &Option<Files>| {
+            open.as_ref().is_some_and(|open| open.session == heard.session && open.attached == heard.attached)
+        };
+        if self.files.with_untracked(open) {
+            self.files.set(Some(heard));
+        }
+    }
+
+    fn heard_projects(&self, projects: Vec<Project>) {
+        if self.adding.get_untracked() {
+            let known = self.projects.get_untracked();
+            let new = projects.iter().find(|project| !known.iter().any(|known| known.id == project.id));
+            if let Some(new) = new {
+                self.chosen.update(|chosen| chosen.push(new.id.clone()));
+                self.adding.set(false);
+            }
+        }
+        self.chosen.update(|chosen| chosen.retain(|id| projects.iter().any(|project| project.id == *id)));
+        self.projects.set(projects);
+    }
+
+    fn task(&self, task: impl std::future::Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(task)));
+    }
+
+    pub(crate) fn ask(&self, call: Call) -> bool {
+        self.client.with(|client| client.ask(call))
+    }
+
+    pub(crate) fn command(&self, call: Call) {
+        if !self.ask(call) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn say(&self, trouble: impl Into<SharedString>) {
+        let trouble = trouble.into();
+        self.trouble.set(Some(trouble.clone()));
+        let shown = self.trouble;
+        self.task(async move {
+            timer(TROUBLE_SHOWS).await;
+            if shown.with_untracked(|now| now.as_ref() == Some(&trouble)) {
+                shown.set(None);
+            }
+        });
+    }
+
+    pub(crate) fn link(&self) -> Link {
+        self.link.get()
+    }
+
+    pub(crate) fn connected(&self) -> bool {
+        self.link.with(|link| *link == Link::Connected)
+    }
+
+    pub(crate) fn has_host(&self) -> bool {
+        self.link.with(|link| *link != Link::Unpaired)
+    }
+
+    pub(crate) fn can_send(&self) -> bool {
+        self.connected() && !self.sending.get() && !self.start_unanswered()
+    }
+
+    /// A session was sent for and the host has not said it started yet.
+    fn start_unanswered(&self) -> bool {
+        self.starting.with(|starting| starting.as_ref().is_some_and(|pending| pending.session.is_none()))
+    }
+
+    pub(crate) fn sessions(&self) -> Vec<SessionSummary> {
+        self.sessions.get()
+    }
+
+    pub(crate) fn has_sessions(&self) -> bool {
+        self.sessions.with(|sessions| !sessions.is_empty())
+    }
+
+    /// The names of its projects, and of those its sessions work in.
+    pub(crate) fn project_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.projects.with(|all| all.iter().map(|project| project.name.clone()).collect());
+        self.sessions.with(|all| names.extend(all.iter().flat_map(|session| session.projects.iter().cloned())));
+        names
+    }
+
+    fn timeline_now(&self, session: &SessionSummary) -> Now {
+        let fleeting = self.fleeting.with(|all| all.get(&session.id).cloned()).unwrap_or_default();
+        Now {
+            live: session.state == SessionState::Running,
+            stopped: session.state == SessionState::Stopped,
+            begun_ms: session.created_ms,
+            since_ms: session.since_ms,
+            saying: fleeting.saying,
+            busy: fleeting.busy,
+            attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
+            idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
+            forks: session.forks,
+        }
+    }
+
+    fn initial_said(session: &SessionSummary) -> timeline::Said {
+        let asked = session.asked.as_ref().unwrap_or(&session.title);
+        timeline::Said { text: asked.clone().into(), at: session.created_ms, ..timeline::Said::default() }
+    }
+
+    pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
+        let now = self.timeline_now(session);
+        let first = Self::initial_said(session);
+        self.steps
+            .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
+    }
+
+    /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
+    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<alton_proto::Todo> {
+        self.steps.with(|all| timeline::pinned_todos(all.get(session).map(Vec::as_slice).unwrap_or_default(), turn))
+    }
+
+    /// What Glance's tile of `session` shows of its work, from the steps followed so far.
+    pub(crate) fn glimpse(&self, session: &SessionSummary) -> timeline::Glimpse {
+        let live = session.state == SessionState::Running;
+        let busy = self.fleeting.with(|all| all.get(&session.id).and_then(|now| now.busy.clone()));
+        self.steps.with(|all| {
+            let steps = all.get(&session.id).map(Vec::as_slice).unwrap_or_default();
+            timeline::glimpse(steps, live, busy.as_deref())
+        })
+    }
+
+    /// Follows the steps of `session` as they come, without opening it, as Glance's tiles do. One
+    /// followed stays followed, as one opened does.
+    pub(crate) fn follow(&self, session: &SessionId) {
+        self.ask(Call::Watch { session: session.clone(), cursor: None });
+    }
+
+    pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
+        self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
+    }
+
+    /// The stretches of the session's work the person opened to their steps or folded, by their
+    /// place in its conversation: kept while other sessions are shown, so that it shows again as
+    /// they left it.
+    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Folds> {
+        if let Some(kept) = self.unfolded.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let made = self.owner.run(|| signal(Folds::default()));
+        self.unfolded.with(|all| all.insert(session.clone(), made));
+        made
+    }
+
+    pub(crate) fn show_pictures(
+        &self,
+        all: Vec<(SharedString, SharedString)>,
+        first: usize,
+        said_in: Option<SessionId>,
+    ) {
+        if !all.is_empty() {
+            self.pictures.set(Some(Pictures { first: first.min(all.len() - 1), all, said_in }));
+        }
+    }
+
+    pub(crate) fn pictures(&self) -> Option<Pictures> {
+        self.pictures.get()
+    }
+
+    pub(crate) fn close_pictures(&self) {
+        self.pictures.set(None);
+    }
+
+    /// Copies the picture at `src` to the system clipboard, calling `on_copied` once written.
+    /// Inline SVG sketches are rasterized to PNG on the current card background so pasting works everywhere.
+    pub(crate) fn copy_picture(&self, src: SharedString, on_copied: Rc<dyn Fn()>) {
+        if cfg!(target_os = "android") {
+            self.say("Copying pictures is not supported on Android.");
+            return;
+        }
+        let host = *self;
+        let src = src.to_string();
+        let bg = card_rgb();
+        self.task(async move {
+            match off_thread(move || picture_data_uri(&src, bg)).await {
+                Some(Ok(uri)) => {
+                    set_clipboard_image(uri);
+                    on_copied();
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say("That picture could not be copied."),
+            }
+        });
+    }
+
+    fn write_downloaded_picture(name: &str, src: &str, bg: [u8; 3]) -> Result<(PathBuf, String), String> {
+        let (bytes, ext) = picture_bytes(src, bg)?;
+        let folder = downloads();
+        std::fs::create_dir_all(&folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+        let file_name = unique_file_name(&folder, &picture_file_name(name, ext));
+        let place = folder.join(&file_name);
+        std::fs::write(&place, bytes).map_err(|why| format!("That picture could not be saved: {why}"))?;
+        Ok((place, file_name))
+    }
+
+    /// Saves the picture (or sketch, rasterized to PNG) at `src` to downloads and, on mobile,
+    /// opens the system share sheet so it can be saved to Photos or Files.
+    pub(crate) fn save_picture(&self, name: SharedString, src: SharedString, on_saved: Rc<dyn Fn()>) {
+        let host = *self;
+        let name = name.to_string();
+        let src = src.to_string();
+        let bg = card_rgb();
+        self.task(async move {
+            let saved = off_thread(move || Self::write_downloaded_picture(&name, &src, bg)).await;
+            match saved {
+                Some(Ok((place, file_name))) => {
+                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
+                        on_saved();
+                    } else {
+                        on_saved();
+                        host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
+                    }
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say("That picture could not be saved."),
+            }
+        });
+    }
+
+    pub(crate) fn background(&self) -> Option<Background> {
+        self.background.get()
+    }
+
+    pub(crate) fn open_background(&self, session: &SessionId) {
+        self.background.set(Some(Background { session: session.clone(), task: None, printed: None }));
+    }
+
+    pub(crate) fn close_background(&self) {
+        self.background.set(None);
+    }
+
+    pub(crate) fn tray(&self) -> Option<SessionId> {
+        self.tray.get()
+    }
+
+    pub(crate) fn open_tray(&self, session: &SessionId) {
+        self.tray.set(Some(session.clone()));
+    }
+
+    pub(crate) fn close_tray(&self) {
+        self.tray.set(None);
+    }
+
+    pub(crate) fn look_at_task(&self, task: Option<String>) {
+        let Some(open) = self.background.get_untracked() else { return };
+        if let Some(task) = &task {
+            self.ask(Call::TaskOutput { session: open.session.clone(), task: task.clone() });
+        }
+        let printed = open.printed.filter(|printed| Some(&printed.task) == task.as_ref());
+        self.background.set(Some(Background { task, printed, ..open }));
+    }
+
+    pub(crate) fn shells(&self) -> Shells {
+        self.shells
+    }
+
+    pub(crate) fn simulators(&self) -> Simulators {
+        self.simulators
+    }
+
+    pub(crate) fn all_canvases(&self) -> Vec<Canvas> {
+        self.canvases.get()
+    }
+
+    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Vec<Canvas> {
+        self.canvases.with(|list| {
+            list.iter()
+                .filter(|c| match &c.scope {
+                    CanvasScope::Host => true,
+                    CanvasScope::Session { session: scoped } => session == Some(scoped),
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    pub(crate) fn canvas(&self, scope: &CanvasScope, producer: &str, id: &str) -> Option<Canvas> {
+        self.canvases
+            .with(|list| list.iter().find(|c| &c.scope == scope && c.producer == producer && c.id == id).cloned())
+    }
+
+    pub(crate) fn canvas_arrived(&self) -> Option<CanvasArrival> {
+        self.canvas_arrived.get()
+    }
+
+    pub(crate) fn role_invoked(&self) -> Option<(SessionId, SessionId, String, u64)> {
+        self.role_invoked.get()
+    }
+
+    pub(crate) fn roles(&self) -> Vec<RoleOffer> {
+        self.settings.with(|settings| settings.as_ref().map(|s| s.roles.clone()).unwrap_or_default())
+    }
+
+    pub(crate) fn shared_config(&self) -> Option<SharedConfig> {
+        self.settings.with(|settings| settings.as_ref().and_then(|s| s.shared_config.clone()))
+    }
+
+    fn take_role_draft(&self, body: String, starts: bool) -> Unsent {
+        batch(|| {
+            let taken = self.drafts.take(body);
+            if starts {
+                self.branching.set(None);
+            }
+            taken
+        })
+    }
+
+    /// Invokes a `@role` sidecar bound to the open session, or creates a new draft session with the
+    /// role sidecar when called from the blank New Session composer.
+    pub(crate) fn invoke_role(&self, handle: &str, body: String, agent_override: Option<String>) {
+        let open = self.open.get_untracked();
+        let starts = open.is_none();
+        let branching = untracked(|| self.can_branch().then(|| self.branching()));
+        let Unsent { draft: text, attached: files, .. } = self.take_role_draft(body, starts);
+        let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
+        let main_agent = if starts { self.agent.get_untracked() } else { None };
+        let role = handle.to_owned();
+        let make_call = move |files: Vec<String>| {
+            Call::InvokeRole(InvokeRole {
+                session: open.clone(),
+                role,
+                text,
+                files,
+                agent: agent_override,
+                projects,
+                folders: Vec::new(),
+                branching,
+                main_agent,
+            })
+        };
+        if !(self.elsewhere && !files.is_empty()) {
+            self.command(make_call(where_they_are(&files)));
+            return;
+        }
+        self.upload_role_files(files, make_call);
+    }
+
+    fn upload_role_files(&self, files: Vec<PathBuf>, make_call: impl FnOnce(Vec<String>) -> Call + 'static) {
+        let address = self.place().host();
+        self.sending.set(true);
+        let host = *self;
+        self.task(async move {
+            let uploaded = off_thread(move || alton_client::attach(&address, &files)).await;
+            host.sending.set(false);
+            match uploaded {
+                Some(Ok(files)) => host.command(make_call(files)),
+                Some(Err(why)) => host.say(why),
+                None => host.say("That could not be sent."),
+            }
+        });
+    }
+
+    pub(crate) fn run(&self, session: &SessionId, command: SharedString) {
+        match self.connected() {
+            true => self.shells.run(session.clone(), command.to_string()),
+            false => self.say("The host did not hear that."),
+        }
+    }
+
+    /// Runs one way an agent signs in, its own login, in a terminal tab of its own.
+    pub(crate) fn sign_in(&self, agent: &str, way: &str) {
+        match self.connected() {
+            true => self.shells.sign_in(agent.to_owned(), way.to_owned()),
+            false => self.say("The host did not hear that."),
+        }
+    }
+
+    /// Asks the agents again whether they are signed in and refreshes their quota.
+    pub(crate) fn check_agents(&self) {
+        self.checking_agents.set(true);
+        if !self.ask(Call::CheckAgents {}) {
+            self.checking_agents.set(false);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn checking_agents(&self) -> bool {
+        self.checking_agents.get()
+    }
+
+    pub(crate) fn shell_start(&self) -> Start {
+        let session = self.open.get_untracked().filter(|_| self.open_session().is_some());
+        Start { session, projects: self.chosen.get_untracked() }
+    }
+
+    /// The open session, once the host lists it. Only a session the host knows: what acts on the
+    /// open session asks this, never [`Self::shown_session`].
+    pub(crate) fn open_session(&self) -> Option<SessionSummary> {
+        let open = self.open.get()?;
+        self.sessions.with(|sessions| sessions.iter().find(|session| session.id == open).cloned())
+    }
+
+    /// The session the page draws: the open one, or the one just sent for while the host starts
+    /// it, so the page does not fall back to the empty start page in between. Its id is not the
+    /// host's until the host answers, so only drawing asks this.
+    pub(crate) fn shown_session(&self) -> Option<SessionSummary> {
+        let open = self.open.get();
+        self.open_session().or_else(|| {
+            self.starting.with(|starting| {
+                let pending = starting.as_ref().filter(|pending| pending.shown)?;
+                (pending.session == open).then(|| pending.summary.clone())
+            })
+        })
+    }
+
+    /// Stops drawing the session being started; one the host has not answered yet still keeps
+    /// another from starting.
+    fn hide_start(&self) {
+        if untracked(|| self.start_unanswered()) {
+            self.starting.update(|starting| {
+                if let Some(pending) = starting {
+                    pending.shown = false;
+                }
+            });
+        } else {
+            self.starting.set(None);
+        }
+    }
+
+    pub(crate) fn close_session(&self) {
+        self.hide_start();
+        self.shown.set(None);
+        self.files.set(None);
+        self.background.set(None);
+        self.tray.set(None);
+        self.leave();
+    }
+
+    pub(crate) fn settings(&self) -> Option<HostSettings> {
+        self.settings.get()
+    }
+
+    pub(crate) fn look_settings(&self) {
+        self.ask(Call::Settings {});
+    }
+
+    pub(crate) fn set(&self, key: &str, value: &str) {
+        if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn permissions(&self) -> Option<Permissions> {
+        self.permissions.get()
+    }
+
+    pub(crate) fn update_agents(&self) {
+        let before = self.settings.with_untracked(|settings| settings.as_ref().map(|settings| settings.agents.clone()));
+        if self.ask(Call::UpdateAgents {}) {
+            self.updating.set(Some((before.unwrap_or_default(), false)));
+        } else {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    fn heard_updating(&self, settings: &HostSettings) {
+        let Some((before, seen)) = self.updating.get_untracked() else { return };
+        let busy = settings.updating || settings.agents.iter().any(|agent| agent.installing);
+        if busy {
+            self.updating.set(Some((before, true)));
+        } else if seen || settings.agents != before {
+            self.updating.set(None);
+            self.say(updated(&before, &settings.agents));
+        }
+    }
+
+    pub(crate) fn install(&self, agent: &str) {
+        self.command(Call::InstallAgent { agent: agent.to_owned() });
+    }
+
+    pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {
+        let open = Files { session: session.clone(), from: None, files: Vec::new(), attached };
+        let asks = open.asks();
+        self.files.set(Some(open));
+        if !self.ask(asks) {
+            self.files.set(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn files(&self) -> Option<Files> {
+        self.files.get()
+    }
+
+    pub(crate) fn close_files(&self) {
+        self.files.set(None);
+    }
+
+    fn saved_key(&self, name: &str) -> Option<(SessionId, bool, String)> {
+        self.files.with_untracked(|files| {
+            files.as_ref().map(|files| (files.session.clone(), files.attached, name.to_owned()))
+        })
+    }
+
+    pub(crate) fn saved(&self, name: &str) -> Option<Saved> {
+        let key = self.saved_key(name)?;
+        self.saved.with(|saved| saved.get(&key).cloned())
+    }
+
+    fn open_files_entry(&self) -> Option<(SessionId, bool, String)> {
+        self.files.with_untracked(|files| {
+            files.as_ref().and_then(|files| Some((files.session.clone(), files.attached, files.from.clone()?)))
+        })
+    }
+
+    fn saved_outcome(called: &str, fetched: Option<Result<PathBuf, String>>) -> (Saved, Option<PathBuf>, String) {
+        match fetched {
+            Some(Ok(place)) => {
+                let says = format!("Saved {called} to {}.", folder_name(&place));
+                (Saved::At(place.clone()), Some(place), says)
+            }
+            Some(Err(why)) => (Saved::Failed, None, why),
+            None => (Saved::Failed, None, format!("{called} could not be saved.")),
+        }
+    }
+
+    pub(crate) fn save(&self, name: &str) {
+        let Some((session, attached, from)) = self.open_files_entry() else {
+            return;
+        };
+        let key = (session, attached, name.to_owned());
+        let (host, name) = (*self, name.to_owned());
+        self.saved.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
+        self.task(async move {
+            let (asked, called) = (from, name.clone());
+            let fetched = off_thread(move || alton_client::save(&asked, &called, &downloads())).await;
+            let short = name.rsplit('/').next().unwrap_or(&name);
+            let (now, share_place, says) = Self::saved_outcome(short, fetched);
+            if cfg!(any(target_os = "ios", target_os = "android"))
+                && let Some(place) = &share_place
+            {
+                let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+            }
+            host.saved.update(|saved| drop(saved.insert(key, now)));
+            host.say(says);
+        });
+    }
+
+    pub(crate) fn show_saved(&self, name: &str) {
+        let Some(Saved::At(place)) = self.saved(name) else { return };
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            self.task(async move {
+                let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+            });
+        } else {
+            drop(reveal_path(place));
+        }
+    }
+
+    /// Opens `path`, a file the words of `session` name, in the editor this computer opens things in.
+    pub(crate) fn open_file(&self, session: &SessionId, path: &str) {
+        if !self.ask(Call::OpenFile { session: session.clone(), path: path.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact), to display in Alton.
+    pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
+        let name = SharedString::from(linked_file_name(path));
+        self.opened_file.set(Some(OpenedFile { session: session.clone(), path: path.to_owned(), name, loaded: None }));
+        if !self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
+            self.opened_file.set(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn opened_file(&self) -> Option<OpenedFile> {
+        self.opened_file.get()
+    }
+
+    pub(crate) fn close_file(&self) {
+        self.opened_file.set(None);
+    }
+
+    pub(crate) fn tunnels(&self) -> Vec<Tunnel> {
+        self.tunnels.get()
+    }
+
+    fn upsert_tunnel(all: &mut Vec<Tunnel>, remote: u16, local: u16) {
+        if let Some(existing) = all.iter_mut().find(|t| t.remote == remote) {
+            existing.local = local;
+        } else {
+            all.push(Tunnel { remote, local });
+        }
+    }
+
+    pub(crate) fn forward_port(&self, remote: u16) -> Option<u16> {
+        let result = self.client.with(|client| client.forward(remote));
+        match result {
+            Ok(local) => {
+                self.tunnels.update(|all| Self::upsert_tunnel(all, remote, local));
+                Some(local)
+            }
+            Err(why) => {
+                self.say(why);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn stop_forward(&self, remote: u16) {
+        self.client.with(|client| client.stop_forward(remote));
+        self.tunnels.update(|all| all.retain(|t| t.remote != remote));
+    }
+
+    pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
+        self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
+    }
+}
+
+mod hear;
+mod pictures;
+mod send;
+use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
+#[cfg(test)]
+mod tests;

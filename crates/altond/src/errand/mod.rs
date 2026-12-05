@@ -733,7 +733,13 @@ impl Errands {
         };
         let here = matches!(place, Place::Here);
         let entry = Arc::new(Entry { session: session.clone(), here, now: watch::channel(first).0 });
-        self.lock().insert(id.clone(), entry.clone());
+        {
+            let mut all = self.lock();
+            if all.len() >= 128 {
+                all.retain(|_, existing| !over(existing.now.borrow().state));
+            }
+            all.insert(id.clone(), entry.clone());
+        }
         let aim = Aim {
             place,
             computer,
@@ -819,7 +825,13 @@ impl Errands {
         };
         let entry =
             Arc::new(job::JobEntry { session: session.clone(), now: watch::channel(first).0, cancel: Notify::new() });
-        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), entry.clone());
+        {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+            if jobs.len() >= 128 {
+                jobs.retain(|_, existing| !over(existing.now.borrow().state));
+            }
+            jobs.insert(id.clone(), entry.clone());
+        }
         tokio::spawn(job::run(host.clone(), entry, place, computer, asked));
         Ok(id)
     }

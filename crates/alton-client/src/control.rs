@@ -387,6 +387,9 @@ fn wait_on_client(
                     latest_reply = Some(answer);
                 }
             }
+            Update::Busy { session: of, .. } if of == session => {
+                saw_steps = true;
+            }
             Update::Sessions(sessions) => {
                 let Some(found) = sessions.into_iter().find(|item| item.id == session) else {
                     if latest_summary.is_some() || min_turn.is_none() {
@@ -444,6 +447,13 @@ pub fn session_logs(host: &Host, session: &SessionId) -> Result<Vec<LogEntry>, S
                     && entries.first().is_none_or(|e| e.role != "user" || e.text != first)
                 {
                     entries.insert(0, LogEntry { role: "user", text: first, at });
+                }
+                return Ok(entries);
+            }
+            Update::Busy { session: of, .. } if verified && of == *session => {
+                let mut entries = Vec::new();
+                if let Some((first, at)) = opening {
+                    entries.push(LogEntry { role: "user", text: first, at });
                 }
                 return Ok(entries);
             }

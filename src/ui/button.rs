@@ -59,11 +59,25 @@ fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
     EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) }
 }
 
+fn square_hit_slop(side: f32) -> EdgeInsets {
+    if is_desktop() {
+        return EdgeInsets::all(px(0.0));
+    }
+    let reach = ((tokens::touch_target() - side) / 2.0).max(0.0);
+    EdgeInsets::all(px(reach))
+}
+
+/// Base interactive surface primitive for custom screen controls (rows, tabs, headers, triggers)
+/// with standard keyboard focus ring and disabled opacity.
+pub fn pressable() -> ButtonElement {
+    nsh_base::button().focus_visible(focus_ring).disabled_style(|s| s.opacity(0.5))
+}
+
 fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElement {
     let scale = motion::press_scale(false);
     let height = size.height();
     let element = element
-        .h(px(height))
+        .min_h(px(height))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -305,7 +319,6 @@ pub fn corner_icon_button_of(
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
     let side = if tokens::fingers() { 24.0 } else { 20.0 };
-    let reach = if tokens::fingers() { tokens::touch_target() - side } else { 0.0 };
     nsh_base::button()
         .size(px(side))
         .flex_shrink_0()
@@ -316,7 +329,7 @@ pub fn corner_icon_button_of(
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .text_color(|| theme().muted_foreground)
-        .hit_slop(EdgeInsets { top: px(reach), right: px(reach), bottom: px(0.0), left: px(0.0) })
+        .hit_slop(square_hit_slop(side))
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -470,6 +483,7 @@ pub fn message_act(
     let side = if tokens::fingers() { tokens::small() } else { MESSAGE_ACT };
     nsh_base::button()
         .size(px(side))
+        .hit_slop(square_hit_slop(side))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -488,8 +502,10 @@ pub fn message_act(
 
 fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
     let scale = motion::press_scale(true);
+    let side = tokens::small();
     nsh_base::button()
-        .size(px(tokens::small()))
+        .size(px(side))
+        .hit_slop(square_hit_slop(side))
         .flex_shrink_0()
         .items_center()
         .justify_center()

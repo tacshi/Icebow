@@ -45,6 +45,65 @@ fn proves(key: &[u8], side: &[u8], given: &[u8]) -> bool {
     mac.verify_slice(given).is_ok()
 }
 
+fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Derives a host-specific 32-byte sealing key (as 64 lowercase hex chars) from the device's master
+/// `notices.key` so one paired host can never read or forge pushes attributed to another paired host.
+pub fn push_host_key(master_hex: &str, host: &HostId) -> Option<String> {
+    let master = decode_hex_32(master_hex)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&master).ok()?;
+    mac.update(b"alton-push-host:");
+    mac.update(host.0.as_bytes());
+    Some(encode_hex(&mac.finalize().into_bytes()))
+}
+
+/// Computes the local verification tag that `NotificationService` attaches to decrypted interactive
+/// push actions so `apple.rs` rejects unsealed or tampered APNs `userInfo` action payloads.
+pub fn push_action_tag(
+    master_hex: &str,
+    host: &HostId,
+    session: &alton_proto::SessionId,
+    request: &str,
+    allow: &str,
+    deny: &str,
+) -> Option<String> {
+    let master = decode_hex_32(master_hex)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&master).ok()?;
+    mac.update(format!("alton-push-verified:{}:{}:{request}:{allow}:{deny}", host.0, session.0).as_bytes());
+    Some(encode_hex(&mac.finalize().into_bytes()))
+}
+
+/// Verifies `given_hex` in constant time against [`push_action_tag`].
+pub fn verify_push_action(
+    master_hex: &str,
+    host: &HostId,
+    session: &alton_proto::SessionId,
+    request: &str,
+    allow: &str,
+    deny: &str,
+    given_hex: &str,
+) -> bool {
+    let (Some(master), Some(given)) = (decode_hex_32(master_hex), decode_hex_32(given_hex)) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&master) else { return false };
+    mac.update(format!("alton-push-verified:{}:{}:{request}:{allow}:{deny}", host.0, session.0).as_bytes());
+    mac.verify_slice(&given).is_ok()
+}
+
 const HOST: &[u8] = b"alton pairing: the host";
 const DEVICE: &[u8] = b"alton pairing: the device";
 
@@ -71,6 +130,7 @@ async fn recv_bytes(recv: &mut RecvStream) -> anyhow::Result<Vec<u8>> {
 }
 
 struct Offer {
+    generation: u64,
     code: Option<Code>,
     secret: String,
     until: Instant,
@@ -79,27 +139,32 @@ struct Offer {
 }
 
 #[derive(Default)]
-pub(crate) struct Offers(Mutex<Option<Offer>>);
+pub(crate) struct Offers {
+    current: Mutex<Option<Offer>>,
+    generations: std::sync::atomic::AtomicU64,
+}
 
 impl Offers {
     fn offered(&self) -> MutexGuard<'_, Option<Offer>> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn make(self: &Arc<Self>, host: &HostId, near: &[String]) -> (Code, String) {
+        let generation = self.generations.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (code, secret) = (Code::new(), carrier::secret());
         let until = Instant::now() + LASTS;
         let before = self.offered().take();
         drop(before);
         let announced = nearby::announce(host, near);
-        let offer = Offer { code: Some(code.clone()), secret: secret.clone(), until, tries: TRIES, announced };
+        let offer =
+            Offer { generation, code: Some(code.clone()), secret: secret.clone(), until, tries: TRIES, announced };
         *self.offered() = Some(offer);
-        let (offers, made) = (Arc::downgrade(self), secret.clone());
+        let offers = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep_until(until.into()).await;
             if let Some(offers) = offers.upgrade() {
                 let mut offered = offers.offered();
-                if offered.as_ref().is_some_and(|offer| offer.secret == made) {
+                if offered.as_ref().is_some_and(|offer| offer.generation == generation) {
                     *offered = None;
                 }
             }
@@ -185,6 +250,9 @@ impl Offers {
         admit: impl AsyncFnOnce() -> Option<Vec<String>>,
     ) -> anyhow::Result<()> {
         let theirs = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv)).await.context("pairing timed out")??;
+        if theirs.len() < 32 {
+            anyhow::bail!("a pairing message that is not one");
+        }
         let (password, secret) = match self.try_one(far, near(connection)) {
             Ok(tried) => tried,
             Err(said) => {
@@ -284,8 +352,12 @@ async fn ask(
         connection.close(0u32.into(), b"paired");
         return Err(PairError::Unreachable);
     }
-    send.write_all(&proof(&key, DEVICE)).await.map_err(|_| PairError::Unreachable)?;
     let host_proved = proves(&key, HOST, &given);
+    if host_proved {
+        send.write_all(&proof(&key, DEVICE)).await.map_err(|_| PairError::Unreachable)?;
+    } else {
+        let _ = send.finish();
+    }
     let taken =
         tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
     let far = matches!(open, Open::Pair { far: true, .. });
@@ -341,7 +413,11 @@ pub fn pair(
         }
     };
     let mut why = if far { PairError::Unreachable } else { PairError::NoneNearby };
-    for heard in heard {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for heard in heard.into_iter().take(16) {
+        if Instant::now() >= deadline {
+            break;
+        }
         let tried = match place(&heard.host) {
             Ok(folder) => {
                 let made = !folder.exists();

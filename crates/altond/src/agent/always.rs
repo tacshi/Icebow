@@ -183,6 +183,14 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
         "git" => {
             let mut at = 1;
             while let Some(arg) = command.get(at).map(String::as_str) {
+                if matches!(arg, "-c" | "--config-env" | "--git-dir" | "--work-tree")
+                    || arg.starts_with("--config-env=")
+                    || arg.starts_with("--exec-path")
+                    || arg.starts_with("--git-dir=")
+                    || arg.starts_with("--work-tree=")
+                {
+                    return false;
+                }
                 match arg {
                     "-C" => {
                         if command.get(at + 1).is_none() {
@@ -196,6 +204,21 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
             }
             let Some(sub) = command.get(at).map(String::as_str) else { return false };
             let args = &command[at + 1..];
+            let unsafe_git_arg = args.iter().any(|arg| {
+                let a = arg.as_str();
+                a == "--no-index"
+                    || a == "--ext-diff"
+                    || a.starts_with("--output")
+                    || a.starts_with("--open-files-in-pager")
+                    || a.starts_with("--upload-pack")
+                    || a.starts_with("--receive-pack")
+                    || a.starts_with("--exec")
+                    || (sub == "grep" && a.starts_with("-O"))
+                    || (matches!(sub, "fetch" | "pull" | "push") && a == "-u" && sub == "fetch")
+            });
+            if unsafe_git_arg {
+                return false;
+            }
             match sub {
                 "status" | "diff" | "log" | "show" | "rev-parse" | "rev-list" | "symbolic-ref" | "merge-base"
                 | "ls-files" | "ls-tree" | "cat-file" | "describe" | "shortlog" | "blame" | "grep" | "add"
@@ -299,8 +322,7 @@ impl Reading {
             at += 1;
             match c {
                 '"' => return Some(at),
-                '`' => return None,
-                '$' if chars.get(at) == Some(&'(') => return None,
+                '`' | '$' => return None,
                 '\\' => match chars.get(at) {
                     Some('\n') => at += 1,
                     Some(&escaped @ ('$' | '`' | '"' | '\\')) => {
@@ -386,8 +408,8 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
                     escaped => reading.push(escaped, false),
                 }
             }
-            '`' => return None,
-            '$' if next == Some('(') => return None,
+            '`' | '$' => return None,
+            '=' if next == Some('(') => return None,
             '#' if reading.word.is_none() => return None,
             ' ' | '\t' | '\r' => reading.end_word()?,
             '\n' | ';' | '(' | ')' => reading.end_command()?,
@@ -485,6 +507,10 @@ mod tests {
             "bash -c 'gh api x'",
             "for f in *.rs; do wc -l $f; done",
             "$HOME/bin/tool x",
+            "cat $HOME/.ssh/id_rsa",
+            "cat \"$HOME/.ssh/id_rsa\"",
+            "rg $'--pre=sh' needle",
+            "cat =(id)",
             "\"gh\" api x",
             "gh api 'never closed",
             "gh api x # and a comment",
@@ -597,6 +623,10 @@ mod tests {
             "git commit -m 'ok' && gh pr merge 12",
             "gh pr create --title $(whoami)",
             "gh pr create --title 'x' > out.txt",
+            "git fetch --upload-pack=sh origin",
+            "git diff --no-index /etc/passwd /dev/null",
+            "git diff --output=/tmp/out.patch",
+            "git -c core.sshCommand=sh fetch",
             "cd repo",
         ] {
             assert!(!allowed.lets(&asks(must_ask), true), "must still ask: {must_ask}");

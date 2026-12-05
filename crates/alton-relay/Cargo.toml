@@ -8,6 +8,8 @@ description = "A relay of one's own for Alton's link: one program, for a server 
 [dependencies]
 anyhow = "1"
 getrandom = "0.3"
+hmac = "0.12"
 iroh-relay = { version = "1.5", features = ["server"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }

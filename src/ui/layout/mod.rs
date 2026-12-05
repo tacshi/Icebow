@@ -1,0 +1,1360 @@
+use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, theme, title_bar};
+use nsh_core::{
+    LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
+    StatusBarStyle,
+    element::{IntoChild, Orientation},
+    prelude::*,
+    time::unix_ms,
+};
+
+use super::{
+    button::{BarButton, focus_ring, hint_on, icon_button, icon_button_of, small_icon_button},
+    icons::{Icon, icon, icon_of},
+    motion,
+    status::{self, Tone},
+    text::{STRONG, Type, heading, label},
+    tokens::{self, Corner, Ink},
+};
+
+pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
+    let form = computed(|| (tokens::compact(), tokens::panes()));
+    let built = std::cell::Cell::new(false);
+    dynamic(move || {
+        let _form = form.get();
+        if built.replace(true) {
+            let arrives = LayoutTransition::new(LayoutCurve::EaseOut, motion::INSTANT);
+            animate_layout(LayoutAnimation { create: Some(arrives), update: None, delete: None });
+        }
+        untracked(&build)
+    })
+}
+
+pub fn panes() -> bool {
+    tokens::panes()
+}
+
+/// What stays at the bottom over the pages (the Line): its height, and the
+/// scroll views running under it, the newest on top.
+#[derive(Clone, Copy)]
+struct Underneath {
+    room: Signal<f32>,
+    scrolls: Signal<Vec<ElementRef>>,
+    kept: Stored<Vec<ElementRef>>,
+    /// How far above the bottom a home page holds the Line, in its middle: 0 at the bottom.
+    lift: Signal<f32>,
+}
+
+/// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
+/// page under it starts, measured from the top of the window.
+#[derive(Clone, Copy)]
+struct Overhead(Signal<f32>);
+
+impl Underneath {
+    fn set_lift(self, target: f32) {
+        if self.lift.get_untracked() != target {
+            self.lift.set(target);
+        }
+    }
+
+    fn clear_lift(self) {
+        let _ = self.lift.try_set(0.0);
+    }
+}
+
+impl Overhead {
+    fn set_reach(self, y: f32) {
+        if self.0.get_untracked() != y {
+            self.0.set(y);
+        }
+    }
+}
+
+/// Keeps what stays at the bottom over the pages (the Line) and what the system's bar takes at
+/// their top, for what floats over them.
+pub fn leave_room_underneath() {
+    provide_context(Underneath {
+        room: signal(0.0),
+        scrolls: signal(Vec::new()),
+        kept: stored(Vec::new()),
+        lift: signal(0.0),
+    });
+    provide_context(Overhead(signal(0.0)));
+}
+
+pub fn room_below() -> impl Fn() -> f32 + Copy {
+    let room = use_context::<Underneath>();
+    move || room.map_or(0.0, |room| room.room.get())
+}
+
+/// How far the system's bar reaches into what covers the pages, whose top is the safe area's: a
+/// panel hanging from the bar starts below it. Nothing on a computer, whose own bar is above them.
+pub fn room_above() -> impl Fn() -> f32 + Copy {
+    let bar = use_context::<Overhead>();
+    move || bar.map_or(0.0, |Overhead(reach)| (reach.get() - safe_area().top.0).max(0.0))
+}
+
+/// `scroll` runs under what stays at the bottom while it is shown: that
+/// shapes its edge, so what scrolls under it fades out (iOS).
+fn runs_underneath(scroll: ElementRef) {
+    let Some(under) = use_context::<Underneath>() else { return };
+    under.scrolls.set(under.kept.with(|kept| {
+        kept.push(scroll);
+        kept.clone()
+    }));
+    cleanup(move || {
+        let left = under.kept.try_with(|kept| {
+            kept.retain(|one| *one != scroll);
+            kept.clone()
+        });
+        if let Some(left) = left {
+            under.scrolls.try_set(left);
+        }
+    });
+}
+
+/// The keyboard leaves no room for the bar above what stays underneath.
+fn squeezed() -> impl Fn() -> bool + Copy {
+    let room = room_below();
+    move || {
+        let typing = keyboard_height().0;
+        typing > 0.0 && window().height.0 - safe_area().top.0 - typing < BAR + room()
+    }
+}
+
+pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
+    let room = room_below();
+    let reach = element_ref();
+    let laid_out = signal(false);
+    effect(move || {
+        let typing = keyboard_height().0 > 0.0;
+        if laid_out.get() {
+            let nearest = RevealOptions::default().vertical(ScrollAlignment::Nearest);
+            reach.reveal(nearest.animated(!typing && !reduce_motion()));
+        }
+    });
+    let with_room = view()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .style_with(move |s| s.bottom(px(-room())))
+        .pointer_events(PointerEvents::None)
+        .element_ref(&reach)
+        .on_layout(move |_: &Bounds<Points>| laid_out.set(true));
+    view().relative().child(content).child(with_room)
+}
+
+/// A panel that hangs from the bar while `up` holds and goes back after: the
+/// motion to bind on it, and whether it is on screen, which it stays until it
+/// has gone.
+pub fn arriving(up: impl Fn() -> bool + 'static) -> (Motion, impl Fn() -> bool + Copy + 'static) {
+    let up = computed(up);
+    let lift = motion();
+    let shown = signal(false);
+    effect(move || {
+        let coming = up.get();
+        untracked(|| {
+            if coming {
+                if reduce_motion() {
+                    lift.value(MotionChannel::Opacity).set(1.0);
+                    lift.value(MotionChannel::Scale).set(1.0);
+                    lift.value(MotionChannel::TranslateY).set(0.0);
+                    shown.set(true);
+                    return;
+                }
+                let arrives = motion::panel_arrives();
+                for (channel, start) in arrives.start_values() {
+                    lift.value(channel).set(start);
+                }
+                shown.set(true);
+                let _ = lift.play(arrives);
+            } else if shown.get() {
+                if reduce_motion() {
+                    shown.set(false);
+                    return;
+                }
+                let left = lift.play(motion::panel_leaves());
+                drop(spawn(async move {
+                    if left.await && !up.get_untracked() {
+                        shown.set(false);
+                    }
+                }));
+            }
+        });
+    });
+    (lift, move || shown.get())
+}
+
+/// An overlay (card + scrim backdrop) that enters smoothly when `up` becomes true and stays
+/// mounted until its exit motion finishes when `up` becomes false, avoiding 1-frame pop-in/out flashes.
+pub fn overlay_presence(
+    up: impl Fn() -> bool + 'static,
+    card_in: fn() -> MotionSpec,
+    card_out: fn() -> MotionSpec,
+) -> (Motion, Motion, impl Fn() -> bool + Copy + 'static) {
+    let up = computed(up);
+    let card = motion();
+    let backdrop = motion();
+    let shown = signal(false);
+    effect(move || {
+        let coming = up.get();
+        untracked(|| {
+            if coming {
+                let enter_card = card_in();
+                let enter_backdrop = motion::dims();
+                if reduce_motion() {
+                    card.value(MotionChannel::Opacity).set(1.0);
+                    card.value(MotionChannel::Scale).set(1.0);
+                    card.value(MotionChannel::TranslateY).set(0.0);
+                    backdrop.value(MotionChannel::Opacity).set(1.0);
+                    shown.set(true);
+                } else {
+                    for (channel, start) in enter_card.start_values() {
+                        card.value(channel).set(start);
+                    }
+                    for (channel, start) in enter_backdrop.start_values() {
+                        backdrop.value(channel).set(start);
+                    }
+                    shown.set(true);
+                    let _ = card.play(enter_card);
+                    let _ = backdrop.play(enter_backdrop);
+                }
+            } else if shown.get() {
+                if reduce_motion() {
+                    shown.set(false);
+                    return;
+                }
+                let left_card = card.play(card_out());
+                let left_backdrop = backdrop.play(motion::undims());
+                drop(spawn(async move {
+                    let _ = left_backdrop.await;
+                    if left_card.await && !up.get_untracked() {
+                        shown.set(false);
+                    }
+                }));
+            }
+        });
+    });
+    (card, backdrop, move || shown.get())
+}
+
+fn scrolling() -> Scroll {
+    scroll().flex_1().keyboard_dismiss_mode(KeyboardDismissMode::Interactive).keyboard_taps(KeyboardTaps::Handled)
+}
+
+pub fn group<M>(
+    name: &'static str,
+    tone: Tone,
+    count: impl Fn() -> usize + Copy + 'static,
+    empty: Option<&'static str>,
+    content: impl IntoChild<M>,
+) -> View {
+    let ink = move || if count() == 0 { Tone::Neutral.ink() } else { tone.ink() };
+    let head = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_3p5()
+        .py_1()
+        .child(label(name, Type::Meta).font_weight(STRONG).text_color(ink))
+        .child(when(
+            move || count() > 0,
+            move || {
+                label(move || SharedString::from(count().to_string()), Type::Meta)
+                    .text_color(|| theme().muted_foreground)
+            },
+        ));
+    let none = empty.map(|words| {
+        when(
+            move || count() == 0,
+            move || label(words, Type::Step).px_3p5().pb_1p5().text_color(|| theme().muted_foreground),
+        )
+    });
+    view().gap_0p5().child(head).child(content).child(none)
+}
+
+pub fn fold<M>(
+    name: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    on_toggle: impl Fn() + 'static,
+    content: impl IntoChild<M>,
+) -> View {
+    let head = nsh_base::button()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2p5()
+        .py_1()
+        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || {
+            Some(SharedString::from(format!("{name}: {}, {}", count(), if open() { "shown" } else { "folded" })))
+        })
+        .on_press(on_toggle)
+        .child(icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
+        .child(label(name, Type::Meta).font_weight(STRONG))
+        .child(label(move || SharedString::from(count().to_string()), Type::Meta));
+    view().gap_0p5().child(head).child(content)
+}
+
+pub const BAR: f32 = 44.0;
+
+/// How far above the Line what scrolls under it starts to fade.
+const FADE: f32 = 28.0;
+
+const BESIDE: f32 = 272.0;
+const CLEAR: f32 = 12.0;
+
+/// What a bar names at its middle: a title, and optionally the project it belongs to, whose
+/// prefix (`Alton/`) wears that project's colour.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BarTitle {
+    pub project: Option<SharedString>,
+    pub text: SharedString,
+}
+
+impl BarTitle {
+    pub fn plain(text: impl Into<SharedString>) -> Self {
+        Self { project: None, text: text.into() }
+    }
+
+    pub fn in_project(project: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self { project: Some(project.into()), text: text.into() }
+    }
+
+    pub fn full(&self) -> SharedString {
+        match &self.project {
+            Some(project) => format!("{project}/{}", self.text).into(),
+            None => self.text.clone(),
+        }
+    }
+}
+
+/// How wide a bar title's project tile is, beside words of the step `step`.
+fn bar_tile(step: Type) -> f32 {
+    if step == Type::Title { 22.0 } else { 18.0 }
+}
+
+fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'static) -> View {
+    let paint = status::project_ink();
+    let project = computed(move || title.with(|title| title.project.clone()));
+    let prefix = text(move || project.get().unwrap_or_default()).style_with(move |s| match project.get() {
+        Some(project) => s.text_color(paint(&project)),
+        None => s,
+    });
+    let slash =
+        text(move || if project.with(Option::is_some) { " / " } else { "" }).text_color(|| theme().muted_foreground);
+    let rest = text(move || title.with(|title| title.text.clone()));
+    let words = label("", step)
+        .font_weight(STRONG)
+        .number_of_lines(1)
+        .flex_shrink(1.0)
+        .min_w_0()
+        .style_with(move |s| {
+            if quiet() { s.text_color(|| theme().muted_foreground) } else { s.text_color(|| theme().foreground) }
+        })
+        .child(prefix)
+        .child(slash)
+        .child(rest);
+    let mark = dynamic(move || {
+        project.get().map(|project| untracked(|| status::project_mark(&project, bar_tile(step)).into_element()))
+    });
+    view().flex_row().items_center().gap_2().min_w_0().child(mark).child(words)
+}
+
+pub fn bar<L, T>(
+    lead: impl IntoChild<L>,
+    title: impl Fn() -> BarTitle + 'static,
+    quiet: impl Fn() -> bool + 'static,
+    trail: impl IntoChild<T>,
+) -> impl IntoElement {
+    let (lead_ends, trail_starts, room) = (signal(0.0_f32), signal(0.0_f32), signal(0.0_f32));
+    let middle = (!tokens::compact()).then(|| {
+        let title = computed(title);
+        let clear = move || BESIDE.max(lead_ends.get() + CLEAR).max(room.get() - trail_starts.get() + CLEAR);
+        let fits = move || (room.get() - 2.0 * clear()).max(0.0);
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None)
+            .items_center()
+            .justify_center()
+            .child(bar_label(title, Type::Step, quiet).style_with(move |s| s.max_w(px(fits()))))
+    });
+    let leading = view()
+        .flex_row()
+        .items_center()
+        .child(lead)
+        .on_layout(move |bounds: &Bounds<Points>| lead_ends.set(bounds.origin.x.0 + bounds.size.width.0));
+    let trailing = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(trail)
+        .on_layout(move |bounds: &Bounds<Points>| trail_starts.set(bounds.origin.x.0));
+    let row = view()
+        .flex_1()
+        .h_full()
+        .flex_row()
+        .items_center()
+        .px_3()
+        .child(leading)
+        .child(view().flex_1())
+        .child(trailing)
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0));
+    title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(middle).child(row)
+}
+
+fn column<M>(content: impl IntoChild<M>) -> View {
+    view().items_center().px(px(tokens::inset())).child(view().w_full().max_w(px(tokens::COLUMN)).child(content))
+}
+
+/// What stands at the top of the frame: the app's own bar, or the system's
+/// over each page of the stacks (phones and tablets). Under the system's,
+/// the stacks reach the top of the screen, and what lies over them stays
+/// below the status bar.
+pub enum Top<B> {
+    Own(B),
+    System,
+}
+
+/// Touch swipe hooks for tablet split panes (`!is_desktop() && panes()`): collapsing/revealing
+/// the left sidebar and reopening the Right Stage from the trailing edge.
+#[derive(Clone, Default)]
+pub struct PaneSwipes {
+    pub on_hide_side: Option<std::rc::Rc<dyn Fn()>>,
+    pub on_show_side: Option<std::rc::Rc<dyn Fn()>>,
+    pub on_open_stage: Option<std::rc::Rc<dyn Fn()>>,
+    pub stage_open: Option<std::rc::Rc<dyn Fn() -> bool>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
+    top: Top<B>,
+    inbox: impl IntoChild<I>,
+    pane: impl IntoChild<P>,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    over: impl IntoChild<O>,
+    foot: impl IntoChild<F>,
+    cover: impl IntoChild<C>,
+) -> View {
+    frame_with_swipes(top, inbox, pane, side, stage, stage_full, over, foot, cover, PaneSwipes::default())
+}
+
+fn touch_line_fade() -> Option<View> {
+    (!is_desktop()).then(|| {
+        view()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .top(px(-FADE))
+            .pointer_events(PointerEvents::None)
+            .bg_linear_to_b()
+            .gradient_from(|| theme().background.opacity(0.0))
+            .gradient_via(|| theme().background)
+            .gradient_via_position(Percentage(0.25))
+            .gradient_to(|| theme().background)
+    })
+}
+
+fn swipeable_sidebar(
+    list: View,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    on_hide_side: Option<std::rc::Rc<dyn Fn()>>,
+) -> View {
+    let Some(on_hide_side) = (!is_desktop()).then_some(on_hide_side).flatten() else {
+        return list;
+    };
+    let drag_x = animated_value(0.0);
+    let slide_left = drag_x.node().interpolate(&[-INBOX, 0.0], &[-INBOX, 0.0]);
+    list.test_id("sidebar-pane")
+        .bind_translate_x(&slide_left)
+        .pan_values(Some(&drag_x), None)
+        .pan_activation(
+            PanActivation::default().direction(PanDirection::Left).active_offset_x(px(14.0)).fail_offset_y(px(10.0)),
+        )
+        .pan_enabled(move || side() && !stage_full())
+        .on_pan_end(move |event: &PanEvent| {
+            let dx = event.value_x.unwrap_or(event.translation.x.0);
+            if motion::swipe_committed(
+                event.cancelled,
+                -dx,
+                -event.velocity_x,
+                INBOX,
+                motion::SwipeRule::HORIZONTAL_PANE,
+            ) {
+                drag_x.set(0.0);
+                on_hide_side();
+            } else if dx >= 0.0 || reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
+            }
+        })
+}
+
+fn sidebar_reveal_edge(
+    side: impl Fn() -> bool + Copy + 'static,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    on_show_side: Option<std::rc::Rc<dyn Fn()>>,
+) -> Option<AnyElement> {
+    let above = room_above();
+    (!is_desktop()).then_some(on_show_side).flatten().map(|on_show_side| {
+        when(
+            move || !side() && !stage_full(),
+            move || {
+                let show = on_show_side.clone();
+                view()
+                    .absolute()
+                    .left_0()
+                    .top(move || px(above()))
+                    .bottom_0()
+                    .w(px(24.0))
+                    .test_id("sidebar-edge")
+                    .pan_activation(
+                        PanActivation::default()
+                            .direction(PanDirection::Right)
+                            .active_offset_x(px(12.0))
+                            .fail_offset_y(px(10.0)),
+                    )
+                    .on_pan_end(move |event: &PanEvent| {
+                        let dx = event.translation.x.0;
+                        if motion::swipe_committed(
+                            event.cancelled,
+                            dx,
+                            event.velocity_x,
+                            INBOX,
+                            motion::SwipeRule::HORIZONTAL_PANE,
+                        ) {
+                            show();
+                        }
+                    })
+            },
+        )
+        .into_element()
+    })
+}
+
+fn stage_reveal_edge(
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    on_open_stage: Option<std::rc::Rc<dyn Fn()>>,
+    stage_open: Option<std::rc::Rc<dyn Fn() -> bool>>,
+) -> Option<AnyElement> {
+    let above = room_above();
+    (!is_desktop()).then(|| on_open_stage.zip(stage_open)).flatten().map(|(on_open_stage, is_stage_open)| {
+        when(
+            move || !is_stage_open() && !stage_full(),
+            move || {
+                let open = on_open_stage.clone();
+                view()
+                    .absolute()
+                    .right_0()
+                    .top(move || px(above()))
+                    .bottom_0()
+                    .w(px(24.0))
+                    .test_id("stage-edge")
+                    .pan_activation(
+                        PanActivation::default()
+                            .direction(PanDirection::Left)
+                            .active_offset_x(px(12.0))
+                            .fail_offset_y(px(10.0)),
+                    )
+                    .on_pan_end(move |event: &PanEvent| {
+                        let dx = event.translation.x.0;
+                        if motion::swipe_committed(
+                            event.cancelled,
+                            -dx,
+                            -event.velocity_x,
+                            460.0,
+                            motion::SwipeRule::HORIZONTAL_PANE,
+                        ) {
+                            open();
+                        }
+                    })
+            },
+        )
+        .into_element()
+    })
+}
+
+fn wrap_top_bar<B: IntoChild<T>, T, C>(top: Top<B>, body: View, cover: impl IntoChild<C>) -> View {
+    match top {
+        Top::Own(bar) => {
+            let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
+            let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+            view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
+        }
+        Top::System => {
+            let under = view().flex_1().min_h(px(0.0)).relative().pointer_events(PointerEvents::BoxNone).child(cover);
+            let lid = view().absolute().inset_0().pt_safe_area().pointer_events(PointerEvents::BoxNone).child(under);
+            view().flex_1().min_h(px(0.0)).relative().child(body).child(lid)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
+    top: Top<B>,
+    inbox: impl IntoChild<I>,
+    pane: impl IntoChild<P>,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    over: impl IntoChild<O>,
+    foot: impl IntoChild<F>,
+    cover: impl IntoChild<C>,
+    swipes: PaneSwipes,
+) -> View {
+    let inset = tokens::inset();
+    let room = use_context::<Underneath>();
+    let over =
+        column(view().relative().child(view().absolute().left_0().right_0().bottom(px(0.0)).child(over))).h(px(0.0));
+    let edge = move || room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied()));
+    let foot = column(foot)
+        .pt_2()
+        .pb(px(inset))
+        .pointer_events(PointerEvents::BoxNone)
+        .scroll_edge_element(edge, ScrollEdge::Bottom)
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if let Some(room) = room {
+                room.room.set(bounds.size.height.0);
+            }
+        });
+    let fade = touch_line_fade();
+    let lifted = element_ref();
+    if let Some(room) = room {
+        let was = std::cell::Cell::new(false);
+        effect(move || {
+            let up = room.lift.get() > 0.0;
+            if was.replace(up) != up {
+                motion::line_moves(lifted);
+            }
+        });
+    }
+    let below = view()
+        .absolute()
+        .left_0()
+        .right_0()
+        .style_with(move |s| s.bottom(px(room.map_or(0.0, |room| room.lift.get()))))
+        .pointer_events(PointerEvents::BoxNone)
+        .element_ref(&lifted)
+        .child(fade)
+        .child(over)
+        .child(foot);
+    let body = if tokens::panes() {
+        let list = view()
+            .w(px(INBOX))
+            .flex_shrink_0()
+            .border_r(px(1.0))
+            .border_color(|| theme().border)
+            .style_when(move || !side() || stage_full(), |s| s.hidden())
+            .child(inbox);
+        let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
+        let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
+        let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
+        let beside = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .relative()
+            .style_when(stage_full, |s| s.hidden())
+            .child(view().flex_1().min_h(px(0.0)).child(pane))
+            .child(below)
+            .child(sidebar_edge)
+            .child(stage_edge);
+        view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
+    } else {
+        view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
+    };
+    let all = wrap_top_bar(top, body, cover);
+    let shown = || keyboard_height().0 > 0.0;
+    view()
+        .flex_1()
+        .pb_keyboard()
+        .bg(|| theme().background)
+        .text_color(|| theme().foreground)
+        .child(view().flex_1().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all))
+}
+
+fn result_tile(glyph: Reactive<Icon>) -> View {
+    view()
+        .size(px(28.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .child(icon_of(move || glyph.get(), 15.0))
+}
+
+fn result_bar<L, M, T>(
+    lead: impl IntoChild<L>,
+    glyph: Option<Reactive<Icon>>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    tools: impl IntoChild<T>,
+) -> View {
+    let between = middle.is_some();
+    let middle = middle.map(|middle| view().flex_1().min_w(px(0.0)).items_start().child(middle));
+    let of = of.into_reactive();
+    let has_of = of.clone();
+    let named = if between { view().flex_shrink_0().max_w(px(220.0)) } else { view().flex_1() };
+    let named = named.min_w(px(0.0)).child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1)).child(when(
+        move || !has_of.get().is_empty(),
+        move || {
+            label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
+        },
+    ));
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(lead)
+        .child(glyph.map(result_tile))
+        .child(named)
+        .child(middle)
+        .child(tools)
+}
+
+/// A result over the sessions, which opens as it is made. What it shows changes in place through
+/// what it is given bound (closures, signals, regions): made again, it would open again.
+pub fn result_frame<T, B>(
+    glyph: impl IntoReactive<Icon>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
+}
+
+/// A result over the sessions that can expand to full screen on touch devices (e.g. an iPad sheet
+/// expanding edge-to-edge for wide diffs). On desktop it already fills the window.
+#[allow(clippy::too_many_arguments)]
+pub fn result_frame_expandable<T, B>(
+    glyph: impl IntoReactive<Icon>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    on_back: impl Fn() + Copy + 'static,
+    full_screen: bool,
+    on_toggle_full_screen: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    if !is_desktop() {
+        return result_sheet_in(
+            name,
+            of,
+            None::<View>,
+            on_back,
+            tools,
+            Vec::new(),
+            Some((full_screen, on_toggle_full_screen)),
+            body,
+            Vec::new(),
+        )
+        .into_element();
+    }
+    result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
+}
+
+/// A result over the sessions, as `result_frame`, with `middle` in its bar between its name and
+/// its tools on a computer, or in the leading slot beside `tools` under the sheet's title bar on
+/// a touch device (or below the title bar when `bar_tools` occupy the navigation bar); `bar_tools`,
+/// when given, sit in the sheet's own navigation bar beside Close rather than in an extra strip
+/// under it.
+#[allow(clippy::too_many_arguments)]
+pub fn result_frame_with<M, T, B>(
+    glyph: impl IntoReactive<Icon>,
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    bar_tools: Vec<BarButton>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    if !is_desktop() {
+        return result_sheet_with(name, of, middle, on_back, tools, bar_tools, body, Vec::new()).into_element();
+    }
+    let opens = motion().entering(motion::result_opens());
+    let back = icon_button(Icon::Back, "Back to sessions").on_press(on_back);
+    let bar = result_bar(back, Some(glyph.into_reactive()), name, of, middle, tools);
+    view()
+        .absolute()
+        .inset(px(0.0))
+        .bind_motion(&opens)
+        .bg(|| theme().background)
+        .test_id("result")
+        .child(bar)
+        .child(view().flex_1().min_h(px(0.0)).child(body))
+        .into_element()
+}
+
+/// A result on a phone or a tablet: the system's sheet, under a bar of its
+/// own naming it, what it is of and its tools above it.
+fn result_sheet<T, B>(
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+    rests: Vec<SheetDetent>,
+) -> impl IntoElement {
+    result_sheet_with(name, of, None::<View>, on_back, tools, Vec::new(), body, rests)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn result_sheet_with<M, T, B>(
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    bar_tools: Vec<BarButton>,
+    body: impl IntoChild<B>,
+    rests: Vec<SheetDetent>,
+) -> impl IntoElement {
+    result_sheet_in(name, of, middle, on_back, tools, bar_tools, None::<(bool, fn())>, body, rests)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn result_sheet_in<M, T, B, F>(
+    name: impl IntoReactive<SharedString>,
+    of: impl IntoReactive<SharedString>,
+    middle: Option<impl IntoChild<M>>,
+    on_back: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    mut bar_tools: Vec<BarButton>,
+    expandable: Option<(bool, F)>,
+    body: impl IntoChild<B>,
+    rests: Vec<SheetDetent>,
+) -> impl IntoElement
+where
+    F: Fn() + Copy + 'static,
+{
+    let name = name.into_reactive();
+    let has_bar_tools = !bar_tools.is_empty();
+    let full_screen = expandable.as_ref().is_some_and(|(full, _)| *full);
+    if let Some((full, toggle)) = expandable {
+        let (icon, symbol, label) = if full {
+            (Icon::Shrink, "arrow.down.right.and.arrow.up.left", "Exit full screen")
+        } else {
+            (Icon::Expand, "arrow.up.left.and.arrow.down.right", "Full screen")
+        };
+        bar_tools.push(BarButton::new("toggle-full-screen", icon, symbol, move || label.into(), toggle));
+    }
+    let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
+    bar_tools.push(close);
+    let (lead, below) = if !has_bar_tools { (middle, None) } else { (None, middle) };
+    let head = (!has_bar_tools).then(|| {
+        let of = of.into_reactive();
+        let has_of = of.clone();
+        let of = when(
+            move || !has_of.get().is_empty(),
+            move || {
+                label(of.clone(), Type::Micro)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .tabular_nums()
+                    .text_color(|| theme().muted_foreground)
+            },
+        );
+        let left = match lead {
+            Some(lead) => view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_2().child(lead).child(of),
+            None => view().flex_1().min_w(px(0.0)).child(of),
+        };
+        view().flex_row().items_center().gap_2().px_4().pt_1().pb_2().child(left).child(tools)
+    });
+    let middle = below.map(|middle| view().flex_shrink_0().child(middle));
+    let shown = || keyboard_height().0 > 0.0;
+    let inner = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .px_safe_area()
+        .pb_safe_area()
+        .style_when(shown, |s| s.pb(px(0.0)))
+        .test_id("result")
+        .child(head)
+        .child(middle)
+        .child(view().flex_1().min_h(px(0.0)).child(body));
+    let content =
+        view().flex_1().min_h(px(0.0)).pb_keyboard().when(full_screen, |v| v.bg(|| theme().background)).child(inner);
+    let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
+    let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
+    nsh_base::dialog()
+        .presentation(presentation)
+        .grabber(!full_screen && rests.len() > 1)
+        .detents(if full_screen { Vec::new() } else { rests })
+        .test_id("sheet")
+        .on_cancel(on_back)
+        .child(stack(page, None::<View>))
+}
+
+/// Safe-area and keyboard insets for one page inside a mobile/tablet result sheet.
+pub fn sheet_page_body<B>(body: impl IntoChild<B>) -> View {
+    let shown = || keyboard_height().0 > 0.0;
+    let inner =
+        view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(body);
+    view().flex_1().min_h(px(0.0)).pb_keyboard().child(inner)
+}
+
+/// A touch result sheet hosting a native [`nav_stack`] (`root` with optional pushed `over` page),
+/// so pushed detail screens get native iOS swipe-back while pull-down dismisses the sheet.
+pub fn result_sheet_stack<O>(
+    root: NavPage,
+    over: impl IntoChild<O>,
+    on_close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    nsh_base::dialog()
+        .presentation(ModalPresentation::PageSheet)
+        .test_id("sheet")
+        .on_cancel(on_close)
+        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)))
+}
+
+const DIALOG: f32 = 520.0;
+
+pub fn dialog_frame<B>(
+    name: &'static str,
+    of: impl IntoReactive<SharedString>,
+    on_close: impl Fn() + Copy + 'static,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    dialog_frame_with(name, of, on_close, None::<View>, body)
+}
+
+pub fn dialog_frame_with<T, B>(
+    name: &'static str,
+    of: impl IntoReactive<SharedString>,
+    on_close: impl Fn() + Copy + 'static,
+    tools: impl IntoChild<T>,
+    body: impl IntoChild<B>,
+) -> AnyElement {
+    if !is_desktop() {
+        let body = scroll().flex_1().label(name).child(body);
+        let rests = vec![SheetDetent::Medium, SheetDetent::Large];
+        return result_sheet(name, of, on_close, tools, body, rests).into_element();
+    }
+    let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close);
+    let actions = view().flex_row().items_center().gap_1().child(tools).child(close);
+    let card = view()
+        .w(|| px(tokens::floating(DIALOG)))
+        .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
+        .overflow_hidden()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_xl()
+        .test_id("dialog")
+        .child(result_bar(None::<View>, None, name, of, None::<View>, actions).pl(px(tokens::inset())))
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name).child(body));
+    let backdrop = overlay()
+        .inset_0()
+        .focusable(false)
+        .bg(|| tokens::ink(Ink::Scrim).opacity(0.45))
+        .test_id("backdrop")
+        .on_press(on_close);
+    let middle = view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p(px(tokens::MARGIN))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(card);
+    let room = overlay()
+        .inset_0()
+        .pt_safe_area()
+        .px_safe_area()
+        .pb_safe_area()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(middle);
+    nsh_base::dialog()
+        .label(name)
+        .animation(ModalAnimation::Fade)
+        .on_cancel(on_close)
+        .child(backdrop)
+        .child(room)
+        .into_element()
+}
+
+const INBOX: f32 = 300.0;
+
+fn ends() -> View {
+    view().min_h(relative(1.0)).pt_1().justify_between().gap_3()
+}
+
+pub fn side_list<H, G, D, F>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    foot: impl IntoChild<F>,
+) -> impl IntoElement {
+    let list = scrolling()
+        .flex_1()
+        .min_h(px(0.0))
+        .test_id("inbox")
+        .label("Sessions")
+        .child(ends().px_2().pb_1().child(groups).child(folds));
+    let foot = view().flex_row().items_center().px_2().py_2().child(foot);
+    view().flex_1().min_h(px(0.0)).child(view().px_2().child(head)).child(list).child(foot)
+}
+
+pub fn column_list<H, G, D>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+) -> impl IntoElement {
+    let measure = || view().w_full().max_w(px(tokens::COLUMN));
+    let room = room_below();
+    let head = view().items_center().px(px(tokens::inset())).child(measure().child(head));
+    let list = ends().items_center().px(px(tokens::inset())).style_with(move |s| s.pb(px(20.0 + room())));
+    let scrolled = element_ref();
+    runs_underneath(scrolled);
+    let list = scrolling()
+        .test_id("feed")
+        .label("Sessions")
+        .element_ref(&scrolled)
+        .child(list.child(measure().child(groups)).child(measure().child(folds)));
+    view().flex_1().min_h(px(0.0)).child(head).child(list)
+}
+
+/// The top of a list beside a page on a computer: its search field, and `tools` after it.
+pub fn list_head<S, T>(search: impl IntoChild<S>, tools: impl IntoChild<T>) -> View {
+    let search = view().flex_1().min_w(px(0.0)).child(search);
+    view().flex_row().items_center().gap_1().mt_1().mb_1p5().child(search).child(tools)
+}
+
+const SEARCHES: &str = "Search sessions";
+
+/// The frame of a field that searches a list, its glyph first.
+fn search_frame() -> View {
+    view()
+        .h(px(tokens::control()))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_0p5()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+}
+
+/// What is typed to search a list, asking for it as `asks` and `named` so for screen readers;
+/// `on_key` hears the keys pressed in it.
+fn search_input(
+    at: ElementRef,
+    asks: &'static str,
+    named: &'static str,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_key: impl Fn(&str) + 'static,
+) -> Input {
+    input()
+        .element_ref(&at)
+        .test_id("search")
+        .value(typed)
+        .on_change(move |text: &str| on_type(text.to_owned()))
+        .on_key_press(move |key: &str| on_key(key))
+        .placeholder(asks)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(named)
+        .return_key_type(ReturnKeyType::Search)
+        .auto_correct(false)
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+}
+
+/// Escape ends the search.
+fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
+    move |key| {
+        if key == "Escape" {
+            on_end();
+        }
+    }
+}
+
+fn stop_searching(on_end: impl Fn() + 'static) -> ButtonElement {
+    small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end)
+}
+
+/// The field that searches a list, brought by a button: it takes the keyboard as it comes, and its
+/// cross puts it away.
+pub fn search_field(
+    at: ElementRef,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    search_frame()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .focus_within(|s| s.border_color(|| theme().ring))
+        .child(search_input(at, SEARCHES, SEARCHES, typed, on_type, escape_ends(on_end)).auto_focus(true))
+        .child(stop_searching(on_end))
+}
+
+/// The field that searches the sessions list, always at its top: quiet until focused or typed in.
+pub fn side_search(
+    at: ElementRef,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    quiet_search(at, SEARCHES, typed, on_type, on_end)
+}
+
+/// A field that searches, called `named` for screen readers: quiet, its glyph and Search, until it
+/// is pointed at or typed in. Its cross, there while something is typed, clears it.
+pub fn quiet_search(
+    at: ElementRef,
+    named: &'static str,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    keyed_search(at, named, typed, on_type, on_end, escape_ends(on_end), false)
+}
+
+/// [`quiet_search`] whose keys go to `on_key`, Enter among them, keeping the keyboard after it;
+/// it takes the keyboard as it comes when `takes`.
+pub fn keyed_search(
+    at: ElementRef,
+    named: &'static str,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+    on_key: impl Fn(&str) + 'static,
+    takes: bool,
+) -> View {
+    search_frame()
+        .border_color(|| theme().border.opacity(0.0))
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .child(
+            search_input(at, "Search", named, typed, on_type, on_key)
+                .auto_focus(takes)
+                .submit_behavior(SubmitBehavior::Submit),
+        )
+        .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
+}
+
+/// A list that fills the page, named `name` for screen readers.
+pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoElement {
+    let room = room_below();
+    scrolling()
+        .test_id("feed")
+        .label(name)
+        .child(column(view().gap_3().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + room()))))
+}
+
+/// `body` filling the whole window, or the whole screen of a phone or a tablet, over everything,
+/// on a dark ground, with `corner`'s buttons over its top right. Escape puts it away, as
+/// `on_back` does.
+pub fn filling<C, B>(
+    name: &'static str,
+    corner: impl IntoChild<C>,
+    body: impl IntoChild<B>,
+    on_back: impl Fn() + Copy + 'static,
+) -> AnyElement {
+    let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim));
+    let corner = view()
+        .absolute()
+        .top(move || px(8.0 + safe_area().top.0))
+        .right(move || px(8.0 + safe_area().right.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .test_id("filling-corner")
+        .child(corner);
+    let front = overlay()
+        .inset_0()
+        .pt_safe_area()
+        .px_safe_area()
+        .pb_safe_area()
+        .child(view().flex_1().min_h(px(0.0)).child(body))
+        .child(corner);
+    nsh_base::dialog()
+        .label(name)
+        .animation(ModalAnimation::Fade)
+        .presentation(ModalPresentation::FullScreen)
+        .supported_orientations([Orientation::Portrait, Orientation::Landscape])
+        .status_bar_translucent(true)
+        .status_bar(|| StatusBarSetting::default().foreground(StatusBarStyle::Light))
+        .on_cancel(on_back)
+        .child(ground)
+        .child(front)
+        .into_element()
+}
+
+/// The room on each side of the pictures over the window, where the buttons that turn them are.
+const TURNERS: f32 = 64.0;
+/// The room above them, where the button that puts them away is.
+const CLOSER: f32 = 52.0;
+
+const FOLLOWS: f32 = 40.0;
+const MOVED_BY_PERSON: f64 = 600.0;
+
+/// A conversation that follows its end as new turns arrive, and offers `Latest` when scrolled up
+/// unless `hide_latest` holds (such as while quoting).
+pub fn following<M>(
+    content: impl IntoChild<M>,
+    sent: impl Fn() -> usize + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    hide_latest: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    following_with(content, sent, live, hide_latest, true, "feed")
+}
+
+/// Like [`following`], for a session feed docked inside the Right Stage (which has its own reply
+/// bar below the scroll view rather than floating the global Line over it).
+pub fn following_in_stage<M>(
+    content: impl IntoChild<M>,
+    sent: impl Fn() -> usize + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    hide_latest: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    following_with(content, sent, live, hide_latest, false, "stage-session-feed")
+}
+
+fn following_with<M>(
+    content: impl IntoChild<M>,
+    sent: impl Fn() -> usize + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    hide_latest: impl Fn() -> bool + Copy + 'static,
+    under_line: bool,
+    test_id: &'static str,
+) -> impl IntoElement {
+    let list = element_ref();
+    let pinned = signal(true);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let counted = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
+    effect(move || {
+        let now = sent();
+        if counted.replace(Some(now)).is_some_and(|was| was < now) {
+            pinned.set(true);
+            list.scroll_to_end(true);
+        }
+    });
+    let room = room_below();
+    let below = move || if under_line { room() } else { 0.0 };
+    let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below()))).on_layout(
+        move |_: &Bounds<Points>| {
+            if pinned.get_untracked() {
+                list.scroll_to_end(false);
+            }
+        },
+    );
+    let touched = std::rc::Rc::new(std::cell::Cell::new(f64::MIN));
+    let (wheeled, dragged) = (touched.clone(), touched.clone());
+    if under_line {
+        runs_underneath(list);
+    }
+    let scroll = scrolling()
+        .test_id(test_id)
+        .label("Conversation")
+        .element_ref(&list)
+        .event_throttle(50.0)
+        .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
+        .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
+        .on_scroll(move |moved: &ScrollEvent| {
+            let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
+            let at = moved.offset.y.0;
+            let went_up = at < seen.get() - 1.0;
+            seen.set(at);
+            let by_person = unix_ms() - touched.get() < MOVED_BY_PERSON;
+            if end - at <= FOLLOWS {
+                if !pinned.get_untracked() {
+                    pinned.set(true);
+                }
+            } else if went_up && by_person && pinned.get_untracked() {
+                pinned.set(false);
+            }
+        })
+        .child(body);
+    let latest = when(
+        move || !pinned.get() && !hide_latest(),
+        move || {
+            let arrives = motion().entering(motion::line_arrives());
+            nsh_base::button()
+                .bind_motion(&arrives)
+                .size(px(32.0))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(|| Some(SharedString::from("Scroll to the latest")))
+                .on_press(move || {
+                    pinned.set(true);
+                    list.scroll_to_end(!reduce_motion());
+                })
+                .child(hint_on("Scroll to the latest", Placement::Top))
+                .child(when(live, || to_the_end(true)))
+                .child(when(move || !live(), || to_the_end(false)))
+        },
+    );
+    let over = view()
+        .absolute()
+        .left_0()
+        .right_0()
+        .style_with(move |s| s.bottom(px(10.0 + below())))
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone);
+    view().flex_1().min_h(px(0.0)).relative().child(scroll).child(over.child(latest))
+}
+
+/// Latest's glyph: a faint chevron over a solid one, the way on down. While the agent works the
+/// faint one keeps drifting down into the solid one, as what it does arrives below.
+fn to_the_end(flowing: bool) -> View {
+    let faint = motion();
+    if flowing && !reduce_motion() {
+        let _ = faint.play(motion::arrives_below());
+    }
+    view()
+        .relative()
+        .size(px(16.0))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .bind_motion(&faint)
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::ChevronHigh, 16.0)),
+        )
+        .child(view().absolute().inset_0().child(icon(Icon::ChevronLow, 16.0)))
+}
+
+mod pages;
+mod pictures;
+pub use pages::*;
+pub use pictures::*;
+#[cfg(test)]
+use pictures::{dismiss_exit, fitted, on_picture, picture_swiped_away};
+
+#[cfg(test)]
+mod tests;

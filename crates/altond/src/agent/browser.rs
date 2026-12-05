@@ -14,7 +14,7 @@ use alton_proto::SessionId;
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::install::on_path;
+use super::catalog::on_path;
 use crate::projects::home_dir;
 
 /// How long agent-browser has to close the session's browsers.

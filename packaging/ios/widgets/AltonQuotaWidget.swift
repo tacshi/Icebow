@@ -198,6 +198,7 @@ struct QuotaProvider: TimelineProvider {
 private func countdownText(from now: Date, to target: Date?) -> String? {
     guard let target else { return nil }
     let seconds = Int(target.timeIntervalSince(now))
+    if seconds < -60 { return nil }
     if seconds <= 60 { return "now" }
     let mins = seconds / 60
     let hours = mins / 60
@@ -435,9 +436,10 @@ struct CircularQuotaView: View {
 
     var body: some View {
         let agent = entry.snapshot.flatMap { bindingAgent($0.agents) }
-        let pct = Double(agent?.effectivePct ?? 0)
+        let rawPct = agent?.effectivePct ?? (agent?.unlimited == true ? 100 : 0)
+        let pct = min(100.0, max(0.0, Double(rawPct)))
         Gauge(value: pct, in: 0 ... 100) {
-            Text(agent?.shortName.prefix(3) ?? "Gnt")
+            Text(agent?.shortName.prefix(3) ?? "Alt")
         } currentValueLabel: {
             Text(agent?.valueText ?? "—")
                 .font(.system(.body, design: .rounded).monospacedDigit().weight(.bold))

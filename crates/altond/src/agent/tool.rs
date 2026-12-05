@@ -76,7 +76,16 @@ fn busy(tool: &str) -> Option<&'static str> {
     BUSY.iter().find(|(name, _)| *name == tool).map(|(_, busy)| *busy)
 }
 
-fn named(name: &str, require_mcp: bool) -> Option<&'static str> {
+fn read_only_busy(tool: &str) -> Option<&'static str> {
+    matches!(
+        tool,
+        LIST | LIST_AGENTS | CI_LOGS | LIST_ROLES | READ_ROLE_RESULT | LIST_ROLE_CONFIGS | CANVAS_READ | DRAW
+    )
+    .then(|| busy(tool))
+    .flatten()
+}
+
+fn named_with(name: &str, require_mcp: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
     let name = name.trim();
     let mcp = ["mcp__", "mcp.", "mcp/", "mcp_"].into_iter().find_map(|prefix| name.strip_prefix(prefix));
     let (served, has_mcp) = match mcp {
@@ -86,11 +95,11 @@ fn named(name: &str, require_mcp: bool) -> Option<&'static str> {
     };
     let rest = served.strip_prefix(SERVER)?;
     let gaps: &[&str] = if has_mcp { &["__", ".", "/", ": ", "_"] } else { &["__", ".", "/", ": "] };
-    busy(gaps.iter().find_map(|gap| rest.strip_prefix(gap))?)
+    lookup(gaps.iter().find_map(|gap| rest.strip_prefix(gap))?)
 }
 
-fn own_inner(call: &Value, strict: bool) -> Option<&'static str> {
-    let from_meta = |pair: &Value| pair["tool"].as_str().filter(|_| pair["server"] == SERVER).and_then(busy);
+fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
+    let from_meta = |pair: &Value| pair["tool"].as_str().filter(|_| pair["server"] == SERVER).and_then(lookup);
     if let Some(found) = from_meta(&call["_meta"]["jetbrains"]["air"]["mcp"]) {
         return Some(found);
     }
@@ -103,18 +112,22 @@ fn own_inner(call: &Value, strict: bool) -> Option<&'static str> {
         return Some(found);
     }
     if has_explicit {
-        return explicit.into_iter().flatten().find_map(|name| named(name, false));
+        return explicit.into_iter().flatten().find_map(|name| named_with(name, false, lookup));
     }
     let require_mcp = strict || (call["kind"].as_str() == Some("execute") && !is_mcp);
-    call["title"].as_str().and_then(|title| named(title, require_mcp))
+    call["title"].as_str().and_then(|title| named_with(title, require_mcp, lookup))
 }
 
 pub(super) fn own(call: &Value) -> Option<&'static str> {
-    own_inner(call, false)
+    own_inner(call, false, busy)
 }
 
 pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
-    own_inner(call, true)
+    own_inner(call, true, busy)
+}
+
+pub(super) fn auto_allow_read_only(call: &Value) -> Option<&'static str> {
+    own_inner(call, true, read_only_busy)
 }
 
 const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];

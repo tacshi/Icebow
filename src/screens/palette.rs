@@ -1,4 +1,4 @@
-use alton_proto::{GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -327,6 +327,7 @@ fn build_commands(
 
 const EMPTY_COMMAND_LIMIT: usize = 5;
 
+#[allow(clippy::too_many_arguments)]
 fn build_entries(
     mode: Mode,
     query: &str,
@@ -537,7 +538,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     && !session.archived
                     && session.role.is_none()
                 {
-                    host.pin(&session.id, !session.pinned);
+                    host.command(Call::Pin { session: session.id, pinned: !session.pinned });
                 }
             }
             CommandId::ToggleMute => {
@@ -704,7 +705,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     }),
             )
             .child(
-                nsh_base::button()
+                crate::ui::pressable()
                     .flex_row()
                     .items_center()
                     .justify_center()
@@ -797,7 +798,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let shortcut = entry.shortcut;
                 let title = entry.title.clone();
                 let subtitle = entry.subtitle.clone();
-                let row = nsh_base::button()
+                let row = crate::ui::pressable()
                     .flex_row()
                     .items_center()
                     .gap_2p5()

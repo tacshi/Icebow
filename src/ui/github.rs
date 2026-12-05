@@ -7,8 +7,7 @@ use super::{
     button::{Size, Variant, button, focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
-    session::turn::printout,
-    text::{STRONG, Type, label, mono},
+    text::{STRONG, Type, label, mono, printout},
     tokens::{self, Corner, Ink, corner},
 };
 

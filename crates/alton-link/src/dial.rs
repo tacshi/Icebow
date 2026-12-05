@@ -117,26 +117,40 @@ pub struct Line {
 struct FromHost {
     heard: mpsc::Receiver<Vec<u8>>,
     rest: Vec<u8>,
+    cursor: usize,
+    connection: iroh::endpoint::Connection,
+}
+
+impl Drop for FromHost {
+    fn drop(&mut self) {
+        self.connection.close(0u32.into(), b"bye");
+    }
 }
 
 impl Read for FromHost {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        if self.rest.is_empty() {
+        if self.cursor >= self.rest.len() {
             let Ok(heard) = self.heard.recv() else { return Ok(0) };
             self.rest = heard;
+            self.cursor = 0;
         }
-        let taken = into.len().min(self.rest.len());
-        into[..taken].copy_from_slice(&self.rest[..taken]);
-        self.rest.drain(..taken);
+        let avail = &self.rest[self.cursor..];
+        let taken = into.len().min(avail.len());
+        into[..taken].copy_from_slice(&avail[..taken]);
+        self.cursor += taken;
+        if self.cursor >= self.rest.len() {
+            self.rest.clear();
+            self.cursor = 0;
+        }
         Ok(taken)
     }
 }
 
-struct ToHost(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+struct ToHost(tokio::sync::mpsc::Sender<Vec<u8>>);
 
 impl Write for ToHost {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.send(bytes.to_vec()).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        self.0.blocking_send(bytes.to_vec()).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
         Ok(bytes.len())
     }
 
@@ -172,8 +186,8 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
             let _ = std::fs::remove_file(kept(home));
             return Err(DialError::Unpaired);
         }
-        let (heard, from_host) = mpsc::channel();
-        let (to_host, mut said) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (heard, from_host) = mpsc::sync_channel(64);
+        let (to_host, mut said) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         tokio::spawn(async move {
             let mut chunk = vec![0; 8192];
             while let Ok(Some(read)) = recv.read(&mut chunk).await {
@@ -191,9 +205,10 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
             }
         });
         let way = Way(connection.clone());
+        let for_read = connection.clone();
         let hang_up = move || connection.close(0u32.into(), b"bye");
         Ok(Line {
-            read: Box::new(FromHost { heard: from_host, rest: Vec::new() }),
+            read: Box::new(FromHost { heard: from_host, rest: Vec::new(), cursor: 0, connection: for_read }),
             write: Box::new(ToHost(to_host)),
             hang_up: Box::new(hang_up),
             way: Some(way),

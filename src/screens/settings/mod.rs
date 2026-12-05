@@ -1,11 +1,12 @@
+mod archived;
 mod roles;
 mod welcome;
 
 use std::{rc::Rc, time::Duration};
 
 use alton_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, KeepAwake,
-    Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Call, Device, DeviceId, Fetched, HostId, HostSettings,
+    KeepAwake, Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
 };
 use nsh_base::{dialog, input, theme};
 use nsh_core::{
@@ -33,6 +34,9 @@ use crate::{
     },
 };
 
+#[cfg(test)]
+use archived::read_log_tail;
+use archived::{about, archived};
 pub(crate) use welcome::{role, step as welcome_step, welcome};
 
 pub(crate) type Open = Signal<Option<&'static str>>;
@@ -1192,7 +1196,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             let sign_out = when(can_sign_out, move || {
                 danger_row_button("Sign out")
                     .accessibility_label(move || Some(SharedString::from(format!("Sign out of {}", named()))))
-                    .on_press(move || host.sign_out_agent(&key.get()))
+                    .on_press(move || host.command(Call::SignOutAgent { agent: key.get().to_string() }))
             });
             let heading = move || -> SharedString {
                 if offer().is_some_and(|agent| agent.signed_in == Some(true)) {
@@ -1225,7 +1229,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     .child(row_button("Cancel").on_press(move || confirming_uninstall.set(false)))
                     .child(danger_row_button("Confirm uninstall").on_press(move || {
                         confirming_uninstall.set(false);
-                        host.uninstall_agent(&key.get());
+                        host.command(Call::UninstallAgent { agent: key.get().to_string() });
                     }))
                     .into_element();
             }
@@ -1287,7 +1291,9 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 let now = host.now_ms();
                 let use_ticket = UseTicketAction {
                     confirming: confirming_ticket,
-                    on_use: Rc::new(move |ticket_id| host.use_reset_ticket(&key.get(), ticket_id.as_deref())),
+                    on_use: Rc::new(move |ticket_id| {
+                        host.command(Call::UseResetTicket { agent: key.get().to_string(), ticket_id })
+                    }),
                 };
                 untracked(move || match &agent.quota {
                     Some(quota) => view()
@@ -1366,8 +1372,10 @@ fn standing(stand: Option<&Permissions>, called: &str) -> String {
 
 fn permissions(host: Host) -> impl IntoElement {
     let changes = !host.elsewhere();
-    host.look_permissions();
-    set_interval(LOOK_AGAIN, move || host.look_permissions());
+    host.ask(Call::Permissions {});
+    set_interval(LOOK_AGAIN, move || {
+        host.ask(Call::Permissions {});
+    });
     let says = move || SharedString::from(standing(host.permissions().as_ref(), &called(host)));
     let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();
     let elsewhere =
@@ -1379,7 +1387,9 @@ fn permissions(host: Host) -> impl IntoElement {
             view()
                 .gap_2()
                 .child(note(says))
-                .child(allowances("Permissions", all, move |key: &SharedString| host.allow(key)))
+                .child(allowances("Permissions", all, move |key: &SharedString| {
+                    host.command(Call::Allow { permission: key.to_string() })
+                }))
                 .child(when(elsewhere, move || note(whose.clone()))),
         ),
     ))
@@ -1401,7 +1411,9 @@ fn projects_on(host: Host) -> impl IntoElement {
             projects: move || host.projects().into_iter().map(kept).collect(),
             here: move || host.connected(),
             browsed: host.elsewhere(),
-            on_remove: move |project: &SharedString| host.remove_project(&ProjectId(project.to_string())),
+            on_remove: move |project: &SharedString| {
+                host.command(Call::RemoveProject { project: ProjectId(project.to_string()) })
+            },
             on_add: move || host.add_project(),
             browser: FolderBrowser {
                 listing: move || host.listing().map(Listing::from),
@@ -1462,7 +1474,7 @@ fn tailnet_says(tailnet: &[String]) -> Option<String> {
 
 fn computers(desk: Desk, open: Open) -> impl IntoElement {
     if let Some(host) = desk.own() {
-        host.look_computers();
+        host.ask(Call::Computers {});
     }
     let seen = move || desk.hosts();
     let row = move |host: ReadSignal<Host>, _| {
@@ -1500,7 +1512,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 .accessibility_label(move || Some(SharedString::from(format!("Ask me first before asking {}", name()))))
                 .on_press(move || {
                     if let Some((host, id)) = desk.own().zip(id.get()) {
-                        host.ask_first(&id);
+                        host.command(Call::Unasked { host: id, unasked: false });
                         host.look_settings();
                     }
                 });
@@ -1625,9 +1637,13 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
             desk.devices().into_iter().map(paired).collect::<Vec<_>>()
         },
         code: move || own.invited(),
-        on_invite: move || own.invite(),
-        on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
-        on_name: move |device: &SharedString, name: String| own.name_device(&DeviceId(device.to_string()), name),
+        on_invite: move || own.command(Call::Invite {}),
+        on_remove: move |device: &SharedString| {
+            own.command(Call::RemoveDevice { device: DeviceId(device.to_string()) })
+        },
+        on_name: move |device: &SharedString, name: String| {
+            own.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
+        },
         on_copy: move |long: &alton_link::Ticket| own.copy_long(long),
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
@@ -1686,231 +1702,6 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
 
 fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
     view().child(group_of("Paired with this device", spaced(computers(desk, open))))
-}
-
-const LOG_TAIL_LINES: usize = 120;
-const LOG_TAIL_BYTES: u64 = 64 * 1024;
-const LOG_POLL: Duration = Duration::from_secs(2);
-const COPIED_FOR: Duration = Duration::from_secs(2);
-
-fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > LOG_TAIL_BYTES {
-        let _ = file.seek(SeekFrom::Start(len - LOG_TAIL_BYTES));
-    }
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(max_lines);
-    let tail = lines[start..].join("\n");
-    (!tail.trim().is_empty()).then_some(tail)
-}
-
-fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
-    let mut lines = vec![format!("Alton: {app} ({:?})", os())];
-    match host.settings() {
-        Some(settings) => {
-            lines.push(format!("Host: {} ({} on {})", settings.name, settings.build, settings.system));
-            lines.push(format!("Home: {}", settings.home));
-            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.name.as_str()).collect();
-            if !found.is_empty() {
-                lines.push(format!("Agents: {}", found.join(", ")));
-            }
-        }
-        None => lines.push(format!("Host: {}", if host.has_host() { "disconnected" } else { "none" })),
-    }
-    lines.push(format!("Hosts tracked: {}", hosts.len()));
-    for peer in hosts {
-        let label = peer.host_name().unwrap_or_else(|| peer.computer_name());
-        let state = if peer.settings().is_some() { "online" } else { "offline" };
-        lines.push(format!("  - {label} ({state})"));
-    }
-    lines.join("\n")
-}
-
-fn about(desk: Desk) -> impl IntoElement {
-    let host = desk.own().unwrap_or_else(|| desk.current());
-    let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
-    let app_for_copy = app.clone();
-    let copied_info = signal(false);
-    let copy_info = row_button(move || -> SharedString {
-        if copied_info.get() { "Copied".into() } else { "Copy debug info".into() }
-    })
-    .on_press(move || {
-        let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
-        drop(set_clipboard(info));
-        copied_info.set(true);
-        set_timeout(COPIED_FOR, move || copied_info.set(false));
-    });
-    let host_says = move || {
-        SharedString::from(match host.settings() {
-            Some(settings) => {
-                format!("{}: Alton\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
-            }
-            None if host.has_host() => "Not heard from just now.".to_owned(),
-            None => "This device has no host yet.".to_owned(),
-        })
-    };
-    let folder = move || host.settings().map(|settings| settings.home).unwrap_or_default();
-    let kept = when(
-        move || !host.elsewhere() && !folder().is_empty(),
-        move || {
-            let show = row_button("Show the folder").on_press(move || drop(open_path(folder())));
-            view().child(rule()).child(setting(
-                "Where the host keeps its files",
-                move || SharedString::from(folder()),
-                show,
-            ))
-        },
-    );
-    let diagnostics = when(
-        move || !host.elsewhere() && !folder().is_empty(),
-        move || {
-            let log_path = move || std::path::PathBuf::from(folder()).join("host.log");
-            let paused = signal(false);
-            let copied_log = signal(false);
-            let log_text = signal(read_log_tail(&untracked(log_path), LOG_TAIL_LINES));
-            let refresh = move || {
-                if !paused.get_untracked() {
-                    let path = untracked(log_path);
-                    log_text.set(read_log_tail(&path, LOG_TAIL_LINES));
-                }
-            };
-            set_interval(LOG_POLL, refresh);
-            let controls = view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    row_button(move || -> SharedString {
-                        if paused.get() { "Resume".into() } else { "Pause".into() }
-                    })
-                    .on_press(move || {
-                        let next = !paused.get_untracked();
-                        paused.set(next);
-                        if !next {
-                            refresh();
-                        }
-                    }),
-                )
-                .child(
-                    row_button(move || -> SharedString {
-                        if copied_log.get() { "Copied".into() } else { "Copy logs".into() }
-                    })
-                    .on_press(move || {
-                        if let Some(text) = log_text.get_untracked() {
-                            drop(set_clipboard(text));
-                            copied_log.set(true);
-                            set_timeout(COPIED_FOR, move || copied_log.set(false));
-                        }
-                    }),
-                )
-                .child(row_button("Open file").on_press(move || {
-                    let path = untracked(log_path);
-                    drop(open_path(path.to_string_lossy().into_owned()));
-                }));
-            let log_view = scroll()
-                .max_h(px(260.0))
-                .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().background)
-                .p_2p5()
-                .child(
-                    mono(
-                        move || {
-                            SharedString::from(log_text.get().unwrap_or_else(|| "No host log output yet.".to_owned()))
-                        },
-                        Type::Micro,
-                    )
-                    .selectable(true)
-                    .text_color(|| theme().foreground),
-                );
-            group_of(
-                "Diagnostics",
-                view()
-                    .child(setting(
-                        "Live host log",
-                        move || {
-                            if paused.get() {
-                                SharedString::from("Paused (host.log)")
-                            } else {
-                                SharedString::from("Auto-refreshing every 2s (host.log)")
-                            }
-                        },
-                        controls,
-                    ))
-                    .child(spaced(log_view)),
-            )
-        },
-    );
-    view()
-        .child(group_of("This device", setting("Alton", SharedString::from(format!("Version {app}.")), copy_info)))
-        .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
-        .child(diagnostics)
-}
-
-fn archived_subtitle(listed: &Listed, several: bool) -> SharedString {
-    let mut parts = Vec::new();
-    if !listed.session.projects.is_empty() {
-        parts.push(listed.session.projects.join(", "));
-    }
-    parts.push(listed.session.id.0.clone());
-    if several {
-        let computer = listed.host.computer_name();
-        if !computer.is_empty() {
-            parts.push(computer.to_string());
-        }
-    }
-    if listed.session.updated_ms > 0 {
-        let ago = timeline::brief(listed.host.now_ms(), listed.session.updated_ms);
-        if !ago.is_empty() {
-            parts.push(ago);
-        }
-    }
-    parts.join(" \u{00b7} ").into()
-}
-
-fn archived(desk: Desk, open: Open) -> impl IntoElement {
-    let sessions =
-        computed(move || desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>());
-    let empty = move || sessions.with(Vec::is_empty);
-    let row = move |item: ReadSignal<Listed>, index: ReadSignal<usize>| {
-        let (host, id) = item.with_untracked(|listed| (listed.host, listed.session.id.clone()));
-        let id = stored(id);
-        let title = move || {
-            item.with(|listed| {
-                if listed.session.title.is_empty() {
-                    SharedString::from(listed.session.id.0.clone())
-                } else {
-                    SharedString::from(listed.session.title.clone())
-                }
-            })
-        };
-        let subtitle = move || item.with(|listed| archived_subtitle(listed, desk.several()));
-        let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
-        let open_row = tile_row(glyph_tile(Icon::Archive), title, under, view())
-            .accessibility_label(move || Some(SharedString::from(format!("Open {}", title()))))
-            .on_press(move || {
-                open.set(None);
-                desk.open_on(&host, &id.get());
-            });
-        let restore = row_button("Bring back")
-            .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
-            .on_press(move || host.archive(&id.get(), false));
-        view()
-            .child(when(move || index.get() > 0, rule))
-            .child(view().flex_row().items_center().gap_2().py_1().child(open_row).child(restore))
-    };
-    let content = view()
-        .child(when(empty, || {
-            note("No archived sessions. Archive a finished session from its menu to keep it out of the sidebar.")
-        }))
-        .child(each(sessions, Listed::key, row));
-    view().child(group_of("Archived sessions", spaced(content)))
 }
 
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
@@ -2041,190 +1832,4 @@ pub(crate) fn back(open: Open) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn offered(name: &str, found: bool) -> AgentOffer {
-        AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
-    }
-
-    fn rows(settings: &HostSettings, changes: bool) -> Vec<(String, String, bool, String)> {
-        let rows = agent_rows(settings, changes).into_iter();
-        rows.map(|row| (row.name.to_string(), row.says.to_string(), row.usual, row.act.to_string())).collect()
-    }
-
-    #[test]
-    fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_new_sessions_take_is_marked() {
-        let signed = AgentOffer {
-            version: "0.113.0".into(),
-            signed_in: Some(true),
-            account: "ada@example.com \u{b7} Max 20x".into(),
-            ..offered("Claude", true)
-        };
-        let way = alton_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
-        let out = AgentOffer { signed_in: Some(false), sign_ins: vec![way], ..offered("Codex", true) };
-        let settings = HostSettings {
-            agents: vec![signed, out, offered("Quill", false)],
-            agent: AGENT_AUTO.to_owned(),
-            taking: Some("Claude".to_owned()),
-            ..HostSettings::default()
-        };
-        let own = "Alton\u{2019}s own copy";
-        assert_eq!(
-            rows(&settings, true),
-            [
-                ("Claude".into(), format!("ada@example.com \u{b7} Max 20x \u{b7} {own}"), true, String::new()),
-                ("Codex".into(), "Not signed in \u{b7} Your own install".into(), false, "Sign in".into()),
-                ("Quill".into(), "Not installed".into(), false, String::new()),
-            ]
-        );
-        assert_eq!(
-            custom_agent_row(&settings).says,
-            "Any agent that speaks the Agent Client Protocol, started by a command you give."
-        );
-        assert_eq!(rows(&settings, false)[1].3, "Sign in", "an agent signs in from a phone too");
-        assert_eq!(usual_agent(&settings), "claude-acp");
-        let picked = HostSettings { agent: AGENT_CUSTOM.to_owned(), command: "node agent.js".into(), ..settings };
-        assert_eq!(usual_agent(&picked), AGENT_CUSTOM);
-        assert_eq!(rows(&picked, true)[3], ("Another agent".into(), "node agent.js".into(), true, String::new()));
-        let none = HostSettings { agents: vec![offered("Claude", false)], ..HostSettings::default() };
-        assert_eq!(usual_agent(&HostSettings { agent: AGENT_AUTO.to_owned(), ..none.clone() }), "");
-        let given = HostSettings { agent: AGENT_AUTO.to_owned(), taking: Some("scripted_agent".into()), ..none };
-        assert_eq!(usual_agent(&given), AGENT_CUSTOM, "one given as the host started stands as another agent");
-        assert_eq!(rows(&given, true)[1], ("Another agent".into(), "scripted_agent".into(), true, String::new()));
-    }
-
-    #[test]
-    fn a_computer_on_a_tailnet_says_it_is_reached_there_whichever_way_is_chosen() {
-        let only_here = |tailnet: bool| reach_ways(false, tailnet)[1].about.to_string();
-        assert!(only_here(false).ends_with("and not from anywhere else."));
-        assert!(only_here(true).contains("through Tailscale from anywhere else"));
-        assert_eq!(tailnet_says(&[]), None);
-        let says = tailnet_says(&["100.77.132.90".to_owned(), "fd7a:115c:a1e0::1".to_owned()]).unwrap();
-        assert!(says.starts_with("This computer is on a tailnet, at 100.77.132.90."), "{says}");
-    }
-
-    #[test]
-    fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
-        let permission = |id: &str, allowed: Option<bool>, askable: bool| alton_proto::Permission {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            allowed,
-            askable,
-            ..alton_proto::Permission::default()
-        };
-        let stand = Permissions {
-            program: "altond".to_owned(),
-            needed: vec![
-                permission("accessibility", Some(true), true),
-                permission("screen", Some(false), true),
-                permission("files", None, true),
-                permission("input", Some(false), false),
-            ],
-        };
-        let acts = |changes: bool| -> Vec<String> {
-            allowances_of(&stand, changes).into_iter().map(|row| row.act.to_string()).collect()
-        };
-        assert_eq!(acts(true), ["", "Allow\u{2026}", "Allow\u{2026}", ""]);
-        assert!(acts(false).iter().all(String::is_empty));
-    }
-
-    #[test]
-    fn the_permissions_page_says_whom_the_system_asks_about() {
-        assert_eq!(standing(None, "this computer"), "Asking this computer what its system allows\u{2026}");
-        let none = Permissions::default();
-        assert_eq!(standing(Some(&none), "Studio"), "Alton knows of nothing Studio has to allow first.");
-        let windows = Permissions { needed: vec![alton_proto::Permission::default()], ..Permissions::default() };
-        assert_eq!(
-            standing(Some(&windows), "this computer"),
-            "Every agent Alton starts on this computer can do these."
-        );
-        let mac = Permissions { program: "Alton".to_owned(), ..windows };
-        assert!(standing(Some(&mac), "this computer").contains("as \u{201c}Alton\u{201d}: what it allows Alton,"));
-    }
-
-    #[test]
-    fn with_none_of_an_agents_settings_yet_the_page_says_it_is_asking_or_why_it_did_not_hear() {
-        assert_eq!(unheard("Codex", true, ""), "Asking Codex what it lets you choose\u{2026}");
-        assert_eq!(
-            unheard("Codex", false, "The agent could not open its own session: not signed in."),
-            "Codex did not say what it lets you choose: The agent could not open its own session: not signed in. \
-             Alton asks again when this page opens."
-        );
-        assert!(unheard("Codex", false, "").starts_with("What Codex lets you choose"));
-    }
-
-    #[test]
-    fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it() {
-        let row = |agent: AgentOffer, changes: bool| {
-            let settings =
-                HostSettings { agents: vec![agent], agent: AGENT_AUTO.to_owned(), ..HostSettings::default() };
-            let row = agent_rows(&settings, changes).remove(0);
-            (row.says.to_string(), row.act.to_string())
-        };
-        let claude = AgentOffer { installable: true, latest: "0.113.0".into(), ..offered("Claude", false) };
-        assert_eq!(row(claude.clone(), true), ("Not installed".into(), "Install".into()));
-        assert_eq!(row(claude.clone(), false).1, "");
-        let installing = AgentOffer { installing: true, ..claude.clone() };
-        assert_eq!(row(installing, true), ("Installing\u{2026}".into(), String::new()));
-        let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
-        assert_eq!(row(installed.clone(), true), ("Alton\u{2019}s own copy".into(), String::new()));
-        let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
-        assert_eq!(row(behind.clone(), true), ("Alton\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
-        assert_eq!(row(AgentOffer { installing: true, ..behind }, true), ("Updating\u{2026}".into(), String::new()));
-        let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
-        assert_eq!(row(failed, true), ("npm could not install Claude: offline.".into(), "Install".into()));
-        let own = AgentOffer { installable: true, latest: "2.12.1".into(), ..offered("Codex", true) };
-        assert_eq!(row(own.clone(), true), ("Your own install".into(), "Install".into()));
-        let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
-        assert_eq!(row(theirs, true), ("Your own install".into(), String::new()));
-    }
-
-    #[test]
-    fn read_log_tail_returns_last_lines_and_handles_missing_files() {
-        let dir = std::env::temp_dir().join(format!("alton-log-tail-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("host.log");
-        assert_eq!(read_log_tail(&path, 5), None);
-        let content = (1..=10).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-        std::fs::write(&path, content).unwrap();
-        assert_eq!(read_log_tail(&path, 3), Some("line 8\nline 9\nline 10".to_owned()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
-        let make = |id: &str, name: &str, found: bool, disabled: bool| AgentOffer {
-            id: id.into(),
-            name: name.into(),
-            found,
-            disabled,
-            ..AgentOffer::default()
-        };
-        let settings = HostSettings {
-            agents: vec![
-                make("claude", "Claude Code", true, false),
-                make("codex", "Codex", true, false),
-                make("agy", "Antigravity", true, false),
-                make("off", "Off", true, true),
-                make("missing", "Missing", false, false),
-            ],
-            ..HostSettings::default()
-        };
-        let (inc, exc) = resolved_failover_order(&settings);
-        assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["claude", "codex", "agy"]);
-        assert!(exc.is_empty());
-
-        let custom = HostSettings { failover_order: vec!["codex".into(), "claude".into()], ..settings };
-        let (inc, exc) = resolved_failover_order(&custom);
-        assert_eq!(inc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["codex", "claude"]);
-        assert_eq!(exc.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["agy"]);
-
-        let ids = vec!["claude".to_owned(), "codex".to_owned(), "agy".to_owned()];
-        assert_eq!(move_in_order(&ids, 1, -1), "codex,claude,agy");
-        assert_eq!(move_in_order(&ids, 1, 1), "claude,agy,codex");
-        assert_eq!(remove_from_order(&ids, "codex"), "claude,agy");
-        assert_eq!(add_to_order(&["claude".to_owned()], "codex"), "claude,codex");
-        assert_eq!(add_to_order(&["claude".to_owned()], "claude"), "claude");
-    }
-}
+mod tests;

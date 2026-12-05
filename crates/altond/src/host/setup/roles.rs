@@ -80,8 +80,10 @@ pub fn load(home: &Path) -> Result<RolesFile> {
 pub fn save(home: &Path, file: &RolesFile) -> Result<()> {
     std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
     let at = path(home);
+    let tmp = home.join(format!("roles.json.tmp.{}", std::process::id()));
     let body = serde_json::to_string_pretty(file)?;
-    std::fs::write(&at, format!("{body}\n")).with_context(|| format!("could not write {}", at.display()))
+    std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &at).with_context(|| format!("could not replace {}", at.display()))
 }
 
 pub fn upsert(home: &Path, handle: &str, spec: RoleSpec) -> Result<RolesFile> {

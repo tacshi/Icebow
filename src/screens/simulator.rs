@@ -83,7 +83,7 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
     let listed = signal(false);
     let menu = move || {
         let pick = move |key: &str| simulators.choose(SimulatorId(key.to_owned()));
-        let trigger = nsh_base::button()
+        let trigger = crate::ui::pressable()
             .flex_row()
             .items_center()
             .gap_1()
@@ -115,7 +115,7 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
             let chosen = move || simulators.current().is_some_and(|current| current.id == shown);
             let name: SharedString = simulator.name.into();
             let spoken = name.clone();
-            nsh_base::button()
+            crate::ui::pressable()
                 .flex_row()
                 .items_center()
                 .gap_2()

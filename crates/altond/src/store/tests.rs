@@ -1,0 +1,596 @@
+use alton_proto::{CiState, HostId, Task};
+
+use super::*;
+
+fn said(text: &str) -> (u64, Item) {
+    (1, Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() })
+}
+
+fn reply(text: &str) -> (u64, Item) {
+    (2, Item::Message { text: text.into(), turn: 1 })
+}
+
+#[test]
+fn a_session_brought_in_gets_what_its_app_says_later_until_alton_takes_it_up() {
+    let folder = std::env::temp_dir().join(format!("alton-store-brought-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
+    let first = [said("Why does it flake?"), reply("A race.")];
+    store
+        .bring_in(&Brought {
+            title: "Flaky test",
+            agent: "Claude Code",
+            choice: "claude-agent-acp",
+            agent_session: "abc",
+            project: ("api", "/code/api"),
+            said: &first,
+            turns: 1,
+            says: "A race.",
+            begun_ms: 10,
+            touched_ms: 20,
+            settled: true,
+        })
+        .unwrap();
+    let session = SessionId("w1".into());
+    let summary = store.summary(&session).unwrap().unwrap();
+    assert!(summary.settled && summary.state == SessionState::Done);
+    assert_eq!(summary.says, "A race.");
+    let grown = store.agent_sessions().unwrap()["abc"].clone().expect("its app may go on with it");
+    assert_eq!((grown.said, grown.touched_ms), (2, 20));
+    let more = [said("Fix it"), reply("Fixed.")];
+    let (put, _) = store.bring_more(&session, &more, (1, "Fixed."), 30).unwrap().expect("Alton has not taken it up");
+    assert_eq!(put.iter().map(|timed| timed.seq.0).collect::<Vec<_>>(), [3, 4]);
+    let summary = store.summary(&session).unwrap().unwrap();
+    assert!(!summary.settled && summary.state == SessionState::Done, "news rests done");
+    assert_eq!(store.items_after(&session, None).unwrap().len(), 4);
+    assert!(store.unsettled().unwrap().is_empty(), "it waits for the person, not for work to land");
+    let taken = store.again(
+        &session,
+        said("Go on").1,
+        "",
+        Taken { agent: "Claude Code", choice: "claude-agent-acp", hops: 0 },
+        None,
+    );
+    assert!(taken.unwrap().is_some());
+    assert_eq!(store.agent_sessions().unwrap()["abc"], None, "once Alton takes it up, it is Alton's");
+}
+
+fn fresh(name: &str) -> (PathBuf, Store) {
+    let folder = std::env::temp_dir().join(format!("alton-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let store = Store::open(&folder.join("state.sqlite")).unwrap();
+    (folder, store)
+}
+
+fn begun(store: &mut Store, title: &str) -> SessionSummary {
+    let taken = Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 };
+    let Event::Session { session, .. } = store.start(title, "Starting", &[], taken, None).unwrap() else {
+        panic!("a session that starts says so")
+    };
+    *session
+}
+
+#[test]
+fn a_claim_belongs_to_one_session_whatever_its_case_and_spacing_until_its_turn_ends() {
+    let (folder, mut store) = fresh("claims");
+    let (first, second) = (begun(&mut store, "Run the UI tests"), begun(&mut store, "Take screenshots"));
+    let Claimed::Taken(Event::Session { session, .. }) = store.claim(&first.id, "iOS  Simulator", "UI tests").unwrap()
+    else {
+        panic!("what nobody holds is taken")
+    };
+    assert_eq!(session.claims[0].what, "iOS Simulator");
+    assert!(matches!(store.claim(&first.id, "ios simulator", "again").unwrap(), Claimed::Kept));
+    let Claimed::By(held) = store.claim(&second.id, " IOS simulator ", "screenshots").unwrap() else {
+        panic!("what another session holds is not taken")
+    };
+    assert_eq!(
+        (held.session, held.title.as_str(), held.claim.why.as_str()),
+        (first.id.clone(), "Run the UI tests", "UI tests")
+    );
+    store.settle(&first.id, SessionState::Done, "Done").unwrap();
+    assert!(store.claims().unwrap().is_empty(), "a claim ends with its turn");
+    assert!(matches!(store.claim(&second.id, "iOS simulator", "screenshots").unwrap(), Claimed::Taken(_)));
+    store.settle(&second.id, SessionState::Done, "Done").unwrap();
+    assert!(store.claim(&second.id, "iOS simulator", "later").is_err(), "a session holds nothing between turns");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn what_was_claimed_is_let_go_when_the_host_starts_again() {
+    let (folder, mut store) = fresh("claims-restart");
+    let working = begun(&mut store, "Push main");
+    assert!(matches!(store.claim(&working.id, "pushing main", "release").unwrap(), Claimed::Taken(_)));
+    store.interrupt("Interrupted").unwrap();
+    assert!(store.claims().unwrap().is_empty());
+    assert!(store.summary(&working.id).unwrap().unwrap().claims.is_empty());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_session_named_later_still_says_what_the_person_first_asked() {
+    let (folder, mut store) = fresh("asked");
+    let session = begun(&mut store, "Make the floating terminal feel like part of the page");
+    assert_eq!(session.asked, None, "the title is still what they asked");
+    let Some(Event::Session { session, .. }) = store.name(&session.id, "Floating terminal UX").unwrap() else {
+        panic!("a session named anew says so")
+    };
+    assert_eq!(session.title, "Floating terminal UX");
+    assert_eq!(session.asked.as_deref(), Some("Make the floating terminal feel like part of the page"));
+    let first_file =
+        HandedFile { name: "first.png".into(), bytes: 10, at: "0123456789abcdef".into(), place: String::new() };
+    let later_file =
+        HandedFile { name: "later.png".into(), bytes: 20, at: "fedcba9876543210".into(), place: String::new() };
+    store.attach(&session.id, std::slice::from_ref(&first_file)).unwrap();
+    store.settle(&session.id, SessionState::Done, "Done").unwrap();
+    let follow = Item::Said {
+        delivery: None,
+        text: "continue".into(),
+        about: Vec::new(),
+        from: None,
+        files: vec![later_file.clone()],
+    };
+    store.again(&session.id, follow, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
+    store.attach(&session.id, &[later_file]).unwrap();
+    let (asked, files) = store.opening(&session.id).unwrap();
+    assert_eq!(asked, "Make the floating terminal feel like part of the page");
+    assert_eq!(files, vec![first_file]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_session_waits_to_settle_on_the_branch_it_last_left_in_each_repository_it_changed() {
+    let (folder, mut store) = fresh("landing");
+    let session = begun(&mut store, "Fix the tides").id;
+    let kept = |position: u32, path: &str| Kept {
+        position,
+        name: path.to_owned(),
+        path: PathBuf::from(path),
+        before: "b".to_owned(),
+        after: None,
+        files: 0,
+    };
+    let left = |files: u32, branch: Option<&str>, head: &str| Left {
+        after: "a".to_owned(),
+        files,
+        branch: branch.map(str::to_owned),
+        head: branch.map(|_| head.to_owned()),
+    };
+    store.keep_before(&session, 1, &kept(0, "/code/web")).unwrap();
+    store.keep_before(&session, 1, &kept(1, "/code/docs")).unwrap();
+    store.keep_after(&session, 1, 0, &left(2, Some("tide-fix"), "c1")).unwrap();
+    store.keep_after(&session, 1, 1, &left(0, Some("notes"), "d1")).unwrap();
+    assert!(store.unsettled().unwrap().is_empty(), "a running session is not waiting to settle");
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    assert_eq!(store.unsettled().unwrap(), std::slice::from_ref(&session));
+    let landings = store.landings(&session).unwrap();
+    assert_eq!(landings, [Landing { path: "/code/web".into(), branch: "tide-fix".into(), head: "c1".into() }]);
+    store.keep_before(&session, 2, &kept(0, "/code/web")).unwrap();
+    store.keep_after(&session, 2, 0, &left(0, Some("tide-fix"), "c2")).unwrap();
+    assert_eq!(store.landings(&session).unwrap()[0].head, "c2");
+    store.settled(&session).unwrap();
+    assert!(store.unsettled().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_settled_session_taken_up_again_stays_done_until_a_later_turn_leaves_work() {
+    let (folder, mut store) = fresh("settled-again");
+    let session = begun(&mut store, "Fix the tides").id;
+    let kept =
+        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
+    let left = |files: u32, head: &str| Left {
+        after: "a".into(),
+        files,
+        branch: Some("tide-fix".into()),
+        head: Some(head.into()),
+    };
+    store.keep_before(&session, 1, &kept).unwrap();
+    store.keep_after(&session, 1, 0, &left(2, "c1")).unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    store.settled(&session).unwrap();
+    let asked =
+        |text: &str| Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() };
+    let taken = || Taken { agent: "", choice: "", hops: 0 };
+    store.again(&session, asked("What did you change?"), "Starting", taken(), None).unwrap();
+    let turn = store.turn(&session).unwrap();
+    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_after(&session, turn, 0, &left(0, "c1")).unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    assert!(store.unsettled().unwrap().is_empty(), "what it left had landed: it stays done");
+    store.again(&session, asked("Fix Monday too"), "Starting", taken(), None).unwrap();
+    let turn = store.turn(&session).unwrap();
+    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_after(&session, turn, 0, &left(1, "c2")).unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    assert_eq!(store.unsettled().unwrap(), [session], "new work waits to land, and settles once it does");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn checks_of_a_merged_pull_request_change_nothing_whatever_they_say_later() {
+    let (folder, mut store) = fresh("merged-checks");
+    let session = begun(&mut store, "Fix the tides").id;
+    let pr = alton_proto::PullRequest { number: 7, url: "https://github.com/ada/storefront/pull/7".into() };
+    let running = Ci {
+        state: CiState::Running,
+        branch: "tide-fix".into(),
+        commit: "c1".into(),
+        failed: Vec::new(),
+        url: String::new(),
+        since_ms: 1,
+        pr: Some(pr),
+    };
+    store.keep_ci(&session, &running, Path::new("/code/web")).unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    assert!(store.ci_landed(&session).unwrap().is_some(), "landing lets the checks go");
+    store.settled(&session).unwrap();
+    assert_eq!(store.ci(&session).unwrap().map(|ci| ci.state), Some(CiState::Merged));
+    assert!(store.watching_ci().unwrap().is_empty(), "a host started again follows them no more");
+    let failed = Ci { state: CiState::Failed, failed: vec!["app".into()], ..running.clone() };
+    let said = Failed { says: "CI failed: app", next: "Fix CI" };
+    assert!(store.ci_heard(&session, "c1", Some(&failed), Some(said)).unwrap().is_none());
+    assert_eq!(store.ci(&session).unwrap().map(|ci| ci.state), Some(CiState::Merged));
+    assert!(store.unsettled().unwrap().is_empty(), "the merged session stays settled");
+    let trunk = Ci { pr: None, ..running.clone() };
+    store.keep_ci(&session, &trunk, Path::new("/code/web")).unwrap();
+    assert!(store.ci_landed(&session).unwrap().is_none(), "checks of a push to the trunk go on");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn clear_stale_ci_and_ci_appeared_manage_quiet_pr_checks_safely() {
+    let (folder, mut store) = fresh("quiet-pr-ci");
+    let session = begun(&mut store, "Resolve conflicts").id;
+    let pr = alton_proto::PullRequest { number: 183, url: "https://github.com/ada/storefront/pull/183".into() };
+    let old = Ci {
+        state: CiState::Failed,
+        branch: "alton/w1155".into(),
+        commit: "old-sha".into(),
+        failed: vec!["test".into()],
+        url: "https://github.com/ada/storefront/actions/runs/1".into(),
+        since_ms: 1,
+        pr: Some(pr.clone()),
+    };
+    store.keep_ci(&session, &old, Path::new("/code/web")).unwrap();
+    // New commit clears the old commit's CI instead of leaving stale Failed/Running behind.
+    assert!(store.clear_stale_ci(&session, "new-sha").unwrap().is_some());
+    assert_eq!(store.ci(&session).unwrap(), None);
+
+    // When a real run appears (even if it already failed), ci_appeared stores it and marks the session unsettled.
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    let failed = Ci {
+        state: CiState::Failed,
+        branch: "alton/w1155".into(),
+        commit: "new-sha".into(),
+        failed: vec!["lint".into()],
+        url: "https://github.com/ada/storefront/actions/runs/2".into(),
+        since_ms: 2,
+        pr: Some(pr),
+    };
+    let said = Failed { says: "CI failed: lint", next: "Fix CI" };
+    assert!(store.ci_appeared(&session, &failed, Path::new("/code/web"), Some(said)).unwrap().is_some());
+    let summary = store.summary(&session).unwrap().unwrap();
+    assert_eq!(summary.ci.as_ref().map(|c| c.state), Some(CiState::Failed));
+    assert_eq!(summary.says, "CI failed: lint");
+    assert_eq!(summary.next.as_deref(), Some("Fix CI"));
+
+    // Once merged, ci_appeared never overwrites Merged.
+    assert!(store.ci_landed(&session).unwrap().is_some());
+    assert!(store.ci_appeared(&session, &failed, Path::new("/code/web"), Some(said)).unwrap().is_none());
+    assert_eq!(store.ci(&session).unwrap().map(|c| c.state), Some(CiState::Merged));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_session_says_when_it_began_and_what_runs_in_its_background_until_the_host_restarts() {
+    let (folder, mut store) = fresh("tasks");
+    let session = begun(&mut store, "Build it");
+    assert!(session.created_ms > 0);
+    let task = Task {
+        id: "bg-1".to_owned(),
+        name: "Build the app".to_owned(),
+        kind: "shell".to_owned(),
+        state: alton_proto::TaskState::Running,
+        says: String::new(),
+        since_ms: 1,
+        ended_ms: 0,
+        can_stop: true,
+    };
+    let Some(Event::Session { session: kept, .. }) =
+        store.keep_tasks(&session.id, std::slice::from_ref(&task)).unwrap()
+    else {
+        panic!("tasks kept change the session")
+    };
+    assert_eq!((kept.tasks.len(), kept.created_ms), (1, session.created_ms));
+    assert!(store.keep_tasks(&session.id, &[task]).unwrap().is_none(), "the same tasks change nothing");
+    store.settle(&session.id, SessionState::Done, "Started.").unwrap();
+    assert!(store.woke(&session.id, "The build finished").unwrap().is_some());
+    assert_eq!(store.summary(&session.id).unwrap().unwrap().state, SessionState::Running);
+    store.interrupt("Interrupted").unwrap();
+    assert!(store.summary(&session.id).unwrap().unwrap().tasks.is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_project_carries_when_it_was_added_and_the_branch_last_seen_and_a_switch_is_told_once() {
+    let (folder, mut store) = fresh("branches");
+    let tide = Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()), slug: None };
+    let Some(Event::Projects { projects, .. }) = store.add_project("tide-tables", &tide).unwrap() else {
+        panic!("a project added is told")
+    };
+    assert_eq!((projects[0].branch.as_deref(), projects[0].added_ms > 0), (Some("main"), true));
+    let seen = |branch: Option<&str>| {
+        HashMap::from([("/code/tide-tables".to_owned(), Repository { branch: branch.map(str::to_owned), slug: None })])
+    };
+    assert!(store.branches_seen(seen(Some("main"))).unwrap().is_none(), "the same branch tells nothing");
+    let Some(Event::Projects { projects, .. }) = store.branches_seen(seen(Some("tide-fix"))).unwrap() else {
+        panic!("a branch switched is told")
+    };
+    assert_eq!(projects[0].branch.as_deref(), Some("tide-fix"));
+    assert_eq!(store.projects().unwrap()[0].branch.as_deref(), Some("tide-fix"));
+    assert!(store.branches_seen(seen(Some("tide-fix"))).unwrap().is_none());
+    assert!(store.branches_seen(seen(None)).unwrap().is_some(), "a HEAD that cannot be read is told too");
+    assert_eq!(store.projects().unwrap()[0].branch, None);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_session_tracks_agents_that_ran_turns_in_order_and_deduplicates() {
+    let (folder, mut store) = fresh("agents-history");
+    let Event::Session { session, .. } = store
+        .start("Switch providers", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+        .unwrap()
+    else {
+        panic!("expected session");
+    };
+    assert_eq!(session.agents, vec!["Claude Code"]);
+
+    store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+    let said =
+        Item::Said { delivery: None, text: "Take over".into(), about: Vec::new(), from: None, files: Vec::new() };
+    store
+        .again(&session.id, said.clone(), "Starting", Taken { agent: "Antigravity", choice: "agy-acp", hops: 0 }, None)
+        .unwrap();
+    assert_eq!(store.summary(&session.id).unwrap().unwrap().agents, vec!["Claude Code", "Antigravity"]);
+
+    store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+    store
+        .again(&session.id, said, "Starting", Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+        .unwrap();
+    assert_eq!(
+        store.summary(&session.id).unwrap().unwrap().agents,
+        vec!["Antigravity", "Claude Code"],
+        "returning to an earlier agent moves it to the end without duplicating"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_session_started_by_another_session_keeps_its_asker_in_summary_and_snapshot() {
+    let (folder, mut store) = fresh("asked-by");
+    let asker =
+        Asker { session: SessionId("w65".into()), title: "Pasted image issue".into(), on: "ROCKYPC".into(), hops: 1 };
+    let Event::Session { session, .. } = store
+        .start(
+            "Verify caret on macOS",
+            "Starting",
+            &[],
+            Taken { agent: "Claude Code", choice: "claude-acp", hops: 1 },
+            Some(&asker),
+        )
+        .unwrap()
+    else {
+        panic!("expected session");
+    };
+    assert_eq!(session.from.as_ref(), Some(&asker));
+    assert_eq!(store.summary(&session.id).unwrap().unwrap().from.as_ref(), Some(&asker));
+    let Event::Snapshot { sessions, .. } = store.snapshot().unwrap() else { panic!("expected snapshot") };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].from.as_ref(), Some(&asker));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn session_children_tracks_local_and_remote_children_without_duplicates() {
+    let (folder, mut store) = fresh("session-children");
+    let Event::Session { session: parent, .. } = store
+        .start("Parent", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+        .unwrap()
+    else {
+        panic!("expected session");
+    };
+    let here = HostId(alton_proto::THIS_COMPUTER.to_owned());
+    let remote = HostId("peer-1".to_owned());
+    let c1 = SessionId("w2".into());
+    let c2 = SessionId("w9".into());
+    store.add_child(&parent.id, &here, &c1).unwrap();
+    store.add_child(&parent.id, &here, &c1).unwrap();
+    store.add_child(&parent.id, &remote, &c2).unwrap();
+    assert_eq!(store.children(&parent.id).unwrap(), vec![(here, c1), (remote, c2)]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn has_human_said_distinguishes_agent_only_helpers_from_human_turns() {
+    let (folder, mut store) = fresh("human-said");
+    let asker = Asker { session: SessionId("w1".into()), title: "Parent".into(), on: "Mac".into(), hops: 1 };
+    let Event::Session { session, .. } = store
+        .start("Helper", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 1 }, Some(&asker))
+        .unwrap()
+    else {
+        panic!("expected session");
+    };
+    let from_agent = Item::Said {
+        delivery: None,
+        text: "Do the check".into(),
+        about: Vec::new(),
+        from: Some("Parent on Mac".into()),
+        files: Vec::new(),
+    };
+    store.steer(&session.id, None, &from_agent, 1).unwrap();
+    assert!(!store.has_human_said(&session.id).unwrap());
+
+    store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+    let from_human =
+        Item::Said { delivery: None, text: "Follow up".into(), about: Vec::new(), from: None, files: Vec::new() };
+    store
+        .again(&session.id, from_human, "Starting", Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+        .unwrap();
+    assert!(store.has_human_said(&session.id).unwrap());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn steering_records_the_agents_words_before_what_the_person_said() {
+    let (folder, mut store) = fresh("steer-before");
+    let Event::Session { session, .. } = store
+        .start("Check status", "Starting", &[], Taken { agent: "Antigravity", choice: "antigravity", hops: 0 }, None)
+        .unwrap()
+    else {
+        panic!("expected session");
+    };
+    let note = Item::Note { text: "Want me to fix it?".into() };
+    let reply = Item::Said { delivery: None, text: "Yes".into(), about: Vec::new(), from: None, files: Vec::new() };
+    let (recorded, _) = store.steer(&session.id, Some(&note), &reply, 0).unwrap().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].item, note);
+    assert_eq!(recorded[1].item, reply);
+    assert!(recorded[0].seq < recorded[1].seq);
+    let items = store.items_after(&session.id, None).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].item, note);
+    assert_eq!(items[1].item, reply);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn canvases_upsert_patch_record_events_and_delete() {
+    let (folder, mut store) = fresh("canvases");
+    let scope = alton_proto::CanvasScope::session(SessionId("w1".into()));
+    let (created, is_new) = store
+        .upsert_canvas(
+            &scope,
+            alton_proto::CANVAS_PRODUCER_AGENT,
+            "pricing",
+            "Pricing",
+            "<div>Old</div>",
+            &serde_json::json!({ "tier": "pro", "seats": 3 }),
+            alton_proto::CanvasFocus::Auto,
+        )
+        .unwrap();
+    assert!(is_new);
+    assert_eq!(created.rev, 1);
+
+    let patched = store
+        .update_canvas(
+            &scope,
+            alton_proto::CANVAS_PRODUCER_AGENT,
+            "pricing",
+            Some("Pricing v2"),
+            None,
+            &[alton_proto::CanvasPatch { find: "Old".into(), replace: "New".into() }],
+            Some(serde_json::json!({ "seats": 5, "trial": true })),
+        )
+        .unwrap();
+    assert_eq!(patched.rev, 2);
+    assert_eq!(patched.title, "Pricing v2");
+    assert_eq!(patched.html, "<div>New</div>");
+    assert_eq!(patched.state, serde_json::json!({ "tier": "pro", "seats": 5, "trial": true }));
+
+    let ev = store
+        .record_canvas_event(
+            &scope,
+            alton_proto::CANVAS_PRODUCER_AGENT,
+            "pricing",
+            "submit",
+            &serde_json::json!({ "ok": true }),
+        )
+        .unwrap();
+    assert_eq!(ev.action, "submit");
+    assert_eq!(store.canvas_events(&scope, alton_proto::CANVAS_PRODUCER_AGENT, "pricing", 10).unwrap().len(), 1);
+    assert_eq!(store.canvases(Some(&SessionId("w1".into()))).unwrap().len(), 1);
+    assert!(store.delete_canvas(&scope, alton_proto::CANVAS_PRODUCER_AGENT, "pricing").unwrap());
+    assert!(store.canvases(Some(&SessionId("w1".into()))).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
+    let (folder, mut store) = fresh("made-places-pure");
+    let missing = folder.join("nonexistent-repo");
+    let project = Project {
+        id: ProjectId("p1".into()),
+        name: "demo".into(),
+        path: missing.to_string_lossy().into_owned(),
+        repository: false,
+        branch: None,
+        github: false,
+        github_repo: None,
+        added_ms: 0,
+    };
+    let Event::Session { session, .. } =
+        store.start("Ship it", "Starting", &[project], Taken { agent: "a", choice: "auto", hops: 0 }, None).unwrap()
+    else {
+        panic!("expected session");
+    };
+    store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+    assert!(store.settled(&session.id).unwrap().is_some());
+
+    // `made_places` returns the raw DB row even when the path does not exist on disk.
+    let raw = store.made_places(&session.id).unwrap();
+    assert_eq!(raw.len(), 1);
+    assert_eq!(raw[0].folder, missing);
+    assert_eq!(raw[0].branches, vec![format!("alton/{}", session.id.0)]);
+    assert!(raw[0].links.is_empty());
+
+    // Resolving filters non-repositories without calling slug_of.
+    let mut slug_calls = 0;
+    let filtered = raw[0].clone().resolve(
+        |_| false,
+        |_| {
+            slug_calls += 1;
+            Some("acme/demo".into())
+        },
+    );
+    assert!(filtered.is_none());
+    assert_eq!(slug_calls, 0);
+
+    // Resolving a repository with no repo-qualified links skips slug_of completely.
+    let resolved_no_links = raw[0].clone().resolve(
+        |_| true,
+        |_| {
+            slug_calls += 1;
+            Some("acme/demo".into())
+        },
+    );
+    assert!(resolved_no_links.is_some());
+    assert_eq!(slug_calls, 0);
+
+    // Resolving repo-qualified links invokes slug_of once and matches only the folder's repo.
+    let with_links = RawMadePlace {
+        links: vec![
+            ("acme/demo".into(), 10, "merged".into(), "aaa".into()),
+            ("acme/other".into(), 11, "merged".into(), "bbb".into()),
+            ("acme/demo".into(), 12, "open".into(), "ccc".into()),
+            ("acme/demo".into(), 13, "open".into(), String::new()),
+            (String::new(), 14, "merged".into(), "ddd".into()),
+        ],
+        ..raw[0].clone()
+    };
+    let resolved = with_links
+        .resolve(
+            |_| true,
+            |_| {
+                slug_calls += 1;
+                Some("acme/demo".into())
+            },
+        )
+        .unwrap();
+    assert_eq!(slug_calls, 1);
+    assert_eq!(resolved.merged_prs, vec![(10, "aaa".into()), (14, "ddd".into())]);
+    assert_eq!(resolved.open_prs, vec![(12, "ccc".into())]);
+
+    let _ = std::fs::remove_dir_all(&folder);
+}

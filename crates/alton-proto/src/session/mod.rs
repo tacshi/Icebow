@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::id::{DeviceId, ProjectId, Seq, SessionId};
+use crate::{
+    git::{GitHubLink, PrWatchState},
+    id::{DeviceId, ProjectId, Seq, SessionId},
+    settings::Chosen,
+};
 
 pub mod notice;
 
@@ -170,9 +174,12 @@ pub enum ChoiceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Chosen {
-    pub id: String,
-    pub value: String,
+pub struct Asker {
+    pub session: SessionId,
+    pub title: String,
+    pub on: String,
+    #[serde(default)]
+    pub hops: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,19 +234,19 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<Claim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<crate::GitHubLink>,
+    pub links: Vec<GitHubLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pr_watch: Option<crate::PrWatchState>,
+    pub pr_watch: Option<PrWatchState>,
     /// Its agent could not work, as it said when its turn stopped: the session goes on by itself
     /// once the agent can work again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
     /// The session whose agent started this session, when created via `start_session`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<crate::Asker>,
+    pub from: Option<Asker>,
     /// Bound role sidecar metadata when this session runs as an `@role` child of another session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<crate::SessionRole>,
+    pub role: Option<SessionRole>,
     /// Its role hooks are paused: no role offers or runs itself in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub role_hooks_muted: bool,
