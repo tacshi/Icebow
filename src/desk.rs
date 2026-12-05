@@ -1938,6 +1938,7 @@ mod tests {
     fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
         let session = |projects: &[&str], updated_ms| gannet_proto::SessionSummary {
             role_hooks_muted: false,
+            pinned: false,
             id: gannet_proto::SessionId(format!("w{updated_ms}")),
             title: String::new(),
             asked: None,

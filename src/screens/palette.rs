@@ -46,6 +46,7 @@ enum CommandId {
     OpenPullRequest,
     OpenFiles,
     OpenBackground,
+    TogglePin,
     ToggleMute,
     ThemeSystem,
     ThemeLight,
@@ -55,7 +56,7 @@ enum CommandId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKind {
     Project { host_idx: usize, id: ProjectId },
-    Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool },
+    Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
     CreateSession(String),
     Command(CommandId),
 }
@@ -79,6 +80,7 @@ struct SessionRow {
     computer: String,
     state: SessionState,
     archived: bool,
+    pinned: bool,
     updated_ms: u64,
     muted: bool,
 }
@@ -129,14 +131,19 @@ fn matches_query(query: &str, haystack: &[&str]) -> bool {
     q.split_whitespace().all(|token| haystack.iter().any(|field| field.to_lowercase().contains(token)))
 }
 
-fn session_rank(state: SessionState, archived: bool) -> u8 {
+fn session_rank(state: SessionState, archived: bool, pinned: bool) -> u8 {
     if archived {
-        return 3;
+        return 4;
+    }
+    if state == SessionState::Waiting {
+        return 0;
+    }
+    if pinned {
+        return 1;
     }
     match state {
-        SessionState::Waiting => 0,
-        SessionState::Running => 1,
-        _ => 2,
+        SessionState::Running => 2,
+        _ => 3,
     }
 }
 
@@ -173,7 +180,13 @@ impl SessionResults {
     }
 }
 
-fn build_commands(has_open: bool, is_muted: bool, github_shown: bool, results: &SessionResults) -> Vec<Entry> {
+fn build_commands(
+    has_open: bool,
+    open_pinned: Option<bool>,
+    is_muted: bool,
+    github_shown: bool,
+    results: &SessionResults,
+) -> Vec<Entry> {
     let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
         key: format!("cmd:{key}"),
         title: title.to_owned(),
@@ -258,6 +271,27 @@ fn build_commands(has_open: bool, is_muted: bool, github_shown: bool, results: &
         if let Some(subtitle) = &results.background {
             items.push(cmd("bg", "Open Background Tasks", subtitle, "", Icon::Terminal, CommandId::OpenBackground));
         }
+        if let Some(is_pinned) = open_pinned {
+            items.push(if is_pinned {
+                cmd(
+                    "pin",
+                    "Unpin session",
+                    "Remove this session from Pinned",
+                    "",
+                    Icon::Pin,
+                    CommandId::TogglePin,
+                )
+            } else {
+                cmd(
+                    "pin",
+                    "Pin session",
+                    "Keep this session above Working",
+                    "",
+                    Icon::Pin,
+                    CommandId::TogglePin,
+                )
+            });
+        }
         items.push(if is_muted {
             cmd(
                 "mute",
@@ -313,6 +347,7 @@ fn build_entries(
     projects: &[ProjectEntry],
     sessions: &[SessionRow],
     has_open: bool,
+    open_pinned: Option<bool>,
     open_muted: bool,
     github_shown: bool,
     results: &SessionResults,
@@ -323,7 +358,7 @@ fn build_entries(
     // 1. Commands (in Mode::All), with title matches before subtitle-only matches.
     // Cap empty-query commands so recent sessions stay visible without scrolling.
     if mode == Mode::All {
-        let mut commands: Vec<Entry> = build_commands(has_open, open_muted, github_shown, results)
+        let mut commands: Vec<Entry> = build_commands(has_open, open_pinned, open_muted, github_shown, results)
             .into_iter()
             .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
             .collect();
@@ -357,15 +392,15 @@ fn build_entries(
         })
         .collect();
 
-    // 2. Sessions (ranked: Needs you -> Working -> Recent -> Archived)
+    // 2. Sessions (ranked: Needs you -> Pinned -> Working -> Recent -> Archived)
     let mut ranked: Vec<&SessionRow> = sessions
         .iter()
         .filter(|row| {
-            let folder = row.folder.as_deref().unwrap_or("");
+            let folder = row.folder.as_deref().unwrap_or("Chat");
             matches_query(trimmed, &[&row.title, &row.id.0, folder, &row.computer])
         })
         .collect();
-    ranked.sort_by_key(|row| (session_rank(row.state, row.archived), std::cmp::Reverse(row.updated_ms)));
+    ranked.sort_by_key(|row| (session_rank(row.state, row.archived, row.pinned), std::cmp::Reverse(row.updated_ms)));
     // When empty, list recent repos after sessions (matching the placeholder order and keeping ⌘1–⌘9 on top).
     // When typing, a query naming a session by its title looks for that session; otherwise for a repo.
     let repos_before_sessions = !trimmed.is_empty() && !ranked.iter().any(|row| matches_query(trimmed, &[&row.title]));
@@ -375,7 +410,7 @@ fn build_entries(
 
     let session_limit = if mode == Mode::Sessions || !trimmed.is_empty() { 14 } else { 6 };
     for (pos, row) in ranked.into_iter().take(session_limit).enumerate() {
-        let folder = row.folder.as_deref().unwrap_or("No folder");
+        let folder = row.folder.as_deref().unwrap_or("Chat");
         let subtitle = format!("{folder} · {} · {}", row.id.0, row.computer);
         let shortcut = if mode == Mode::Sessions && trimmed.is_empty() {
             match pos {
@@ -399,7 +434,13 @@ fn build_entries(
             subtitle,
             shortcut,
             glyph: Icon::Chat,
-            kind: EntryKind::Session { host_idx: row.host_idx, id: row.id.clone(), state: row.state, muted: row.muted },
+            kind: EntryKind::Session {
+                host_idx: row.host_idx,
+                id: row.id.clone(),
+                state: row.state,
+                muted: row.muted,
+                pinned: row.pinned,
+            },
         });
     }
     entries.append(&mut repos);
@@ -504,6 +545,15 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     host.open_background(&session.id);
                 }
             }
+            CommandId::TogglePin => {
+                let host = desk.current();
+                if let Some(session) = host.open_session()
+                    && !session.archived
+                    && session.role.is_none()
+                {
+                    host.pin(&session.id, !session.pinned);
+                }
+            }
             CommandId::ToggleMute => {
                 let host = desk.current();
                 if let Some(session) = host.open_session() {
@@ -577,12 +627,17 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         title: item.session.title,
                         state: item.session.state,
                         archived: item.session.archived,
+                        pinned: item.session.pinned,
                         updated_ms: item.session.updated_ms,
                     })
                     .collect();
                 let current = actions.desk.current();
                 let open_session = current.open_session();
                 let has_open = open_session.is_some();
+                let open_pinned = open_session
+                    .as_ref()
+                    .filter(|s| !s.archived && s.role.is_none())
+                    .map(|s| s.pinned);
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
                 let github_enabled = current.github_enabled();
                 let github_shown = current.github_shown();
@@ -590,8 +645,17 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 if !github_enabled {
                     results.pull_request = None;
                 }
-                let entries =
-                    build_entries(mode(), &query.get(), &projects, &rows, has_open, open_muted, github_shown, &results);
+                let entries = build_entries(
+                    mode(),
+                    &query.get(),
+                    &projects,
+                    &rows,
+                    has_open,
+                    open_pinned,
+                    open_muted,
+                    github_shown,
+                    &results,
+                );
                 (entries, hosts)
             });
 
@@ -738,6 +802,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             .child(icon(entry.glyph, 14.0))
                             .into_element(),
                     };
+                    let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
                     let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
                     let shortcut = entry.shortcut;
                     let title = entry.title.clone();
@@ -766,6 +831,9 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                                             .text_color(|| theme().muted_foreground),
                                     ),
                             )
+                            .child(pinned_flag.then(|| {
+                                view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))
+                            }))
                             .child(muted_flag.then(|| {
                                 view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))
                             }))
@@ -865,11 +933,11 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_for_freeform_queries() {
         let none = SessionResults::default();
-        let entries = build_entries(Mode::All, "diagnostics", &[], &[], false, false, true, &none);
+        let entries = build_entries(Mode::All, "diagnostics", &[], &[], false, None, false, true, &none);
         assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(entries.iter().any(|e| matches!(&e.kind, EntryKind::CreateSession(q) if q == "diagnostics")));
 
-        let session_only = build_entries(Mode::Sessions, "fix build", &[], &[], false, false, true, &none);
+        let session_only = build_entries(Mode::Sessions, "fix build", &[], &[], false, None, false, true, &none);
         assert_eq!(session_only.len(), 1);
         assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
     }
@@ -909,11 +977,12 @@ mod tests {
             state: SessionState::Done,
             archived: false,
             updated_ms: 1,
+            pinned: false,
             muted: false,
         }];
 
         // Listed after commands and sessions when query is empty in All mode
-        let empty_all = build_entries(Mode::All, "", &projects, &sessions, false, false, true, &none);
+        let empty_all = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, &none);
         let last_session = empty_all.iter().rposition(|e| matches!(e.kind, EntryKind::Session { .. })).unwrap();
         let first_repo = empty_all.iter().position(|e| matches!(e.kind, EntryKind::Project { .. })).unwrap();
         assert!(last_session < first_repo);
@@ -921,28 +990,28 @@ mod tests {
         assert_eq!(empty_all[first_repo].subtitle, "This Mac · ~/code/Gannet");
 
         // Listed after sessions when query is empty in Sessions mode, keeping ⌘1 on the first session
-        let empty_sessions = build_entries(Mode::Sessions, "", &projects, &sessions, false, false, true, &none);
+        let empty_sessions = build_entries(Mode::Sessions, "", &projects, &sessions, false, None, false, true, &none);
         assert!(matches!(&empty_sessions[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
         assert_eq!(empty_sessions[0].shortcut, "⌘1");
         assert!(matches!(&empty_sessions[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
 
         // Matches repo name and appears first with computer + path subtitle
-        let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, false, true, &none);
+        let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, None, false, true, &none);
         assert_eq!(by_name[0].title, "New session in Gannet");
         assert_eq!(by_name[0].subtitle, "This Mac · ~/code/Gannet");
         assert_eq!(by_name[1].title, "New session in Gannet");
         assert_eq!(by_name[1].subtitle, r"ROCKYPC · C:\dev\Gannet");
 
         // A path alone does not find a repo
-        let by_path = build_entries(Mode::All, "code", &projects, &[], false, false, true, &none);
+        let by_path = build_entries(Mode::All, "code", &projects, &[], false, None, false, true, &none);
         assert!(!by_path.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
 
         // Matches repo + computer in Sessions mode too
-        let by_host = build_entries(Mode::Sessions, "gannet rockypc", &projects, &[], false, false, true, &none);
+        let by_host = build_entries(Mode::Sessions, "gannet rockypc", &projects, &[], false, None, false, true, &none);
         assert!(matches!(&by_host[0].kind, EntryKind::Project { host_idx: 1, id } if id.0 == "p2"));
 
         // Empty path falls back to computer name only
-        let no_path = build_entries(Mode::Sessions, "scratch", &projects, &[], false, false, true, &none);
+        let no_path = build_entries(Mode::Sessions, "scratch", &projects, &[], false, None, false, true, &none);
         assert_eq!(no_path[0].subtitle, "This Mac");
     }
 
@@ -964,6 +1033,7 @@ mod tests {
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
+            pinned: false,
             updated_ms: 1,
             muted: false,
         };
@@ -971,21 +1041,22 @@ mod tests {
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
         // Only the folder names the repo: the repo comes first, then sessions in it
-        let by_folder = build_entries(Mode::All, "gannet", &projects, &sessions[..1], false, false, true, &none);
+        let by_folder = build_entries(Mode::All, "gannet", &projects, &sessions[..1], false, None, false, true, &none);
         assert!(is_repo(&by_folder[0]));
         assert!(matches!(&by_folder[1].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
 
         // A session's title matches too: the session comes first, the repo after the sessions
-        let by_title = build_entries(Mode::All, "gannet", &projects, &sessions, false, false, true, &none);
+        let by_title = build_entries(Mode::All, "gannet", &projects, &sessions, false, None, false, true, &none);
         assert!(!is_repo(&by_title[0]));
         let repo_at = by_title.iter().position(is_repo).unwrap();
         assert_eq!(repo_at, 2);
     }
 
     #[test]
-    fn open_session_commands_reflect_mute_and_results() {
+    fn open_session_commands_reflect_pin_mute_and_results() {
         let none = SessionResults::default();
-        let cmds = build_commands(true, false, false, &none);
+        let cmds = build_commands(true, Some(false), false, false, &none);
+        assert!(cmds.iter().any(|e| e.title == "Pin session"));
         assert!(cmds.iter().any(|e| e.title == "Mute session"));
         assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
         assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
@@ -996,13 +1067,46 @@ mod tests {
             files: Some("2 files to save".into()),
             background: Some("1 background task".into()),
         };
-        let toggled = build_commands(true, true, true, &with_results);
+        let toggled = build_commands(true, Some(true), true, true, &with_results);
         assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
+        assert!(toggled.iter().any(|e| e.title == "Unpin session"));
         assert!(toggled.iter().any(|e| e.title == "Unmute session"));
         assert!(toggled.iter().any(|e| e.title == "Open Changes"));
         assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
         assert!(toggled.iter().any(|e| e.title == "Open Handed Files"));
         assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
+    }
+
+    #[test]
+    fn palette_ranks_pinned_above_working_and_below_waiting() {
+        let none = SessionResults::default();
+        let row = |id: &str, state, pinned, updated_ms| SessionRow {
+            host_idx: 0,
+            id: SessionId(id.into()),
+            title: format!("Session {id}"),
+            folder: Some("Gannet".into()),
+            computer: "ROCKYPC".into(),
+            state,
+            archived: false,
+            pinned,
+            updated_ms,
+            muted: false,
+        };
+        let sessions = vec![
+            row("w1", SessionState::Running, false, 100),
+            row("w2", SessionState::Done, true, 50),
+            row("w3", SessionState::Done, true, 80),
+            row("w4", SessionState::Waiting, false, 10),
+        ];
+        let entries = build_entries(Mode::Sessions, "", &[], &sessions, false, None, false, true, &none);
+        let ids: Vec<&str> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::Session { id, .. } => Some(id.0.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["w4", "w3", "w2", "w1"]);
     }
 
     #[test]
@@ -1017,6 +1121,7 @@ mod tests {
                 computer: "ROCKYPC".into(),
                 state: SessionState::Waiting,
                 archived: false,
+                pinned: false,
                 updated_ms: 20,
                 muted: false,
             },
@@ -1028,20 +1133,21 @@ mod tests {
                 computer: "ROCKYPC".into(),
                 state: SessionState::Done,
                 archived: false,
+                pinned: false,
                 updated_ms: 10,
                 muted: false,
             },
         ];
 
         // Query matching both a command and sessions puts the command first
-        let queried = build_entries(Mode::All, "New session", &[], &sessions, false, false, true, &none);
+        let queried = build_entries(Mode::All, "New session", &[], &sessions, false, None, false, true, &none);
         assert!(matches!(queried[0].kind, EntryKind::Command(CommandId::NewSession)));
         assert!(matches!(&queried[1].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
         assert!(matches!(&queried[2].kind, EntryKind::Session { id, .. } if id.0 == "w42"));
         assert!(matches!(&queried[3].kind, EntryKind::CreateSession(q) if q == "New session"));
 
         // Empty query in All mode lists a capped set of commands before sessions
-        let empty = build_entries(Mode::All, "", &[], &sessions, false, false, true, &none);
+        let empty = build_entries(Mode::All, "", &[], &sessions, false, None, false, true, &none);
         let command_count = empty.iter().filter(|e| matches!(e.kind, EntryKind::Command(_))).count();
         assert_eq!(command_count, EMPTY_COMMAND_LIMIT);
         let last_command = empty.iter().rposition(|e| matches!(e.kind, EntryKind::Command(_))).unwrap();
@@ -1049,17 +1155,36 @@ mod tests {
         assert!(last_command < first_session);
 
         // Non-empty query searches all commands (beyond the empty-query cap)
-        let theme_cmds = build_entries(Mode::All, "appearance", &[], &[], false, false, true, &none);
+        let theme_cmds = build_entries(Mode::All, "appearance", &[], &[], false, None, false, true, &none);
         assert!(theme_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
 
         // Title matches rank ahead of subtitle-only command matches
-        let dark = build_entries(Mode::All, "dark", &[], &[], false, false, true, &none);
+        let dark = build_entries(Mode::All, "dark", &[], &[], false, None, false, true, &none);
         assert!(matches!(dark[0].kind, EntryKind::Command(CommandId::ThemeDark)));
         assert!(matches!(dark[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
         // Sessions mode still omits commands
-        let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, false, true, &none);
+        let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, None, false, true, &none);
         assert!(!sessions_only.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&sessions_only[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
+    }
+
+    #[test]
+    fn palette_labels_folderless_sessions_as_chat() {
+        let none = SessionResults::default();
+        let sessions = vec![SessionRow {
+            host_idx: 0,
+            id: SessionId("w12".into()),
+            title: "Quick question".into(),
+            folder: None,
+            computer: "This Mac".into(),
+            state: SessionState::Done,
+            archived: false,
+            updated_ms: 1,
+            pinned: false,
+            muted: false,
+        }];
+        let found = build_entries(Mode::Sessions, "chat", &[], &sessions, false, None, false, true, &none);
+        assert_eq!(found[0].subtitle, "Chat · w12 · This Mac");
     }
 }

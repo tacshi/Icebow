@@ -419,7 +419,7 @@ fn what_is_said_becomes_a_session_that_runs_to_its_last_sentence() -> Result<(),
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Tidy the changelog")?;
     app.wait_for("Tidy the changelog")?;
-    app.wait_for("No folder")?;
+    app.wait_for("Just chat")?;
     app.wait_for("Reading what you asked >> nth=0")?;
     app.wait_for("Finding none connected yet >> nth=0")?;
     app.wait_for("text:/^Nothing was done: no agent is connected/")?;
@@ -997,7 +997,7 @@ fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String
     for width in [COLUMN, PANES, COLUMN] {
         app.set_viewport(Size::new(Points(width), Points(800.0)))?;
         app.wait_for("label:New session")?;
-        app.wait_for("text:No folder")?;
+        app.wait_for("text:/^Chat$/")?;
         app.wait_for("text:/^Done$/")?;
     }
     Ok(())
@@ -1590,7 +1590,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("text:/^No other devices yet/")?;
     close_settings(&mut app)?;
     app.wait_for_gone("Build the Windows version and deliver it", GONE)?;
-    app.wait_for("id:inbox >> text:/^No folder$/")?;
+    app.wait_for("id:inbox >> text:/^Chat$/")?;
     app.wait_for("label:Where: Just chat")?;
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
@@ -1694,7 +1694,7 @@ fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), Stri
     let bench = Bench::new("claim");
     let _host = computer(&bench.home, true);
     let mut app = bench.app(PANES);
-    app.wait_for("text:/^No folder$/")?;
+    app.wait_for("label:Where: Just chat")?;
     say(&mut app, r#"and hold on: use gannet.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
     app.wait_for("id:inbox >> label:/, holds iOS simulator, scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;

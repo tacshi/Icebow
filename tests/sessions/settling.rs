@@ -88,3 +88,48 @@ fn a_settled_session_fades_until_pointed_at_or_opened() -> Result<(), String> {
     app.hover("label:Settled: 1, shown")?;
     shows(&mut app, 1.0, "the open session to show in full")
 }
+
+#[test]
+fn a_pinned_session_sits_above_working_and_does_not_fade_when_settled() -> Result<(), String> {
+    let bench = Bench::new("pin");
+    let _host = bench.host(600);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Tidy the notes")?;
+    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
+    app.right_click(TIDY)?;
+    app.wait_for("text:/^Pin$/")?;
+    app.press("text:/^Pin$/")?;
+    app.wait_for("id:inbox >> text:/^Pinned$/")?;
+    assert_eq!(app.screen().count("id:inbox >> text:/^Done$/")?, 0);
+    // Settling a pinned session keeps it in Pinned at full opacity even when not open.
+    app.right_click(TIDY)?;
+    app.press("text:/^Settle$/")?;
+    app.press("label:New session")?;
+    app.wait_for("id:inbox >> text:/^Pinned$/")?;
+    assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
+    shows(&mut app, 1.0, "a settled pinned session stays at full opacity")?;
+    // Start a second session that runs; Pinned must sit above Working.
+    say(&mut app, "Long running task")?;
+    app.wait_for("id:inbox >> text:/^Working$/")?;
+    let pinned_y = app.screen().layout("id:inbox >> text:/^Pinned$/")?.ok_or("Pinned header missing")?.bounds.origin.y.0;
+    let working_y =
+        app.screen().layout("id:inbox >> text:/^Working$/")?.ok_or("Working header missing")?.bounds.origin.y.0;
+    assert!(
+        pinned_y < working_y,
+        "Pinned header (y={pinned_y}) must sit above Working header (y={working_y})"
+    );
+    let a11y = app.screen().accessibility(Some("id:session-w1"))?.ok_or("session-w1 missing")?;
+    assert!(
+        a11y.label.as_deref().is_some_and(|label| label.contains("pinned")),
+        "pinned row accessibility label should mention pinned, got {:?}",
+        a11y.label
+    );
+    // Unpinning returns the settled session to the Settled fold.
+    app.right_click(TIDY)?;
+    app.wait_for("text:/^Unpin$/")?;
+    app.press("text:/^Unpin$/")?;
+    app.wait_for("label:Settled: 1, folded")?;
+    assert_eq!(app.screen().count("id:inbox >> text:/^Pinned$/")?, 0);
+    Ok(())
+}
