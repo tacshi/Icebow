@@ -644,7 +644,8 @@ struct SpellMenu {
     suggestions: Vec<String>,
 }
 
-const SPELL_DEBOUNCE: Duration = Duration::from_millis(250);
+const SPELL_BOUNDARY_DEBOUNCE: Duration = Duration::from_millis(200);
+const FULL_CHECK_DEBOUNCE: Duration = Duration::from_millis(1000);
 
 impl Composer {
     pub fn build(
@@ -659,6 +660,7 @@ impl Composer {
         let checker = Rc::new(spell::Checker::new());
         let alive = Rc::new(Cell::new(true));
         let spell_gen = Rc::new(Cell::new(0u64));
+        let full_gen = Rc::new(Cell::new(0u64));
         let spell_menu = signal(None::<SpellMenu>);
 
         let spell_enabled = {
@@ -671,31 +673,59 @@ impl Composer {
             let checker = checker.clone();
             let alive = alive.clone();
             let spell_enabled = spell_enabled.clone();
-            Rc::new(move || {
-                if !alive.get() || !untracked(|| spell_enabled()) {
+            Rc::new(move |mode: spell::CheckMode| {
+                if !alive.get() || !untracked(|| spell_enabled()) || session.composing() {
                     return;
                 }
-                let issues = spell::check_doc(session.state().doc(), &checker);
-                spell::apply_issues(&session, issues);
+                let issues = spell::check_doc(session.state().doc(), &checker, mode);
+                match mode {
+                    spell::CheckMode::SpellingOnly => spell::apply_spelling_issues(&session, issues),
+                    spell::CheckMode::Full => spell::apply_issues(&session, issues),
+                }
+            })
+        };
+        let cancel_spell = {
+            let spell_gen = spell_gen.clone();
+            let full_gen = full_gen.clone();
+            Rc::new(move || {
+                spell_gen.set(spell_gen.get().wrapping_add(1));
+                full_gen.set(full_gen.get().wrapping_add(1));
             })
         };
         let schedule_spell = {
+            let session = session.clone();
             let run = run_spell_now.clone();
             let alive = alive.clone();
             let spell_gen = spell_gen.clone();
+            let full_gen = full_gen.clone();
             let spell_enabled = spell_enabled.clone();
-            Rc::new(move || {
+            Rc::new(move |at_boundary: bool| {
                 if !untracked(|| spell_enabled()) {
                     return;
                 }
-                let next = spell_gen.get().wrapping_add(1);
-                spell_gen.set(next);
+                let next_spell = spell_gen.get().wrapping_add(1);
+                spell_gen.set(next_spell);
+                let next_full = full_gen.get().wrapping_add(1);
+                full_gen.set(next_full);
+                if session.composing() {
+                    return;
+                }
+                if at_boundary {
+                    let run = run.clone();
+                    let alive = alive.clone();
+                    let spell_gen = spell_gen.clone();
+                    set_timeout(SPELL_BOUNDARY_DEBOUNCE, move || {
+                        if alive.get() && spell_gen.get() == next_spell {
+                            run(spell::CheckMode::SpellingOnly);
+                        }
+                    });
+                }
                 let run = run.clone();
                 let alive = alive.clone();
-                let spell_gen = spell_gen.clone();
-                set_timeout(SPELL_DEBOUNCE, move || {
-                    if alive.get() && spell_gen.get() == next {
-                        run();
+                let full_gen = full_gen.clone();
+                set_timeout(FULL_CHECK_DEBOUNCE, move || {
+                    if alive.get() && full_gen.get() == next_full {
+                        run(spell::CheckMode::Full);
                     }
                 });
             })
@@ -704,12 +734,12 @@ impl Composer {
             let spell_enabled = spell_enabled.clone();
             let session = session.clone();
             let run = run_spell_now.clone();
-            let spell_gen = spell_gen.clone();
+            let cancel = cancel_spell.clone();
             effect(move || {
                 if spell_enabled() {
-                    untracked(|| run());
+                    untracked(|| run(spell::CheckMode::Full));
                 } else {
-                    spell_gen.set(spell_gen.get().wrapping_add(1));
+                    cancel();
                     spell_menu.set(None);
                     untracked(|| spell::apply_issues(&session, Vec::new()));
                 }
@@ -766,7 +796,7 @@ impl Composer {
                     put(&into, handle, &text, naming_put.as_ref());
                     asked_after_put();
                     after_put();
-                    spell_after_put();
+                    spell_after_put(false);
                 });
             }
         });
@@ -788,7 +818,7 @@ impl Composer {
             }
             asked_after_change();
             after_change();
-            spell_after_change();
+            spell_after_change(spell::caret_after_boundary(&from.state()));
         };
         let classes = move || {
             let mut classes = RichEditorClasses::default();
@@ -814,13 +844,22 @@ impl Composer {
             ]));
             classes
         };
+        let spell_cancel_compose = cancel_spell;
+        let spell_after_compose = schedule_spell;
         let editor = rich_editor()
             .editor(session)
             .component_ref(&handle.editor)
             .auto_focus(auto_focus)
             .on_focus(move || handle.focused.set(true))
             .on_blur(move || handle.focused.set(false))
-            .on_composition_change(move |_: &_| look())
+            .on_composition_change(move |composing: &bool| {
+                look();
+                if *composing {
+                    spell_cancel_compose();
+                } else {
+                    spell_after_compose(false);
+                }
+            })
             .placeholder(move || blank.get().then(|| SharedString::from(placeholder())))
             .accessibility_label(a11y_label)
             .input_test_id("line")
@@ -903,7 +942,7 @@ impl Composer {
                                 .on_press(move || {
                                     spell_menu.set(None);
                                     if spell::replace_issue(&session, &issue, &replacement) {
-                                        recheck();
+                                        recheck(spell::CheckMode::Full);
                                     }
                                     handle.focus();
                                 })
@@ -922,7 +961,7 @@ impl Composer {
                             .on_press(move || {
                                 spell_menu.set(None);
                                 ignore_checker.ignore_word(&ignore_word);
-                                ignore_recheck();
+                                ignore_recheck(spell::CheckMode::Full);
                                 handle.focus();
                             })
                             .child(label("Ignore Spelling", Type::Step))
@@ -936,7 +975,7 @@ impl Composer {
                             .on_press(move || {
                                 spell_menu.set(None);
                                 learn_checker.learn_word(&learn_word);
-                                learn_recheck();
+                                learn_recheck(spell::CheckMode::Full);
                                 handle.focus();
                             })
                             .child(label("Learn Spelling", Type::Step))

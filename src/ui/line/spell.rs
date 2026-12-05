@@ -36,6 +36,14 @@ pub(super) enum IssueKind {
     Grammar,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckMode {
+    /// Fast spelling-only check (e.g. triggered at word boundaries).
+    SpellingOnly,
+    /// Full spelling and grammar check (triggered on idle pause or explicit recheck).
+    Full,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Issue {
     /// Document range (ProseMirror UTF-16 offsets: inclusive start, exclusive end).
@@ -148,14 +156,15 @@ impl PluginSpec for SpellCheckPlugin {
             return Some(DecorationSet::empty());
         }
         let sel = state.selection();
-        let caret = sel.empty().then_some(sel.head());
+        let active_token = sel.empty().then(|| active_token_range(state.doc(), sel.head())).flatten();
         let mut decorations = Vec::with_capacity(spell.issues.len());
         for issue in &spell.issues {
-            // Suppress underline while the caret is inside or immediately attached to the word
-            // being typed (matching native macOS NSTextView behavior).
-            if let Some(head) = caret
-                && head >= issue.from
-                && head <= issue.to
+            // Suppress underline while the caret is inside or immediately attached to the token
+            // being typed (matching native macOS NSTextView behavior, and avoiding flashes mid-token
+            // on contractions/paths like `don't` or `src/foo`).
+            if let Some(ref token) = active_token
+                && issue.from <= token.end
+                && issue.to >= token.start
             {
                 continue;
             }
@@ -196,6 +205,103 @@ pub(super) fn apply_issues(session: &EditorSession, issues: Vec<Issue>) {
     let _ = session.dispatch(tr);
 }
 
+/// Replaces only spelling issues in `session`, preserving any existing grammar issues until the
+/// next full check runs.
+pub(super) fn apply_spelling_issues(session: &EditorSession, spelling: Vec<Issue>) {
+    let state = session.state();
+    let mut merged: Vec<Issue> = PluginKey::new(SPELL_PLUGIN_KEY)
+        .get_state::<SpellState>(&state)
+        .map(|current| {
+            current.issues.iter().filter(|i| i.kind == IssueKind::Grammar).cloned().collect()
+        })
+        .unwrap_or_default();
+    merged.extend(spelling);
+    merged.sort_by_key(|i| (i.from, i.to));
+    apply_issues(session, merged);
+}
+
+/// Returns `true` when the selection is a collapsed caret positioned immediately after a word
+/// boundary (whitespace, sentence/clause punctuation, or start of a new line/block) — not
+/// mid-word punctuation like `'`, `-`, `_`, or `/`.
+pub(super) fn caret_after_boundary(state: &EditorState) -> bool {
+    let sel = state.selection();
+    if !sel.empty() {
+        return false;
+    }
+    let Ok(rp) = state.doc().resolve(sel.head()) else {
+        return false;
+    };
+    if !rp.parent().is_textblock() {
+        return false;
+    }
+    if rp.parent_offset == 0 {
+        return true;
+    }
+    match rp.node_before() {
+        Some(node) if node.text().is_some() => {
+            node.text().and_then(|t| t.chars().next_back()).is_some_and(is_word_boundary_char)
+        }
+        Some(node) => node.ty().name() == MarkdownNames::default().hard_break,
+        None => false,
+    }
+}
+
+fn is_word_boundary_char(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '.' | '!' | '?' | ',' | ';' | ':')
+}
+
+/// Returns the document range of the non-boundary token surrounding `head` in its textblock.
+/// When `head` is surrounded by boundary characters (e.g. after a space or period), returns an
+/// empty range `head..head` so previously completed words are not suppressed.
+fn active_token_range(doc: &Node, head: usize) -> Option<Range<usize>> {
+    let rp = doc.resolve(head).ok()?;
+    let parent = rp.parent();
+    if !parent.is_textblock() {
+        return None;
+    }
+    let cursor_u16 = rp.parent_offset;
+    let content_start = head.checked_sub(cursor_u16)?;
+
+    // Build a 1:1 UTF-16-aligned string for this textblock (non-text inline nodes become spaces).
+    let mut text = String::new();
+    for i in 0..parent.child_count() {
+        let child = parent.child(i);
+        match child.text() {
+            Some(words) => text.push_str(words),
+            None => {
+                for _ in 0..child.node_size() {
+                    text.push(' ');
+                }
+            }
+        }
+    }
+
+    // Collect (utf16_offset, char) for scanning left and right of `cursor_u16`.
+    let mut start_u16 = cursor_u16;
+    let mut end_u16 = cursor_u16;
+    let mut u16_pos = 0usize;
+    let mut chars_before: Vec<(usize, char)> = Vec::new();
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if u16_pos + len <= cursor_u16 {
+            chars_before.push((u16_pos, ch));
+        } else if u16_pos >= cursor_u16 {
+            if is_word_boundary_char(ch) {
+                break;
+            }
+            end_u16 = u16_pos + len;
+        }
+        u16_pos += len;
+    }
+    for (pos, ch) in chars_before.into_iter().rev() {
+        if is_word_boundary_char(ch) {
+            break;
+        }
+        start_u16 = pos;
+    }
+    Some((content_start + start_u16)..(content_start + end_u16))
+}
+
 /// Replaces `issue.from..issue.to` with `replacement`, preserving inline marks on that span.
 pub(super) fn replace_issue(session: &EditorSession, issue: &Issue, replacement: &str) -> bool {
     let state = session.state();
@@ -230,7 +336,7 @@ pub(super) fn replace_issue(session: &EditorSession, issue: &Issue, replacement:
 }
 
 /// Checks every eligible textblock in `doc` using `checker`.
-pub(super) fn check_doc(doc: &Node, checker: &Checker) -> Vec<Issue> {
+pub(super) fn check_doc(doc: &Node, checker: &Checker, mode: CheckMode) -> Vec<Issue> {
     if !checker.is_enabled() {
         return Vec::new();
     }
@@ -240,7 +346,7 @@ pub(super) fn check_doc(doc: &Node, checker: &Checker) -> Vec<Issue> {
         if block.text.trim().is_empty() {
             continue;
         }
-        let raw = checker.check_text(&block.text);
+        let raw = checker.check_text(&block.text, mode);
         for item in raw {
             if item.start >= item.end || item.end > block.utf16_len {
                 continue;
@@ -406,7 +512,7 @@ mod platform {
         NSRange, NSString, NSTextCheckingType, NSValue,
     };
 
-    use super::{IssueKind, RawIssue};
+    use super::{CheckMode, IssueKind, RawIssue};
 
     const MAX_GUESSES: usize = 6;
 
@@ -424,16 +530,23 @@ mod platform {
             true
         }
 
-        pub(super) fn check_text(&self, text: &str) -> Vec<RawIssue> {
+        pub(super) fn check_text(&self, text: &str, mode: CheckMode) -> Vec<RawIssue> {
             let ns = NSString::from_str(text);
             let len = ns.length();
             if len == 0 {
                 return Vec::new();
             }
             let checker = NSSpellChecker::sharedSpellChecker();
-            let types = NSTextCheckingType::Orthography.0
-                | NSTextCheckingType::Spelling.0
-                | NSTextCheckingType::Grammar.0;
+            let types = match mode {
+                CheckMode::SpellingOnly => {
+                    NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0
+                }
+                CheckMode::Full => {
+                    NSTextCheckingType::Orthography.0
+                        | NSTextCheckingType::Spelling.0
+                        | NSTextCheckingType::Grammar.0
+                }
+            };
             let results = unsafe {
                 checker.checkString_range_types_options_inSpellDocumentWithTag_orthography_wordCount(
                     &ns,
@@ -576,7 +689,7 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::RawIssue;
+    use super::{CheckMode, RawIssue};
 
     pub struct Checker;
 
@@ -589,7 +702,7 @@ mod platform {
             false
         }
 
-        pub(super) fn check_text(&self, _text: &str) -> Vec<RawIssue> {
+        pub(super) fn check_text(&self, _text: &str, _mode: CheckMode) -> Vec<RawIssue> {
             Vec::new()
         }
 
@@ -692,6 +805,112 @@ mod tests {
     }
 
     #[test]
+    fn suppresses_active_token_across_mid_word_punctuation() {
+        let schema = test_schema();
+        let doc = doc_with_paragraph(&schema, "don'");
+        let state = EditorState::create(
+            EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()]),
+        )
+        .unwrap();
+        let session = EditorSession::new(state, Default::default());
+
+        // "don" is doc pos 1..4; caret is at pos 5 right after the apostrophe.
+        let issue = Issue {
+            from: 1,
+            to: 4,
+            kind: IssueKind::Spelling,
+            word: "don".to_owned(),
+            detail: None,
+            suggestions: vec!["do".to_owned()],
+            block_text: "don'".to_owned(),
+            block_start: 0,
+            block_len: 3,
+        };
+        apply_issues(&session, vec![issue]);
+
+        let mut tr = session.state().tr();
+        let sel = TextSelection::create(tr.doc(), 5, None);
+        tr.set_selection(sel);
+        session.dispatch(tr).unwrap();
+        let decos = session.state().plugins()[0].decorations(&session.state()).unwrap();
+        assert!(decos.is_empty(), "apostrophe should not unsuppress active token 'don\\''");
+    }
+
+    #[test]
+    fn caret_after_boundary_distinguishes_word_boundaries_from_mid_word_punctuation() {
+        let schema = test_schema();
+        for (text, expected) in [
+            ("hello ", true),
+            ("hello.", true),
+            ("hello,", true),
+            ("hello?", true),
+            ("hello!", true),
+            ("don'", false),
+            ("foo-", false),
+            ("foo_", false),
+            ("src/", false),
+            ("hello", false),
+        ] {
+            let doc = doc_with_paragraph(&schema, text);
+            let end_pos = 1 + utf16_len(text);
+            let mut state = EditorState::create(
+                EditorStateConfig::new(schema.clone()).doc(doc).plugins(vec![plugin()]),
+            )
+            .unwrap();
+            let mut tr = state.tr();
+            let sel = TextSelection::create(tr.doc(), end_pos, None);
+            tr.set_selection(sel);
+            state = state.apply(tr).unwrap();
+            assert_eq!(
+                caret_after_boundary(&state),
+                expected,
+                "unexpected caret_after_boundary for {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_spelling_issues_preserves_existing_grammar_issues() {
+        let schema = test_schema();
+        let doc = doc_with_paragraph(&schema, "This is an test granualarity ");
+        let state = EditorState::create(
+            EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()]),
+        )
+        .unwrap();
+        let session = EditorSession::new(state, Default::default());
+
+        let grammar = Issue {
+            from: 9,
+            to: 11,
+            kind: IssueKind::Grammar,
+            word: "an".to_owned(),
+            detail: Some("Use 'a' before a consonant sound.".to_owned()),
+            suggestions: vec!["a".to_owned()],
+            block_text: "This is an test granualarity ".to_owned(),
+            block_start: 8,
+            block_len: 2,
+        };
+        apply_issues(&session, vec![grammar.clone()]);
+
+        let spelling = Issue {
+            from: 17,
+            to: 29,
+            kind: IssueKind::Spelling,
+            word: "granualarity".to_owned(),
+            detail: None,
+            suggestions: vec!["granularity".to_owned()],
+            block_text: "This is an test granualarity ".to_owned(),
+            block_start: 16,
+            block_len: 12,
+        };
+        apply_spelling_issues(&session, vec![spelling.clone()]);
+
+        let st = session.state();
+        assert_eq!(issue_at(&st, 10), Some(grammar));
+        assert_eq!(issue_at(&st, 20), Some(spelling));
+    }
+
+    #[test]
     fn replace_issue_updates_document_and_places_caret() {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "small time granualarity.");
@@ -722,7 +941,7 @@ mod tests {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "We should keep locks in small time granualarity. Do you agree?");
         let checker = Checker::new();
-        let issues = check_doc(&doc, &checker);
+        let issues = check_doc(&doc, &checker, CheckMode::Full);
         let found = issues
             .iter()
             .find(|issue| issue.word == "granualarity" && issue.kind == IssueKind::Spelling)
@@ -735,7 +954,7 @@ mod tests {
 
         // Ignoring the word removes it from subsequent checks for this tag.
         checker.ignore_word("granualarity");
-        let after = check_doc(&doc, &checker);
+        let after = check_doc(&doc, &checker, CheckMode::Full);
         assert!(
             after.iter().all(|issue| issue.word != "granualarity"),
             "ignored word should no longer be flagged"
@@ -751,7 +970,12 @@ mod tests {
             "This is an test. He went to the the store. I has a apple.",
         );
         let checker = Checker::new();
-        let issues = check_doc(&doc, &checker);
+        let spelling_only = check_doc(&doc, &checker, CheckMode::SpellingOnly);
+        assert!(
+            spelling_only.iter().all(|i| i.kind == IssueKind::Spelling),
+            "SpellingOnly mode should not return grammar issues, got: {spelling_only:?}"
+        );
+        let issues = check_doc(&doc, &checker, CheckMode::Full);
         let grammar: Vec<&Issue> = issues.iter().filter(|i| i.kind == IssueKind::Grammar).collect();
         assert!(
             !grammar.is_empty(),
