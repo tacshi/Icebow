@@ -91,11 +91,11 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
     };
 
     // Repo renamed on GitHub (URL has new slug, local remote & link.repo still have old slug).
-    let renamed = [project("p1", "Alton", Some("tacshi/Gannet"))];
+    let renamed = [project("p1", "Alton", Some("tacshi/OldName"))];
     assert_eq!(
         resolve_link_project(
             &renamed,
-            &link("https://github.com/tacshi/Alton/pull/205", "tacshi/Gannet"),
+            &link("https://github.com/tacshi/Alton/pull/205", "tacshi/OldName"),
             &["Alton".into()],
         ),
         Some(ProjectId("p1".into()))
@@ -106,7 +106,7 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
     assert_eq!(
         resolve_link_project(
             &updated,
-            &link("https://github.com/tacshi/Gannet/pull/203", "tacshi/Gannet"),
+            &link("https://github.com/tacshi/OldName/pull/203", "tacshi/OldName"),
             &["Alton".into()],
         ),
         Some(ProjectId("p1".into()))
@@ -131,7 +131,7 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
     );
 
     // Multi-project session tie-breaks by repo name or unique matching owner.
-    let multi = [project("p1", "Alton", Some("tacshi/Gannet")), project("p2", "nsh", Some("other/nsh"))];
+    let multi = [project("p1", "Alton", Some("tacshi/OldName")), project("p2", "nsh", Some("other/nsh"))];
     assert_eq!(
         resolve_link_project(
             &multi,
