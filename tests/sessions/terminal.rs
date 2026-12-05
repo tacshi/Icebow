@@ -198,6 +198,8 @@ fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_termina
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
+    super::github::on_github(&bench, "overlay-repo", false);
+    app.wait_for("id:open-github")?;
     app.type_text(LINE, "draft")?;
     app.wait_for("text:/^draft$/")?;
     app.press("id:open-github")?;

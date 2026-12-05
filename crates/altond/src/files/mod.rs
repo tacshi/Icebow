@@ -88,6 +88,39 @@ pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String
     Ok(commit)
 }
 
+/// Removes `refs/alton/turns/<session>/*` snapshot refs recorded for an archived session.
+pub(crate) fn prune_turn_refs(folder: &Path, session: &str) {
+    if !is_repository(folder) || session.is_empty() {
+        return;
+    }
+    let prefix = format!("refs/alton/turns/{session}/");
+    let Ok(listed) = out(git(folder).args(["for-each-ref", "--format=%(refname)", &prefix])) else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&listed);
+    let mut stdin_buf = String::new();
+    for line in text.lines().map(str::trim).filter(|l| l.starts_with(&prefix)) {
+        stdin_buf.push_str("delete ");
+        stdin_buf.push_str(line);
+        stdin_buf.push('\n');
+    }
+    if stdin_buf.is_empty() {
+        return;
+    }
+    if let Ok(mut child) = git(folder)
+        .args(["update-ref", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = std::io::Write::write_all(&mut stdin, stdin_buf.as_bytes());
+        }
+        let _ = child.wait();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum How {
     Added,

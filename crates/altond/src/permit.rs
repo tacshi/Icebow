@@ -57,8 +57,30 @@ pub(crate) async fn need(
             needed.name
         ));
     }
-    let answered = host.raise(session, asked(&needed, why))?;
-    match answered.await.as_deref() {
+    let request = asked(&needed, why);
+    let request_id = request.id.clone();
+    struct PendingPermit<'a>(&'a Host, &'a SessionId, String, bool);
+    impl<'a> PendingPermit<'a> {
+        fn new(host: &'a Host, session: &'a SessionId, request_id: String) -> Self {
+            Self(host, session, request_id, true)
+        }
+
+        fn disarm(&mut self) {
+            self.3 = false;
+        }
+    }
+    impl Drop for PendingPermit<'_> {
+        fn drop(&mut self) {
+            if self.3 {
+                let _ = self.0.expire_approval(self.1, &self.2);
+            }
+        }
+    }
+    let mut pending = PendingPermit::new(host, session, request_id);
+    let answered = host.raise(session, request)?;
+    let answer = answered.await;
+    pending.disarm();
+    match answer.as_deref() {
         Ok(ALLOW) => {}
         Ok(_) => {
             return Ok(format!(

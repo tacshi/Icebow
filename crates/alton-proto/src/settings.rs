@@ -330,20 +330,29 @@ pub fn match_option_choice<'a>(option: &'a AgentOption, wanted: &str) -> Option<
         .or_else(|| option.choices.iter().find(|choice| choice.name.eq_ignore_ascii_case(wanted)))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub id: String,
+    pub value: String,
+}
+
 /// Resolves the active display name for `option` given optional per-session `chosen` overrides,
 /// falling back to the host's configured `option.chosen`, then `option.current`.
-pub fn active_option_name(option: &AgentOption, chosen: &[crate::Chosen]) -> String {
-    let value = chosen
+pub fn active_option_name(option: &AgentOption, chosen: &[Chosen]) -> String {
+    let Some(value) = resolve_option_value(option, chosen) else {
+        return String::new();
+    };
+    option.choices.iter().find(|c| c.value == value).map_or_else(|| value.to_owned(), |c| c.name.clone())
+}
+
+fn resolve_option_value<'a>(option: &'a AgentOption, chosen: &'a [Chosen]) -> Option<&'a str> {
+    chosen
         .iter()
         .find(|c| c.id == option.id)
         .map(|c| c.value.as_str())
         .filter(|v| !v.is_empty())
         .or_else(|| (!option.chosen.is_empty()).then_some(option.chosen.as_str()))
-        .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()));
-    let Some(value) = value else {
-        return String::new();
-    };
-    option.choices.iter().find(|c| c.value == value).map_or_else(|| value.to_owned(), |c| c.name.clone())
+        .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()))
 }
 
 /// Resolves the host's default model display name for an agent's cached `options`.
@@ -1045,6 +1054,13 @@ impl RoleOffer {
     }
 }
 
+fn is_reserved_or_session_handle(handle: &str) -> bool {
+    if matches!(handle, "all" | "here" | "main" | "auto" | "custom") {
+        return true;
+    }
+    handle.strip_prefix('w').is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Validates a `@role` handle: 1–32 lowercase ASCII chars starting with a letter, avoiding
 /// session-id collisions (`w12`) and reserved handles.
 pub fn valid_role_handle(handle: &str) -> bool {
@@ -1052,61 +1068,59 @@ pub fn valid_role_handle(handle: &str) -> bool {
         return false;
     }
     let bytes = handle.as_bytes();
-    if !bytes[0].is_ascii_lowercase() {
-        return false;
-    }
-    if !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')) {
-        return false;
-    }
-    if matches!(handle, "all" | "here" | "main" | "auto" | "custom") {
-        return false;
-    }
-    if let Some(rest) = handle.strip_prefix('w')
-        && !rest.is_empty()
-        && rest.bytes().all(|b| b.is_ascii_digit())
-    {
-        return false;
-    }
-    true
+    bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && !is_reserved_or_session_handle(handle)
+}
+
+fn make_role_template(
+    handle: &str,
+    label: &str,
+    context_mode: RoleContextMode,
+    system_prompt: &str,
+    default_ask: &str,
+    hooks: Vec<RoleHook>,
+) -> (String, RoleSpec) {
+    (
+        handle.to_owned(),
+        RoleSpec {
+            label: label.to_owned(),
+            agent: None,
+            access: RoleAccess::ReadOnly,
+            context_mode,
+            system_prompt: system_prompt.to_owned(),
+            default_ask: default_ask.to_owned(),
+            disabled_tools: Vec::new(),
+            hooks,
+        },
+    )
 }
 
 /// Seed templates offered on first run and in Settings ("Add from template" / "Restore defaults").
 pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
     vec![
-        (
-            "reviewer".to_owned(),
-            RoleSpec {
-                label: "Reviewer".to_owned(),
-                agent: None,
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::DiffAndGoal,
-                system_prompt: "You are an independent code reviewer inspecting changes in this workspace alongside \
-                                the main builder session. Stay read-only: never attempt to edit files or commit. \
-                                Focus on correctness bugs, race conditions, security or data-loss risks, edge cases, \
-                                and regressions. Group findings clearly by severity (Blockers, Suggestions, Nits) \
-                                with exact file paths and line numbers, and keep feedback concise and actionable."
-                    .to_owned(),
-                default_ask: "Review the current changes for bugs, edge cases, and regressions.".to_owned(),
-                disabled_tools: Vec::new(),
-                hooks: Vec::new(),
-            },
+        make_role_template(
+            "reviewer",
+            "Reviewer",
+            RoleContextMode::DiffAndGoal,
+            "You are an independent code reviewer inspecting changes in this workspace alongside \
+             the main builder session. Stay read-only: never attempt to edit files or commit. \
+             Focus on correctness bugs, race conditions, security or data-loss risks, edge cases, \
+             and regressions. Group findings clearly by severity (Blockers, Suggestions, Nits) \
+             with exact file paths and line numbers, and keep feedback concise and actionable.",
+            "Review the current changes for bugs, edge cases, and regressions.",
+            Vec::new(),
         ),
-        (
-            "brainstormer".to_owned(),
-            RoleSpec {
-                label: "Brainstormer".to_owned(),
-                agent: None,
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::RepoOnly,
-                system_prompt: "You are a collaborative design and architecture partner brainstorming alongside the \
-                                main session. Stay read-only: inspect the codebase to ground your ideas, never edit \
-                                files. Surface 2–3 concrete options with trade-offs, key risks, and open questions, \
-                                and end with a crisp, copy-ready recommendation the main session can implement."
-                    .to_owned(),
-                default_ask: "Brainstorm approaches, trade-offs, and open questions before implementation.".to_owned(),
-                disabled_tools: Vec::new(),
-                hooks: Vec::new(),
-            },
+        make_role_template(
+            "brainstormer",
+            "Brainstormer",
+            RoleContextMode::RepoOnly,
+            "You are a collaborative design and architecture partner brainstorming alongside the \
+             main session. Stay read-only: inspect the codebase to ground your ideas, never edit \
+             files. Surface 2–3 concrete options with trade-offs, key risks, and open questions, \
+             and end with a crisp, copy-ready recommendation the main session can implement.",
+            "Brainstorm approaches, trade-offs, and open questions before implementation.",
+            Vec::new(),
         ),
     ]
 }
@@ -1114,23 +1128,17 @@ pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
 /// Extra curated templates offered in Settings ("Add from template") without seeding every host
 /// by default.
 pub fn optional_role_templates() -> Vec<(String, RoleSpec)> {
-    vec![(
-        "debugger".to_owned(),
-        RoleSpec {
-            label: "Debugger".to_owned(),
-            agent: None,
-            access: RoleAccess::ReadOnly,
-            context_mode: RoleContextMode::DiffAndGoal,
-            system_prompt: "You are a read-only root-cause debugger investigating failing CI checks, test failures, \
-                            and regressions alongside the main builder session. Never attempt to edit files or run \
-                            mutating commands. Pinpoint the exact failing assertion or error, trace it to the \
-                            responsible code path with file paths and line numbers, and end with a concise fix \
-                            hypothesis the main session can apply."
-                .to_owned(),
-            default_ask: "Diagnose the failing check or bug and identify the root cause.".to_owned(),
-            disabled_tools: Vec::new(),
-            hooks: vec![RoleHook { event: RoleHookEvent::OnCiFail, mode: RoleHookMode::Offer, min_changed_lines: 0 }],
-        },
+    vec![make_role_template(
+        "debugger",
+        "Debugger",
+        RoleContextMode::DiffAndGoal,
+        "You are a read-only root-cause debugger investigating failing CI checks, test failures, \
+         and regressions alongside the main builder session. Never attempt to edit files or run \
+         mutating commands. Pinpoint the exact failing assertion or error, trace it to the \
+         responsible code path with file paths and line numbers, and end with a concise fix \
+         hypothesis the main session can apply.",
+        "Diagnose the failing check or bug and identify the root cause.",
+        vec![RoleHook { event: RoleHookEvent::OnCiFail, mode: RoleHookMode::Offer, min_changed_lines: 0 }],
     )]
 }
 
@@ -1208,63 +1216,88 @@ fn lww_wins<T: Serialize + PartialEq>(current_ms: u64, current: &T, incoming_ms:
     }
 }
 
-impl SharedConfig {
-    /// Merges `incoming` into `self` using per-entry LWW rules.
-    /// Returns `true` if `self` changed.
-    pub fn merge(&mut self, incoming: &SharedConfig) -> bool {
-        let mut changed = false;
+fn is_active_role_entry(handle: &str, entry: &RoleSyncEntry) -> bool {
+    valid_role_handle(handle) && (entry.updated_ms > 0 || entry.spec.is_some())
+}
 
-        for (raw_handle, incoming_entry) in &incoming.roles {
+fn is_active_instruction_piece(id: &str, piece: &SyncedPiece) -> bool {
+    !id.trim().is_empty() && (piece.updated_ms > 0 || piece.yours.is_some() || piece.off || piece.deleted)
+}
+
+impl SharedConfig {
+    /// Clamps any future-skewed LWW timestamps to `max_ms` so a misconfigured device clock cannot
+    /// permanently freeze future edits on other devices.
+    pub fn clamp_timestamps(&mut self, max_ms: u64) {
+        for entry in self.roles.values_mut() {
+            entry.updated_ms = entry.updated_ms.min(max_ms);
+        }
+        for piece in self.instructions.values_mut() {
+            piece.updated_ms = piece.updated_ms.min(max_ms);
+        }
+        self.own_words.updated_ms = self.own_words.updated_ms.min(max_ms);
+    }
+
+    fn prune_inert(&mut self) -> bool {
+        let before_roles_len = self.roles.len();
+        self.roles.retain(|h, e| is_active_role_entry(h, e));
+        let before_inst_len = self.instructions.len();
+        self.instructions.retain(|id, p| is_active_instruction_piece(id, p));
+        self.roles.len() != before_roles_len || self.instructions.len() != before_inst_len
+    }
+
+    fn merge_roles(&mut self, incoming: &BTreeMap<String, RoleSyncEntry>) -> bool {
+        let mut changed = false;
+        for (raw_handle, incoming_entry) in incoming {
             let handle = raw_handle.trim().to_ascii_lowercase();
             if !valid_role_handle(&handle) {
                 continue;
             }
             match self.roles.get(&handle) {
-                None => {
-                    if incoming_entry.updated_ms > 0 || incoming_entry.spec.is_some() {
-                        self.roles.insert(handle, incoming_entry.clone());
-                        changed = true;
-                    }
+                None if incoming_entry.updated_ms > 0 || incoming_entry.spec.is_some() => {
+                    self.roles.insert(handle, incoming_entry.clone());
+                    changed = true;
                 }
-                Some(current) => {
-                    if lww_wins(current.updated_ms, current, incoming_entry.updated_ms, incoming_entry) {
-                        self.roles.insert(handle, incoming_entry.clone());
-                        changed = true;
-                    }
+                Some(current) if lww_wins(current.updated_ms, current, incoming_entry.updated_ms, incoming_entry) => {
+                    self.roles.insert(handle, incoming_entry.clone());
+                    changed = true;
                 }
+                _ => {}
             }
         }
+        changed
+    }
 
-        for (id, incoming_piece) in &incoming.instructions {
+    fn merge_instructions(&mut self, incoming: &BTreeMap<String, SyncedPiece>) -> bool {
+        let mut changed = false;
+        for (id, incoming_piece) in incoming {
             if id.trim().is_empty() {
                 continue;
             }
             match self.instructions.get(id) {
-                None => {
-                    // Only adopt a default/untouched entry if it actually has non-zero timestamp or state.
-                    if incoming_piece.updated_ms > 0
-                        || incoming_piece.yours.is_some()
-                        || incoming_piece.off
-                        || incoming_piece.deleted
-                    {
-                        self.instructions.insert(id.clone(), incoming_piece.clone());
-                        changed = true;
-                    }
+                None if is_active_instruction_piece(id, incoming_piece) => {
+                    self.instructions.insert(id.clone(), incoming_piece.clone());
+                    changed = true;
                 }
-                Some(current) => {
-                    if lww_wins(current.updated_ms, current, incoming_piece.updated_ms, incoming_piece) {
-                        self.instructions.insert(id.clone(), incoming_piece.clone());
-                        changed = true;
-                    }
+                Some(current) if lww_wins(current.updated_ms, current, incoming_piece.updated_ms, incoming_piece) => {
+                    self.instructions.insert(id.clone(), incoming_piece.clone());
+                    changed = true;
                 }
+                _ => {}
             }
         }
+        changed
+    }
 
+    /// Merges `incoming` into `self` using per-entry LWW rules.
+    /// Returns `true` if `self` changed.
+    pub fn merge(&mut self, incoming: &SharedConfig) -> bool {
+        let mut changed = self.prune_inert();
+        changed |= self.merge_roles(&incoming.roles);
+        changed |= self.merge_instructions(&incoming.instructions);
         if lww_wins(self.own_words.updated_ms, &self.own_words, incoming.own_words.updated_ms, &incoming.own_words) {
             self.own_words = incoming.own_words.clone();
             changed = true;
         }
-
         changed
     }
 }

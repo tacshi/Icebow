@@ -1,0 +1,777 @@
+use super::*;
+
+fn runs(desk: Desk) -> impl IntoElement {
+    let names = move || {
+        let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
+        projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
+    };
+    let paused = when(
+        move || desk.current().open_session().is_some_and(|s| s.role.is_none() && s.role_hooks_muted),
+        move || {
+            crate::ui::pressable()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(22.0))
+                .px_2()
+                .rounded(|| corner(Corner::Small))
+                .bg(|| theme().muted)
+                .text_color(|| theme().muted_foreground)
+                .hover(|s| s.bg(|| theme().border).text_color(|| theme().foreground))
+                .test_id("role-hooks-paused-chip")
+                .accessibility_label(|| Some(SharedString::from("Role hooks paused. Press to resume.")))
+                .on_press(move || {
+                    let host = desk.current();
+                    if let Some(session) = host.open_session() {
+                        host.ask(Call::MuteRoleHooks { session: session.id, muted: false });
+                    }
+                })
+                .child(label("Hooks paused", Type::Micro).font_weight(STRONG))
+        },
+    );
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(place_mark(names, move || desk.current().open_branch()))
+        .child(paused)
+}
+
+fn where_to_work(desk: Desk) -> impl IntoElement {
+    let computers = move || {
+        let current = desk.current();
+        let computer = |host: Host| {
+            let chosen = host == current;
+            let place = |(project, ticked): (alton_proto::Project, bool)| Place {
+                key: project.id.0.into(),
+                name: project.name.into(),
+                path: host.written(&project.path),
+                repository: project.repository,
+                chosen: chosen && ticked,
+            };
+            Computer {
+                key: host.key(),
+                name: host.computer_name(),
+                here: host.connected(),
+                says: link_note(desk, &host.link()).into(),
+                chosen,
+                browsed: desk.own() != Some(host),
+                places: host.projects().into_iter().map(place).collect(),
+            }
+        };
+        let reached = desk.hosts().into_iter().filter(|host| host.has_host() || *host == current);
+        reached.map(computer).collect::<Vec<_>>()
+    };
+    let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| host.key() == *key);
+    let project = |place: &SharedString| ProjectId(place.to_string());
+    let picker = WherePicker {
+        computers,
+        listed: use_context::<WhereListed>().map_or_else(|| signal(false), WhereListed::signal),
+        on_choose: move |computer: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                desk.work_on(&host);
+            }
+        },
+        on_toggle: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                let id = project(place);
+                if untracked(|| desk.current()) != host {
+                    desk.start_in(&host, &id);
+                } else {
+                    host.toggle_project(&id);
+                }
+            }
+        },
+        on_add: move || desk.current().add_project(),
+        browser: FolderBrowser {
+            listing: move || desk.current().listing().map(Listing::from),
+            on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
+            on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
+        },
+    };
+    let chip = where_chip(
+        move || other_computer(desk, desk.current()),
+        move || desk.current().chosen_names(),
+        move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
+    );
+    where_chip_group(
+        picker.build(chip),
+        move || !desk.current().chose_none(),
+        move || desk.current().work_in_no_folder(),
+    )
+}
+
+const CHIP_GAP: f32 = 4.0;
+
+/// Where the next session's work goes, beside its folders: the branch chip and its menu, or, with a
+/// host from before the choice, the tick of a worktree.
+fn branching(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let shown = computed(move || host().can_branch().then(|| host().chooses_branches()));
+    dynamic(move || match shown.get() {
+        None => view().into_element(),
+        Some(true) => untracked(|| branch_menu(desk)),
+        Some(false) => untracked(|| {
+            let apart = move || matches!(host().branching(), Branching::New { .. });
+            let tick = move |apart: bool| {
+                host().choose_branching(if apart { Branching::New { from: Base::Trunk } } else { Branching::Here })
+            };
+            worktree_check(apart, tick).into_element()
+        }),
+    })
+}
+
+const HERE: &str = "here";
+const FROM_TRUNK: &str = "trunk";
+const FROM_CURRENT: &str = "current";
+const BRANCH: &str = "branch:";
+const PULL: &str = "pull:";
+const FORK_PULL: &str = "fork-pull:";
+
+/// The choice a key of the branch menu names: a pull request's says its number, then its branch.
+fn branching_of(key: &str) -> Option<Branching> {
+    let existing = |branch: &str| Some(Branching::Existing { branch: branch.to_owned() });
+    match key {
+        HERE => Some(Branching::Here),
+        FROM_TRUNK => Some(Branching::New { from: Base::Trunk }),
+        FROM_CURRENT => Some(Branching::New { from: Base::Current }),
+        _ => {
+            if let Some(branch) = key.strip_prefix(BRANCH) {
+                return existing(branch);
+            }
+            if let Some((num, branch)) = key.strip_prefix(FORK_PULL).and_then(|pull| pull.split_once(':')) {
+                let number = num.parse().ok()?;
+                return Some(Branching::PullRequest { number, branch: branch.to_owned(), fork: true });
+            }
+            if let Some((num, branch)) = key.strip_prefix(PULL).and_then(|pull| pull.split_once(':')) {
+                let number = num.parse().ok()?;
+                return Some(Branching::PullRequest { number, branch: branch.to_owned(), fork: false });
+            }
+            None
+        }
+    }
+}
+
+fn branch_menu(desk: Desk) -> AnyElement {
+    let host = move || desk.current();
+    let known = move || host().branches();
+    let current = move || {
+        let checked_out = known().and_then(|known| known.current);
+        checked_out.or_else(|| host().chosen_branch().map(|branch| branch.to_string())).unwrap_or_default()
+    };
+    let trunk = move || known().and_then(|known| known.trunk).unwrap_or_else(|| "the trunk".to_owned());
+    let choice = move |key: String, title: String, about: String, enabled: bool| {
+        let chosen = branching_of(&key).as_ref() == Some(&host().branching());
+        BranchChoice { key: key.into(), title: title.into(), about: about.into(), chosen, enabled }
+    };
+    let ways = move || {
+        let apart = || "In a folder of its own".to_owned();
+        let here_about = if known().is_some_and(|known| known.dirty) {
+            "In the folder itself \u{b7} uncommitted changes".to_owned()
+        } else {
+            "In the folder itself".to_owned()
+        };
+        let mut ways = vec![
+            choice(FROM_TRUNK.to_owned(), format!("A new branch from {}", trunk()), apart(), true),
+            choice(HERE.to_owned(), format!("Here, on {}", current()), here_about, true),
+        ];
+        if known().is_some_and(|known| known.own_work) {
+            ways.push(choice(FROM_CURRENT.to_owned(), format!("A new branch from {}", current()), apart(), true));
+        }
+        ways
+    };
+    let others = move || {
+        let Some(known) = known().filter(|_| host().can_carry_on()) else { return Vec::new() };
+        let taken = |branch: &str| {
+            let here = known.local.iter().find(|local| local.name == branch);
+            here.and_then(|local| local.checked_out.as_deref()).map(|folder| host().written(folder))
+        };
+        let in_folder = |folder: SharedString| format!("Checked out in {folder}");
+        let mut shown: Vec<String> = known.current.iter().cloned().collect();
+        let mut others = Vec::new();
+        for pull in &known.pulls {
+            if !pull.fork && shown.contains(&pull.branch) {
+                continue;
+            }
+            let prefix = if pull.fork { FORK_PULL } else { PULL };
+            let (key, title) =
+                (format!("{prefix}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
+            let (about, enabled) = if pull.fork {
+                (format!("Fork \u{b7} pr/{}", pull.number), true)
+            } else {
+                (taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder), taken(&pull.branch).is_none())
+            };
+            others.push(choice(key, title, about, enabled));
+            if !pull.fork {
+                shown.push(pull.branch.clone());
+            }
+        }
+        for branch in known.local.iter().filter(|branch| !shown.contains(&branch.name)) {
+            let taken = taken(&branch.name);
+            let about = taken.clone().map(in_folder).unwrap_or_default();
+            others.push(choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), about, taken.is_none()));
+        }
+        let remote = known.remote.iter().filter(|branch| !shown.contains(&branch.name));
+        others.extend(remote.map(|branch| {
+            choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), "On the remote".to_owned(), true)
+        }));
+        others
+    };
+    let take = move |key: &SharedString| {
+        if let Some(branching) = branching_of(key) {
+            host().choose_branching(branching);
+        }
+    };
+    let from = move |from: Base| match from {
+        Base::Trunk => trunk(),
+        Base::Current => current(),
+    };
+    let says = move || {
+        SharedString::from(match host().branching() {
+            Branching::Here => current(),
+            Branching::New { from: base } => format!("New from {}", from(base)),
+            Branching::Existing { branch } => format!("Carry on {branch}"),
+            Branching::PullRequest { number, .. } => format!("PR #{number}"),
+        })
+    };
+    let spoken = move || {
+        SharedString::from(match host().branching() {
+            Branching::Here => format!("Branch: {}, in the folder itself", current()),
+            Branching::New { from: base } => format!("Branch: a new one from {}, in a folder of its own", from(base)),
+            Branching::Existing { branch } => format!("Branch: carry on {branch}, in a folder of its own"),
+            Branching::PullRequest { number, .. } => format!("Pull request #{number}, in a folder of its own"),
+        })
+    };
+    BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
+}
+
+pub(super) fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
+    let continuing = computed(move || desk.current().open_session().is_some());
+    let shown = dynamic(move || {
+        let continuing = continuing.get();
+        untracked(|| if continuing { runs(desk).into_element() } else { where_to_work(desk).into_element() })
+    });
+    let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
+    let made = dynamic(move || match open.get() {
+        Some((host, id)) => untracked(|| tray::running(host, gh, id)).into_element(),
+        None => view().into_element(),
+    });
+    let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
+    let chosen = view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .child(place)
+        .child(branching(desk));
+    // On a phone each chip is a whole finger tall, so a second line of them
+    // opens a gap a line high: the branch gives way instead, cut short.
+    view()
+        .flex_1()
+        .flex_row()
+        .when(!fingers(), |row| row.flex_wrap())
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .child(chosen)
+        .child(view().flex_1())
+        .child(made)
+}
+
+pub(super) fn ways_to_add(host: Host) -> Vec<Adding> {
+    ways_on(is_desktop(), host.elsewhere())
+}
+
+pub(super) fn ways_on(desktop: bool, elsewhere: bool) -> Vec<Adding> {
+    match (desktop, elsewhere) {
+        (false, _) => vec![Adding::Photos, Adding::Files],
+        (true, false) => vec![Adding::Files, Adding::Folder],
+        (true, true) => vec![Adding::Files],
+    }
+}
+
+pub(super) fn add(desk: Desk, way: Adding) {
+    match way {
+        Adding::Photos => desk.choose_photos(),
+        Adding::Files => desk.choose_files(),
+        Adding::Folder => desk.choose_folder(),
+    }
+}
+
+fn along(thing: desk::Along) -> Along {
+    let (key, name) = (thing.key().into(), thing.name());
+    let file = thing.0;
+    if file.is_dir() {
+        return Along::folder(key, name);
+    }
+    let bytes = std::fs::metadata(&file).ok().map(|about| about.len());
+    let shown = if is_picture(&name) {
+        Shown::Picture(file.to_string_lossy().into_owned().into())
+    } else if is_video(&name) {
+        Shown::Video
+    } else {
+        Shown::File
+    };
+    Along::file(key, name, bytes, shown)
+}
+
+pub(super) fn editing(desk: Desk) -> impl IntoElement {
+    let editing = desk.editing();
+    when(
+        move || editing.with(Option::is_some),
+        move || {
+            let keep = small_icon_button(Icon::Close, || "Keep what you said".into()).on_press(move || {
+                editing.set(None);
+                desk.draft().set(String::new());
+            });
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .pl_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(quoted("Changing what you said. Sending takes its place, and all after it.")),
+                )
+                .child(keep)
+        },
+    )
+}
+
+pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
+    let all = move || desk.along().into_iter().map(along).collect::<Vec<_>>();
+    let look = move |key: &SharedString| {
+        let pictures: Vec<(SharedString, SharedString, SharedString)> = all()
+            .into_iter()
+            .filter_map(|thing| match thing.shown {
+                Shown::Picture(src) => Some((thing.key, thing.name, src)),
+                _ => None,
+            })
+            .collect();
+        let first = pictures.iter().position(|(known, ..)| known == key).unwrap_or(0);
+        let all = pictures.into_iter().map(|(_, name, src)| (name, src)).collect();
+        desk.current().show_pictures(all, first, None);
+    };
+    let known = |offered: &Offered| match offered {
+        Offered::Role(role) => format!("role {}", role.handle),
+        Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
+        Offered::File(file) => format!("file {}", file.path),
+    };
+    let offers = move || {
+        let several = desk.several();
+        let offer = |offered: Offered| {
+            let key = known(&offered).into();
+            match offered {
+                Offered::Role(role) => {
+                    let who = if role.ready && !role.agent_name.is_empty() {
+                        role.agent_name
+                    } else if role.agent.is_some() {
+                        format!("{} (unavailable)", role.agent_name)
+                    } else {
+                        "Choose agent".to_owned()
+                    };
+                    let access = if role.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
+                    Offer {
+                        key,
+                        glyph: Icon::At,
+                        title: format!("@{}", role.handle).into(),
+                        under: format!("{} \u{00b7} {who} \u{00b7} {access}", role.label).into(),
+                    }
+                }
+                Offered::Session(listed) => {
+                    let when = when_line(&listed.session, listed.host.now_ms());
+                    let under =
+                        if several { format!("{} \u{00b7} {when}", listed.host.computer_name()).into() } else { when };
+                    Offer { key, glyph: Icon::At, title: listed.session.title.into(), under }
+                }
+                Offered::File(file) => {
+                    Offer { key, glyph: Icon::File, title: file.name.into(), under: file.under.into() }
+                }
+            }
+        };
+        desk.offers().into_iter().map(offer).collect::<Vec<_>>()
+    };
+    let pick = move |key: &SharedString| {
+        if let Some(offered) = desk.offers().into_iter().find(|offered| known(offered) == key.as_str()) {
+            take_offered(desk, field, &offered);
+        }
+    };
+    let commands = move || {
+        let command = |command: AgentCommand| {
+            let under = match (command.about.is_empty(), command.hint.is_empty()) {
+                (_, true) => command.about,
+                (true, false) => command.hint,
+                (false, false) => format!("{} \u{00b7} {}", command.about, command.hint),
+            };
+            Offer {
+                key: command.name.clone().into(),
+                glyph: Icon::Terminal,
+                title: format!("/{}", command.name).into(),
+                under: under.into(),
+            }
+        };
+        desk.commands().into_iter().map(command).collect::<Vec<_>>()
+    };
+    let using = move |name: &SharedString| desk.use_command(name);
+    let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
+    view()
+        .gap_1p5()
+        .child(offer_list("Use", commands, Choosing { at, by, field }, using))
+        .child(offer_list("Point at", offers, Choosing { at, by, field }, pick))
+        .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
+}
+
+/// Healthy installed agents that can take over a paused session, ranked best-first:
+/// configured `failover_order` first (when set), then healthy/unlimited quota over low quota,
+/// confirmed signed-in over unknown, higher remaining % first, preserving the host's order on ties.
+pub(super) fn fallback_agents(
+    agents: &[alton_proto::AgentOffer],
+    current_name: &str,
+    paused_agent: &str,
+    failover_order: &[String],
+) -> Vec<alton_proto::AgentOffer> {
+    let mut ranked: Vec<(usize, alton_proto::AgentOffer)> = agents
+        .iter()
+        .enumerate()
+        .filter(|(_, agent)| {
+            agent.found
+                && !agent.disabled
+                && agent.name != current_name
+                && agent.id != paused_agent
+                && agent.signed_in != Some(false)
+                && agent.quota.as_ref().is_none_or(|quota| !quota.is_spent())
+        })
+        .map(|(index, agent)| (index, agent.clone()))
+        .collect();
+    ranked.sort_by_key(|(index, agent)| {
+        let order_rank = failover_order.iter().position(|id| id == &agent.id).unwrap_or(usize::MAX);
+        let low = agent
+            .quota
+            .as_ref()
+            .is_some_and(|quota| crate::ui::QuotaTone::of_quota(quota) == crate::ui::QuotaTone::Low);
+        let signed_in_rank = if agent.signed_in == Some(true) { 0u8 } else { 1u8 };
+        let remaining_desc = agent
+            .quota
+            .as_ref()
+            .and_then(|quota| quota.binding_window())
+            .map(|window| u8::MAX.saturating_sub(window.remaining_pct))
+            .unwrap_or(0);
+        (order_rank, low, signed_in_rank, remaining_desc, *index)
+    });
+    ranked.into_iter().map(|(_, agent)| agent).collect()
+}
+
+pub(super) fn paused_failover_note(
+    paused: &alton_proto::Paused,
+    now_ms: f64,
+    primary_name: &str,
+    count: usize,
+) -> String {
+    let reset =
+        (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
+    let head = match reset {
+        Some(left) => format!("{} resets in {left}.", paused.name),
+        None => format!("{} cannot work right now.", paused.name),
+    };
+    let tail = if count == 1 {
+        format!("{primary_name} picks up from what came before.")
+    } else {
+        "The next agent picks up from what came before.".to_owned()
+    };
+    format!("{head} {tail}")
+}
+
+fn model_picks(options: &[alton_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
+    let found = options.iter().find(|o| {
+        o.category.eq_ignore_ascii_case("model")
+            || o.id.eq_ignore_ascii_case("model")
+            || o.name.eq_ignore_ascii_case("model")
+    });
+    match found {
+        Some(opt) => (
+            opt.id.clone().into(),
+            opt.choices
+                .iter()
+                .map(|c| Pick {
+                    key: c.value.clone().into(),
+                    name: c.name.clone().into(),
+                    about: c.about.clone().into(),
+                })
+                .collect(),
+        ),
+        None => (SharedString::default(), Vec::new()),
+    }
+}
+
+pub(super) fn agent(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let prefs = desk.prefs();
+    let takers = move || {
+        let host = host();
+        let now = host.now_ms();
+        // A session that is not working can go on with another agent, told what came before.
+        if let Some(open) = host.open_session() {
+            if matches!(open.state, SessionState::Running | SessionState::Waiting) {
+                return Vec::new();
+            }
+            let taker = |agent: alton_proto::AgentOffer| {
+                let chosen = agent.name == open.agent;
+                let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+                let (model_option, models) = model_picks(&agent.options);
+                Taker {
+                    key: agent.id.into(),
+                    name: agent.name.into(),
+                    chosen,
+                    quota: agent.quota,
+                    quota_note,
+                    model_option,
+                    models,
+                }
+            };
+            return host.agents().into_iter().map(taker).collect::<Vec<_>>();
+        }
+        let usual = host.settings().and_then(|settings| settings.taking);
+        let next = host.next_agent();
+        let taker = |agent: alton_proto::AgentOffer| {
+            let is_usual = usual.as_deref() == Some(agent.name.as_str());
+            let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
+            let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+            let (model_option, models) = model_picks(&agent.options);
+            Taker {
+                key: agent.id.into(),
+                name: agent.name.into(),
+                chosen,
+                quota: agent.quota,
+                quota_note,
+                model_option,
+                models,
+            }
+        };
+        host.agents().into_iter().map(taker).collect::<Vec<_>>()
+    };
+    let take = move |key: &SharedString| {
+        let host = host();
+        if host.open_session().is_some() {
+            return host.switch_agent(key);
+        }
+        let usual = host.settings().and_then(|settings| settings.taking);
+        let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
+        host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
+    };
+    let all = move || {
+        let host = host();
+        let preferred = host.preferred();
+        let option = |option: alton_proto::AgentOption| {
+            let named =
+                |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
+            let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
+            let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty());
+            let chosen = own.clone().or(usual).unwrap_or_else(|| option.current.clone());
+            let choices = option
+                .choices
+                .iter()
+                .map(|c| Pick {
+                    key: c.value.clone().into(),
+                    name: c.name.clone().into(),
+                    about: c.about.clone().into(),
+                })
+                .collect();
+            Choosable {
+                key: option.id.clone().into(),
+                name: option.name.clone().into(),
+                category: option.category.clone().into(),
+                says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
+                own: own.is_some(),
+                default_value: option.current.clone().into(),
+                choices,
+                chosen: chosen.into(),
+            }
+        };
+        host.agent_options().into_iter().map(option).collect::<Vec<_>>()
+    };
+    let title = move || {
+        SharedString::from(if host().open_session().is_some() { "For this session" } else { "For the next session" })
+    };
+    let named = move || match host().open_session() {
+        Some(session) => SharedString::from(session.agent),
+        None => {
+            let takers = takers();
+            let only = (takers.len() == 1).then(|| takers[0].name.clone());
+            takers.into_iter().find(|taker| taker.chosen).map(|taker| taker.name).or(only).unwrap_or_default()
+        }
+    };
+    let agent = move || match named() {
+        name if name.is_empty() => SharedString::from("Agent"),
+        name => name,
+    };
+    let pick_model = move |agent_key: &SharedString, option_key: &SharedString, model_key: &SharedString| {
+        take(agent_key);
+        host().prefer(option_key, model_key);
+    };
+    let shows = move || !named().is_empty() || takers().len() > 1 || !all().is_empty();
+    when(shows, move || {
+        AgentMenu {
+            takers,
+            on_take: take,
+            title,
+            options: all,
+            on_open: move || host().look_settings(),
+            on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+            on_pick_model: pick_model,
+            pinned: move || prefs.pinned(),
+            on_pin: move |agent_key: &SharedString, model_key: &SharedString| prefs.toggle_pin(agent_key, model_key),
+        }
+        .build(agent)
+    })
+}
+
+/// What the line asks for: `planned` when the open session waits on its agent's plan, which what
+/// is said then changes.
+pub(super) fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'static str {
+    let short = compact();
+    match (quoting, open, going) {
+        (true, ..) if planned => "Say what to change about this\u{2026}",
+        _ if planned && short => "Say what to change in the plan\u{2026}",
+        _ if planned => "Say what to change in the plan, and it plans again",
+        (true, ..) => "Ask about this\u{2026}",
+        (false, true, true) if short => "Say what to do next\u{2026}",
+        (false, true, true) => "Say what to do next. It hears you while it works",
+        (false, true, false) if short => "Say more\u{2026}",
+        (false, true, false) => "Say more. @ another session, / the agent\u{2019}s commands, or drop in files",
+        (false, false, _) if short => "Say what you want\u{2026}",
+        (false, false, _) => "Say what you want. @ another session, / the agent\u{2019}s commands, or drop in files",
+    }
+}
+
+pub(super) fn dock(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let open = move || host().open_session();
+    let todos = move || {
+        let Some(session) = open() else { return Vec::new() };
+        let turn = matches!(session.state, SessionState::Running | SessionState::Waiting);
+        let pinned = turn || timeline::in_background(&session) > 0;
+        if pinned { host().todos_of(&session.id, turn) } else { Vec::new() }
+    };
+    let listed = computed(move || !todos().is_empty());
+    let shown = computed(move || open().map(|session| session.id));
+    view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(dynamic(move || {
+        drop(shown.get());
+        untracked(|| {
+            view()
+                .gap_1p5()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(when(move || listed.get(), move || todos_card(todos, true, true)))
+        })
+    }))
+}
+
+pub(super) fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
+    let inserted = match offered {
+        Offered::Role(role) => field.insert_role(&role.handle),
+        Offered::Session(listed) => {
+            let on = desk.session_on(listed);
+            field.insert_session(&listed.session.id.0, on.as_deref())
+        }
+        Offered::File(file) => field.insert_file(&file.name, &file.path),
+    };
+    if !inserted {
+        desk.take(offered);
+    }
+}
+
+/// Subtle inline switcher shown above the Line when the draft begins with `@role`, showing which
+/// agent will run the right-side role (auto-picking another installed agent when none is pinned)
+/// and letting the person switch it right there before sending.
+pub(super) fn role_route_pill(desk: Desk) -> impl IntoElement {
+    let route = computed(move || {
+        let role = desk.leading_role_in_draft()?;
+        let resolved = desk.resolved_role_agent(&role).map(|(agent, is_auto)| (agent.id, is_auto));
+        Some((role.handle, resolved))
+    });
+    when(
+        move || route.with(Option::is_some),
+        move || {
+            let has_agent = computed(move || route.with(|r| r.as_ref().and_then(|(_, a)| a.as_ref()).is_some()));
+            dynamic(move || {
+                if !has_agent.get() {
+                    let handle = route.with(|r| r.as_ref().map(|(h, _)| h.clone()).unwrap_or_default());
+                    if handle.is_empty() {
+                        return view().into_element();
+                    }
+                    return view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1()
+                        .self_start()
+                        .rounded(|| corner(Corner::Small))
+                        .bg(|| theme().muted)
+                        .test_id("role-route-pill")
+                        .child(
+                            label(SharedString::from(format!("No agent installed for @{handle}")), Type::Micro)
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(button(Variant::Default, Size::Sm, "Open Settings").on_press(move || {
+                            desk.request_settings(Some("agents"));
+                        }))
+                        .into_element();
+                }
+                let handle = move || route.with(|r| r.as_ref().map(|(h, _)| h.clone()).unwrap_or_default());
+                let chosen_id = move || {
+                    route.with(|r| {
+                        r.as_ref()
+                            .and_then(|(_, a)| a.as_ref().map(|(id, _)| SharedString::from(id.clone())))
+                            .unwrap_or_default()
+                    })
+                };
+                let hint = move || -> SharedString {
+                    let is_auto = route
+                        .with(|r| r.as_ref().and_then(|(_, a)| a.as_ref().map(|(_, auto)| *auto)).unwrap_or(false));
+                    if is_auto { "Auto \u{00b7} right pane".into() } else { "Right pane".into() }
+                };
+                let choices = computed(move || {
+                    desk.current()
+                        .agents()
+                        .into_iter()
+                        .filter(|a| a.found && !a.disabled)
+                        .map(|a| Pick {
+                            key: SharedString::from(a.id),
+                            name: SharedString::from(a.name),
+                            about: SharedString::default(),
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let dropdown = pick(
+                    move || SharedString::from(format!("Agent for @{}", handle())),
+                    move || choices.get(),
+                    chosen_id,
+                    move |value: &SharedString| {
+                        let h = untracked(handle);
+                        if !h.is_empty() {
+                            desk.set_role_agent_override(&h, Some(value));
+                        }
+                    },
+                );
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .self_start()
+                    .test_id("role-route-pill")
+                    .child(
+                        label(move || SharedString::from(format!("@{} via", handle())), Type::Micro)
+                            .font_weight(STRONG)
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(dropdown)
+                    .child(label(hint, Type::Micro).text_color(|| theme().muted_foreground))
+                    .into_element()
+            })
+        },
+    )
+}

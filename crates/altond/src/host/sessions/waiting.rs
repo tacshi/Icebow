@@ -4,14 +4,12 @@
 //! resets, after a sign-in, and at once when a turn of that agent ends well.
 
 use std::{
-    path::Path,
     sync::{Arc, MutexGuard},
     time::Duration,
 };
 
 use alton_proto::{Item, Paused, SessionId, SessionState};
-use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use anyhow::Result;
 
 use super::Sessions;
 use crate::{
@@ -30,17 +28,6 @@ const SHORT_RESET_MS: u64 = 5 * 60 * 1000;
 /// What the agent of a session that waited is told as it goes on.
 const GO_ON: &str = "This is Alton: your last turn stopped because you could not work then. You can work again \
 now, so go on where you stopped.";
-
-/// The host's own way into its store, for what sessions wait on, beside the store's.
-pub(super) fn kept(home: &Path) -> Result<Connection> {
-    let db = Connection::open(home.join("state.sqlite"))?;
-    db.pragma_update(None, "busy_timeout", 5000)?;
-    Ok(db)
-}
-
-pub(super) fn row(session: &SessionId) -> Result<i64> {
-    session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
-}
 
 /// Why the session waits, in the words the person reads: what the agent said, and, when it asked
 /// to be signed in, whether it is, since an account whose plan ended asks the same.
@@ -161,29 +148,14 @@ impl Sessions {
 
     /// Keeps what the session waits on, or that it waits no more, and says so.
     pub(super) fn keep_paused(&self, session: &SessionId, paused: Option<&Paused>) -> Result<()> {
-        let paused = paused.map(serde_json::to_string).transpose()?;
-        kept(self.shared.home())?
-            .execute("UPDATE sessions SET paused = ?2 WHERE id = ?1", params![row(session)?, paused])?;
-        let event = self.store().session_changed(session)?;
+        let event = crate::store::roles::set_paused(&mut self.store(), session, paused)?;
         self.tell(Change::Shell(event));
         Ok(())
     }
 
     /// The sessions that wait for their agent, oldest first: those of `name` only, when named.
     fn paused(&self, name: Option<&str>) -> Vec<(SessionId, Paused)> {
-        let read = || -> Result<Vec<(SessionId, Paused)>> {
-            let db = kept(self.shared.home())?;
-            let mut asked = db.prepare(
-                "SELECT id, paused FROM sessions WHERE paused IS NOT NULL AND archived = 0 ORDER BY updated_ms",
-            )?;
-            let rows = asked.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
-            let read = rows.filter_map(|row| {
-                let (id, paused) = row.ok()?;
-                Some((SessionId(format!("w{id}")), serde_json::from_str::<Paused>(&paused).ok()?))
-            });
-            Ok(read.filter(|(_, paused)| name.is_none_or(|name| paused.name == name)).collect())
-        };
-        read().unwrap_or_default()
+        self.store().paused_sessions(name).unwrap_or_default()
     }
 
     /// Waits for each agent sessions wait on, as when the host starts.

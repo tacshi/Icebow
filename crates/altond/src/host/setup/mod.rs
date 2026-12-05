@@ -278,9 +278,15 @@ impl Setup {
 
     /// Merges incoming portable cross-device config (roles + instructions) into this host via LWW.
     pub(super) fn sync_config(&self, incoming: &SharedConfig) -> Result<()> {
+        let max_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+            .saturating_add(60_000);
+        let mut sanitized = incoming.clone();
+        sanitized.clamp_timestamps(max_ms);
         let before = self.shared_config();
         let mut merged = before.clone();
-        if !merged.merge(incoming) {
+        if !merged.merge(&sanitized) {
             return Ok(());
         }
 
@@ -924,7 +930,7 @@ impl Setup {
     }
 
     fn probe(self: &Arc<Self>, name: String, command: Vec<String>) {
-        let _ = self.probe_task(name, command);
+        drop(self.probe_task(name, command));
     }
 
     fn probe_task(self: &Arc<Self>, name: String, command: Vec<String>) -> tokio::task::JoinHandle<()> {
@@ -1067,15 +1073,6 @@ impl Setup {
                 other => bail!("Auto failover must be on or off, not {other}."),
             };
         }
-        if key == ERRAND_DEFAULTS_ONLY {
-            match value {
-                "true" | "1" | "on" => self.store().set(ERRAND_DEFAULTS_ONLY, "true")?,
-                "false" | "0" | "off" | "" => self.store().unset(ERRAND_DEFAULTS_ONLY)?,
-                other => bail!("Agent model guardrail must be on or off, not {other}."),
-            }
-            self.tell(Change::Settings);
-            return Ok(());
-        }
         if key == GITHUB {
             match value {
                 "true" | "1" | "on" => self.store().unset(GITHUB)?,
@@ -1147,6 +1144,15 @@ impl Setup {
                 other => bail!("Allow tunnels must be on or off, not {other}."),
             },
             RELAYS => self.set_relays(value),
+            ERRAND_DEFAULTS_ONLY => {
+                match value {
+                    "true" | "1" | "on" => self.store().set(ERRAND_DEFAULTS_ONLY, "true")?,
+                    "false" | "0" | "off" | "" => self.store().unset(ERRAND_DEFAULTS_ONLY)?,
+                    other => bail!("Agent model guardrail must be on or off, not {other}."),
+                }
+                self.tell(Change::Settings);
+                Ok(())
+            }
             BRING_IN_NEW => match value {
                 "true" | "1" | "on" => self.store().set(BRING_IN_NEW, "true"),
                 "false" | "0" | "off" | "" => self.store().unset(BRING_IN_NEW),

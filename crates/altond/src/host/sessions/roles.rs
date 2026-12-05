@@ -357,7 +357,7 @@ impl Sessions {
                 bail!("a new role sidecar is a session")
             };
             let child_id = child_summary.id.clone();
-            bound::bind(self.shared.home(), &parent, &handle, &child_id)?;
+            crate::store::roles::bind(&mut self.shared.store(), &parent, &handle, &child_id)?;
             let role_title = format!("{} (@{})", spec.label, handle);
             let named = self.store().name(&child_id, &role_title)?;
             self.tell(Change::Shell(named.unwrap_or(started)));
@@ -429,7 +429,7 @@ impl Sessions {
     /// or that runs another agent than the role now names, is let go (stopped, archived, unbound)
     /// so a fresh one starts in its place.
     fn bound_role(self: &Arc<Self>, parent: &SessionId, handle: &str, agent: &str) -> Result<Option<SessionId>> {
-        let Some(child) = bound::child(self.shared.home(), parent, handle)? else { return Ok(None) };
+        let Some(child) = crate::store::roles::child(&self.shared.store(), parent, handle)? else { return Ok(None) };
         let fits = self.store().summary(&child)?.is_some_and(|summary| summary.agent == agent);
         if fits {
             return Ok(Some(child));
@@ -442,7 +442,7 @@ impl Sessions {
     /// with fresh eyes.
     pub(in crate::host) fn reset_role(self: &Arc<Self>, parent: &SessionId, handle: &str) -> Result<()> {
         let handle = handle.trim().to_ascii_lowercase();
-        let prev = bound::unbind(self.shared.home(), parent, &handle)?;
+        let prev = crate::store::roles::unbind(&mut self.shared.store(), parent, &handle)?;
         if let Some(old_child) = prev {
             let _ = self.stop(&old_child);
             let _ = self.archive(&old_child, true);
@@ -452,7 +452,7 @@ impl Sessions {
 
     /// Settles every bound `@role` child session of `parent` when `parent` settles.
     pub(super) fn settle_role_children(self: &Arc<Self>, parent: &SessionId) {
-        let children = bound::children(self.shared.home(), parent).unwrap_or_default();
+        let children = crate::store::roles::children(&self.shared.store(), parent).unwrap_or_default();
         for (_, child) in children {
             let _ = self.stop(&child);
             if let Ok(Some(event)) = self.store().settled(&child) {
@@ -472,7 +472,7 @@ impl Sessions {
                 continue;
             }
             seen.push(handle.clone());
-            let Some(child) = bound::child(self.shared.home(), parent, &handle)? else {
+            let Some(child) = crate::store::roles::child(&self.shared.store(), parent, &handle)? else {
                 continue;
             };
             let Some(summary) = self.store().summary(&child)? else {
@@ -506,7 +506,7 @@ impl Sessions {
 
     /// Lists bound roles and their current state for `parent` (backing MCP `list_roles`).
     pub(in crate::host) fn list_roles(&self, parent: &SessionId) -> Result<Value> {
-        let listed = bound::children(self.shared.home(), parent)?;
+        let listed = crate::store::roles::children(&self.shared.store(), parent)?;
         let mut items = Vec::new();
         for (handle, child) in listed {
             let Some(summary) = self.store().summary(&child)? else {
@@ -546,7 +546,7 @@ impl Sessions {
         include_history: bool,
     ) -> Result<Value> {
         let handle = handle.trim().to_ascii_lowercase();
-        let Some(child) = bound::child(self.shared.home(), parent, &handle)? else {
+        let Some(child) = crate::store::roles::child(&self.store(), parent, &handle)? else {
             return Ok(json!({
                 "found": false,
                 "role": handle,
@@ -669,23 +669,34 @@ impl Sessions {
             }
         };
 
-        struct PendingRoleApproval<'a>(&'a Arc<Sessions>, &'a SessionId, String);
-        impl Drop for PendingRoleApproval<'_> {
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
             fn drop(&mut self) {
-                let _ = self.0.expire_approval(self.1, &self.2);
+                if let Some(f) = self.0.take() {
+                    f();
+                }
             }
         }
-        let pending = PendingRoleApproval(self, session, request.id.clone());
+        let request_id = request.id.clone();
+        let sessions_ref = self.clone();
+        let session_ref = session.clone();
+        let req_for_drop = request_id.clone();
+        let _pending = OnDrop(Some(move || {
+            let _ = sessions_ref.expire_approval(&session_ref, &req_for_drop);
+        }));
         let mut answered = self.raise(session, request)?;
         let secs = if wait == 0 { DEFAULT_ROLE_APPROVAL_WAIT } else { wait.min(MAX_ROLE_APPROVAL_WAIT) };
         let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
             Ok(Ok(choice)) => choice,
             Ok(Err(_)) => return Ok("The role configuration request was cancelled. Nothing was changed.".to_owned()),
             Err(_) => {
-                if self.expire_approval(session, &pending.2)? {
+                if self.expire_approval(session, &request_id)? {
                     return Ok(format!("Approval expired after {secs}s. Role `@{handle}` was not changed."));
                 }
-                return Ok("The role configuration request was no longer pending.".to_owned());
+                match answered.try_recv() {
+                    Ok(choice) => choice,
+                    Err(_) => return Ok("The role configuration request was no longer pending.".to_owned()),
+                }
             }
         };
         if choice != "allow" {
@@ -1130,70 +1141,5 @@ mod tests {
         assert!(pack.contains("fn fresh() {}"), "{pack}");
         assert!(pack.contains("More new files (untracked; inspect directly):\nblob.bin"), "{pack}");
         let _ = std::fs::remove_dir_all(&repo);
-    }
-}
-
-/// Which sidecar session each `(parent, role)` is bound to, kept in `state.sqlite`'s
-/// `session_roles` (declared with the rest of the schema in `store.rs`) over a short-lived
-/// connection, as `github_db` keeps its links, so the store's own connection stays its own.
-mod bound {
-    use std::path::Path;
-
-    use alton_proto::SessionId;
-    use anyhow::{Context, Result};
-    use rusqlite::{Connection, OptionalExtension, params};
-
-    fn open(home: &Path) -> Result<Connection> {
-        let db = Connection::open(home.join("state.sqlite"))?;
-        db.pragma_update(None, "busy_timeout", 5000)?;
-        Ok(db)
-    }
-
-    fn row(session: &SessionId) -> Result<i64> {
-        session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
-    }
-
-    fn session(id: i64) -> SessionId {
-        SessionId(format!("w{id}"))
-    }
-
-    pub(super) fn bind(home: &Path, parent: &SessionId, role: &str, child: &SessionId) -> Result<()> {
-        open(home)?.execute(
-            "INSERT INTO session_roles (parent_session_id, role, child_session_id) VALUES (?1, ?2, ?3)
-             ON CONFLICT (parent_session_id, role) DO UPDATE SET child_session_id = excluded.child_session_id",
-            params![row(parent)?, role, row(child)?],
-        )?;
-        Ok(())
-    }
-
-    pub(super) fn child(home: &Path, parent: &SessionId, role: &str) -> Result<Option<SessionId>> {
-        let id: Option<i64> = open(home)?
-            .query_row(
-                "SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
-                params![row(parent)?, role],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(id.map(session))
-    }
-
-    pub(super) fn children(home: &Path, parent: &SessionId) -> Result<Vec<(String, SessionId)>> {
-        let db = open(home)?;
-        let mut bound =
-            db.prepare("SELECT role, child_session_id FROM session_roles WHERE parent_session_id = ?1 ORDER BY role")?;
-        let rows = bound.query_map([row(parent)?], |r| Ok((r.get::<_, String>(0)?, session(r.get(1)?))))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Lets the sidecar bound for `(parent, role)` go, returning it.
-    pub(super) fn unbind(home: &Path, parent: &SessionId, role: &str) -> Result<Option<SessionId>> {
-        let was = child(home, parent, role)?;
-        if was.is_some() {
-            open(home)?.execute(
-                "DELETE FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
-                params![row(parent)?, role],
-            )?;
-        }
-        Ok(was)
     }
 }

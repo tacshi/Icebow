@@ -2,11 +2,12 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ANSWERS: Duration = Duration::from_secs(20);
 const TRANSFERS: Duration = Duration::from_secs(60);
+const MAX_TRANSFER_WALL: Duration = Duration::from_secs(300);
 const MAX_HEADER_LINE: usize = 8192;
 const MAX_HEADERS: usize = 100;
 const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
@@ -91,10 +92,21 @@ pub fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         return Err("That picture is too large to copy.".to_owned());
     }
     reply.get_ref().set_read_timeout(Some(TRANSFERS)).map_err(gone)?;
-    let mut bytes = Vec::with_capacity(length as usize);
-    let read =
-        reply.take(length).read_to_end(&mut bytes).map_err(|why| format!("That picture could not be read: {why}."))?;
-    if read as u64 != length {
+    let mut bytes = Vec::with_capacity((length as usize).min(64 * 1024));
+    let mut limited = reply.take(length);
+    let mut chunk = [0u8; 16 * 1024];
+    let deadline = Instant::now() + MAX_TRANSFER_WALL;
+    loop {
+        if Instant::now() > deadline {
+            return Err("That picture took too long to read.".to_owned());
+        }
+        let n = limited.read(&mut chunk).map_err(|why| format!("That picture could not be read: {why}."))?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    if bytes.len() as u64 != length {
         return Err("That picture could not be read completely.".to_owned());
     }
     Ok(bytes)
@@ -134,7 +146,22 @@ fn length_of(reply: &mut impl BufRead) -> io::Result<u64> {
 fn keep(body: impl Read, length: u64, folder: &Path, name: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
     let mut part = tempfile::NamedTempFile::new_in(folder)?;
-    if io::copy(&mut body.take(length), &mut part)? != length {
+    let mut limited = body.take(length);
+    let mut copied: u64 = 0;
+    let mut chunk = [0u8; 32 * 1024];
+    let deadline = Instant::now() + MAX_TRANSFER_WALL;
+    loop {
+        if Instant::now() > deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the transfer timed out"));
+        }
+        let n = limited.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        part.write_all(&chunk[..n])?;
+        copied += n as u64;
+    }
+    if copied != length {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the transfer ended early"));
     }
     part.flush()?;

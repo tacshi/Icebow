@@ -499,6 +499,7 @@ impl Connection {
             }
             Call::Errand { session, computer, text, to, folders, agent, model, effort, chosen, wait } => {
                 let errands = errands_only()?;
+                host.reject_if_read_only_role(&session, "start_session")?;
                 let asked = Asked { computer, to, folders, agent, model, effort, chosen, text };
                 let errand = errands.ask(&host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
@@ -516,6 +517,7 @@ impl Connection {
             }
             Call::RunOnComputer { session, computer, command, folder, shell, sync, artifacts, timeout_secs, wait } => {
                 let errands = errands_only()?;
+                host.reject_if_read_only_role(&session, "run_on_computer")?;
                 let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
                 let job = errands.ask_job(&host, &session, asked)?;
                 Ok(json!({ "remote_job": errands.job_standing(&job, wait).await? }))

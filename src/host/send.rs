@@ -1,0 +1,894 @@
+use super::*;
+
+impl Host {
+    pub(crate) fn open_changes(&self, session: &SessionId) {
+        self.shown.set(Some(Shown { session: session.clone(), loaded: false, openers: Vec::new(), opener: None }));
+        self.patched.set(None);
+        let asked =
+            self.ask(Call::Patch { session: session.clone(), turn: None, all_turns: false, project: None, file: None });
+        if !asked || !self.ask(Call::Open { session: session.clone() }) {
+            self.shown.set(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn patched(&self) -> Option<Patched> {
+        let shown = self.shown.get()?;
+        self.patched.get().filter(|patched| patched.session == shown.session)
+    }
+
+    pub(crate) fn show_patch(&self, turn: Option<u64>, all_turns: bool, project: Option<u32>, file: Option<String>) {
+        let Some(shown) = self.shown.get_untracked() else { return };
+        if !self.ask(Call::Patch { session: shown.session, turn, all_turns, project, file }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn diff_prefs(&self) -> (Signal<Option<bool>>, Signal<Option<bool>>, Signal<bool>) {
+        (self.side_by_side, self.wrap_lines, self.changes_full_screen)
+    }
+
+    pub(crate) fn shown(&self) -> Option<Shown> {
+        self.shown.get()
+    }
+
+    pub(crate) fn open_in(&self, opener: &str) {
+        let Some(shown) = self.shown.get_untracked() else { return };
+        self.shown.update(|shown| {
+            if let Some(shown) = shown {
+                shown.opener = Some(opener.to_owned());
+            }
+        });
+        if !self.ask(Call::OpenIn { session: shown.session, opener: opener.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn elsewhere(&self) -> bool {
+        self.elsewhere
+    }
+
+    pub(crate) fn pushes(&self) -> bool {
+        self.pushes.get()
+    }
+
+    pub(crate) fn host_name(&self) -> Option<SharedString> {
+        self.host_name.get().filter(|_| self.has_host())
+    }
+
+    pub(crate) fn computer_name(&self) -> SharedString {
+        if self.elsewhere { self.host_name().unwrap_or_else(|| "Your host".into()) } else { this_computer().into() }
+    }
+
+    /// What words call this computer: its name in Settings (else the device's) when it is this one,
+    /// the name it gave when it was paired when it is another.
+    pub(crate) fn called(&self) -> SharedString {
+        let own = || self.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
+        match self.elsewhere {
+            true => self.host_name().unwrap_or_else(|| "another computer".into()),
+            false => own().unwrap_or_else(device_name).into(),
+        }
+    }
+
+    /// Whether words that name computer `name` name this one, by either of its names.
+    pub(crate) fn answers_to(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        [self.computer_name(), self.called()].iter().any(|own| own.to_lowercase() == name)
+    }
+
+    pub(crate) fn key(&self) -> SharedString {
+        SharedString::from(self.place().home().to_string_lossy().into_owned())
+    }
+
+    pub(crate) fn devices(&self) -> Vec<Device> {
+        self.devices.get()
+    }
+
+    pub(crate) fn host_id(&self) -> Option<HostId> {
+        alton_link::host_of(self.place().home())
+    }
+
+    pub(crate) fn computers(&self) -> Vec<Computer> {
+        self.computers.get()
+    }
+
+    pub(crate) fn unasked(&self, computer: &HostId) -> bool {
+        self.computers.with(|all| all.iter().any(|known| known.id == *computer && known.unasked))
+    }
+
+    pub(super) fn offered(&self, offered: Invitation) {
+        self.invited.set(Some(offered.clone()));
+        let invited = self.invited;
+        spawn(async move {
+            timer(OFFER_LASTS).await;
+            if invited.get_untracked().as_ref() == Some(&offered) {
+                invited.set(None);
+            }
+        });
+    }
+
+    pub(crate) fn invited(&self) -> Option<Invitation> {
+        self.invited.get()
+    }
+
+    pub(crate) fn copy_long(&self, long: &alton_link::Ticket) {
+        drop(set_clipboard(long.to_text()));
+        self.say("Copied. Paste it into Alton on the other computer. It works once, for five minutes.");
+    }
+
+    pub(crate) fn pairing(&self) -> Signal<String> {
+        self.pairing
+    }
+
+    pub(crate) fn pair(&self) {
+        let code = self.pairing.get_untracked();
+        if code.trim().is_empty() || self.trying.get_untracked() {
+            return;
+        }
+        self.try_code(&code);
+        self.pairing.set(String::new());
+    }
+
+    pub(crate) fn given(&self, text: &str) -> bool {
+        let pairs = Given::parse(text).is_ok();
+        if pairs {
+            self.try_code(text);
+        }
+        pairs
+    }
+
+    pub(crate) fn paired(&self) -> Option<bool> {
+        match self.link.get_untracked() {
+            Link::Connected => Some(true),
+            Link::Unpaired if !self.trying.get_untracked() => Some(false),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn host_name_kept(&self) -> Option<SharedString> {
+        self.host_name.get_untracked()
+    }
+
+    pub(crate) fn pairing_now(&self) -> bool {
+        self.trying.get()
+    }
+
+    pub(crate) fn try_code(&self, code: &str) {
+        self.client.with(|client| client.pair(code));
+        self.trying.set(true);
+    }
+
+    pub(crate) fn close_result(&self) {
+        self.shown.set(None);
+    }
+
+    /// Opens, on a page of its own, the plan that `session`'s agent asks to carry out.
+    pub(crate) fn open_plan(&self, session: &SessionId) {
+        self.open(session);
+        self.reviewing.set(Some(Reviewing { session: session.clone(), kept: None }));
+    }
+
+    /// Opens, on a page of its own, a plan `session`'s agent asked to carry out, as the session keeps it.
+    pub(crate) fn read_plan(&self, session: &SessionId, plan: SharedString) {
+        self.reviewing.set(Some(Reviewing { session: session.clone(), kept: Some(plan) }));
+    }
+
+    fn active_plan_request(&self, session: &SessionId) -> Option<(SharedString, Request)> {
+        let request = self.session(session)?.request.filter(|request| request.plan.is_some())?;
+        let plan = SharedString::from(request.plan.clone().unwrap_or_default());
+        Some((plan, request))
+    }
+
+    /// The plan that is open: one the session keeps, or the one its agent asks to carry out, with
+    /// the request that asks it, while it asks.
+    pub(crate) fn reviewed(&self) -> Option<Reviewed> {
+        let Reviewing { session, kept } = self.reviewing.get()?;
+        if let Some(plan) = kept {
+            return Some(Reviewed { session, plan, asks: None });
+        }
+        let (plan, request) = self.active_plan_request(&session)?;
+        Some(Reviewed { session, plan, asks: Some(request) })
+    }
+
+    pub(crate) fn close_plan(&self) {
+        self.reviewing.set(None);
+    }
+
+    /// What is said about the open session's plan and not sent yet: the words written, and the
+    /// parts of the plan quoted with what was said of each.
+    pub(crate) fn feedback(&self) -> (Signal<String>, Signal<Vec<Quote>>) {
+        (self.drafts.draft(), self.drafts.quotes())
+    }
+
+    /// Sends what was said about the plan, which sends the agent back to planning with it.
+    pub(crate) fn revise(&self) {
+        self.reviewing.set(None);
+        self.send(self.drafts.draft().get_untracked(), Vec::new(), Vec::new());
+    }
+
+    pub(crate) fn look_at_screen(&self) {
+        self.looking.set(Some(Looking::default()));
+        self.look();
+    }
+
+    pub(crate) fn computer(&self) -> Option<String> {
+        alton_link::host_of(self.place().home()).map(|host| host.0)
+    }
+
+    pub(crate) fn stop_looking(&self) {
+        self.looking.set(None);
+    }
+
+    pub(crate) fn looking(&self) -> Option<Looking> {
+        self.looking.get()
+    }
+
+    pub(crate) fn asking(&self) -> bool {
+        self.asking.get()
+    }
+
+    pub(crate) fn activity(&self) -> HostActivity {
+        self.activity.get()
+    }
+
+    pub(crate) fn shows_screen(&self) -> bool {
+        self.shows_screen.get()
+    }
+
+    pub(crate) fn see_whole_screen(&self, whole: bool) {
+        self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.choose_whole(whole)));
+        self.look_in(LOOK_AFTER);
+    }
+
+    pub(crate) fn press_screen(&self, x: f64, y: f64) {
+        let landing = self.looking.with_untracked(|looking| looking.as_ref()?.landing(x, y));
+        if let Some(click) = landing {
+            self.ask(click);
+            self.look_in(LOOK_AFTER);
+        }
+    }
+
+    pub(crate) fn send_screen_input(&self, calls: impl IntoIterator<Item = Call>) {
+        for call in calls {
+            self.ask(call);
+        }
+        self.look_in(LOOK_AFTER);
+    }
+
+    pub(super) fn look(&self) {
+        let next = self.looking.with_untracked(|looking| {
+            looking.as_ref().filter(|looking| !looking.waiting() && looking.refused().is_none()).map(Looking::next)
+        });
+        if let Some(next) = next
+            && self.ask(next)
+        {
+            self.looking.update(|looking| looking.iter_mut().for_each(Looking::asking));
+        }
+    }
+
+    pub(super) fn look_in(&self, wait: Duration) {
+        let host = *self;
+        self.task(async move {
+            timer(wait).await;
+            host.look();
+        });
+    }
+
+    pub(crate) fn projects(&self) -> Vec<(Project, bool)> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| all.iter().map(|project| (project.clone(), chosen.contains(&project.id))).collect())
+    }
+
+    /// Whether where the next session's work goes is to be chosen: one is to start, in a repository.
+    pub(crate) fn can_branch(&self) -> bool {
+        self.open.get().is_none() && !self.chosen_repositories().is_empty()
+    }
+
+    /// Whether this host takes a chosen branch, or only the tick of a worktree, as older ones do.
+    pub(crate) fn chooses_branches(&self) -> bool {
+        self.chooses_branches.get()
+    }
+
+    /// Where the next session's work goes: as explicitly chosen, or on a new branch from the latest
+    /// trunk so users never have to manage branches or land on a dirty checkout.
+    pub(crate) fn branching(&self) -> Branching {
+        self.branching.get().unwrap_or(Branching::New { from: Base::Trunk })
+    }
+
+    pub(crate) fn choose_branching(&self, branching: Branching) {
+        self.branching.set(Some(branching));
+    }
+
+    /// Whether a branch there already can be carried on: it goes in the one repository chosen.
+    pub(crate) fn can_carry_on(&self) -> bool {
+        self.chosen_repositories().len() == 1
+    }
+
+    /// What the first repository chosen says of its branches, once it has said it.
+    pub(crate) fn branches(&self) -> Option<Branches> {
+        let (first, _) = self.first_repository()?;
+        self.branches.with(|branches| branches.clone().filter(|branches| branches.project == first))
+    }
+
+    /// The first repository chosen, with the branch it has checked out.
+    fn first_repository(&self) -> Option<(ProjectId, Option<String>)> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let repository = |id: &ProjectId| all.iter().find(|project| project.id == *id && project.repository);
+            chosen.iter().find_map(repository).map(|project| (project.id.clone(), project.branch.clone()))
+        })
+    }
+
+    /// Asks the first repository chosen about its branches again, as when its menu opens: work
+    /// committed since may have given its branch work of its own.
+    pub(crate) fn look_branches(&self) {
+        if let Some((project, _)) = untracked(|| self.branches_asked()) {
+            self.ask(Call::Branches { project });
+        }
+    }
+
+    /// Asks the first repository chosen about its branches whenever another is chosen or it
+    /// switches, so the next session's default knows whether its branch has work of its own. A
+    /// branch chosen to carry on was one of the repository before, and is let go.
+    pub(super) fn ask_branches_when_chosen(self) {
+        let host = self;
+        let asked = computed(move || host.branches_asked());
+        effect(move || {
+            if let Some((project, _)) = asked.get()
+                && !host.ended.get_untracked()
+            {
+                untracked(|| {
+                    if matches!(host.branching.get(), Some(Branching::Existing { .. })) {
+                        host.branching.set(None);
+                    }
+                    host.ask(Call::Branches { project })
+                });
+            }
+        });
+    }
+
+    fn branches_asked(&self) -> Option<(ProjectId, Option<String>)> {
+        self.chooses_branches.get().then(|| self.first_repository()).flatten()
+    }
+
+    fn chosen_repositories(&self) -> Vec<String> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let repository = |project: &&Project| project.repository && chosen.contains(&project.id);
+            all.iter().filter(repository).map(|project| project.name.clone()).collect()
+        })
+    }
+
+    pub(crate) fn chosen_names(&self) -> Vec<SharedString> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let name = |id: &ProjectId| {
+                all.iter().find(|project| project.id == *id).map(|project| project.name.clone().into())
+            };
+            chosen.iter().filter_map(name).collect()
+        })
+    }
+
+    fn project_branch_by_name(&self, name: &str) -> Option<String> {
+        self.projects.with(|all| all.iter().find(|project| project.name == name)?.branch.clone())
+    }
+
+    /// The branch checked out in the first folder chosen, the one an agent starts in.
+    pub(crate) fn chosen_branch(&self) -> Option<SharedString> {
+        let chosen = self.chosen.get();
+        self.projects.with(|all| {
+            let first = chosen.iter().find_map(|id| all.iter().find(|project| project.id == *id))?;
+            first.branch.clone().map(Into::into)
+        })
+    }
+
+    /// The branch the open session works on in its first folder: its worktree's when it works
+    /// apart, or else whatever that folder has checked out now.
+    pub(crate) fn open_branch(&self) -> Option<SharedString> {
+        let session = self.open_session()?;
+        let branch = session.worktree_branch.or_else(|| self.project_branch_by_name(session.projects.first()?));
+        branch.map(Into::into)
+    }
+
+    /// Its projects, in the order it added them.
+    pub(crate) fn projects_added(&self) -> Vec<Project> {
+        self.projects.get()
+    }
+
+    pub(crate) fn written(&self, path: &str) -> SharedString {
+        self.home.with(|home| home.as_deref().map_or_else(|| path.to_owned(), |home| from_home(path, home))).into()
+    }
+
+    pub(crate) fn work_in(&self, project: &ProjectId) {
+        self.chosen.set(vec![project.clone()]);
+    }
+
+    /// Whether the next session's work goes in `project`, among those chosen.
+    pub(crate) fn works_in(&self, project: &ProjectId) -> bool {
+        self.chosen.with(|chosen| chosen.contains(project))
+    }
+
+    /// Whether no folder is chosen for the next session's work.
+    pub(crate) fn chose_none(&self) -> bool {
+        self.chosen.with(Vec::is_empty)
+    }
+
+    pub(crate) fn work_in_no_folder(&self) {
+        self.chosen.set(Vec::new());
+    }
+
+    pub(crate) fn toggle_project(&self, project: &ProjectId) {
+        self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
+            Some(at) => drop(chosen.remove(at)),
+            None => chosen.push(project.clone()),
+        });
+    }
+
+    async fn pick_and_add_folders(self) {
+        let dialog = OpenDialog::folders().title("Add a folder to Alton").button_label("Add");
+        match pick_paths(dialog).await {
+            Ok(Some(folders)) => {
+                for folder in folders {
+                    self.add_folder(folder.to_string_lossy().into_owned());
+                }
+            }
+            Ok(None) => {}
+            Err(why) => self.say(format!("The folder picker could not open: {why}")),
+        }
+    }
+
+    pub(crate) fn add_project(&self) {
+        self.task((*self).pick_and_add_folders());
+    }
+
+    pub(crate) fn find(&self, query: &str) {
+        let (session, projects) = match self.open_session() {
+            Some(open) => (Some(open.id), Vec::new()),
+            None => (None, self.chosen.get_untracked()),
+        };
+        if session.is_some() || !projects.is_empty() {
+            self.ask(Call::Find { session, projects, query: query.to_owned() });
+        }
+    }
+
+    pub(crate) fn found(&self, query: &str) -> Vec<FoundFile> {
+        self.found
+            .with(|found| found.as_ref().filter(|found| found.query == query).map(|found| found.files.clone()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn listing(&self) -> Option<FolderListing> {
+        self.listing.get()
+    }
+
+    pub(crate) fn browse(&self, path: Option<String>) {
+        self.listing.set(None);
+        if !self.ask(Call::Folders { path }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    /// Asks which folders the agents' own apps kept sessions in since `since_ms`.
+    pub(crate) fn look_kept(&self, since_ms: u64) {
+        self.kept.set(None);
+        if !self.ask(Call::Kept { since_ms }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn kept(&self) -> Option<Vec<KeptFolder>> {
+        self.kept.get()
+    }
+
+    pub(crate) fn add_folder(&self, path: String) {
+        self.adding.set(true);
+        self.command(Call::AddProject { path });
+    }
+
+    pub(crate) fn is_open(&self, session: &SessionId) -> bool {
+        self.open.with(|open| open.as_ref() == Some(session))
+    }
+
+    pub(crate) fn session(&self, session: &SessionId) -> Option<SessionSummary> {
+        if let Some(known) = self.sessions.with(|sessions| sessions.iter().find(|known| known.id == *session).cloned())
+        {
+            return Some(known);
+        }
+        self.starting.with(|starting| starting.as_ref().filter(|p| p.summary.id == *session).map(|p| p.summary.clone()))
+    }
+
+    pub(super) fn leave(&self) {
+        self.hide_start();
+        if self.open.get_untracked().is_some() {
+            self.open_as(None);
+        }
+    }
+
+    pub(super) fn open_as(&self, to: Option<SessionId>) {
+        self.drafts.follow(self.place().home(), to.clone());
+        self.shells.scope(to.clone());
+        self.tray.set(None);
+        self.open.set(to);
+    }
+
+    pub(crate) fn line_of(&self) -> LineOf {
+        (self.place().home().clone(), self.open.get())
+    }
+
+    pub(crate) fn open(&self, session: &SessionId) {
+        if self.open.with_untracked(|open| open.as_ref() == Some(session)) {
+            return;
+        }
+        self.hide_start();
+        self.follow(session);
+        self.open_as(Some(session.clone()));
+    }
+
+    pub(crate) fn ask_about(&self, session: &SessionId, quote: Quote) {
+        self.open(session);
+        self.drafts.quote(quote);
+    }
+
+    pub(crate) fn prediction(&self) -> Option<SharedString> {
+        if self.drafts.quotes().with(|quotes| !quotes.is_empty()) {
+            return None;
+        }
+        let open = self.open_session()?;
+        (open.state == SessionState::Done).then_some(open.next).flatten().map(Into::into)
+    }
+
+    pub(crate) fn go_back(&self, going: Going) {
+        let Some(session) = self.open.get_untracked() else { return };
+        let asked = match going {
+            Going::Fork { before, words } => {
+                self.drafts.hold_for_fork(words.map(|words| words.to_string()));
+                self.say("Forking\u{2026}");
+                Call::Fork { session, before }
+            }
+            Going::Rewind(to) => Call::Rewind { session, to, then: None },
+            Going::Edit(to, words) => return self.drafts.edit(to, &words),
+            Going::Canvas { .. } => return,
+        };
+        if !self.ask(asked) {
+            self.drafts.hold_for_fork(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    fn starting_title(taken: &Unsent) -> String {
+        let trimmed = taken.draft.trim();
+        if trimmed.is_empty() {
+            taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ")
+        } else {
+            trimmed.to_owned()
+        }
+    }
+
+    fn worktree_branch_of(branching: &Option<Branching>) -> Option<String> {
+        match branching {
+            Some(Branching::Existing { branch } | Branching::PullRequest { branch, .. }) => Some(branch.clone()),
+            _ => None,
+        }
+    }
+
+    fn optimistic_summary(
+        title: String,
+        chosen_names: Vec<SharedString>,
+        agent: String,
+        worktree_branch: Option<String>,
+        now: u64,
+    ) -> SessionSummary {
+        SessionSummary {
+            role_hooks_muted: false,
+            pinned: false,
+            id: SessionId(STARTING_ID.to_owned()),
+            title: title.clone(),
+            asked: Some(title),
+            projects: chosen_names.into_iter().map(|name| name.to_string()).collect(),
+            state: SessionState::Running,
+            says: "Starting".to_owned(),
+            updated_ms: now,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: agent.clone(),
+            agents: if agent.is_empty() { Vec::new() } else { vec![agent] },
+            since_ms: now,
+            turns: 1,
+            archived: false,
+            created_ms: now,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch,
+            claims: Vec::new(),
+            links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+        }
+    }
+
+    fn take_outgoing_send(
+        &self,
+        text: String,
+        starts: bool,
+        chosen_names: Vec<SharedString>,
+        branching: &Option<Branching>,
+    ) -> Unsent {
+        batch(|| {
+            let taken = self.drafts.take(text);
+            self.branching.set(None);
+            if starts {
+                let title = Self::starting_title(&taken);
+                if !title.is_empty() {
+                    let summary = Self::optimistic_summary(
+                        title,
+                        chosen_names,
+                        self.agent.get_untracked().unwrap_or_default(),
+                        Self::worktree_branch_of(branching),
+                        unix_ms() as u64,
+                    );
+                    self.starting.set(Some(PendingStart { session: None, summary, shown: true }));
+                }
+            }
+            taken
+        })
+    }
+
+    fn partition_pointed(
+        pointed: Vec<Pointed>,
+        home: &std::path::Path,
+    ) -> (Vec<SessionId>, Vec<(alton_client::Host, SessionId, String)>) {
+        let (here, there): (Vec<Pointed>, Vec<Pointed>) = pointed.into_iter().partition(|at| at.home == home);
+        let mentions = here.into_iter().map(|at| at.session).collect();
+        let remote = there.into_iter().map(|at| (at.host, at.session, at.on.to_string())).collect();
+        (mentions, remote)
+    }
+
+    fn fetch_remote_send_inputs(
+        crosses: bool,
+        address: &alton_client::Host,
+        files: &[PathBuf],
+        there: &[(alton_client::Host, SessionId, String)],
+    ) -> Result<(Vec<String>, Vec<Brought>), String> {
+        let files = if crosses { alton_client::attach(address, files)? } else { where_they_are(files) };
+        let told = |(other, session, on): &(alton_client::Host, SessionId, String)| {
+            let (title, text) = alton_client::describe(other, session)?;
+            Ok(Brought { title, on: on.clone(), text })
+        };
+        let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
+        Ok((files, brought))
+    }
+
+    /// Sends `text` with what goes along with it in the Line, which is left empty, and what the
+    /// sessions it names (`pointed`) are about. If the host does not take it, it all goes back in
+    /// the Line it was said in.
+    pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>, roles: Vec<String>) {
+        let (open, home) = (self.open.get_untracked(), self.place().home().clone());
+        let starts = open.is_none();
+        if starts && untracked(|| self.start_unanswered()) {
+            self.say("A session is still starting. Send this once it opens.");
+            return;
+        }
+        let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
+        let branching = untracked(|| self.can_branch().then(|| self.branching()));
+        let chose = self.branching.get_untracked();
+        let taken = self.take_outgoing_send(text, starts, chosen_names, &branching);
+        let outgoing = Outgoing { line: (home.clone(), open.clone()), said: taken.clone(), branching: chose };
+        let Unsent { draft: text, quotes: about, editing, attached: files, preferred } = taken;
+        let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
+        let preferred = if starts { preferred } else { Vec::new() };
+        let agent = if starts { self.agent.get_untracked() } else { None };
+        let (mentions, there) = Self::partition_pointed(pointed, &home);
+        let said = move |files: Vec<String>, brought: Vec<Brought>| {
+            let saying = Saying {
+                text,
+                projects,
+                session: open.clone(),
+                about,
+                files,
+                mentions,
+                roles,
+                brought,
+                chosen: preferred,
+                agent,
+                branching,
+                ..Saying::default()
+            };
+            match (editing, open) {
+                (Some(to), Some(session)) => Call::Rewind { session, to, then: Some(saying) },
+                _ => Call::Send(saying),
+            }
+        };
+        let crosses = self.elsewhere && !files.is_empty();
+        if !crosses && there.is_empty() {
+            return self.give(said(where_they_are(&files), Vec::new()), outgoing);
+        }
+        let address = self.place().host();
+        self.sending.set(true);
+        if crosses {
+            self.say(if files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
+        }
+        let host = *self;
+        self.task(async move {
+            let fetched = off_thread(move || Self::fetch_remote_send_inputs(crosses, &address, &files, &there)).await;
+            host.sending.set(false);
+            match fetched {
+                Some(Ok((files, brought))) => host.give(said(files, brought), outgoing),
+                Some(Err(why)) => host.put_back(outgoing, why),
+                None => host.put_back(outgoing, "That could not be sent."),
+            }
+        });
+    }
+
+    /// Gives the host `call`, which carries what was said, kept until the host takes it.
+    fn give(&self, call: Call, outgoing: Outgoing) {
+        match self.client.with(|client| client.say(call)) {
+            Some(said) => self.outgoing.with(|all| drop(all.insert(said, outgoing))),
+            None => self.put_back(outgoing, "The host did not hear that."),
+        }
+    }
+
+    fn put_back_note(&self, session: Option<&SessionId>, shown: bool) -> String {
+        match session {
+            _ if shown => "What you said is back in the line.".to_owned(),
+            Some(session) => match untracked(|| self.session(session)) {
+                Some(known) => format!("What you said to \u{201c}{}\u{201d} is back in its line.", known.title),
+                None => "What you said to that session is back in its line.".to_owned(),
+            },
+            None => "What you said for a new session is back in its line.".to_owned(),
+        }
+    }
+
+    /// Puts what was said and not sent back in the Line it was said in, with where its new session
+    /// was to work, and says why and where it is.
+    pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
+        let Outgoing { line, said, branching } = outgoing;
+        let shown = batch(|| {
+            if line.1.is_none() {
+                self.starting.set(None);
+                if self.branching.get_untracked().is_none() {
+                    self.branching.set(branching);
+                }
+            }
+            self.drafts.put_back(&line, said)
+        });
+        let where_it_is = self.put_back_note(line.1.as_ref(), shown);
+        self.say(format!("{} {where_it_is}", why.into()));
+    }
+
+    pub(crate) fn agents(&self) -> Vec<AgentOffer> {
+        let all = self.settings().map(|settings| settings.agents).unwrap_or_default();
+        all.into_iter().filter(|agent| agent.found && !agent.disabled).collect()
+    }
+
+    pub(crate) fn next_agent(&self) -> Option<String> {
+        self.agent.get()
+    }
+
+    pub(crate) fn choose_agent(&self, agent: Option<String>) {
+        if self.agent.get_untracked() != agent {
+            self.drafts.forget_preferred();
+            self.agent.set(agent);
+        }
+    }
+
+    /// Goes on with the agent `id` in the open session, which is told what came before.
+    pub(crate) fn switch_agent(&self, id: &str) {
+        let Some(session) = self.open.get_untracked() else { return };
+        if self
+            .open_session()
+            .is_some_and(|open| self.agents().iter().any(|agent| agent.id == id && agent.name == open.agent))
+        {
+            return;
+        }
+        self.command(Call::SwitchAgent { session, agent: id.to_owned(), resume: false });
+    }
+
+    fn taker(&self) -> Option<AgentOffer> {
+        let settings = self.settings()?;
+        let usual = settings.taking;
+        let mut agents = settings.agents.into_iter().filter(|agent| Some(&agent.name) != usual.as_ref());
+        match self.open_session() {
+            Some(open) => agents.find(|agent| agent.name == open.agent),
+            None => self.agent.get().and_then(|chosen| agents.find(|agent| agent.id == chosen)),
+        }
+    }
+
+    pub(crate) fn agent_options(&self) -> Vec<AgentOption> {
+        match self.taker() {
+            Some(taker) => taker.options,
+            None => self.settings().map(|settings| settings.options).unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn agent_commands(&self) -> Vec<AgentCommand> {
+        match self.taker() {
+            Some(taker) => taker.commands,
+            None => self.settings().map(|settings| settings.commands).unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn preferred(&self) -> Vec<Chosen> {
+        match self.open_session() {
+            Some(open) => open.chosen,
+            None => self.drafts.preferred(),
+        }
+    }
+
+    pub(crate) fn prefer(&self, option: &str, value: &str) {
+        if let Some(session) = self.open.get_untracked() {
+            let asks = Call::Prefer { session, option: option.to_owned(), value: value.to_owned() };
+            if !self.ask(asks) {
+                self.say("The host did not hear that.");
+            }
+            return;
+        }
+        self.drafts.prefer(option, value);
+    }
+
+    pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
+        self.command(Call::Choose {
+            session: session.clone(),
+            request: request.to_owned(),
+            choice: choice.to_owned(),
+            override_agent: None,
+            override_chosen: Vec::new(),
+        });
+    }
+
+    pub(crate) fn stop(&self, session: &SessionId) {
+        self.command(Call::Stop { session: session.clone() });
+    }
+
+    fn remove_last_quiet_send(&self, session: &SessionId) {
+        self.quiet_sends.with(|all| {
+            if let Some(at) = all.iter().rposition(|id| id == session) {
+                all.remove(at);
+            }
+        });
+    }
+
+    /// Sends a plain follow-up message directly to `session` without disturbing the main open
+    /// session or its Line draft (used by the Right Stage companion Session surface).
+    pub(crate) fn send_to(&self, session: &SessionId, text: String) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let saying = Saying { text: trimmed.to_owned(), session: Some(session.clone()), ..Saying::default() };
+        self.quiet_sends.with(|all| all.push(session.clone()));
+        if !self.ask(Call::Send(saying)) {
+            self.remove_last_quiet_send(session);
+            self.say("The host did not hear that.");
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn github(&self) -> Signal<GitHubCache> {
+        self.github
+    }
+
+    /// Whether GitHub integration is enabled on this host (on by default).
+    pub(crate) fn github_enabled(&self) -> bool {
+        !self.settings().is_some_and(|settings| settings.github_disabled)
+    }
+
+    /// Whether the GitHub browser entry point should be shown for this host: enabled and at least
+    /// one project has a GitHub remote.
+    pub(crate) fn github_shown(&self) -> bool {
+        self.has_host() && self.github_enabled() && self.projects().into_iter().any(|(project, _)| project.github)
+    }
+
+    pub(crate) fn now_ms(&self) -> f64 {
+        self.now_ms.get()
+    }
+}

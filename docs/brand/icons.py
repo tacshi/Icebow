@@ -3,7 +3,7 @@ import os
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "src", "app_icon")
+OUT = os.path.join(ROOT, "src", "presence", "app_icon")
 IOS = os.path.join(ROOT, "packaging", "ios", "icons")
 
 IOS_SIZES = {"60x60@2x": 120, "60x60@3x": 180, "76x76@2x~ipad": 152, "83.5x83.5@2x~ipad": 167}

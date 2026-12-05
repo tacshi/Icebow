@@ -1,15 +1,11 @@
-mod account;
 mod acp;
 mod always;
 mod browser;
+mod catalog;
 mod dialect;
 mod form;
 mod guardian;
-mod install;
-mod known;
 mod out;
-pub mod profiles;
-mod quota;
 mod ran;
 mod shape;
 mod stand_in;
@@ -26,15 +22,11 @@ use std::{
 use alton_proto::{AgentCommand, AgentOption, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub(crate) use account::{Account, Login, own_login};
 pub(crate) use acp::{Probed, TerminalLogin};
 pub(crate) use browser::Browser;
-pub use install::Listing;
-pub(crate) use known::Agents;
-pub use known::KnownAgent;
-pub(crate) use known::command_line;
+pub(crate) use catalog::{Account, Agents, Login, command_line, own_login, parse_rfc3339_ms};
+pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use out::Out;
-pub(crate) use quota::parse_rfc3339_ms;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;

@@ -200,14 +200,25 @@ impl vte::Perform for Capabilities {
     }
 
     fn put(&mut self, byte: u8) {
-        if let Some(names) = self.names.as_mut().filter(|names| names.len() < MOST_NAMES) {
-            names.push(byte);
+        if !(byte.is_ascii_hexdigit() || byte == b';') {
+            self.names = None;
+            return;
+        }
+        if let Some(names) = self.names.as_mut() {
+            if names.len() < MOST_NAMES {
+                names.push(byte);
+            } else {
+                self.names = None;
+            }
         }
     }
 
     fn unhook(&mut self) {
-        if let Some(names) = self.names.take() {
-            self.answer = Some(names.split(|byte| *byte == b';').flat_map(capability).collect());
+        if let Some(names) = self.names.take()
+            && !names.is_empty()
+            && let Some(parts) = names.split(|byte| *byte == b';').map(capability).collect::<Option<Vec<Vec<u8>>>>()
+        {
+            self.answer = Some(parts.into_iter().flatten().collect());
         }
     }
 
@@ -218,17 +229,18 @@ impl vte::Perform for Capabilities {
 }
 
 /// The answer for the capability named `hex`: its value, or that the terminal has none by that name.
-fn capability(hex: &[u8]) -> Vec<u8> {
-    let name = String::from_utf8_lossy(hex);
-    let answer = match unhex(hex).as_deref() {
-        Some(b"Ms") => format!("\x1bP1+r{name}={}\x1b\\", to_hex(COPIES.as_bytes())),
+fn capability(hex: &[u8]) -> Option<Vec<u8>> {
+    let decoded = unhex(hex)?;
+    let name = std::str::from_utf8(hex).ok()?;
+    let answer = match decoded.as_slice() {
+        b"Ms" => format!("\x1bP1+r{name}={}\x1b\\", to_hex(COPIES.as_bytes())),
         _ => format!("\x1bP0+r{name}\x1b\\"),
     };
-    answer.into_bytes()
+    Some(answer.into_bytes())
 }
 
 fn unhex(hex: &[u8]) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     hex.chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect()
@@ -319,5 +331,21 @@ mod tests {
         let mut copy = Asks::new(Cells { cols: 80, rows: 24 });
         assert!(copy.heard(b"\x1bP+q4d").answers.is_empty());
         assert_eq!(String::from_utf8(copy.heard(b"73\x1b\\\x1b[c").answers).unwrap(), [copies, PRIMARY].concat());
+    }
+
+    #[test]
+    fn malformed_or_hostile_capability_requests_never_echo_non_hex_bytes() {
+        for hostile in [
+            "\x1bP+qrm -rf /\n\x1b\\",
+            "\x1bP+q4d73\nid\n\x1b\\",
+            "\x1bP+q4d7\x1b\\",
+            "\x1bP+q\x1b\\",
+            "\x1bP+q4d73;;\x1b\\",
+            "\x1bP+q4d73;not_hex!\x1b\\",
+        ] {
+            assert_eq!(answers((80, 24), hostile), "", "must not echo hostile XTGETTCAP: {hostile:?}");
+        }
+        let overlong = format!("\x1bP+q{}\x1b\\", "41".repeat(MOST_NAMES));
+        assert_eq!(answers((80, 24), &overlong), "");
     }
 }

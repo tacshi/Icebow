@@ -118,7 +118,7 @@ where
                 if within.get() { untracked(|| carried().into_element()) } else { untracked(|| top().into_element()) };
             card(300.0).child(panel)
         };
-        crate::ui::motion::animate_popover(
+        super::motion::animate_popover(
             popover()
                 .open(move || Some(listed.get()))
                 .on_open_change(move |event: &PopoverEvent| {

@@ -191,6 +191,7 @@ impl LocalDoor {
             Listener::Loopback(listener, secret) => {
                 let listener = tokio::net::TcpListener::from_std(listener)?;
                 let speak = std::sync::Arc::new(speak);
+                let handshakes = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
                 loop {
                     let (mut stream, _) = match listener.accept().await {
                         Ok(accepted) => accepted,
@@ -199,8 +200,12 @@ impl LocalDoor {
                             continue;
                         }
                     };
+                    let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                        continue;
+                    };
                     let (speak, secret) = (speak.clone(), secret.clone());
                     tokio::spawn(async move {
+                        let _permit = permit;
                         let mut said = vec![0; secret.len()];
                         let heard = tokio::time::timeout(SAYS_SECRET, stream.read_exact(&mut said)).await;
                         if !matches!(heard, Ok(Ok(_))) || !same(&said, secret.as_bytes()) {

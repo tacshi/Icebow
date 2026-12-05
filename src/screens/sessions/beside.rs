@@ -4,7 +4,7 @@
 //! opened via "Open beside") alongside the primary conversation, with inline approvals/requests,
 //! a compact reply bar, and a one-click swap to the main pane.
 
-use alton_proto::{RoleAccess, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, RoleAccess, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -61,10 +61,10 @@ fn format_origin_subtitle(session: &SessionSummary, computer: Option<SharedStrin
     if let Some(asker) = &session.from {
         parts.push(format!("\u{2190} {}", asker.session.0));
     }
-    if let Some(computer) = computer {
-        if !computer.is_empty() {
-            parts.push(computer.to_string());
-        }
+    if let Some(computer) = computer
+        && !computer.is_empty()
+    {
+        parts.push(computer.to_string());
     }
     parts.join(" \u{00b7} ").into()
 }
@@ -165,7 +165,7 @@ impl Surface for SessionSurface {
                 if let Some((host, role)) = is_role.get() {
                     let parent = role.parent.clone();
                     let handle = role.handle.clone();
-                    nsh_base::button()
+                    crate::ui::pressable()
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -179,13 +179,13 @@ impl Surface for SessionSurface {
                         .test_id("stage-role-reset")
                         .accessibility_label(|| Some(SharedString::from("Reset role for a fresh start")))
                         .on_press(move || {
-                            host.reset_role(&parent, &handle);
+                            host.ask(Call::ResetRole { session: parent.clone(), role: handle.clone() });
                             stage.close();
                         })
                         .child(label("Reset", Type::Meta).font_weight(STRONG))
                         .into_element()
                 } else {
-                    nsh_base::button()
+                    crate::ui::pressable()
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -266,7 +266,7 @@ fn send_to_main_bar(
         .border_color(|| theme().border)
         .bg(|| theme().background)
         .child(
-            nsh_base::button()
+            crate::ui::pressable()
                 .w_full()
                 .flex_row()
                 .items_center()
@@ -359,7 +359,7 @@ fn compact_reply_bar(host: Host, id: SessionId, placeholder: String) -> impl Int
         let running = live();
         untracked(move || {
             if running && !has_text {
-                nsh_base::button()
+                crate::ui::pressable()
                     .size(px(28.0))
                     .items_center()
                     .justify_center()
@@ -375,7 +375,7 @@ fn compact_reply_bar(host: Host, id: SessionId, placeholder: String) -> impl Int
                     .child(icon_of(|| Icon::Stop, 13.0))
                     .into_element()
             } else {
-                nsh_base::button()
+                crate::ui::pressable()
                     .size(px(28.0))
                     .items_center()
                     .justify_center()

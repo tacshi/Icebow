@@ -159,7 +159,7 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                     theme().muted_foreground
                 }
             };
-            let trigger = nsh_base::button()
+            let trigger = crate::ui::pressable()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
@@ -238,7 +238,7 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                         };
                         let host = item.host;
                         let id = item.id.clone();
-                        let row = nsh_base::button()
+                        let row = crate::ui::pressable()
                             .flex_row()
                             .items_center()
                             .gap_2p5()

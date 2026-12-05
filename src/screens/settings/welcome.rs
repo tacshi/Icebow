@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use alton_proto::{DeviceId, KeptFolder};
+use alton_proto::{Call, DeviceId, KeptFolder};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -174,7 +174,11 @@ fn import_body(host: Host) -> impl IntoElement {
         baseline_sessions.set(host.sessions().len());
         imported.set(Some(total));
         phase.set(ImportPhase::Requested);
-        host.bring_in(since(&days.get_untracked()), names(chosen), names(skipped));
+        host.command(Call::BringIn {
+            since_ms: since(&days.get_untracked()),
+            folders: names(chosen),
+            passed: names(skipped),
+        });
     };
     let controls = view()
         .flex_row()
@@ -239,7 +243,7 @@ fn role_card(
     about: &'static str,
     chosen: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    nsh_base::button()
+    crate::ui::pressable()
         .flex_1()
         .min_w(px(0.0))
         .items_center()
@@ -359,15 +363,12 @@ fn page<B, F>(
     view().flex_1().min_h(px(0.0)).child(asked(counted, title, about, body)).child(foot)
 }
 
+type SkipAction = Option<(&'static str, Box<dyn Fn()>)>;
+
 /// The buttons under a step: going on, and passing it by, when it may be.
-fn foot(
-    go: impl IntoReactive<SharedString>,
-    on_go: impl Fn() + Copy + 'static,
-    skip: Option<(&'static str, Box<dyn Fn()>)>,
-) -> impl IntoElement {
-    let skip = skip.map(|(says, on_skip)| {
-        button(Variant::Default, Size::Md, says).test_id("welcome-skip").on_press(move || on_skip())
-    });
+fn foot(go: impl IntoReactive<SharedString>, on_go: impl Fn() + Copy + 'static, skip: SkipAction) -> impl IntoElement {
+    let skip =
+        skip.map(|(says, on_skip)| button(Variant::Default, Size::Md, says).test_id("welcome-skip").on_press(on_skip));
     view()
         .flex_row()
         .items_center()
@@ -550,7 +551,11 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
             let (chosen, passed): (Vec<KeptFolder>, Vec<KeptFolder>) =
                 all.into_iter().partition(|folder| !passed.with_untracked(|passed| passed.contains(&folder.folder)));
             let names = |folders: Vec<KeptFolder>| folders.into_iter().map(|folder| folder.folder).collect();
-            host.bring_in(since(&days.get_untracked()), names(chosen), names(passed));
+            host.command(Call::BringIn {
+                since_ms: since(&days.get_untracked()),
+                folders: names(chosen),
+                passed: names(passed),
+            });
             asked.set(true);
         }
         done();
@@ -569,9 +574,13 @@ fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'st
             host.devices().into_iter().map(paired).collect::<Vec<_>>()
         },
         code: move || host.invited(),
-        on_invite: move || host.invite(),
-        on_remove: move |device: &SharedString| host.remove_device(&DeviceId(device.to_string())),
-        on_name: move |device: &SharedString, name: String| host.name_device(&DeviceId(device.to_string()), name),
+        on_invite: move || host.command(Call::Invite {}),
+        on_remove: move |device: &SharedString| {
+            host.command(Call::RemoveDevice { device: DeviceId(device.to_string()) })
+        },
+        on_name: move |device: &SharedString, name: String| {
+            host.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
+        },
         on_copy: move |long: &alton_link::Ticket| host.copy_long(long),
     };
     page(

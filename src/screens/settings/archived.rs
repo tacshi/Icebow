@@ -1,0 +1,226 @@
+use super::*;
+
+const LOG_TAIL_LINES: usize = 120;
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
+const LOG_POLL: Duration = Duration::from_secs(2);
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+pub(super) fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > LOG_TAIL_BYTES {
+        let _ = file.seek(SeekFrom::Start(len - LOG_TAIL_BYTES));
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let tail = lines[start..].join("\n");
+    (!tail.trim().is_empty()).then_some(tail)
+}
+
+fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
+    let mut lines = vec![format!("Alton: {app} ({:?})", os())];
+    match host.settings() {
+        Some(settings) => {
+            lines.push(format!("Host: {} ({} on {})", settings.name, settings.build, settings.system));
+            lines.push(format!("Home: {}", settings.home));
+            let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.name.as_str()).collect();
+            if !found.is_empty() {
+                lines.push(format!("Agents: {}", found.join(", ")));
+            }
+        }
+        None => lines.push(format!("Host: {}", if host.has_host() { "disconnected" } else { "none" })),
+    }
+    lines.push(format!("Hosts tracked: {}", hosts.len()));
+    for peer in hosts {
+        let label = peer.host_name().unwrap_or_else(|| peer.computer_name());
+        let state = if peer.settings().is_some() { "online" } else { "offline" };
+        lines.push(format!("  - {label} ({state})"));
+    }
+    lines.join("\n")
+}
+
+pub(super) fn about(desk: Desk) -> impl IntoElement {
+    let host = desk.own().unwrap_or_else(|| desk.current());
+    let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let app_for_copy = app.clone();
+    let copied_info = signal(false);
+    let copy_info = row_button(move || -> SharedString {
+        if copied_info.get() { "Copied".into() } else { "Copy debug info".into() }
+    })
+    .on_press(move || {
+        let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
+        drop(set_clipboard(info));
+        copied_info.set(true);
+        set_timeout(COPIED_FOR, move || copied_info.set(false));
+    });
+    let host_says = move || {
+        SharedString::from(match host.settings() {
+            Some(settings) => {
+                format!("{}: Alton\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
+            }
+            None if host.has_host() => "Not heard from just now.".to_owned(),
+            None => "This device has no host yet.".to_owned(),
+        })
+    };
+    let folder = move || host.settings().map(|settings| settings.home).unwrap_or_default();
+    let kept = when(
+        move || !host.elsewhere() && !folder().is_empty(),
+        move || {
+            let show = row_button("Show the folder").on_press(move || drop(open_path(folder())));
+            view().child(rule()).child(setting(
+                "Where the host keeps its files",
+                move || SharedString::from(folder()),
+                show,
+            ))
+        },
+    );
+    let diagnostics = when(
+        move || !host.elsewhere() && !folder().is_empty(),
+        move || {
+            let log_path = move || std::path::PathBuf::from(folder()).join("host.log");
+            let paused = signal(false);
+            let copied_log = signal(false);
+            let log_text = signal(read_log_tail(&untracked(log_path), LOG_TAIL_LINES));
+            let refresh = move || {
+                if !paused.get_untracked() {
+                    let path = untracked(log_path);
+                    log_text.set(read_log_tail(&path, LOG_TAIL_LINES));
+                }
+            };
+            set_interval(LOG_POLL, refresh);
+            let controls = view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    row_button(move || -> SharedString {
+                        if paused.get() { "Resume".into() } else { "Pause".into() }
+                    })
+                    .on_press(move || {
+                        let next = !paused.get_untracked();
+                        paused.set(next);
+                        if !next {
+                            refresh();
+                        }
+                    }),
+                )
+                .child(
+                    row_button(move || -> SharedString {
+                        if copied_log.get() { "Copied".into() } else { "Copy logs".into() }
+                    })
+                    .on_press(move || {
+                        if let Some(text) = log_text.get_untracked() {
+                            drop(set_clipboard(text));
+                            copied_log.set(true);
+                            set_timeout(COPIED_FOR, move || copied_log.set(false));
+                        }
+                    }),
+                )
+                .child(row_button("Open file").on_press(move || {
+                    let path = untracked(log_path);
+                    drop(open_path(path.to_string_lossy().into_owned()));
+                }));
+            let log_view = scroll()
+                .max_h(px(260.0))
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().background)
+                .p_2p5()
+                .child(
+                    mono(
+                        move || {
+                            SharedString::from(log_text.get().unwrap_or_else(|| "No host log output yet.".to_owned()))
+                        },
+                        Type::Micro,
+                    )
+                    .selectable(true)
+                    .text_color(|| theme().foreground),
+                );
+            group_of(
+                "Diagnostics",
+                view()
+                    .child(setting(
+                        "Live host log",
+                        move || {
+                            if paused.get() {
+                                SharedString::from("Paused (host.log)")
+                            } else {
+                                SharedString::from("Auto-refreshing every 2s (host.log)")
+                            }
+                        },
+                        controls,
+                    ))
+                    .child(spaced(log_view)),
+            )
+        },
+    );
+    view()
+        .child(group_of("This device", setting("Alton", SharedString::from(format!("Version {app}.")), copy_info)))
+        .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
+        .child(diagnostics)
+}
+
+fn archived_subtitle(listed: &Listed, several: bool) -> SharedString {
+    let mut parts = Vec::new();
+    if !listed.session.projects.is_empty() {
+        parts.push(listed.session.projects.join(", "));
+    }
+    parts.push(listed.session.id.0.clone());
+    if several {
+        let computer = listed.host.computer_name();
+        if !computer.is_empty() {
+            parts.push(computer.to_string());
+        }
+    }
+    if listed.session.updated_ms > 0 {
+        let ago = timeline::brief(listed.host.now_ms(), listed.session.updated_ms);
+        if !ago.is_empty() {
+            parts.push(ago);
+        }
+    }
+    parts.join(" \u{00b7} ").into()
+}
+
+pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
+    let sessions =
+        computed(move || desk.sessions().into_iter().filter(|listed| listed.session.archived).collect::<Vec<_>>());
+    let empty = move || sessions.with(Vec::is_empty);
+    let row = move |item: ReadSignal<Listed>, index: ReadSignal<usize>| {
+        let (host, id) = item.with_untracked(|listed| (listed.host, listed.session.id.clone()));
+        let id = stored(id);
+        let title = move || {
+            item.with(|listed| {
+                if listed.session.title.is_empty() {
+                    SharedString::from(listed.session.id.0.clone())
+                } else {
+                    SharedString::from(listed.session.title.clone())
+                }
+            })
+        };
+        let subtitle = move || item.with(|listed| archived_subtitle(listed, desk.several()));
+        let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
+        let open_row = tile_row(glyph_tile(Icon::Archive), title, under, view())
+            .accessibility_label(move || Some(SharedString::from(format!("Open {}", title()))))
+            .on_press(move || {
+                open.set(None);
+                desk.open_on(&host, &id.get());
+            });
+        let restore = row_button("Bring back")
+            .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
+            .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }));
+        view()
+            .child(when(move || index.get() > 0, rule))
+            .child(view().flex_row().items_center().gap_2().py_1().child(open_row).child(restore))
+    };
+    let content = view()
+        .child(when(empty, || {
+            note("No archived sessions. Archive a finished session from its menu to keep it out of the sidebar.")
+        }))
+        .child(each(sessions, Listed::key, row));
+    view().child(group_of("Archived sessions", spaced(content)))
+}

@@ -4,13 +4,10 @@
 
 mod activity;
 mod asking;
-mod branches;
-mod ci_watch;
 mod claims;
+mod git;
 mod github;
-mod github_db;
 mod jobs;
-mod landings;
 mod pairing;
 mod pushes;
 mod results;
@@ -38,8 +35,8 @@ use tokio::sync::{broadcast, oneshot};
 
 use self::{
     activity::Activity,
-    ci_watch::CiWatch,
     claims::Claims,
+    git::{branches, ci_watch::CiWatch},
     github::GitHub,
     jobs::{Jobs, StartRequest},
     pairing::Pairing,
@@ -237,6 +234,7 @@ impl Host {
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::ListRoleConfigs { include_templates } => sessions.list_role_configs(include_templates),
             Call::ConfigureRole { session, proposal, wait } => {
+                self.reject_if_read_only_role(&session, "configure_role")?;
                 let told = sessions.configure_role(&session, proposal, wait).await?;
                 Ok(json!({ "told": told }))
             }
@@ -277,9 +275,11 @@ impl Host {
             }
             Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
             Call::CanvasOpen { session, producer, id, title, html, state, focus } => {
+                self.reject_if_read_only_role(&session, "canvas_open")?;
                 sessions.canvas_open(&session, &producer, &id, &title, &html, state, focus)
             }
             Call::CanvasUpdate { session, producer, id, title, html, patches, state } => {
+                self.reject_if_read_only_role(&session, "canvas_update")?;
                 sessions.canvas_update(&session, &producer, &id, title.as_deref(), html.as_deref(), &patches, state)
             }
             Call::CanvasRead { session, producer, id, include_html } => {
@@ -322,6 +322,7 @@ impl Host {
                 Ok(json!({ "detail": self.github.detail(&project, kind, number).await? }))
             }
             Call::GitHubLink { session, link } => {
+                self.reject_if_read_only_role(&session, "link_github_item")?;
                 let linked = self.github.link(&session, link).await?;
                 if linked.kind == alton_proto::GitHubKind::PullRequest
                     && let Ok(folder) = self.github.session_folder(&session)
@@ -393,6 +394,7 @@ impl Host {
                 Ok(json!({ "head_sha": sha }))
             }
             Call::GitHubWatchPr { session, number, auto_wake, watch } => {
+                self.reject_if_read_only_role(&session, "watch_pull_request")?;
                 self.ci.configure_pr_watch(&session, number, auto_wake, watch).map(done)
             }
             Call::GitHubDismissOffer { session } => self.ci.dismiss_pr_offer(&session).map(done),
@@ -401,6 +403,7 @@ impl Host {
                 Ok(json!({ "told": logs }))
             }
             Call::GitHubRequestApproval { session, approval, wait } => {
+                self.reject_if_read_only_role(&session, "request_github_approval")?;
                 let told = self.github.request_approval(&self.sessions, &self.ci, &session, approval, wait).await?;
                 Ok(json!({ "told": told }))
             }
@@ -421,6 +424,11 @@ impl Host {
                 Ok(json!({ "handed": results.handed_files(&session), "from": base, "by": session }))
             }
             Call::StartJob { command, folder, shell, sync, env, artifacts, timeout_secs } => {
+                if let Some(device) = from
+                    && crate::vouch::computer_screened_by(self.home(), device).is_none()
+                {
+                    bail!("Only a paired computer or this host itself can start a background job here.");
+                }
                 let job = self
                     .jobs
                     .start(StartRequest { command, folder, shell, sync, env, artifacts, timeout_secs })
@@ -634,6 +642,20 @@ impl Host {
 
     pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         self.sessions.raise(session, request)
+    }
+
+    pub(crate) fn expire_approval(&self, session: &SessionId, request: &str) -> Result<bool> {
+        self.sessions.expire_approval(session, request)
+    }
+
+    pub(crate) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
+        if let Some(summary) = self.sessions.summary(session)?
+            && let Some(role) = summary.role
+            && role.access == alton_proto::RoleAccess::ReadOnly
+        {
+            bail!("Read-only role `@{}` cannot call `{tool}`.", role.handle);
+        }
+        Ok(())
     }
 
     pub(crate) fn raise_with_overrides(

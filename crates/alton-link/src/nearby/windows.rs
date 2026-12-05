@@ -1,22 +1,23 @@
 use std::{
+    cell::UnsafeCell,
     ffi::c_void,
     ptr,
     sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
 };
 
 use windows_sys::Win32::{
-    Foundation::DNS_REQUEST_PENDING,
+    Foundation::{DNS_REQUEST_PENDING, ERROR_CANCELLED},
     NetworkManagement::Dns::{
         DNS_QUERY_REQUEST_VERSION1, DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST, DNS_SERVICE_BROWSE_REQUEST_0,
         DNS_SERVICE_CANCEL, DNS_SERVICE_INSTANCE, DNS_SERVICE_REGISTER_REQUEST, DNS_SERVICE_RESOLVE_REQUEST,
         DNS_TYPE_PTR, DnsFree, DnsFreeRecordList, DnsServiceBrowse, DnsServiceBrowseCancel,
         DnsServiceConstructInstance, DnsServiceDeRegister, DnsServiceFreeInstance, DnsServiceRegister,
-        DnsServiceResolve, DnsServiceResolveCancel,
+        DnsServiceRegisterCancel, DnsServiceResolve, DnsServiceResolveCancel,
     },
     System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW},
 };
@@ -24,38 +25,8 @@ use windows_sys::Win32::{
 const RESOLVE: Duration = Duration::from_secs(1);
 const TAKEN_BACK: Duration = Duration::from_secs(2);
 
-struct Waiting<T>(Mutex<Vec<(usize, mpsc::Sender<T>)>>);
-
-static NEXT: AtomicUsize = AtomicUsize::new(1);
-static NAMES: Waiting<String> = Waiting(Mutex::new(Vec::new()));
-static SAID: Waiting<super::Said> = Waiting(Mutex::new(Vec::new()));
-static DONE: Waiting<u32> = Waiting(Mutex::new(Vec::new()));
-
-impl<T> Waiting<T> {
-    fn waiting(&self) -> MutexGuard<'_, Vec<(usize, mpsc::Sender<T>)>> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn add(&self) -> (usize, mpsc::Receiver<T>) {
-        let (answers, answer) = mpsc::channel();
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.waiting().push((number, answers));
-        (number, answer)
-    }
-
-    fn tell(&self, number: usize, answer: T) {
-        if let Some((_, answers)) = self.waiting().iter().find(|(waits, _)| *waits == number) {
-            let _ = answers.send(answer);
-        }
-    }
-
-    fn end(&self, number: usize) {
-        self.waiting().retain(|(waits, _)| *waits != number);
-    }
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
+fn wide(text: &str) -> Box<[u16]> {
+    text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>().into_boxed_slice()
 }
 
 unsafe fn narrow(text: *const u16) -> Option<String> {
@@ -73,8 +44,81 @@ fn named(before: &str) -> String {
     format!("{before}.{}.local", super::SERVICE)
 }
 
+struct RegisterOp {
+    record: *mut DNS_SERVICE_INSTANCE,
+    request: UnsafeCell<DNS_SERVICE_REGISTER_REQUEST>,
+    cancel: UnsafeCell<DNS_SERVICE_CANCEL>,
+    abandoned: AtomicBool,
+    done: mpsc::Sender<u32>,
+}
+
+unsafe impl Send for RegisterOp {}
+unsafe impl Sync for RegisterOp {}
+
+struct DeRegisterOp {
+    record: *mut DNS_SERVICE_INSTANCE,
+    request: UnsafeCell<DNS_SERVICE_REGISTER_REQUEST>,
+    done: mpsc::Sender<()>,
+}
+
+unsafe impl Send for DeRegisterOp {}
+unsafe impl Sync for DeRegisterOp {}
+
 unsafe extern "system" fn registered(status: u32, context: *const c_void, _record: *const DNS_SERVICE_INSTANCE) {
-    DONE.tell(context as usize, status);
+    if context.is_null() {
+        return;
+    }
+    let op = unsafe { Arc::from_raw(context as *const RegisterOp) };
+    if op.abandoned.load(Ordering::Acquire) {
+        if status == 0 {
+            deregister_and_free(op.record, false);
+        } else {
+            unsafe { DnsServiceFreeInstance(op.record) };
+        }
+        return;
+    }
+    let _ = op.done.send(status);
+}
+
+unsafe extern "system" fn deregistered(_status: u32, context: *const c_void, _record: *const DNS_SERVICE_INSTANCE) {
+    if context.is_null() {
+        return;
+    }
+    let op = unsafe { Arc::from_raw(context as *const DeRegisterOp) };
+    unsafe { DnsServiceFreeInstance(op.record) };
+    let _ = op.done.send(());
+}
+
+fn deregister_and_free(record: *mut DNS_SERVICE_INSTANCE, wait: bool) {
+    let (done_tx, done_rx) = mpsc::channel();
+    let op = Arc::new(DeRegisterOp {
+        record,
+        request: UnsafeCell::new(DNS_SERVICE_REGISTER_REQUEST {
+            Version: DNS_QUERY_REQUEST_VERSION1,
+            InterfaceIndex: 0,
+            pServiceInstance: record,
+            pRegisterCompletionCallback: Some(deregistered),
+            pQueryContext: ptr::null_mut(),
+            hCredentials: ptr::null_mut(),
+            unicastEnabled: 0,
+        }),
+        done: done_tx,
+    });
+    let raw = Arc::into_raw(op.clone()) as *mut c_void;
+    unsafe {
+        (*op.request.get()).pQueryContext = raw;
+    }
+    let asked = unsafe { DnsServiceDeRegister(op.request.get(), ptr::null_mut()) };
+    if asked as i32 != DNS_REQUEST_PENDING {
+        unsafe {
+            drop(Arc::from_raw(raw as *const DeRegisterOp));
+            DnsServiceFreeInstance(record);
+        }
+        return;
+    }
+    if wait {
+        let _ = done_rx.recv_timeout(TAKEN_BACK);
+    }
 }
 
 pub(super) struct Announced {
@@ -83,26 +127,9 @@ pub(super) struct Announced {
 
 unsafe impl Send for Announced {}
 
-fn asking(record: *mut DNS_SERVICE_INSTANCE, number: usize) -> DNS_SERVICE_REGISTER_REQUEST {
-    DNS_SERVICE_REGISTER_REQUEST {
-        Version: DNS_QUERY_REQUEST_VERSION1,
-        InterfaceIndex: 0,
-        pServiceInstance: record,
-        pRegisterCompletionCallback: Some(registered),
-        pQueryContext: number as *mut c_void,
-        hCredentials: ptr::null_mut(),
-        unicastEnabled: 0,
-    }
-}
-
 impl Drop for Announced {
     fn drop(&mut self) {
-        let (number, done) = DONE.add();
-        let asked = unsafe { DnsServiceDeRegister(&asking(self.record, number), ptr::null_mut()) };
-        if asked as i32 != DNS_REQUEST_PENDING || done.recv_timeout(TAKEN_BACK).is_ok() {
-            unsafe { DnsServiceFreeInstance(self.record) };
-        }
-        DONE.end(number);
+        deregister_and_free(self.record, true);
     }
 }
 
@@ -119,9 +146,9 @@ fn own_host() -> Option<String> {
 
 pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option<Announced> {
     let (service, host) = (wide(&named(name)), wide(&format!("{}.local", own_host()?)));
-    let (keys, values): (Vec<Vec<u16>>, Vec<Vec<u16>>) =
+    let (keys, values): (Vec<Box<[u16]>>, Vec<Box<[u16]>>) =
         said.iter().map(|(key, value)| (wide(key), wide(value))).unzip();
-    let (keys, values): (Vec<*const u16>, Vec<*const u16>) =
+    let (key_ptrs, val_ptrs): (Vec<*const u16>, Vec<*const u16>) =
         keys.iter().zip(&values).map(|(key, value)| (key.as_ptr(), value.as_ptr())).unzip();
     let record = unsafe {
         DnsServiceConstructInstance(
@@ -132,41 +159,90 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
             port,
             0,
             0,
-            u32::try_from(keys.len()).ok()?,
-            keys.as_ptr(),
-            values.as_ptr(),
+            u32::try_from(key_ptrs.len()).ok()?,
+            key_ptrs.as_ptr(),
+            val_ptrs.as_ptr(),
         )
     };
     if record.is_null() {
         return None;
     }
-    let (number, done) = DONE.add();
-    let asked = unsafe { DnsServiceRegister(&asking(record, number), ptr::null_mut()) };
+    let (done_tx, done_rx) = mpsc::channel();
+    let op = Arc::new(RegisterOp {
+        record,
+        request: UnsafeCell::new(DNS_SERVICE_REGISTER_REQUEST {
+            Version: DNS_QUERY_REQUEST_VERSION1,
+            InterfaceIndex: 0,
+            pServiceInstance: record,
+            pRegisterCompletionCallback: Some(registered),
+            pQueryContext: ptr::null_mut(),
+            hCredentials: ptr::null_mut(),
+            unicastEnabled: 0,
+        }),
+        cancel: UnsafeCell::new(DNS_SERVICE_CANCEL::default()),
+        abandoned: AtomicBool::new(false),
+        done: done_tx,
+    });
+    let raw = Arc::into_raw(op.clone()) as *mut c_void;
+    unsafe {
+        (*op.request.get()).pQueryContext = raw;
+    }
+    let asked = unsafe { DnsServiceRegister(op.request.get(), op.cancel.get()) };
     if asked as i32 != DNS_REQUEST_PENDING {
-        DONE.end(number);
-        unsafe { DnsServiceFreeInstance(record) };
+        unsafe {
+            drop(Arc::from_raw(raw as *const RegisterOp));
+            DnsServiceFreeInstance(record);
+        }
         return None;
     }
-    let result = done.recv_timeout(RESOLVE);
-    DONE.end(number);
-    match result {
+    match done_rx.recv_timeout(RESOLVE) {
         Ok(0) => Some(Announced { record }),
         Ok(_) => {
             unsafe { DnsServiceFreeInstance(record) };
             None
         }
-        Err(_) => None,
+        Err(_) => {
+            op.abandoned.store(true, Ordering::Release);
+            let _ = unsafe { DnsServiceRegisterCancel(op.cancel.get()) };
+            None
+        }
     }
 }
 
+struct BrowseOp {
+    _query: Box<[u16]>,
+    request: UnsafeCell<DNS_SERVICE_BROWSE_REQUEST>,
+    cancel: UnsafeCell<DNS_SERVICE_CANCEL>,
+    found: mpsc::Sender<String>,
+    cancelled: mpsc::Sender<()>,
+}
+
+unsafe impl Send for BrowseOp {}
+unsafe impl Sync for BrowseOp {}
+
 unsafe extern "system" fn browsed(status: u32, context: *const c_void, records: *const DNS_RECORDW) {
+    if context.is_null() {
+        if !records.is_null() {
+            unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
+        }
+        return;
+    }
+    if status == ERROR_CANCELLED {
+        if !records.is_null() {
+            unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
+        }
+        let op = unsafe { Arc::from_raw(context as *const BrowseOp) };
+        let _ = op.cancelled.send(());
+        return;
+    }
+    let op = unsafe { &*(context as *const BrowseOp) };
     let mut record = records;
     while status == 0 && !record.is_null() {
         let this = unsafe { &*record };
         if this.wType == DNS_TYPE_PTR
             && let Some(name) = unsafe { narrow(this.Data.PTR.pNameHost) }
         {
-            NAMES.tell(context as usize, name);
+            let _ = op.found.send(name);
         }
         record = this.pNext;
     }
@@ -175,12 +251,26 @@ unsafe extern "system" fn browsed(status: u32, context: *const c_void, records: 
     }
 }
 
+struct ResolveOp {
+    _query: Box<[u16]>,
+    request: UnsafeCell<DNS_SERVICE_RESOLVE_REQUEST>,
+    cancel: UnsafeCell<DNS_SERVICE_CANCEL>,
+    done: mpsc::Sender<super::Said>,
+}
+
+unsafe impl Send for ResolveOp {}
+unsafe impl Sync for ResolveOp {}
+
 unsafe extern "system" fn resolved(status: u32, context: *const c_void, record: *const DNS_SERVICE_INSTANCE) {
-    if record.is_null() {
+    if context.is_null() {
+        if !record.is_null() {
+            unsafe { DnsServiceFreeInstance(record) };
+        }
         return;
     }
+    let op = unsafe { Arc::from_raw(context as *const ResolveOp) };
     let mut said = Vec::new();
-    if status == 0 {
+    if status == 0 && !record.is_null() {
         let this = unsafe { &*record };
         for at in 0..this.dwPropertyCount as usize {
             if this.keys.is_null() || this.values.is_null() {
@@ -192,34 +282,45 @@ unsafe extern "system" fn resolved(status: u32, context: *const c_void, record: 
             }
         }
     }
-    SAID.tell(context as usize, said);
-    unsafe { DnsServiceFreeInstance(record) };
+    if !record.is_null() {
+        unsafe { DnsServiceFreeInstance(record) };
+    }
+    let _ = op.done.send(said);
 }
 
 fn resolve(name: &str) -> Option<super::Said> {
     let mut query = wide(name);
-    let (number, answer) = SAID.add();
-    let request = DNS_SERVICE_RESOLVE_REQUEST {
-        Version: DNS_QUERY_REQUEST_VERSION1,
-        InterfaceIndex: 0,
-        QueryName: query.as_mut_ptr(),
-        pResolveCompletionCallback: Some(resolved),
-        pQueryContext: number as *mut c_void,
-    };
-    let mut cancel = DNS_SERVICE_CANCEL::default();
-    let asked = unsafe { DnsServiceResolve(&request, &mut cancel) };
-    let heard = if asked == DNS_REQUEST_PENDING {
-        let heard = answer.recv_timeout(RESOLVE).ok();
-        if heard.is_none() {
-            unsafe { DnsServiceResolveCancel(&cancel) };
+    let query_ptr = query.as_mut_ptr();
+    let (done_tx, done_rx) = mpsc::channel();
+    let op = Arc::new(ResolveOp {
+        _query: query,
+        request: UnsafeCell::new(DNS_SERVICE_RESOLVE_REQUEST {
+            Version: DNS_QUERY_REQUEST_VERSION1,
+            InterfaceIndex: 0,
+            QueryName: query_ptr,
+            pResolveCompletionCallback: Some(resolved),
+            pQueryContext: ptr::null_mut(),
+        }),
+        cancel: UnsafeCell::new(DNS_SERVICE_CANCEL::default()),
+        done: done_tx,
+    });
+    let raw = Arc::into_raw(op.clone()) as *mut c_void;
+    unsafe {
+        (*op.request.get()).pQueryContext = raw;
+    }
+    let asked = unsafe { DnsServiceResolve(op.request.get(), op.cancel.get()) };
+    if asked != DNS_REQUEST_PENDING {
+        unsafe { drop(Arc::from_raw(raw as *const ResolveOp)) };
+        return None;
+    }
+    match done_rx.recv_timeout(RESOLVE) {
+        Ok(said) if !said.is_empty() => Some(said),
+        Ok(_) => None,
+        Err(_) => {
+            let _ = unsafe { DnsServiceResolveCancel(op.cancel.get()) };
+            None
         }
-        heard
-    } else {
-        None
-    };
-    SAID.end(number);
-    drop(query);
-    heard.filter(|said| !said.is_empty())
+    }
 }
 
 pub(super) fn look(least: Duration, longest: Duration, quiet: Duration) -> Result<Vec<super::Said>, super::NotAllowed> {
@@ -228,17 +329,28 @@ pub(super) fn look(least: Duration, longest: Duration, quiet: Duration) -> Resul
 
 fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<super::Said> {
     let query = wide(&format!("{}.local", super::SERVICE));
-    let (number, found) = NAMES.add();
-    let request = DNS_SERVICE_BROWSE_REQUEST {
-        Version: DNS_QUERY_REQUEST_VERSION1,
-        InterfaceIndex: 0,
-        QueryName: query.as_ptr(),
-        Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 { pBrowseCallback: Some(browsed) },
-        pQueryContext: number as *mut c_void,
-    };
-    let mut cancel = DNS_SERVICE_CANCEL::default();
-    if unsafe { DnsServiceBrowse(&request, &mut cancel) } != DNS_REQUEST_PENDING {
-        NAMES.end(number);
+    let query_ptr = query.as_ptr();
+    let (found_tx, found_rx) = mpsc::channel();
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    let op = Arc::new(BrowseOp {
+        _query: query,
+        request: UnsafeCell::new(DNS_SERVICE_BROWSE_REQUEST {
+            Version: DNS_QUERY_REQUEST_VERSION1,
+            InterfaceIndex: 0,
+            QueryName: query_ptr,
+            Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 { pBrowseCallback: Some(browsed) },
+            pQueryContext: ptr::null_mut(),
+        }),
+        cancel: UnsafeCell::new(DNS_SERVICE_CANCEL::default()),
+        found: found_tx,
+        cancelled: cancel_tx,
+    });
+    let raw = Arc::into_raw(op.clone()) as *mut c_void;
+    unsafe {
+        (*op.request.get()).pQueryContext = raw;
+    }
+    if unsafe { DnsServiceBrowse(op.request.get(), op.cancel.get()) } != DNS_REQUEST_PENDING {
+        unsafe { drop(Arc::from_raw(raw as *const BrowseOp)) };
         return Vec::new();
     }
     let (began, deadline) = (Instant::now(), Instant::now() + longest);
@@ -249,7 +361,7 @@ fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<super::Said
         if left.is_zero() {
             break;
         }
-        match found.recv_timeout(left) {
+        match found_rx.recv_timeout(left) {
             Ok(name) => {
                 if !names.contains(&name) {
                     names.push(name);
@@ -260,8 +372,7 @@ fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<super::Said
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    unsafe { DnsServiceBrowseCancel(&cancel) };
-    NAMES.end(number);
-    drop(query);
+    let _ = unsafe { DnsServiceBrowseCancel(op.cancel.get()) };
+    let _ = cancel_rx.recv_timeout(TAKEN_BACK);
     names.iter().filter_map(|name| resolve(name)).collect()
 }

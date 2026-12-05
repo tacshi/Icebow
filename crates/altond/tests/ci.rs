@@ -3,7 +3,7 @@ mod common;
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::Receiver,
+    sync::{Mutex, MutexGuard, mpsc::Receiver},
     time::Duration,
 };
 
@@ -26,10 +26,7 @@ fn git(folder: &Path, args: &[&str]) {
 }
 
 fn fake_gh() -> String {
-    let tests = std::env::current_exe().unwrap();
-    let program = format!("fake_gh{}", std::env::consts::EXE_SUFFIX);
-    let found = tests.ancestors().map(|above| above.join("examples").join(&program)).find(|gh| gh.is_file());
-    found.expect("the fake gh is built with the tests").to_string_lossy().into_owned()
+    built_example("fake_gh").to_string_lossy().into_owned()
 }
 
 fn of(sessions: &[SessionSummary], session: &SessionId) -> Option<SessionSummary> {
@@ -84,12 +81,33 @@ fn offers(session: &SessionSummary) -> bool {
     session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Offered)
 }
 
-#[test]
-fn a_push_offers_to_watch_its_ci_and_once_agreed_a_failure_offers_to_fix_it_and_tells_the_agent_once() {
+static CI_ENV: Mutex<()> = Mutex::new(());
+
+struct CiEnvGuard(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Drop for CiEnvGuard {
+    fn drop(&mut self) {
+        unsafe {
+            std::env::remove_var("ALTON_FAKE_CI");
+        }
+    }
+}
+
+fn ci_env(fake_ci: Option<&str>) -> CiEnvGuard {
+    let lock = CI_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     unsafe {
         std::env::set_var("ALTON_GH", fake_gh());
-        std::env::set_var("ALTON_FAKE_CI", "failure");
+        match fake_ci {
+            Some(val) => std::env::set_var("ALTON_FAKE_CI", val),
+            None => std::env::remove_var("ALTON_FAKE_CI"),
+        }
     }
+    CiEnvGuard(lock)
+}
+
+#[test]
+fn a_push_offers_to_watch_its_ci_and_once_agreed_a_failure_offers_to_fix_it_and_tells_the_agent_once() {
+    let _env = ci_env(Some("failure"));
     let (home, folder) = pushed_repository("ci");
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
@@ -139,6 +157,7 @@ fn a_push_offers_to_watch_its_ci_and_once_agreed_a_failure_offers_to_fix_it_and_
 
 #[test]
 fn saying_something_new_to_the_session_takes_back_the_offer_to_watch_its_ci() {
+    let _env = ci_env(None);
     let (home, folder) = pushed_repository("ci-passed-over");
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
@@ -156,9 +175,7 @@ fn saying_something_new_to_the_session_takes_back_the_offer_to_watch_its_ci() {
 #[test]
 fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_are_followed_until_its_merge_settles_it()
 {
-    unsafe {
-        std::env::set_var("ALTON_GH", fake_gh());
-    }
+    let _env = ci_env(None);
     let (home, folder) = pushed_repository("ci-pr");
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
@@ -214,9 +231,7 @@ fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_ar
 
 #[test]
 fn revision_bound_files_thread_pages_and_job_logs_reach_the_client() {
-    unsafe {
-        std::env::set_var("ALTON_GH", fake_gh());
-    }
+    let _env = ci_env(None);
     let (home, folder) = pushed_repository("gh-pages");
     git(&folder, &["remote", "set-url", "origin", "https://github.com/ada/storefront.git"]);
     let head = Command::new("git").arg("-C").arg(&folder).args(["rev-parse", "HEAD"]).output().unwrap();
@@ -278,9 +293,7 @@ fn revision_bound_files_thread_pages_and_job_logs_reach_the_client() {
 
 #[test]
 fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() {
-    unsafe {
-        std::env::set_var("ALTON_GH", fake_gh());
-    }
+    let _env = ci_env(None);
     let home = home("gh-e2e");
     let folder = home.join("storefront");
     std::fs::create_dir_all(&folder).unwrap();
@@ -453,9 +466,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
 
 #[test]
 fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_deletes_its_branch() {
-    unsafe {
-        std::env::set_var("ALTON_GH", fake_gh());
-    }
+    let _env = ci_env(None);
     let home = home("gh-inplace-tidy");
     let folder = home.join("storefront");
     std::fs::create_dir_all(&folder).unwrap();

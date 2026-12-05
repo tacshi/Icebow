@@ -90,7 +90,7 @@ impl Linked {
     }
 
     pub async fn invite(&self) -> Invitation {
-        let reach = self.reach().await;
+        let reach = carrier::invite_reach(&self.reach().await);
         let (code, secret) = self.offers.make(&self.host, &carrier::near(&self.endpoint));
         Invitation { code, long: Ticket { host: self.host.clone(), reach, secret } }
     }
@@ -132,8 +132,8 @@ impl std::fmt::Debug for Door {
 impl ProtocolHandler for Door {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let device = DeviceId(carrier::name_of(connection.remote_id()));
-        let trusted = self.gate.trusts(&device);
-        let _untrusted_permit = if trusted {
+        let mut trusted = self.gate.trusts(&device);
+        let mut _untrusted_permit = if trusted {
             None
         } else {
             let Ok(permit) = self.untrusted.clone().try_acquire_owned() else {
@@ -145,11 +145,27 @@ impl ProtocolHandler for Door {
         let id = connection.stable_id();
         if trusted {
             self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
+            if !self.gate.trusts(&device) {
+                self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                connection.close(0u32.into(), b"device removed");
+                return Ok(());
+            }
         }
         let cap = if trusted { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
-        let limit = Arc::new(tokio::sync::Semaphore::new(cap));
+        let mut limit = Arc::new(tokio::sync::Semaphore::new(cap));
         loop {
-            let accepted = if trusted || self.gate.trusts(&device) {
+            if !trusted && self.gate.trusts(&device) {
+                self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
+                if !self.gate.trusts(&device) {
+                    self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    connection.close(0u32.into(), b"device removed");
+                    break;
+                }
+                trusted = true;
+                _untrusted_permit = None;
+                limit = Arc::new(tokio::sync::Semaphore::new(TRUSTED_STREAMS));
+            }
+            let accepted = if trusted {
                 connection.accept_bi().await.ok()
             } else {
                 match tokio::time::timeout(UNTRUSTED_IDLE, connection.accept_bi()).await {
@@ -214,6 +230,7 @@ impl Door {
                 Ok(())
             }
             Open::Pair { name, far } => {
+                let name: String = name.trim().chars().take(128).collect();
                 let admit = async || {
                     if self.gate.trust(&device, &name) { Some(self.linked.reach().await) } else { None }
                 };

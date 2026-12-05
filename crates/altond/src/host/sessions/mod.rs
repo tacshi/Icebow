@@ -2,9 +2,13 @@
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
 mod brought;
+mod canvases;
+#[cfg(test)]
+mod exit_tests;
 mod handover;
 mod role_hooks;
 mod roles;
+mod tidy;
 mod waiting;
 
 use std::{
@@ -18,10 +22,9 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, Chosen, CiState, Event, FolderListing,
-    Found, HandedFile, HostId, Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying,
-    Seq, SessionId, SessionState, SessionSummary, Shell, THIS_COMPUTER, Task, TaskState, active_option_name,
-    is_model_option,
+    AGENT_AUTO, Base, Branching, Call, Cells, Changes, ChoiceKind, Chosen, CiState, Event, FolderListing, HandedFile,
+    HostId, Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq, SessionId,
+    SessionState, SessionSummary, Shell, THIS_COMPUTER, Task, TaskState, active_option_name, is_model_option,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -29,9 +32,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     asking::{Answer, Asking, CallerAnswer, CallerSink, Ended, Given},
-    ci_watch::CiWatch,
-    github_db,
-    landings::Landings,
+    git::{ci_watch::CiWatch, github_db, landings::Landings},
     results::Results,
     setup::{Has, Setup},
     shared::{Change, Screen, Shared},
@@ -48,10 +49,8 @@ use crate::{
     store::{Begun, Left, Store, Taken, Timed},
 };
 
-const FOUND: usize = 6;
 const REWINDING: Duration = Duration::from_secs(120);
 const REMOTE_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
-const MOST_DRAWN: usize = 256 * 1024;
 /// How often, at most, a working agent's projects are compared again to show what it changed: each
 /// look records the whole working tree, too slow in a large one to take at every step.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
@@ -915,345 +914,6 @@ impl Sessions {
         Ok(())
     }
 
-    /// What a project's repository says about its branches, its trunk fetched and fast-forwarded
-    /// first when it can be.
-    pub(super) async fn branches(&self, project: &ProjectId) -> Result<Branches> {
-        let known = self.store().projects()?.into_iter().find(|known| known.id == *project);
-        let folder = PathBuf::from(known.context("That project is no longer on this host.")?.path);
-        files::branches(project.clone(), &folder, self.busy_paths()).await
-    }
-
-    fn retire_settled(&self, session: &SessionId) -> bool {
-        let mut live = self.live();
-        if !self.store().is_settled_or_archived(session).unwrap_or(false) {
-            return false;
-        }
-        let retired = live.remove(session).is_some();
-        if retired {
-            let _ = self.keep_tasks(session, &[]);
-        }
-        retired
-    }
-
-    fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
-        let (has_wt, raw_made) = {
-            let store = self.store();
-            let wt = !store.worktrees_left(session).unwrap_or_default().is_empty();
-            let made = store.made_places(session).unwrap_or_default();
-            (wt, made)
-        };
-        let has_made = raw_made.iter().any(|place| files::is_repository(&place.folder));
-        let links_merged = github_db::all_pull_links_merged(&self.shared, session);
-        if !has_wt && !has_made && !links_merged {
-            return;
-        }
-        if self.retire_settled(session) {
-            return;
-        }
-        let (host, session) = (Arc::downgrade(self), session.clone());
-        tokio::spawn(async move {
-            if let Some(host) = host.upgrade() {
-                Self::tidy_session(host, session, true).await;
-            }
-        });
-    }
-
-    /// Sweeps settled or archived sessions that still have worktrees on disk, uncleared worktree
-    /// entries, or session-made branches waiting to be deleted once landed.
-    fn tidy_settled(self: &Arc<Self>, ask_github: bool) {
-        let weak = Arc::downgrade(self);
-        tokio::task::spawn_blocking(move || {
-            let Some(host) = weak.upgrade() else { return };
-            let ids = host.store().settled_to_tidy().unwrap_or_default();
-            let mut repo_is: HashMap<PathBuf, bool> = HashMap::new();
-            let mut repo_slugs: HashMap<PathBuf, Option<String>> = HashMap::new();
-            let mut repo_refs: HashMap<PathBuf, files::RepoRefs> = HashMap::new();
-            let mut needed = Vec::new();
-            for session in ids {
-                if host.live().contains_key(&session) {
-                    continue;
-                }
-                let (wts, raw_places) = {
-                    let store = host.store();
-                    (
-                        store.worktrees_left(&session).unwrap_or_default(),
-                        store.made_places(&session).unwrap_or_default(),
-                    )
-                };
-                let places: Vec<crate::store::MadePlace> = raw_places
-                    .into_iter()
-                    .filter_map(|raw| {
-                        raw.resolve(
-                            |folder| {
-                                *repo_is.entry(folder.to_path_buf()).or_insert_with(|| files::is_repository(folder))
-                            },
-                            |folder| {
-                                repo_slugs
-                                    .entry(folder.to_path_buf())
-                                    .or_insert_with(|| files::repo_slug(folder))
-                                    .clone()
-                            },
-                        )
-                    })
-                    .collect();
-                let wt_needs = wts.iter().any(|wt| wt.at.is_dir() || wt.made);
-                let place_needs = places.iter().any(|p| {
-                    let refs = repo_refs.entry(p.folder.clone()).or_insert_with(|| files::RepoRefs::of(&p.folder));
-                    p.branches.iter().any(|b| refs.has_branch(b))
-                        || p.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha))
-                        || p.open_prs.iter().any(|(_, sha)| refs.has_sha(sha))
-                });
-                if wt_needs || place_needs {
-                    needed.push(session);
-                }
-            }
-            drop(host);
-            if needed.is_empty() {
-                return;
-            }
-            tokio::runtime::Handle::current().spawn(async move {
-                for session in needed {
-                    let Some(host) = weak.upgrade() else { return };
-                    Self::tidy_session(host, session, ask_github).await;
-                }
-            });
-        });
-    }
-
-    async fn tidy_session(host: Arc<Self>, session: SessionId, ask_github: bool) {
-        let (left, raw_places, folders) = {
-            let store = host.store();
-            if !store.is_settled_or_archived(&session).unwrap_or(false) {
-                return;
-            }
-            (
-                store.worktrees_left(&session).unwrap_or_default(),
-                store.made_places(&session).unwrap_or_default(),
-                store.folders(&session).unwrap_or_default(),
-            )
-        };
-        let made_places: Vec<crate::store::MadePlace> = if raw_places.is_empty() {
-            Vec::new()
-        } else {
-            tokio::task::spawn_blocking(move || {
-                let mut slugs: HashMap<PathBuf, Option<String>> = HashMap::new();
-                raw_places
-                    .into_iter()
-                    .filter_map(|raw| {
-                        raw.resolve(files::is_repository, |folder| {
-                            slugs.entry(folder.to_path_buf()).or_insert_with(|| files::repo_slug(folder)).clone()
-                        })
-                    })
-                    .collect()
-            })
-            .await
-            .unwrap_or_default()
-        };
-        let links_merged = github_db::all_pull_links_merged(&host.shared, &session);
-        if left.is_empty() && made_places.is_empty() && !links_merged {
-            return;
-        }
-        let ask_github = if ask_github {
-            let sample = left
-                .first()
-                .map(|wt| wt.origin.as_path())
-                .or_else(|| made_places.first().map(|p| p.folder.as_path()))
-                .or_else(|| folders.iter().find(|f| files::is_repository(f)).map(PathBuf::as_path));
-            match sample {
-                Some(folder) => {
-                    files::github::check_quota(host.shared.home(), folder).await.is_none_or(|q| !q.starved())
-                }
-                None => false,
-            }
-        } else {
-            false
-        };
-        let mut merged_shas: Vec<String> = Vec::new();
-        for p in &made_places {
-            for (_, sha) in &p.merged_prs {
-                if !sha.is_empty() && !merged_shas.contains(sha) {
-                    merged_shas.push(sha.clone());
-                }
-            }
-        }
-
-        // What landed is asked before the worktrees lock is held, as GitHub and fetch may take seconds.
-        let mut landed = HashMap::new();
-        let mut sync_folders: Vec<PathBuf> = Vec::new();
-        if links_merged {
-            for wt in &left {
-                if !sync_folders.contains(&wt.origin) {
-                    sync_folders.push(wt.origin.clone());
-                }
-            }
-            for folder in folders.into_iter().filter(|f| files::is_repository(f) && !f.join(".git").is_file()) {
-                if !sync_folders.contains(&folder) {
-                    sync_folders.push(folder);
-                }
-            }
-        }
-        for worktree in &left {
-            if let Some(branch) = worktree.landed_branch(&merged_shas, ask_github).await {
-                if ask_github {
-                    let _ = files::BranchPr::delete_merged_ref(&worktree.origin, &branch.name).await;
-                }
-                if !sync_folders.contains(&worktree.origin) {
-                    sync_folders.push(worktree.origin.clone());
-                }
-                landed.insert(worktree.at.clone(), branch);
-            }
-        }
-
-        let mut landed_made: Vec<(PathBuf, String, Option<String>, bool)> = Vec::new();
-        for place in made_places {
-            let folder = place.folder.clone();
-            let refs = tokio::task::spawn_blocking(move || files::RepoRefs::of(&folder)).await.unwrap_or_default();
-            let any_branch = place.branches.iter().any(|b| refs.has_branch(b));
-            let any_sha = place.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha))
-                || place.open_prs.iter().any(|(_, sha)| refs.has_sha(sha));
-            if !any_branch && !any_sha {
-                continue;
-            }
-            let mut branches = place.branches;
-            for (_, sha) in &place.open_prs {
-                for branch in refs.local_branches_at(sha) {
-                    if !place.held_elsewhere.contains(&branch) && !branches.contains(&branch) {
-                        branches.push(branch);
-                    }
-                }
-            }
-            if ask_github {
-                for (number, sha) in place.merged_prs.iter().chain(&place.open_prs) {
-                    let relevant = refs.has_sha(sha) || branches.iter().any(|b| refs.remotes.contains_key(b));
-                    if !relevant {
-                        continue;
-                    }
-                    if let Ok(Some(merged)) = files::github::merged_branch(&place.folder, *number).await
-                        && !merged.fork
-                    {
-                        if place.held_elsewhere.contains(&merged.name) {
-                            continue;
-                        }
-                        let mut remote_gone = !merged.there;
-                        if let Some(id) = &merged.deletable_there
-                            && files::github::delete_ref(&place.folder, id).await.is_ok()
-                        {
-                            remote_gone = true;
-                        }
-                        if !sync_folders.contains(&place.folder) {
-                            sync_folders.push(place.folder.clone());
-                        }
-                        if !landed_made.iter().any(|(f, n, _, _)| *f == place.folder && *n == merged.name) {
-                            landed_made.push((place.folder.clone(), merged.name, Some(merged.head), remote_gone));
-                        }
-                    }
-                }
-            }
-            for branch in &branches {
-                if !refs.has_branch(branch) || landed_made.iter().any(|(f, n, _, _)| *f == place.folder && n == branch)
-                {
-                    continue;
-                }
-                if let Some(head) = refs.heads.get(branch).cloned() {
-                    let candidate = files::Branch { name: branch.clone(), head: head.clone() };
-                    let in_links = merged_shas.contains(&head);
-                    let did_land = if in_links {
-                        true
-                    } else if ask_github {
-                        candidate.landed(&place.folder).await
-                    } else {
-                        candidate.landed_here(&place.folder).await
-                    };
-                    if did_land {
-                        let mut remote_gone = !refs.remotes.contains_key(branch);
-                        if !remote_gone && ask_github && files::BranchPr::delete_merged_ref(&place.folder, branch).await
-                        {
-                            remote_gone = true;
-                        }
-                        if !sync_folders.contains(&place.folder) {
-                            sync_folders.push(place.folder.clone());
-                        }
-                        landed_made.push((place.folder.clone(), branch.clone(), Some(head), remote_gone));
-                    }
-                } else if refs.remotes.contains_key(branch) {
-                    let remote_gone = ask_github && files::BranchPr::delete_merged_ref(&place.folder, branch).await;
-                    if !sync_folders.contains(&place.folder) {
-                        sync_folders.push(place.folder.clone());
-                    }
-                    if remote_gone {
-                        landed_made.push((place.folder.clone(), branch.clone(), None, true));
-                    }
-                }
-            }
-        }
-
-        let bg_host = host.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if host.live().contains_key(&session) {
-                return;
-            }
-            let busy = host.busy_paths();
-            let current = host.store().worktrees_left(&session).unwrap_or_default();
-            for worktree in &current {
-                if host.live().contains_key(&session) {
-                    return;
-                }
-                let landed_branch = landed.get(&worktree.at);
-                if !worktree.remove_settled(landed_branch.is_some()) {
-                    continue;
-                }
-                let gone = worktree.forget_branch(landed_branch);
-                if landed_branch.is_some() {
-                    files::fast_forward_trunk(&worktree.origin, Some(&worktree.branch), &busy);
-                }
-                let told = host.store().cleared(worktree, gone).unwrap_or_default();
-                for told in told {
-                    host.tell(Change::Shell(told));
-                }
-            }
-            if !landed_made.is_empty() && host.store().is_settled_or_archived(&session).unwrap_or(false) {
-                for (folder, name, landed_head, remote_gone) in &landed_made {
-                    if host.live().contains_key(&session) {
-                        return;
-                    }
-                    files::tidy_landed_branch(folder, name, landed_head.as_deref(), *remote_gone, &busy);
-                }
-            }
-        })
-        .await;
-
-        if !sync_folders.is_empty() {
-            tokio::spawn(async move {
-                for folder in &sync_folders {
-                    files::sync_trunk(folder, None, bg_host.busy_paths()).await;
-                }
-            });
-        }
-    }
-
-    pub(super) fn archive(self: &Arc<Self>, session: &SessionId, archived: bool) -> Result<()> {
-        if archived {
-            self.terminals.forget(session);
-            self.results.close_doors(session);
-            self.ci.forget(session);
-        }
-        if let Some(event) = self.store().archive(session, archived)? {
-            self.tell(Change::Shell(event));
-        }
-        if archived {
-            self.clear_worktrees(session);
-        }
-        Ok(())
-    }
-
-    pub(super) fn pin(self: &Arc<Self>, session: &SessionId, pinned: bool) -> Result<()> {
-        if let Some(event) = self.store().pin(session, pinned)? {
-            self.tell(Change::Shell(event));
-        }
-        Ok(())
-    }
-
     fn project_at(&self, path: &str) -> Result<ProjectId> {
         let folder = projects::look(path)?;
         let at = folder.path.to_string_lossy().into_owned();
@@ -1705,9 +1365,30 @@ impl Sessions {
                 self.record(session, Item::Note { text }, says.as_deref())
             }
             Did::Picture(picture) => {
-                let read = picture.read.as_deref();
-                let kept = attached::keep_shown(self.shared.home(), session, &picture.kind, &picture.bytes, read);
-                kept.and_then(|file| file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None)))
+                let allowed_read = match picture.read.as_deref() {
+                    Some(raw) => match std::fs::canonicalize(raw) {
+                        Ok(canon) => {
+                            let roots: Vec<PathBuf> = self
+                                .session_picture_roots(session)
+                                .into_iter()
+                                .filter_map(|r| std::fs::canonicalize(r).ok())
+                                .collect();
+                            roots.iter().any(|root| canon.starts_with(root)).then_some(Some(raw))
+                        }
+                        Err(_) => Some(Some(raw)),
+                    },
+                    None => Some(None),
+                };
+                match allowed_read {
+                    Some(read) => {
+                        let kept =
+                            attached::keep_shown(self.shared.home(), session, &picture.kind, &picture.bytes, read);
+                        kept.and_then(|file| {
+                            file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None))
+                        })
+                    }
+                    None => Ok(()),
+                }
             }
             Did::Todos(items) => self.record(session, Item::Todos { items }, None),
             Did::Proposal(text) => {
@@ -1829,15 +1510,29 @@ impl Sessions {
         }
     }
 
+    fn session_picture_roots(&self, session: &SessionId) -> Vec<PathBuf> {
+        let mut roots = self.folders(session).unwrap_or_default();
+        let read_only = self
+            .store()
+            .summary(session)
+            .ok()
+            .flatten()
+            .and_then(|s| s.role)
+            .is_some_and(|r| r.access == alton_proto::RoleAccess::ReadOnly);
+        if !read_only {
+            let user_home = crate::projects::home_dir();
+            roots.extend(super::results::extra_readable_roots(self.shared.home(), user_home.as_deref(), session));
+            roots.push(self.shared.home().join("attached"));
+            roots.push(std::env::temp_dir());
+        }
+        roots
+    }
+
     /// The agent's words with the pictures they show from this computer's files kept beside the
     /// session, so that each device shows them.
     fn pictures_kept(&self, session: &SessionId, text: &str) -> String {
         let folders = self.folders(session).unwrap_or_default();
-        let user_home = crate::projects::home_dir();
-        let mut roots = folders.clone();
-        roots.extend(super::results::extra_readable_roots(self.shared.home(), user_home.as_deref(), session));
-        roots.push(self.shared.home().join("attached"));
-        roots.push(std::env::temp_dir());
+        let roots = self.session_picture_roots(session);
         attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), &roots, text)
     }
 
@@ -1964,34 +1659,40 @@ impl Sessions {
                 return Err(why);
             }
         }
-        struct ClearRewind<'a> {
-            sessions: &'a Sessions,
-            session: SessionId,
-            operation: u64,
-        }
-        impl Drop for ClearRewind<'_> {
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
             fn drop(&mut self) {
-                let mut pending = self.sessions.rewinds();
-                if pending.get(&self.session).is_some_and(|p| p.operation == self.operation) {
-                    pending.remove(&self.session);
+                if let Some(f) = self.0.take() {
+                    f();
                 }
             }
         }
-        let _clear = ClearRewind { sessions: self, session: session.clone(), operation };
+        let rewinds_ref = self.clone();
+        let session_ref = session.clone();
+        let mut clear = OnDrop(Some(move || {
+            let mut pending = rewinds_ref.rewinds();
+            if pending.get(&session_ref).is_some_and(|p| p.operation == operation) {
+                pending.remove(&session_ref);
+            }
+        }));
         match tokio::time::timeout(REWINDING, outcome).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(why))) => bail!(why),
             Ok(Err(_)) => bail!("The agent stopped before it confirmed the rewind."),
-            Err(_) => bail!("The agent has not confirmed the rewind yet."),
+            Err(_) => {
+                // Keep PendingRewind registered until Did::Rewound, stop(), or agent_exited() clears it.
+                clear.0 = None;
+                bail!("The agent has not confirmed the rewind yet.")
+            }
         }
-        drop(_clear);
+        drop(clear);
         match then {
             Some(said) => Ok(self.send(&Saying { session: Some(session.clone()), ..said }, screen)?.answer()),
             None => Ok(Value::Null),
         }
     }
 
-    fn keep_tasks(&self, session: &SessionId, tasks: &[Task]) -> Result<()> {
+    pub(self) fn keep_tasks(&self, session: &SessionId, tasks: &[Task]) -> Result<()> {
         if let Some(event) = self.store().keep_tasks(session, tasks)? {
             self.tell(Change::Shell(event));
         }
@@ -2019,220 +1720,6 @@ impl Sessions {
         }
         self.tell(Change::Shell(event));
         Ok(())
-    }
-
-    pub(super) async fn find(
-        &self,
-        session: Option<&SessionId>,
-        projects: &[ProjectId],
-        query: String,
-    ) -> Result<Value> {
-        let folders = match session {
-            Some(session) => self.store().folders(session)?,
-            None => {
-                let known = self.store().projects()?;
-                projects
-                    .iter()
-                    .filter_map(|id| known.iter().find(|project| project.id == *id).map(|project| project.path.clone()))
-                    .map(PathBuf::from)
-                    .collect()
-            }
-        };
-        let asked = query.clone();
-        let files = tokio::task::spawn_blocking(move || files::find(&folders, &asked, FOUND)).await?;
-        Ok(json!({ "found": Found { query, files } }))
-    }
-
-    pub(super) fn draw(&self, session: &SessionId, title: &str, svg: &str) -> Result<Value> {
-        let svg = svg.trim();
-        if svg.len() > MOST_DRAWN {
-            bail!("That picture is too big to show: keep the SVG under {} KB.", MOST_DRAWN / 1024)
-        }
-        let whole = svg.starts_with("<svg") && svg.ends_with("</svg>");
-        if !whole {
-            bail!("Give one whole SVG document, from <svg to </svg>.")
-        }
-        if unsafe_svg(svg) {
-            bail!("A picture here does not run scripts or load outside links: draw it without them.")
-        }
-        let title = Some(title.trim()).filter(|title| !title.is_empty()).unwrap_or("A picture").to_owned();
-        self.record(session, Item::Visual { title, svg: svg.to_owned() }, None)?;
-        Ok(json!({ "told": "It shows in the session now, where the person reads your answer." }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn canvas_open(
-        &self,
-        session: &SessionId,
-        producer: &str,
-        id: &str,
-        title: &str,
-        html: &str,
-        state: Value,
-        focus: alton_proto::CanvasFocus,
-    ) -> Result<Value> {
-        let producer = producer.trim();
-        let id = id.trim();
-        if !alton_proto::valid_canvas_slug(producer) {
-            bail!("Canvas producer `{producer}` must use lowercase letters, digits, `-`, or `_`.");
-        }
-        if !alton_proto::valid_canvas_slug(id) {
-            bail!("Canvas id `{id}` must use lowercase letters, digits, `-`, or `_`.");
-        }
-        if html.len() > alton_proto::MAX_CANVAS_HTML {
-            bail!("Canvas HTML is too large: keep it under {} KB.", alton_proto::MAX_CANVAS_HTML / 1024);
-        }
-        let state_text = serde_json::to_string(&state)?;
-        if state_text.len() > alton_proto::MAX_CANVAS_STATE {
-            bail!("Canvas state is too large: keep it under {} KB.", alton_proto::MAX_CANVAS_STATE / 1024);
-        }
-        let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(id).to_owned();
-        let scope = alton_proto::CanvasScope::session(session.clone());
-        let (canvas, created) = self.store().upsert_canvas(&scope, producer, id, &title, html, &state, focus)?;
-        if created {
-            self.record(
-                session,
-                Item::Canvas {
-                    producer: canvas.producer.clone(),
-                    id: canvas.id.clone(),
-                    title: canvas.title.clone(),
-                    rev: canvas.rev,
-                },
-                None,
-            )?;
-        }
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
-        Ok(json!({
-            "canvas": {
-                "id": canvas.id,
-                "producer": canvas.producer,
-                "title": canvas.title,
-                "rev": canvas.rev,
-                "created": created,
-            },
-            "told": format!("Canvas `{}` (rev {}) is open in Alton's Stage.", canvas.title, canvas.rev),
-        }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn canvas_update(
-        &self,
-        session: &SessionId,
-        producer: &str,
-        id: &str,
-        title: Option<&str>,
-        html: Option<&str>,
-        patches: &[alton_proto::CanvasPatch],
-        state: Option<Value>,
-    ) -> Result<Value> {
-        let producer = producer.trim();
-        let id = id.trim();
-        if !alton_proto::valid_canvas_slug(producer) || !alton_proto::valid_canvas_slug(id) {
-            bail!("Canvas producer and id must use lowercase letters, digits, `-`, or `_`.");
-        }
-        let scope = alton_proto::CanvasScope::session(session.clone());
-        let canvas = self.store().update_canvas(&scope, producer, id, title, html, patches, state)?;
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
-        Ok(json!({
-            "canvas": {
-                "id": canvas.id,
-                "producer": canvas.producer,
-                "title": canvas.title,
-                "rev": canvas.rev,
-            },
-            "told": format!("Updated canvas `{}` to rev {}.", canvas.title, canvas.rev),
-        }))
-    }
-
-    pub(super) fn canvas_read(
-        &self,
-        session: &SessionId,
-        producer: &str,
-        id: &str,
-        include_html: bool,
-    ) -> Result<Value> {
-        let scope = alton_proto::CanvasScope::session(session.clone());
-        let store = self.store();
-        let canvas = store
-            .canvas(&scope, producer.trim(), id.trim())?
-            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this session."))?;
-        let events = store.canvas_events(&scope, &canvas.producer, &canvas.id, 50)?;
-        let mut out = json!({
-            "id": canvas.id,
-            "producer": canvas.producer,
-            "title": canvas.title,
-            "rev": canvas.rev,
-            "state": canvas.state,
-            "events": events,
-            "updated_at": canvas.updated_at,
-        });
-        if include_html {
-            out["html"] = Value::String(canvas.html);
-        }
-        Ok(out)
-    }
-
-    pub(super) fn canvas_set_state(
-        &self,
-        session: Option<&SessionId>,
-        producer: &str,
-        id: &str,
-        patch: Value,
-    ) -> Result<Value> {
-        let scope = match session {
-            Some(session) => alton_proto::CanvasScope::session(session.clone()),
-            None => alton_proto::CanvasScope::Host,
-        };
-        let canvas = self.store().update_canvas(&scope, producer.trim(), id.trim(), None, None, &[], Some(patch))?;
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
-        Ok(json!({ "rev": canvas.rev }))
-    }
-
-    pub(super) fn canvas_event(
-        self: &Arc<Self>,
-        session: Option<&SessionId>,
-        producer: &str,
-        id: &str,
-        action: &str,
-        payload: Value,
-        screen: Screen,
-    ) -> Result<Value> {
-        let scope = match session {
-            Some(session) => alton_proto::CanvasScope::session(session.clone()),
-            None => alton_proto::CanvasScope::Host,
-        };
-        let producer = producer.trim();
-        let id = id.trim();
-        let event = self.store().record_canvas_event(&scope, producer, id, action, &payload)?;
-        if producer == alton_proto::CANVAS_PRODUCER_AGENT
-            && action == "send"
-            && let Some(session) = session
-        {
-            let text = match &payload {
-                Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
-                other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
-            };
-            let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
-        }
-        Ok(json!({ "event": event }))
-    }
-
-    pub(super) fn canvas_close(&self, session: Option<&SessionId>, producer: &str, id: &str) -> Result<Value> {
-        let scope = match session {
-            Some(session) => alton_proto::CanvasScope::session(session.clone()),
-            None => alton_proto::CanvasScope::Host,
-        };
-        let producer = producer.trim().to_owned();
-        let id = id.trim().to_owned();
-        let removed = self.store().delete_canvas(&scope, &producer, &id)?;
-        if removed {
-            self.shared.tell(Change::CanvasRemoved { scope, producer, id });
-        }
-        Ok(json!({ "removed": removed }))
-    }
-
-    pub(super) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<alton_proto::Canvas>> {
-        self.store().canvases(session)
     }
 
     pub(super) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
@@ -2335,7 +1822,7 @@ impl Sessions {
         let _ = self.record(session, Item::Step { text: text.to_owned(), moment: true }, None);
     }
 
-    fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {
+    pub(self) fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {
         if let Some((timed, event)) = self.store().append(session, &item, says)? {
             self.tell(Change::Item { session: session.clone(), timed });
             self.tell(Change::Shell(event));
@@ -2417,7 +1904,9 @@ impl Sessions {
     }
 
     pub(super) fn stop(&self, session: &SessionId) -> Result<()> {
-        if !matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now) {
+        let cancelled_rewind = self.rewinds().remove(session).is_some();
+        let ended_turn = matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now);
+        if !ended_turn && !cancelled_rewind {
             bail!("That session is not running.")
         }
         self.busy(session, |busy| *busy = Busy::default());
@@ -2426,254 +1915,5 @@ impl Sessions {
             let _ = agent.asks.send(Ask::Stop);
         }
         Ok(())
-    }
-}
-
-fn unsafe_svg(svg: &str) -> bool {
-    let lower = svg.to_ascii_lowercase();
-    for bad in [
-        "<script",
-        ":script",
-        "<foreignobject",
-        ":foreignobject",
-        "<iframe",
-        "<object",
-        "<embed",
-        "<image",
-        "javascript:",
-        "vbscript:",
-        "data:text/html",
-    ] {
-        if lower.contains(bad) {
-            return true;
-        }
-    }
-    for attr in ["href", "src"] {
-        let mut rest = lower.as_str();
-        while let Some(pos) = rest.find(attr) {
-            let after = rest[pos + attr.len()..].trim_start();
-            if let Some(val) = after.strip_prefix('=') {
-                let val = val.trim_start().trim_start_matches(['"', '\'']).trim_start();
-                if val.starts_with("http://")
-                    || val.starts_with("https://")
-                    || val.starts_with("//")
-                    || val.starts_with("data:")
-                {
-                    return true;
-                }
-            }
-            rest = &rest[pos + attr.len()..];
-        }
-    }
-    let bytes = lower.as_bytes();
-    for i in 0..bytes.len().saturating_sub(3) {
-        if bytes[i].is_ascii_whitespace() && &bytes[i + 1..i + 3] == b"on" {
-            let mut j = i + 3;
-            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            if j > i + 3 {
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'=' {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-mod exit_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
-        let home = std::env::temp_dir().join(format!("alton-old-exit-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let host =
-            crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
-                .unwrap();
-        let sessions = &host.sessions;
-        let session = sessions.begin("Cleanup race", "", &[], AGENT_AUTO, 0, None).unwrap();
-        let link =
-            serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
-                .unwrap();
-        github_db::link_item(&sessions.shared, &session, &link).unwrap();
-        let (asks, mut received) = mpsc::unbounded_channel();
-        sessions.live().insert(
-            session.clone(),
-            Live {
-                id: 2,
-                name: "replacement".into(),
-                asks,
-                turn: 2,
-                steers: false,
-                outputs: HashMap::new(),
-                busy: Busy::default(),
-                words: agent::Words::default(),
-            },
-        );
-        sessions.agent_exited(session.clone(), 1, None).await;
-        sessions.live().get(&session).unwrap().asks.send(Ask::Stop).unwrap();
-        assert!(matches!(received.try_recv(), Ok(Ask::Stop)));
-        drop(host);
-        std::fs::remove_dir_all(home).unwrap();
-    }
-
-    fn helper_summary() -> SessionSummary {
-        SessionSummary {
-            role_hooks_muted: false,
-            pinned: false,
-            id: SessionId("w2".into()),
-            title: "Helper".into(),
-            asked: None,
-            projects: Vec::new(),
-            state: SessionState::Done,
-            says: "Done.".into(),
-            updated_ms: 0,
-            settled: false,
-            next: None,
-            request: None,
-            changes: None,
-            handed: None,
-            attached: None,
-            chosen: Vec::new(),
-            held: Vec::new(),
-            agent: String::new(),
-            agents: Vec::new(),
-            since_ms: 0,
-            turns: 1,
-            archived: false,
-            created_ms: 0,
-            tasks: Vec::new(),
-            ci: None,
-            forks: false,
-            worktree_branch: None,
-            claims: Vec::new(),
-            links: Vec::new(),
-            pr_watch: None,
-            paused: None,
-            from: Some(alton_proto::Asker {
-                session: SessionId("w1".into()),
-                title: "Parent".into(),
-                on: "Mac".into(),
-                hops: 1,
-            }),
-            role: None,
-        }
-    }
-
-    #[test]
-    fn pure_resting_helper_enforces_all_safety_rules() {
-        let base = helper_summary();
-        assert!(is_pure_resting_helper(&base, false));
-        assert!(is_pure_resting_helper(&SessionSummary { state: SessionState::Stopped, ..base.clone() }, false));
-
-        // Rule 1: Running, Waiting, paused, held, or running/paused background tasks.
-        assert!(!is_pure_resting_helper(&SessionSummary { state: SessionState::Running, ..base.clone() }, false));
-        assert!(!is_pure_resting_helper(&SessionSummary { state: SessionState::Waiting, ..base.clone() }, false));
-        assert!(!is_pure_resting_helper(
-            &SessionSummary { paused: Some(alton_proto::Paused::default()), ..base.clone() },
-            false
-        ));
-        assert!(!is_pure_resting_helper(
-            &SessionSummary {
-                held: vec![alton_proto::Held { id: "q1".into(), text: "Next".into(), error: None }],
-                ..base.clone()
-            },
-            false
-        ));
-        let task = |state| Task {
-            id: "t1".into(),
-            name: "Build".into(),
-            kind: String::new(),
-            state,
-            says: String::new(),
-            since_ms: 0,
-            ended_ms: 0,
-            can_stop: false,
-        };
-        assert!(!is_pure_resting_helper(
-            &SessionSummary { tasks: vec![task(TaskState::Running)], ..base.clone() },
-            false
-        ));
-        assert!(!is_pure_resting_helper(
-            &SessionSummary { tasks: vec![task(TaskState::Paused)], ..base.clone() },
-            false
-        ));
-        assert!(is_pure_resting_helper(
-            &SessionSummary { tasks: vec![task(TaskState::Completed)], ..base.clone() },
-            false
-        ));
-
-        // Rule 2: Pending CI or PR offers.
-        let ci = |state| alton_proto::Ci {
-            state,
-            branch: "main".into(),
-            commit: "abc".into(),
-            failed: Vec::new(),
-            url: String::new(),
-            since_ms: 0,
-            pr: None,
-        };
-        assert!(!is_pure_resting_helper(&SessionSummary { ci: Some(ci(CiState::Offered)), ..base.clone() }, false));
-        assert!(!is_pure_resting_helper(&SessionSummary { ci: Some(ci(CiState::PrOffered)), ..base.clone() }, false));
-        assert!(is_pure_resting_helper(&SessionSummary { ci: Some(ci(CiState::Passed)), ..base.clone() }, false));
-
-        let pr_watch = |offer| alton_proto::PrWatchState {
-            number: 10,
-            url: String::new(),
-            auto_wake: false,
-            head_sha: "abc".into(),
-            wake_count: 0,
-            wake_limit: 5,
-            conflicts: false,
-            mergeable: alton_proto::Mergeability::Unknown,
-            unaddressed_comments: 0,
-            awaiting_approval: Vec::new(),
-            ready_to_merge: false,
-            pending_offer: offer,
-        };
-        assert!(!is_pure_resting_helper(
-            &SessionSummary {
-                pr_watch: Some(pr_watch(Some(PrOffer::ReadyToMerge { pr: 10, head_sha: "abc".into() }))),
-                ..base.clone()
-            },
-            false
-        ));
-        assert!(is_pure_resting_helper(
-            &SessionSummary { pr_watch: Some(pr_watch(Some(PrOffer::Unknown))), ..base.clone() },
-            false
-        ));
-
-        // Rule 3: Must be created by an agent and have no human-authored turns.
-        assert!(!is_pure_resting_helper(&SessionSummary { from: None, ..base.clone() }, false));
-        assert!(!is_pure_resting_helper(&base, true));
-    }
-
-    #[test]
-    fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_here() {
-        let human = Saying::default();
-        assert_eq!(branching(&human), Branching::New { from: Base::Trunk });
-
-        let explicit_here = Saying { branching: Some(Branching::Here), ..Saying::default() };
-        assert_eq!(branching(&explicit_here), Branching::Here);
-
-        let helper = Saying {
-            from: Some(alton_proto::Asker {
-                session: SessionId("w1".into()),
-                title: "Parent".into(),
-                on: "Mac".into(),
-                hops: 0,
-            }),
-            ..Saying::default()
-        };
-        assert_eq!(branching(&helper), Branching::Here);
-
-        let helper_worktree = Saying { branching: Some(Branching::New { from: Base::Trunk }), ..helper };
-        assert_eq!(branching(&helper_worktree), Branching::New { from: Base::Trunk });
     }
 }

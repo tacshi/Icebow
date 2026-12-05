@@ -3,7 +3,7 @@
 //! a notice says with: only Alton's notice extension (packaging/ios/notices) opens it, here.
 
 #[cfg(target_os = "ios")]
-pub(crate) use self::system::{Token, ask, hear, tokens};
+pub(crate) use self::system::{Token, ask, hear, tokens, verify_pushed_answers};
 
 #[cfg(target_os = "ios")]
 mod system {
@@ -76,20 +76,61 @@ mod system {
         told().subscribe()
     }
 
-    /// The key hosts seal this device's notices with, kept where the notice extension reads it, and
-    /// made the first time.
+    /// The master key from which per-host sealing keys are derived, kept where the notice extension
+    /// reads it (`CompleteUntilFirstUserAuthentication` so background pushes decrypt before unlock).
     fn key() -> Option<String> {
-        let kept = shared()?.join("notices.key");
+        let dir = shared()?;
+        let kept = dir.join("notices.key");
         let key = match std::fs::read(&kept) {
             Ok(key) if key.len() == 32 => key,
             _ => {
                 let mut made = vec![0; 32];
                 getrandom::fill(&mut made).ok()?;
-                std::fs::write(&kept, &made).ok()?;
+                write_protected_atomic(&dir, &kept, &made)?;
                 made
             }
         };
         Some(hex(&key))
+    }
+
+    pub(crate) fn verify_pushed_answers(
+        host: &alton_proto::HostId,
+        session: &alton_proto::SessionId,
+        answers: &alton_proto::notice::Answers,
+        verified: Option<&str>,
+    ) -> bool {
+        let (Some(master), Some(given)) = (key(), verified) else { return false };
+        alton_link::verify_push_action(&master, host, session, &answers.request, &answers.allow, &answers.deny, given)
+    }
+
+    fn write_protected_atomic(dir: &std::path::Path, target: &std::path::Path, data: &[u8]) -> Option<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let tmp = dir.join(format!(".notices.key.{}.tmp", std::process::id()));
+        {
+            use std::io::Write;
+            let mut file =
+                std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).ok()?;
+            file.write_all(data).ok()?;
+            file.sync_all().ok()?;
+        }
+        set_accessible_until_first_unlock(&tmp);
+        std::fs::rename(&tmp, target).ok()?;
+        set_accessible_until_first_unlock(target);
+        Some(())
+    }
+
+    fn set_accessible_until_first_unlock(path: &std::path::Path) {
+        let Some(manager_cls) = AnyClass::get(c"NSFileManager") else { return };
+        let Some(dict_cls) = AnyClass::get(c"NSDictionary") else { return };
+        let path_str = NSString::from_str(&path.to_string_lossy());
+        let prot_key = NSString::from_str("NSFileProtectionKey");
+        let prot_val = NSString::from_str("NSFileProtectionCompleteUntilFirstUserAuthentication");
+        unsafe {
+            let manager: Retained<AnyObject> = msg_send![manager_cls, defaultManager];
+            let attrs: Retained<AnyObject> = msg_send![dict_cls, dictionaryWithObject: &*prot_val, forKey: &*prot_key];
+            let err: *mut AnyObject = std::ptr::null_mut();
+            let _: bool = msg_send![&*manager, setAttributes: &*attrs, ofItemAtPath: &*path_str, error: &err];
+        }
     }
 
     fn hex(bytes: &[u8]) -> String {

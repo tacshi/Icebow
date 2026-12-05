@@ -10,7 +10,10 @@ use std::{
 };
 
 use alton_link::{Code, DialError, Doors, Given, Invitation, Line};
-use alton_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode};
+use alton_proto::{
+    Answer, Call, Event, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
+    try_encode,
+};
 
 use crate::{
     link::{By, CanvasRef, Link, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update},
@@ -20,6 +23,7 @@ use crate::{
 
 const RETRY: Duration = Duration::from_millis(1000);
 const ANSWERS: Duration = Duration::from_secs(3);
+const MAX_WATCHED: usize = 96;
 
 pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Alton. Update the older one.";
 const UNANSWERED: &str = "The connection to the host was lost before it answered.";
@@ -64,13 +68,19 @@ enum Asking {
     /// It gives (or takes back) the push token of this device, which a host that does not push
     /// refuses.
     Push,
+    JobFiles,
+    StartJob,
     Other,
 }
 
 impl Shared {
+    fn encode_req(id: u64, call: Call) -> Option<Vec<u8>> {
+        let value = serde_json::to_value(Frame::Req { id, call }).ok()?;
+        try_encode(&value).ok()
+    }
+
     fn ask_with_id(&self, id: u64, call: Call) -> bool {
-        let Ok(value) = serde_json::to_value(Frame::Req { id, call }) else { return false };
-        let bytes = encode(&value);
+        let Some(bytes) = Self::encode_req(id, call) else { return false };
         let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(out) = out.as_ref() else { return false };
         let Some(send) = &out.send else { return false };
@@ -83,13 +93,27 @@ impl Shared {
         }
     }
 
+    fn ask_best_effort(&self, call: Call) -> bool {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let Some(bytes) = Self::encode_req(id, call) else { return false };
+        let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(out) = out.as_ref() else { return false };
+        let Some(send) = &out.send else { return false };
+        send.try_send(bytes).is_ok()
+    }
+
     fn ask(&self, call: Call) -> bool {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.ask_with_id(id, call)
     }
 
     fn act(&self, call: Call) -> bool {
-        let asking = if matches!(call, Call::Push { .. } | Call::Unpush {}) { Asking::Push } else { Asking::Other };
+        let asking = match &call {
+            Call::Push { .. } | Call::Unpush {} => Asking::Push,
+            Call::JobFiles { .. } => Asking::JobFiles,
+            Call::StartJob { .. } => Asking::StartJob,
+            _ => Asking::Other,
+        };
         self.awaited(call, asking).is_some()
     }
 
@@ -131,11 +155,17 @@ impl Shared {
 
     fn watch(&self, session: &SessionId) {
         let mut watched = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !watched.contains(session) {
-            watched.push(session.clone());
-            drop(watched);
-            self.ask(Call::Watch { session: session.clone(), cursor: None });
+        if let Some(pos) = watched.iter().position(|s| s == session) {
+            let kept = watched.remove(pos);
+            watched.push(kept);
+            return;
         }
+        if watched.len() >= MAX_WATCHED {
+            watched.remove(0);
+        }
+        watched.push(session.clone());
+        drop(watched);
+        self.ask(Call::Watch { session: session.clone(), cursor: None });
     }
 
     fn hang_up(&self, again: bool) {
@@ -366,12 +396,19 @@ impl Keeper {
                         (self.hear)(Update::Refused(why));
                     }
                 }
-                self.dialed = alton_link::host_of(home);
+                let now = alton_link::host_of(home);
+                if self.dialed.is_some() && self.dialed != now {
+                    self.sessions = Sessions::default();
+                    self.timelines.clear();
+                    self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                }
+                self.dialed = now;
                 match alton_link::dial(home) {
                     Ok(line) => Ok(line),
                     Err(DialError::Unpaired) => {
                         self.sessions = Sessions::default();
                         self.timelines.clear();
+                        self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
                         Err(Link::Unpaired)
                     }
                     Err(DialError::Unreachable) => Err(Link::Unreachable),
@@ -388,7 +425,7 @@ impl Keeper {
         };
         let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
         let mut write = write;
-        let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(128);
+        let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
         let stop = hang_up.clone();
         {
             let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
@@ -464,25 +501,43 @@ impl Keeper {
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         for session in watched {
             let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
-            self.shared.ask(Call::Watch { session, cursor });
+            if !self.shared.ask_best_effort(Call::Watch { session, cursor }) {
+                break;
+            }
         }
         loop {
             let frame = next(&mut stream, &mut reader)?;
             self.shared.heard.fetch_add(1, Ordering::Relaxed);
             match frame {
-                Frame::Event(event) => match self.sessions.hear(event) {
-                    Heard::Sessions => (self.hear)(Update::Sessions(self.sessions.list().to_vec())),
-                    Heard::Projects => (self.hear)(Update::Projects(self.sessions.projects().to_vec())),
-                    Heard::Devices(devices) => (self.hear)(Update::Devices(devices)),
-                    Heard::Everything => {
-                        (self.hear)(Update::Projects(self.sessions.projects().to_vec()));
-                        (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
+                Frame::Event(event) => {
+                    let gone_id = match &event {
+                        Event::Gone { id, .. } => Some(id.clone()),
+                        _ => None,
+                    };
+                    match self.sessions.hear(event) {
+                        Heard::Sessions => {
+                            if let Some(gone) = gone_id {
+                                self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != gone);
+                                self.timelines.remove(&gone);
+                            }
+                            (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
+                        }
+                        Heard::Projects => (self.hear)(Update::Projects(self.sessions.projects().to_vec())),
+                        Heard::Devices(devices) => (self.hear)(Update::Devices(devices)),
+                        Heard::Everything => {
+                            let known: std::collections::HashSet<&SessionId> =
+                                self.sessions.list().iter().map(|s| &s.id).collect();
+                            self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| known.contains(s));
+                            self.timelines.retain(|s, _| known.contains(s));
+                            (self.hear)(Update::Projects(self.sessions.projects().to_vec()));
+                            (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
+                        }
+                        Heard::Stale => {}
+                        Heard::Gap => {
+                            self.shared.ask(Call::Subscribe { cursor: None });
+                        }
                     }
-                    Heard::Stale => {}
-                    Heard::Gap => {
-                        self.shared.ask(Call::Subscribe { cursor: None });
-                    }
-                },
+                }
                 Frame::ResponsePart { .. } | Frame::EventPart { .. } => {
                     return Err("Incomplete event from the host.".into());
                 }
@@ -814,12 +869,16 @@ impl Keeper {
                 {
                     (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
-                if let (Some(job), Some(from), Ok(files)) =
-                    (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
-                    && let Some(from) = self.result_address(from)
+                if asked.asking == Asking::JobFiles {
+                    if let (Some(job), Some(from), Ok(files)) =
+                        (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
+                        && let Some(from) = self.result_address(from)
+                    {
+                        (self.hear)(Update::JobFiles { job: alton_proto::JobId(job.to_owned()), from, files });
+                    }
+                } else if (asked.asking == Asking::StartJob || value.get("handed").is_none())
+                    && let Some(job) = value["job"].as_str()
                 {
-                    (self.hear)(Update::JobFiles { job: alton_proto::JobId(job.to_owned()), from, files });
-                } else if let Some(job) = value["job"].as_str() {
                     (self.hear)(Update::JobStarted(alton_proto::JobId(job.to_owned())));
                 }
                 if let Some(status) = value.get("status")

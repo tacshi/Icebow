@@ -58,19 +58,32 @@ find_sdk() {
   fi
 }
 
+with_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+  else
+    python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode)' "$secs" "$@"
+  fi
+}
+
 SERIALS=()
 NAMES=()
 READY=()
 discover() {
-  local serial state rest model
+  local serial state rest model output
   echo "Looking for devices…"
+  output="$(with_timeout 20 adb devices -l 2>/dev/null)" || die "adb could not list the devices."
   while read -r serial state rest; do
     [[ -n "$serial" && "$serial" != List ]] || continue
     model="$(sed -n 's/.*model:\([^ ]*\).*/\1/p' <<<"$rest" | tr _ ' ')"
     SERIALS+=("$serial")
     NAMES+=("${model:-$serial}")
     READY+=("$state")
-  done < <(timeout 20 adb devices -l 2>/dev/null || die "adb could not list the devices.")
+  done <<<"$output"
   ((${#SERIALS[@]} > 0)) || die "no Android device is connected. Plug one in with USB debugging on."
 }
 
@@ -157,7 +170,7 @@ select_devices() {
 device_abis() {
   local i abi abis=""
   for i in "${CHOSEN[@]}"; do
-    abi="$(timeout 10 adb -s "${SERIALS[$i]}" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')" || continue
+    abi="$(with_timeout 10 adb -s "${SERIALS[$i]}" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')" || continue
     case "$abi" in
       arm64-v8a|armeabi-v7a|x86_64) [[ ",$abis," == *",$abi,"* ]] || abis="${abis:+$abis,}$abi" ;;
     esac
@@ -184,13 +197,13 @@ APK="$(find "$PACKAGE" -name '*.apk' -type f | head -n 1)"
 FAILED=()
 for i in "${CHOSEN[@]}"; do
   echo "Installing on ${NAMES[$i]}"
-  if ! quiet timeout 300 adb -s "${SERIALS[$i]}" install -r "$APK"; then
+  if ! quiet with_timeout 300 adb -s "${SERIALS[$i]}" install -r "$APK"; then
     FAILED+=("${NAMES[$i]}")
     continue
   fi
   if [[ "$LAUNCH" == true ]]; then
-    quiet timeout 30 adb -s "${SERIALS[$i]}" shell am force-stop "$APP_ID" || true
-    quiet timeout 30 adb -s "${SERIALS[$i]}" shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 ||
+    quiet with_timeout 30 adb -s "${SERIALS[$i]}" shell am force-stop "$APP_ID" || true
+    quiet with_timeout 30 adb -s "${SERIALS[$i]}" shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 ||
       FAILED+=("${NAMES[$i]} (opening it)")
   fi
 done

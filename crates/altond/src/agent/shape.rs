@@ -111,7 +111,11 @@ fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
         "resource_link" => {
             let (kind, path) = linked_picture(block)?;
             std::fs::metadata(&path).ok().filter(|about| about.is_file() && about.len() <= MOST_PICTURE)?;
-            (kind.to_owned(), std::fs::read(&path).ok()?, Some(path.to_string_lossy().into_owned()))
+            let bytes = std::fs::read(&path).ok()?;
+            if !crate::attached::looks_like_image(kind, &bytes) {
+                return None;
+            }
+            (kind.to_owned(), bytes, Some(path.to_string_lossy().into_owned()))
         }
         _ => return None,
     };

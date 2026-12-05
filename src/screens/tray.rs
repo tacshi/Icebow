@@ -10,7 +10,7 @@ use alton_proto::{
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::{background, github};
+use super::{github, panels::background};
 use crate::{
     host::Host,
     stage::{Stage, SurfaceId},
@@ -285,7 +285,8 @@ fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSum
         Kind::Attached => host.open_files(&session.id, true),
         Kind::Canvas { producer, id } => {
             if let Some(stage) = stage {
-                stage.open(SurfaceId::canvas(producer, id));
+                let scope = alton_proto::CanvasScope::Session { session: session.id.clone() };
+                stage.open(SurfaceId::canvas_scoped(&scope, producer, id));
             }
         }
     }
@@ -323,7 +324,7 @@ fn lines(
         let kind_label = kind.name();
         let kind_glyph = kind.glyph();
         let kind_press = kind.clone();
-        nsh_base::button()
+        crate::ui::pressable()
             .rounded(|| corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
             .accessibility_label(move || Some(SharedString::from(format!("{kind_label}, {}", says()))))
@@ -386,7 +387,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     .child(header)
                     .child(view().p_2().child(lines(host(), gh, of, move || open.set(false))))
             };
-            let trigger = nsh_base::button()
+            let trigger = crate::ui::pressable()
                 .flex_row()
                 .items_center()
                 .gap_1p5()

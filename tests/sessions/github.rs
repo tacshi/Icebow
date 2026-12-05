@@ -12,7 +12,7 @@ const VIEW: &str = "id:result";
 
 /// Adds `code/<name>`, a repository whose `origin` is on GitHub, as a project; `fake_gh` lists an
 /// open pull request for it when `pulls`.
-fn on_github(bench: &Bench, name: &str, pulls: bool) {
+pub(super) fn on_github(bench: &Bench, name: &str, pulls: bool) {
     let folder = bench.home.join("code").join(name);
     std::fs::create_dir_all(&folder).unwrap();
     git(&folder, &["init", "--quiet"]);

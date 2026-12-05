@@ -1,0 +1,149 @@
+use super::*;
+
+pub(super) fn handed(host: Host) -> impl IntoElement {
+    when(
+        move || host.files().is_some(),
+        move || {
+            let open = move || host.files();
+            let files = move || open().map(|open| open.files).unwrap_or_default();
+            let attached = host.files().is_some_and(|open| open.attached);
+            let of = move || {
+                let files = files();
+                let all: u64 = files.iter().map(|file| file.bytes).sum();
+                SharedString::from(match files.len() {
+                    0 => String::new(),
+                    1 => file_size(all),
+                    several => format!("{several} files \u{00b7} {}", file_size(all)),
+                })
+            };
+            let phone = cfg!(any(target_os = "ios", target_os = "android"));
+            let file = move |file: ReadSignal<HandedFile>, _| {
+                let name = stored(file.with_untracked(|file| file.name.clone()));
+                let place = file.with_untracked(|file| file.place.clone());
+                if !place.is_empty() {
+                    let named = move || SharedString::from(name.get());
+                    return named_row(Icon::Folder, named, SharedString::from(place), || false, None::<View>)
+                        .into_element();
+                }
+                let key = stored(file.with_untracked(alton_client::asked_by));
+                let state = computed(move || host.saved(&key.get()));
+                let end = dynamic(move || {
+                    let state = state.get();
+                    untracked(|| {
+                        let says = match &state {
+                            None => "Save",
+                            Some(Saved::Saving) => return note("Saving\u{2026}").into_element(),
+                            Some(Saved::At(_)) if phone => "Share",
+                            Some(Saved::At(_)) => "Show in folder",
+                            Some(Saved::Failed) => "Try again",
+                        };
+                        let saved = matches!(state, Some(Saved::At(_)));
+                        row_button(says)
+                            .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
+                            .on_press(move || if saved { host.show_saved(&key.get()) } else { host.save(&key.get()) })
+                            .into_element()
+                    })
+                });
+                let under = move || {
+                    let bytes = file_size(file.with(|file| file.bytes));
+                    SharedString::from(match state.get() {
+                        Some(Saved::At(place)) => {
+                            let saved = place.file_name().map(|name| name.to_string_lossy().into_owned());
+                            match saved.filter(|saved| *saved != name.get()) {
+                                Some(saved) => format!("{bytes} \u{00b7} saved as {saved}"),
+                                None => format!("{bytes} \u{00b7} saved"),
+                            }
+                        }
+                        _ => bytes,
+                    })
+                };
+                let kept = move || matches!(state.get(), Some(Saved::At(_)));
+                let glyph = if attached { Icon::Attach } else { Icon::File };
+                let named = named_row(glyph, move || SharedString::from(name.get()), under, kept, end);
+                let shown = when(
+                    move || is_picture(&name.get()) && open().is_some_and(|open| open.from.is_some()),
+                    move || {
+                        let address = move || {
+                            let from = open().and_then(|open| open.from).unwrap_or_default();
+                            SharedString::from(file.with(|file| alton_client::address(&from, file)))
+                        };
+                        let look = move || {
+                            let from = open().and_then(|open| open.from).unwrap_or_default();
+                            let pictures: Vec<(SharedString, SharedString)> = files()
+                                .iter()
+                                .filter(|file| file.place.is_empty() && is_picture(&file.name))
+                                .map(|file| (file.name.clone().into(), alton_client::address(&from, file).into()))
+                                .collect();
+                            let first =
+                                pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
+                            host.show_pictures(pictures, first, None);
+                        };
+                        let shown = picture(address, move || SharedString::from(name.get()));
+                        let pressed = crate::ui::pressable()
+                            .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name.get()))))
+                            .on_press(look)
+                            .child(shown);
+                        view().pb_2().child(pressed)
+                    },
+                );
+                view().child(named).child(shown).into_element()
+            };
+            let known = |file: &HandedFile| {
+                if file.place.is_empty() { alton_client::asked_by(file) } else { file.place.clone() }
+            };
+            let to_save = move || files().into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>();
+            let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
+            let (glyph, called) = if attached { (Icon::Attach, "Attached") } else { (Icon::File, "Files") };
+            let list = feed(called, view().pt_3().child(each(files, known, file)));
+            let body = view().flex_1().child(list).child(waits);
+            let all = when(
+                move || to_save().len() > 1,
+                move || {
+                    button(Variant::Default, Size::Sm, "Save all").on_press(move || {
+                        for file in to_save() {
+                            let key = alton_client::asked_by(&file);
+                            if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
+                                host.save(&key);
+                            }
+                        }
+                    })
+                },
+            );
+            result_frame(glyph, called, of, move || host.close_files(), all, body)
+        },
+    )
+}
+
+/// Quotes the picture `shot`, from the conversation of `session`, in what is said next there,
+/// pointed at where the host keeps it when it is one the host keeps, and puts the pictures away.
+fn quote_picture(host: Host, session: SessionId, shot: Shot, field: LineField) {
+    let kept = host.attached_from(&session).and_then(|from| timeline::kept_at(&from, &shot.src));
+    host.ask_about(&session, Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string())));
+    host.close_pictures();
+    field.focus();
+}
+
+pub(super) fn looked_at(host: Host, field: LineField) -> impl IntoElement {
+    when(
+        move || host.pictures().is_some(),
+        move || {
+            let (first, said_in) = host.pictures().map_or((0, None), |shown| (shown.first, shown.said_in));
+            let all = move || {
+                let shown = host.pictures().map(|shown| shown.all).unwrap_or_default();
+                shown.into_iter().map(|(name, src)| Shot { name, src }).collect::<Vec<_>>()
+            };
+            pictures(
+                all,
+                first,
+                move |shot, on_copied| host.copy_picture(shot.src, on_copied),
+                move |shot, on_saved| host.save_picture(shot.name, shot.src, on_saved),
+                said_in.map(|session| move |shot| quote_picture(host, session.clone(), shot, field)),
+                move || host.close_pictures(),
+            )
+        },
+    )
+}
+
+pub(super) fn result(host: Host) -> impl IntoElement {
+    changes::result(host)
+}

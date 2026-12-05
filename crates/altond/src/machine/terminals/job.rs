@@ -67,10 +67,32 @@ mod windows {
 #[cfg(windows)]
 pub(crate) use windows::Tree;
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub(crate) struct Tree(i32);
+
+#[cfg(unix)]
+impl Tree {
+    pub(crate) fn of(process: Option<u32>) -> Option<Tree> {
+        process.and_then(|p| i32::try_from(p).ok()).filter(|&p| p > 1).map(Tree)
+    }
+
+    pub(crate) fn end(&self) {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGHUP: i32 = 1;
+        const SIGKILL: i32 = 9;
+        unsafe {
+            let _ = kill(-self.0, SIGHUP);
+            let _ = kill(-self.0, SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 pub(crate) struct Tree;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 impl Tree {
     pub(crate) fn of(_process: Option<u32>) -> Option<Tree> {
         None

@@ -100,8 +100,8 @@ pub(crate) fn controller(desk: Desk) {
     effect(move || {
         let active_session = desk.current().open_session().map(|s| s.id);
         let surfaces = stage.surfaces();
-        for surface in &surfaces {
-            let _ = surface.spec().available.get();
+        for (spec, _) in &surfaces {
+            let _ = spec.available.get();
         }
         untracked(|| stage.prune_unavailable(active_session.as_ref()));
     });
@@ -118,10 +118,11 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
     effect(move || {
-        if let Some((host, id)) = desk.beside() {
-            if host.has_sessions() && host.session(&id).is_none() {
-                untracked(|| desk.close_beside());
-            }
+        if let Some((host, id)) = desk.beside()
+            && host.has_sessions()
+            && host.session(&id).is_none()
+        {
+            untracked(|| desk.close_beside());
         }
     });
 
@@ -211,7 +212,7 @@ fn switcher_bar(
             let target = id.get_untracked();
             let chosen = target.clone();
             let selected = computed(move || primary().as_ref() == Some(&target));
-            let spec = stage.surface(&chosen).map(|s| s.spec());
+            let spec = stage.spec_of(&chosen);
             let glyph = spec.as_ref().map_or(Icon::Terminal, |s| s.icon);
             let fallback_title = chosen.0.clone();
             let title = spec.as_ref().map(|s| s.title).unwrap_or_else(|| computed(move || fallback_title.clone()));
@@ -221,7 +222,7 @@ fn switcher_bar(
                 .as_ref()
                 .map(|s| s.close_label)
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
-            nsh_base::button()
+            crate::ui::pressable()
                 .flex_row()
                 .items_center()
                 .gap_1()
@@ -241,6 +242,7 @@ fn switcher_bar(
                 .child(
                     foot_icon_button(Icon::Close, move || close_aria.get())
                         .size(px(18.0))
+                        .hit_slop(EdgeInsets::all(px(if is_desktop() { 4.0 } else { 13.0 })))
                         .on_press(move || stage.close_surface(&close_id)),
                 )
         },
@@ -273,8 +275,8 @@ fn switcher_bar(
     let close_label = move || -> SharedString {
         shown
             .primary()
-            .and_then(|id| stage.surface(&id))
-            .map(|s| s.spec().close_label.get())
+            .and_then(|id| stage.spec_of(&id))
+            .map(|spec| spec.close_label.get())
             .unwrap_or_else(|| "Hide panel".into())
     };
     view()
@@ -306,13 +308,13 @@ fn surface_pane(
     desk: Desk,
     stage: Stage,
     shown: Shown,
+    spec: crate::stage::SurfaceSpec,
     surface: Rc<dyn Surface>,
     panes_active: bool,
     split_active: impl Fn() -> bool + Copy + 'static,
     top_height: impl Fn() -> f32 + Copy + 'static,
     field: LineField,
 ) -> impl IntoElement {
-    let spec = surface.spec();
     let id = spec.id.clone();
     let id_vis = id.clone();
     let id_pres = id.clone();
@@ -521,8 +523,8 @@ fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field
             |id: &SurfaceId| id.clone(),
             move |id, _| {
                 let id = id.get_untracked();
-                stage.surface(&id).map(|surface| {
-                    surface_pane(desk, stage, shown, surface, panes_active, split_active, top_height, field)
+                stage.surface_with_spec(&id).map(|(spec, surface)| {
+                    surface_pane(desk, stage, shown, spec, surface, panes_active, split_active, top_height, field)
                 })
             },
         ))
@@ -560,7 +562,7 @@ pub(crate) fn docked(
     let visible = computed(move || stage.is_open() && !desk.glancing());
     let full = move || stage.is_full();
     let min_surface =
-        move || shown.primary().and_then(|id| stage.surface(&id)).map_or(MIN_STAGE_WIDTH, |s| s.spec().min_width);
+        move || shown.primary().and_then(|id| stage.spec_of(&id)).map_or(MIN_STAGE_WIDTH, |s| s.min_width);
     let width = move || {
         let side_up = side_visible() && wide_stage();
         clamp_stage_width(stage.width(), across_width(), side_up, min_surface())

@@ -127,6 +127,16 @@ fn own(home: &Path, read: &str) -> bool {
     resolved(read).is_ok_and(|read| read.starts_with(&kept))
 }
 
+pub(crate) fn looks_like_image(kind: &str, bytes: &[u8]) -> bool {
+    match kind {
+        "image/png" => bytes.starts_with(b"\x89PNG"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
 pub(crate) fn keep_shown(
     home: &Path,
     session: &SessionId,
@@ -141,6 +151,9 @@ pub(crate) fn keep_shown(
         "image/webp" => "webp",
         _ => return Ok(None),
     };
+    if !looks_like_image(kind, bytes) {
+        return Ok(None);
+    }
     if read.is_some_and(|read| own(home, read)) {
         return Ok(None);
     }

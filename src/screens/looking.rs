@@ -1,4 +1,4 @@
-use alton_proto::Key;
+use alton_proto::{Call, Key};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
@@ -79,7 +79,7 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
             let spoken = move || {
                 if asking() { SharedString::from(format!("{}, its system is asking", name())) } else { name() }
             };
-            nsh_base::button()
+            crate::ui::pressable()
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -342,8 +342,8 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         screen_picture(
             move || looking().source(),
             move |x, y| host.press_screen(x, y),
-            move |text| host.type_on_screen(text),
-            move |key| host.press_key_on_screen(key),
+            move |text| host.send_screen_input([Call::Type { text }]),
+            move |key| host.send_screen_input([Call::Press { key }]),
             move || !full.get() && !looking().locked() && !typing.get(),
         )
     });
@@ -426,21 +426,22 @@ fn typed_in(
                 let is_locked = untracked(locked);
                 face.typed(&text, is_locked);
                 if is_locked {
-                    host.type_and_return_on_screen(text);
+                    host.send_screen_input([Call::Type { text }, Call::Press { key: Key::Return }]);
                 } else {
-                    host.type_on_screen(text);
+                    host.send_screen_input([Call::Type { text }]);
                 }
             },
             Some(move || {
                 if !untracked(locked) {
-                    host.press_key_on_screen(Key::Return);
+                    host.send_screen_input([Call::Press { key: Key::Return }]);
                 }
             }),
         );
         let controls = view().flex_row().items_center().justify_center().gap_2().w_full().child(field).child(when(
             move || !locked(),
             move || {
-                button(Variant::Default, Size::Sm, "Return").on_press(move || host.press_key_on_screen(Key::Return))
+                button(Variant::Default, Size::Sm, "Return")
+                    .on_press(move || host.send_screen_input([Call::Press { key: Key::Return }]))
             },
         ));
         let face_id = when(
@@ -509,8 +510,8 @@ fn full_screen(
     let picture = screen_picture(
         move || looking().source(),
         move |x, y| host.press_screen(x, y),
-        move |text| host.type_on_screen(text),
-        move |key| host.press_key_on_screen(key),
+        move |text| host.send_screen_input([Call::Type { text }]),
+        move |key| host.send_screen_input([Call::Press { key }]),
         move || !looking().locked() && !typing.get(),
     )
     .bg(|| nsh_base::theme().background.opacity(0.0));
@@ -551,9 +552,17 @@ struct FaceId {
 }
 
 fn face_id(host: Host) -> FaceId {
-    let keeps = unlock::keeps() && host.computer().is_some();
-    let kept = keeps && host.computer().is_some_and(|computer| unlock::kept(&computer));
-    FaceId { host, kept: signal(kept), sent: stored(None), offered: signal(false) }
+    let kept = signal(false);
+    if unlock::keeps()
+        && let Some(computer) = host.computer()
+    {
+        spawn(async move {
+            if off_thread(move || unlock::kept(&computer)).await == Some(true) {
+                let _ = kept.try_set(true);
+            }
+        });
+    }
+    FaceId { host, kept, sent: stored(None), offered: signal(false) }
 }
 
 impl FaceId {
@@ -595,7 +604,7 @@ impl FaceId {
             match off_thread(move || unlock::recall(&computer, "Unlock your computer")).await {
                 Some(Ok(Some(password))) => {
                     if face.host.looking().is_some() {
-                        face.host.type_and_return_on_screen(password);
+                        face.host.send_screen_input([Call::Type { text: password }, Call::Press { key: Key::Return }]);
                     }
                 }
                 Some(Err(why)) => face.host.say(why),
@@ -605,9 +614,11 @@ impl FaceId {
     }
 
     fn forget(&self) {
-        if let Some(computer) = self.host.computer() {
-            unlock::forget(&computer);
-        }
         self.kept.set(false);
+        if let Some(computer) = self.host.computer() {
+            spawn(async move {
+                let _ = off_thread(move || unlock::forget(&computer)).await;
+            });
+        }
     }
 }

@@ -1,0 +1,301 @@
+use super::*;
+
+#[test]
+fn a_picture_shows_whole_in_its_room_and_no_larger_than_its_pixels() {
+    assert_eq!(fitted((3840.0, 2098.0), (960.0, 600.0)), (960.0, 524.5), "a wide one, as wide as the room");
+    assert_eq!(fitted((600.0, 1200.0), (960.0, 600.0)), (300.0, 600.0), "a tall one, as tall");
+    assert_eq!(fitted((320.0, 200.0), (960.0, 600.0)), (320.0, 200.0), "a small one, a point to a pixel");
+    assert_eq!(fitted((0.0, 0.0), (960.0, 600.0)), (960.0, 600.0), "none known, the room");
+}
+
+#[test]
+fn a_press_lands_on_a_picture_only_within_it_in_the_middle_of_its_room() {
+    let (room, shown) = ((960.0, 600.0), (300.0, 600.0));
+    let at = |x: f32, y: f32| Point::new(Points(x), Points(y));
+    assert!(on_picture(at(480.0, 300.0), shown, room));
+    assert!(on_picture(at(330.0, 0.0), shown, room), "its edge is on it");
+    assert!(!on_picture(at(320.0, 300.0), shown, room), "beside it, on the left");
+    assert!(!on_picture(at(640.0, 300.0), shown, room), "and on the right");
+}
+
+#[test]
+fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports_save() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static COPIED: AtomicUsize = AtomicUsize::new(0);
+    static SAVED: AtomicUsize = AtomicUsize::new(0);
+    static CLOSED: AtomicUsize = AtomicUsize::new(0);
+    COPIED.store(0, Ordering::SeqCst);
+    SAVED.store(0, Ordering::SeqCst);
+    CLOSED.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn Viewer() -> impl IntoElement {
+        let svg_src: SharedString =
+            "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%2060%22%3E%3C%2Fsvg%3E"
+                .into();
+        let shots = stored(vec![
+            Shot { name: "Screenshot".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            Shot { name: "Architecture sketch".into(), src: svg_src },
+        ]);
+        pictures(
+            move || shots.with(|all| all.clone()),
+            0,
+            move |_, done| {
+                COPIED.fetch_add(1, Ordering::SeqCst);
+                done();
+            },
+            move |_, done| {
+                SAVED.fetch_add(1, Ordering::SeqCst);
+                done();
+            },
+            None::<fn(Shot)>,
+            move || {
+                CLOSED.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<Viewer>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(844.0), Points(390.0));
+    config.environment.safe_area =
+        nsh_core::Edges { top: Points(0.0), right: Points(62.0), bottom: Points(21.0), left: Points(62.0) };
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:pictures")?;
+    app.wait_for("id:picture-bar")?;
+    app.wait_for("text:/^1 of 2$/")?;
+
+    // In landscape (844x390), the image strip fills the full height from y=0 — not pushed down by the bar.
+    let strip_bounds = app.screen().layout("id:pictures")?.ok_or_else(|| "pictures not laid out".to_owned())?.bounds;
+    let bar_bounds =
+        app.screen().layout("id:picture-bar")?.ok_or_else(|| "picture-bar not laid out".to_owned())?.bounds;
+    assert!(strip_bounds.origin.y.0 <= 1.0, "strip starts at top edge, not pushed down: {:?}", strip_bounds);
+    assert!((strip_bounds.size.height.0 - 390.0).abs() <= 1.0, "strip fills full landscape height: {:?}", strip_bounds);
+    assert!(bar_bounds.origin.y.0 <= 1.0, "floating bar overlays top edge: {:?}", bar_bounds);
+
+    // Copy and Save buttons work and show confirmation labels.
+    app.press("id:copy-picture")?;
+    app.wait_for("label:Copied")?;
+    assert_eq!(COPIED.load(Ordering::SeqCst), 1);
+
+    app.press("id:save-picture")?;
+    app.wait_for("label:Saved")?;
+    assert_eq!(SAVED.load(Ordering::SeqCst), 1);
+
+    // Close button fires on_back.
+    app.press("label:Close")?;
+    assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn picture_slide_down_dismiss_thresholds() {
+    // Below distance and velocity thresholds: snaps back.
+    assert!(!picture_swiped_away(false, 50.0, 200.0, 800.0));
+    // Landscape phone (390pt tall): clamped minimum threshold of 80pt.
+    assert!(!picture_swiped_away(false, 79.0, 0.0, 390.0));
+    assert!(picture_swiped_away(false, 80.0, 0.0, 390.0));
+    // Tall iPad (1024pt tall): clamped maximum threshold of 140pt.
+    assert!(!picture_swiped_away(false, 139.0, 0.0, 1024.0));
+    assert!(picture_swiped_away(false, 140.0, 0.0, 1024.0));
+    // Fast downward flick dismisses even over a short distance.
+    assert!(picture_swiped_away(false, 25.0, 750.0, 1024.0));
+    // Upward drag, cancelled gesture, or strong upward reversal cancels dismissal.
+    assert!(!picture_swiped_away(false, 0.0, 900.0, 800.0));
+    assert!(!picture_swiped_away(false, -120.0, 0.0, 800.0));
+    assert!(!picture_swiped_away(true, 220.0, 900.0, 800.0));
+    assert!(!picture_swiped_away(false, 220.0, -600.0, 800.0));
+
+    // Exit animation honors fast flick velocity with ease-out and slow drag with ease-in.
+    let (fast_ms, fast_ease) = dismiss_exit(100.0, 2500.0, 400.0);
+    assert_eq!(fast_ease, Easing::EaseOut);
+    assert!((90.0..=motion::SINK).contains(&fast_ms));
+    let (slow_ms, slow_ease) = dismiss_exit(180.0, 100.0, 800.0);
+    assert_eq!(slow_ease, Easing::EaseIn);
+    assert_eq!(slow_ms, motion::SINK);
+}
+
+#[test]
+fn mobile_fullscreen_viewer_slides_down_to_close_without_blocking_horizontal_paging() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    static CLOSED: AtomicUsize = AtomicUsize::new(0);
+    CLOSED.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn Viewer() -> impl IntoElement {
+        let shots = stored(vec![
+            Shot { name: "First".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            Shot { name: "Second".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+        ]);
+        pictures(
+            move || shots.with(|all| all.clone()),
+            0,
+            |_, _| {},
+            |_, _| {},
+            None::<fn(Shot)>,
+            || {
+                CLOSED.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<Viewer>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:pictures")?;
+    app.wait_for("text:/^1 of 2$/")?;
+
+    // Short downward drag below threshold snaps back without closing.
+    app.drag("id:picture-page-0", Point::new(Points(0.0), Points(40.0)), DragOptions::default())?;
+    assert_eq!(CLOSED.load(Ordering::SeqCst), 0, "short drag should snap back");
+
+    // Upward drag does not close.
+    app.drag("id:picture-page-0", Point::new(Points(0.0), Points(-200.0)), DragOptions::default())?;
+    assert_eq!(CLOSED.load(Ordering::SeqCst), 0, "upward drag should not close");
+
+    // Horizontal swipe still pages to the next picture without closing.
+    app.drag("id:picture-page-0", Point::new(Points(-600.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("text:/^2 of 2$/")?;
+    assert_eq!(CLOSED.load(Ordering::SeqCst), 0, "horizontal swipe should page, not close");
+
+    // Sliding down past the threshold closes the preview.
+    app.drag("id:picture-page-1", Point::new(Points(0.0), Points(220.0)), DragOptions::default())?;
+    assert_eq!(CLOSED.load(Ordering::SeqCst), 1, "sliding down should dismiss the viewer");
+    Ok(())
+}
+
+#[test]
+fn mobile_filling_corner_clears_status_bar_safe_area() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn FillingBench() -> impl IntoElement {
+        let corner = view().w(px(88.0)).h(px(40.0));
+        let body = view().flex_1();
+        filling("The computer\u{2019}s screen", corner, body, || {})
+    }
+
+    let mut config = EngineConfig::new(Root::of::<FillingBench>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(390.0), Points(844.0));
+    config.environment.safe_area =
+        nsh_core::Edges { top: Points(59.0), right: Points(12.0), bottom: Points(34.0), left: Points(12.0) };
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:filling-corner")?;
+    let bounds =
+        app.screen().layout("id:filling-corner")?.ok_or_else(|| "filling-corner not laid out".to_owned())?.bounds;
+    assert!(bounds.origin.y.0 >= 59.0 + 7.5, "corner controls must sit below top safe area (status bar): {:?}", bounds);
+    assert!(
+        bounds.origin.x.0 + bounds.size.width.0 <= 390.0 - 12.0 - 7.5,
+        "corner controls must stay inside right safe area: {:?}",
+        bounds
+    );
+    Ok(())
+}
+
+#[test]
+fn mobile_result_sheet_footer_clears_bottom_and_horizontal_safe_area() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn SheetBench() -> impl IntoElement {
+        let page = view().flex_1().min_h(px(0.0));
+        let foot = view().flex_shrink_0().h(px(56.0)).test_id("sheet-foot");
+        let body = view().flex_1().min_h(px(0.0)).child(page).child(foot);
+        result_frame_with(Icon::PullRequest, "GitHub", "", None::<View>, || {}, None::<View>, Vec::new(), body)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SheetBench>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(390.0), Points(844.0));
+    config.environment.safe_area =
+        nsh_core::Edges { top: Points(59.0), right: Points(12.0), bottom: Points(34.0), left: Points(12.0) };
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:sheet-foot")?;
+    let bounds = app.screen().layout("id:sheet-foot")?.ok_or_else(|| "sheet-foot not laid out".to_owned())?.bounds;
+    assert!(
+        bounds.origin.y.0 + bounds.size.height.0 <= 844.0 - 34.0 + 0.5,
+        "sheet footer must sit above bottom safe area (home indicator): {:?}",
+        bounds
+    );
+    assert!(bounds.origin.x.0 >= 12.0 - 0.5, "sheet footer must clear left safe area: {:?}", bounds);
+    assert!(
+        bounds.origin.x.0 + bounds.size.width.0 <= 390.0 - 12.0 + 0.5,
+        "sheet footer must clear right safe area: {:?}",
+        bounds
+    );
+    Ok(())
+}
+
+#[test]
+fn mobile_result_sheet_puts_middle_beside_tools_on_one_row() -> Result<(), String> {
+    use nsh_base::MenuButtonItem;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Size as ButtonSize, Variant, button, picker_button, small_icon_button, system_menu};
+
+    #[component]
+    fn ScreenSheetBench() -> impl IntoElement {
+        let trigger = picker_button(|| false).test_id("switch-screen-host").child(
+            label("Very Long Studio MacBook Pro Name", Type::Step).min_w(px(0.0)).flex_shrink(1.0).number_of_lines(1),
+        );
+        let middle = system_menu(
+            || "Choose computer".into(),
+            || vec![MenuButtonItem::new("mac", "Very Long Studio MacBook Pro Name")],
+            |_| {},
+            trigger,
+        )
+        .min_w(px(0.0))
+        .flex_shrink(1.0);
+        let tools = view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(button(Variant::Default, ButtonSize::Sm, "Whole screen").test_id("whole-screen"))
+            .child(small_icon_button(Icon::Keyboard, || "Type on it".into()).test_id("type-on-it"))
+            .child(small_icon_button(Icon::Expand, || "Full screen".into()).test_id("full-screen"));
+        let body = view().flex_1().min_h(px(0.0)).test_id("screen-body");
+        result_frame_with(Icon::Screen, "Screen", "", Some(middle), || {}, tools, Vec::new(), body)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ScreenSheetBench>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(375.0), Points(812.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:switch-screen-host")?;
+    let picker = app.screen().layout("id:switch-screen-host")?.ok_or("picker missing")?.bounds;
+    let whole = app.screen().layout("id:whole-screen")?.ok_or("whole missing")?.bounds;
+    let expand = app.screen().layout("id:full-screen")?.ok_or("expand missing")?.bounds;
+    let picker_mid_y = picker.origin.y.0 + picker.size.height.0 / 2.0;
+    let whole_mid_y = whole.origin.y.0 + whole.size.height.0 / 2.0;
+    assert!(
+        (picker_mid_y - whole_mid_y).abs() < 1.0,
+        "host picker must share one row with tools: picker={picker:?} whole={whole:?}"
+    );
+    assert!(
+        (picker.size.height.0 - whole.size.height.0).abs() < 0.5,
+        "host picker height must match Size::Sm button: picker={picker:?} whole={whole:?}"
+    );
+    assert!(
+        picker.origin.x.0 + picker.size.width.0 <= whole.origin.x.0 + 0.5,
+        "host picker must sit left of tools without overlapping: picker={picker:?} whole={whole:?}"
+    );
+    assert!(
+        expand.origin.x.0 + expand.size.width.0 <= 375.0 + 0.5,
+        "tools must stay inside narrow 375pt phone viewport: expand={expand:?}"
+    );
+    Ok(())
+}

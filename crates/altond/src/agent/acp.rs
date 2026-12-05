@@ -37,6 +37,8 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 
 struct Wire {
     _child: Child,
+    #[cfg(windows)]
+    _tree: Option<crate::machine::terminals::job::Tree>,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     next_id: u64,
@@ -149,6 +151,10 @@ enum Heard {
 
 impl Drop for Wire {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(tree) = &self._tree {
+            tree.end();
+        }
         #[cfg(unix)]
         if let Some(pid) = self._child.id().and_then(|pid| i32::try_from(pid).ok()) {
             unsafe extern "C" {
@@ -184,11 +190,23 @@ impl Wire {
             child.current_dir(folder);
         }
         let mut child = child.spawn().with_context(|| format!("`{program}` could not be started"))?;
+        #[cfg(windows)]
+        let tree = crate::machine::terminals::job::Tree::of(child.id());
         let stdin = child.stdin.take().context("the agent has no input")?;
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
         let log = std::env::var_os("ALTON_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
-        Ok(Self { _child: child, stdin, lines, next_id: 1, log, dialect: Dialect::default(), strays: VecDeque::new() })
+        Ok(Self {
+            _child: child,
+            #[cfg(windows)]
+            _tree: tree,
+            stdin,
+            lines,
+            next_id: 1,
+            log,
+            dialect: Dialect::default(),
+            strays: VecDeque::new(),
+        })
     }
 
     fn note(&mut self, way: &str, line: &str) {

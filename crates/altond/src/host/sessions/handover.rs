@@ -9,12 +9,8 @@ use std::{
 
 use alton_proto::{HandedFile, Item, Point, SessionId};
 use anyhow::{Result, bail};
-use rusqlite::params;
 
-use super::{
-    Sessions,
-    waiting::{kept, row},
-};
+use super::Sessions;
 use crate::{agent::Before, attached, host::shared::Change, store::Timed};
 
 /// The most of what came before an agent taking a session over is told, the latest kept.
@@ -154,12 +150,7 @@ impl Sessions {
         if before == name {
             return Ok(());
         }
-        let switched = kept(self.shared.home())?.execute(
-            "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL
-             WHERE id = ?1 AND state IN ('done', 'stopped')",
-            params![row(session)?, name, choice],
-        )?;
-        if switched == 0 {
+        if !self.store().switch_resting_agent(session, &name, &choice)? {
             bail!("It is working: switch its agent once it is done, or stop it first.")
         }
         drop(self.live().remove(session));
@@ -319,7 +310,7 @@ mod tests {
 
         use crate::{
             agent::{Agents, KnownAgent},
-            host::{ci_watch::CiWatch, pairing::Pairing, results::Results, setup::Setup, shared::Shared},
+            host::{git::ci_watch::CiWatch, pairing::Pairing, results::Results, setup::Setup, shared::Shared},
             machine::terminals::Terminals,
             store::Taken,
         };

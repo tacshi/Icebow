@@ -159,10 +159,11 @@ select_devices() {
 }
 
 find_profile() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-}" <<'PY'
 import datetime, glob, os, plistlib, subprocess, sys
 
 app = sys.argv[1]
+required_group = sys.argv[2]
 found = []
 folders = ["~/Library/Developer/Xcode/UserData/Provisioning Profiles", "~/Library/MobileDevice/Provisioning Profiles"]
 for folder in folders:
@@ -177,6 +178,10 @@ for folder in folders:
         fits = covered == app or covered == "*" or (covered.endswith("*") and app.startswith(covered[:-1]))
         if not fits or not rights.get("get-task-allow") or "ProvisionedDevices" not in profile:
             continue
+        if required_group:
+            groups = rights.get("com.apple.security.application-groups") or []
+            if required_group not in groups:
+                continue
         if profile.get("ExpirationDate") and profile["ExpirationDate"] < datetime.datetime.now():
             continue
         found.append((covered == app, profile.get("CreationDate"), path, team))
@@ -211,12 +216,12 @@ Name one in ALTON_IOS_SIGN_IDENTITY."
   fi
   NOTICES_PROFILE="${ALTON_IOS_NOTICES_PROFILE:-}"
   if [[ -z "$NOTICES_PROFILE" ]]; then
-    found="$(find_profile "$APP_ID.notices")"
+    found="$(find_profile "$APP_ID.notices" "group.$APP_ID")"
     NOTICES_PROFILE="${found%%$'\t'*}"
   fi
   WIDGETS_PROFILE="${ALTON_IOS_WIDGETS_PROFILE:-}"
   if [[ -z "$WIDGETS_PROFILE" ]]; then
-    found="$(find_profile "$APP_ID.widgets")"
+    found="$(find_profile "$APP_ID.widgets" "group.$APP_ID")"
     WIDGETS_PROFILE="${found%%$'\t'*}"
   fi
   echo "Signing as: $IDENTITY"

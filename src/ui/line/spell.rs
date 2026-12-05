@@ -317,12 +317,18 @@ pub(super) fn check_doc(doc: &Node, checker: &Checker, mode: CheckMode) -> Vec<I
     if !checker.is_enabled() {
         return Vec::new();
     }
+    const MAX_CHECKED_UTF16: usize = 8_192;
     let blocks = extract_blocks(doc);
     let mut out = Vec::new();
+    let mut checked_utf16 = 0usize;
     for block in blocks {
         if block.text.trim().is_empty() {
             continue;
         }
+        if checked_utf16 >= MAX_CHECKED_UTF16 {
+            break;
+        }
+        checked_utf16 = checked_utf16.saturating_add(block.utf16_len);
         let raw = checker.check_text(&block.text, mode);
         for item in raw {
             if item.start >= item.end || item.end > block.utf16_len {

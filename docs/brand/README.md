@@ -21,13 +21,13 @@ The colours are `icon-*` in `theme.json`, the same by day and by night.
 ## Where it lives
 
 - `src/ui/settings.rs` draws the mark in the app (Settings shows each icon as it
-  looks); `src/app_icon.rs` names the four and gives the Dock the one chosen.
-- `src/app_icon/<name>.png`: each icon as a Mac shows it, its tile on Apple's grid
+  looks); `src/presence/app_icon.rs` names the four and gives the Dock the one chosen.
+- `src/presence/app_icon/<name>.png`: each icon as a Mac shows it, its tile on Apple's grid
   with a shadow like the Dock's other icons, for the Dock and for
-  `scripts/build-macos.sh`. `src/app_icon/ink-windows.png`: Ink as a PC shows it,
+  `scripts/build-macos.sh`. `src/presence/app_icon/ink-windows.png`: Ink as a PC shows it,
   its tile rounded out to the picture's edges like the icons beside it on a
   taskbar, for `scripts/build-windows.ps1`.
-  `src/app_icon/ink-square.png`: full bleed, for `nsh.json`'s
+  `src/presence/app_icon/ink-square.png`: full bleed, for `nsh.json`'s
   `"icon"`, which a phone's system rounds itself. `packaging/ios/icons/`: the other
   three, full bleed, at the sizes an iPhone and an iPad look for.
 - `docs/brand/icons.py` draws all of them from one drawing: run it after a

@@ -8,10 +8,10 @@ use crate::ui::{
     chip::{agent_chip, agent_spoken, unpraised},
     icons::{Icon, icon, icon_of},
     motion,
-    quota::{QuotaTone, quota_glance},
     settings::Pick,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
+    widgets::quota::{QuotaTone, quota_glance},
 };
 
 const RAIL_W: f32 = 48.0;

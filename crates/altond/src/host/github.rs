@@ -17,8 +17,7 @@ use alton_proto::{
 use anyhow::{Context, Result, bail};
 
 use super::{
-    ci_watch::CiWatch,
-    github_db,
+    git::{ci_watch::CiWatch, github_db},
     sessions::Sessions,
     shared::{Change, Shared},
 };

@@ -56,7 +56,16 @@ impl SurfaceId {
 
     #[allow(dead_code)]
     pub(crate) fn canvas(plugin: &str, id: &str) -> Self {
-        Self(SharedString::from(format!("canvas:{plugin}:{id}")))
+        Self::canvas_scoped(&alton_proto::CanvasScope::Host, plugin, id)
+    }
+
+    pub(crate) fn canvas_scoped(scope: &alton_proto::CanvasScope, plugin: &str, id: &str) -> Self {
+        match scope {
+            alton_proto::CanvasScope::Host => Self(SharedString::from(format!("canvas:host:{plugin}:{id}"))),
+            alton_proto::CanvasScope::Session { session } => {
+                Self(SharedString::from(format!("canvas:session:{}:{plugin}:{id}", session.0)))
+            }
+        }
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -440,11 +449,12 @@ impl Shown {
 /// Reactive controller for the Right Stage and registered surfaces.
 #[derive(Clone, Copy)]
 pub(crate) struct Stage {
+    owner: nsh_core::element::Owner,
     prefs: Prefs,
     state: Signal<StageState>,
     parked_side: Signal<bool>,
     focus_tick: Signal<u64>,
-    registry: Stored<Vec<Rc<dyn Surface>>>,
+    registry: Stored<Vec<(SurfaceSpec, Rc<dyn Surface>)>>,
     registry_version: Signal<u64>,
 }
 
@@ -453,6 +463,7 @@ impl Stage {
         let width = prefs.stage_width().unwrap_or(DEFAULT_STAGE_WIDTH);
         let split_ratio = prefs.stage_split().unwrap_or(DEFAULT_SPLIT_RATIO);
         Self {
+            owner: nsh_core::element::Owner::current(),
             prefs,
             state: signal(StageState::new(width, split_ratio)),
             parked_side: signal(false),
@@ -464,12 +475,13 @@ impl Stage {
 
     pub(crate) fn register(&self, surface: impl Surface) {
         let entry: Rc<dyn Surface> = Rc::new(surface);
-        let id = entry.spec().id;
+        let spec = self.owner.run(|| entry.spec());
+        let id = spec.id.clone();
         self.registry.with(|all| {
-            if let Some(existing) = all.iter_mut().find(|item| item.spec().id == id) {
-                *existing = entry;
+            if let Some(existing) = all.iter_mut().find(|(s, _)| s.id == id) {
+                *existing = (spec, entry);
             } else {
-                all.push(entry);
+                all.push((spec, entry));
             }
         });
         self.registry_version.update(|v| *v += 1);
@@ -478,23 +490,33 @@ impl Stage {
     #[allow(dead_code)]
     pub(crate) fn unregister(&self, id: &SurfaceId) {
         self.close_surface(id);
-        self.registry.with(|all| all.retain(|item| &item.spec().id != id));
+        self.registry.with(|all| all.retain(|(spec, _)| &spec.id != id));
         self.registry_version.update(|v| *v += 1);
     }
 
-    pub(crate) fn surfaces(&self) -> Vec<Rc<dyn Surface>> {
+    pub(crate) fn surfaces(&self) -> Vec<(SurfaceSpec, Rc<dyn Surface>)> {
         let _ = self.registry_version.get();
         self.registry.with(|all| all.clone())
     }
 
     pub(crate) fn surface_ids(&self) -> Vec<SurfaceId> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.iter().map(|item| item.spec().id).collect())
+        self.registry.with(|all| all.iter().map(|(spec, _)| spec.id.clone()).collect())
+    }
+
+    pub(crate) fn spec_of(&self, id: &SurfaceId) -> Option<SurfaceSpec> {
+        let _ = self.registry_version.get();
+        self.registry.with(|all| all.iter().find(|(spec, _)| &spec.id == id).map(|(spec, _)| spec.clone()))
+    }
+
+    pub(crate) fn surface_with_spec(&self, id: &SurfaceId) -> Option<(SurfaceSpec, Rc<dyn Surface>)> {
+        let _ = self.registry_version.get();
+        self.registry.with(|all| all.iter().find(|(spec, _)| &spec.id == id).cloned())
     }
 
     pub(crate) fn surface(&self, id: &SurfaceId) -> Option<Rc<dyn Surface>> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.iter().find(|item| &item.spec().id == id).cloned())
+        self.registry.with(|all| all.iter().find(|(spec, _)| &spec.id == id).map(|(_, s)| s.clone()))
     }
 
     #[allow(dead_code)]
@@ -608,9 +630,7 @@ impl Stage {
         let last = self.state.with_untracked(|s| s.last_surface.clone());
         let is_available = |id: &SurfaceId| {
             self.registry.with(|all| {
-                all.iter()
-                    .find(|surface| &surface.spec().id == id)
-                    .is_some_and(|surface| surface.spec().available.get_untracked())
+                all.iter().find(|(spec, _)| &spec.id == id).is_some_and(|(spec, _)| spec.available.get_untracked())
             })
         };
         let target = last
@@ -621,7 +641,7 @@ impl Stage {
             })
             .or_else(|| {
                 self.registry.with(|all| {
-                    all.iter().find(|surface| surface.spec().available.get_untracked()).map(|s| s.spec().id)
+                    all.iter().find(|(spec, _)| spec.available.get_untracked()).map(|(spec, _)| spec.id.clone())
                 })
             });
         let Some(id) = target else { return false };
@@ -703,8 +723,9 @@ impl Stage {
             return None;
         }
         let surfaces = self.surfaces();
-        let can_split =
-            |id: &SurfaceId| surfaces.iter().find(|s| &s.spec().id == id).is_some_and(|s| s.spec().can_split_bottom);
+        let can_split = |id: &SurfaceId| {
+            surfaces.iter().find(|(spec, _)| &spec.id == id).is_some_and(|(spec, _)| spec.can_split_bottom)
+        };
         if let Some(other) = open.iter().find(|id| **id != primary && can_split(id)) {
             return Some(other.clone());
         }
@@ -725,10 +746,9 @@ impl Stage {
         let drop_ids: Vec<SurfaceId> = open
             .into_iter()
             .filter(|id| {
-                let Some(surface) = surfaces.iter().find(|s| &s.spec().id == id) else {
+                let Some((spec, _)) = surfaces.iter().find(|(spec, _)| &spec.id == id) else {
                     return true;
                 };
-                let spec = surface.spec();
                 if !untracked(|| spec.available.get()) {
                     return true;
                 }

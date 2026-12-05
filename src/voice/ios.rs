@@ -277,7 +277,7 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
             &*input_node,
             installTapOnBus: 0_usize,
             bufferSize: 1024_u32,
-            format: &*format,
+            format: None::<&AnyObject>,
             block: &*tap_block
         ];
     }

@@ -12,6 +12,7 @@ mod glance;
 mod mention;
 mod notice;
 mod pictures;
+pub(super) mod prose;
 mod tile;
 pub(super) mod todos;
 pub(super) mod turn;

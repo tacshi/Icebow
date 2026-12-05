@@ -945,7 +945,7 @@ fn with_no_session_open_a_wide_window_offers_its_recent_projects_and_leaves_its_
     app.wait_for("label:Where: storefront")?;
     bench.project("harbour");
     app.wait_for("label:Work in harbour")?;
-    app.wait_for("text:Recent projects")?;
+    app.wait_for("text:Where to run")?;
     let leads = |app: &Headless, first: &str, then: &str| {
         Ok::<_, String>(
             top_of(app, &format!("label:Work in {first}"))? < top_of(app, &format!("label:Work in {then}"))?,

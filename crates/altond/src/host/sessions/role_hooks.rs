@@ -22,9 +22,9 @@ use crate::{
     },
 };
 
-/// What the main session's agent says when Alton itself woke it (PR Watch and the like); such a
-/// turn sets no role going.
-const ALTON_WAKE: &str = "(Alton ";
+/// Prefix marking an internal conflict-merge wake where a review hook need not run until
+/// substantive code changes follow.
+const ALTON_CONFLICT_WAKE: &str = "(Alton PR Watch)\n\nPR #";
 
 impl Sessions {
     /// After a turn ends done: the roles hooked to a turn that changed files, unless it changed
@@ -79,7 +79,8 @@ impl Sessions {
             let pending: Vec<_> = hooked
                 .into_iter()
                 .filter(|(handle, _, _)| {
-                    kept::new_diff(host.shared.home(), &session, &format!("{handle}:ci"), fp).unwrap_or(false)
+                    crate::store::roles::note_hook_diff(&mut host.shared.store(), &session, &format!("{handle}:ci"), fp)
+                        .unwrap_or(false)
                 })
                 .collect();
             if pending.is_empty() {
@@ -115,8 +116,7 @@ impl Sessions {
 
     /// Pauses or resumes every role hook in `session`.
     pub(in crate::host) fn mute_role_hooks(&self, session: &SessionId, muted: bool) -> Result<()> {
-        kept::mute(self.shared.home(), session, muted)?;
-        let event = self.store().session_changed(session)?;
+        let event = crate::store::roles::set_hooks_muted(&mut self.shared.store(), session, muted)?;
         self.tell(Change::Shell(event));
         Ok(())
     }
@@ -145,7 +145,9 @@ impl Sessions {
                 .iter()
                 .find(|hook| hook.event == RoleHookEvent::AfterTurnWithChanges)
                 .map_or(0, |hook| hook.min_changed_lines);
-            if diff.lines < least || !kept::new_diff(self.shared.home(), session, &handle, diff.hash)? {
+            if diff.lines < least
+                || !crate::store::roles::note_hook_diff(&mut self.shared.store(), session, &handle, diff.hash)?
+            {
                 continue;
             }
             let asked = spec.default_ask.trim();
@@ -174,11 +176,15 @@ impl Sessions {
             .collect())
     }
 
-    /// Whether the turn just ended was asked by Alton itself rather than the person.
+    /// Whether the turn just ended was solely an automatic conflict-resolution merge rather than
+    /// user or review-driven work.
     fn woken_by_alton(&self, session: &SessionId) -> Result<bool> {
         let conversation = self.store().conversation(session)?;
         let last_said = conversation.iter().rev().find_map(|timed| match &timed.item {
-            Item::Said { text, .. } => Some(text.trim_start().starts_with(ALTON_WAKE)),
+            Item::Said { text, .. } => {
+                let trimmed = text.trim_start();
+                Some(trimmed.starts_with(ALTON_CONFLICT_WAKE) && trimmed.contains("has merge conflicts with `origin/"))
+            }
             _ => None,
         });
         Ok(last_said.unwrap_or(false))
@@ -277,54 +283,8 @@ impl Diff {
     }
 }
 
-/// What role hooks keep in `state.sqlite` (tables declared in `store.rs`), over a short-lived
-/// connection: the diff each role was last shown in each session, and which sessions pause them.
-mod kept {
-    use std::path::Path;
-
-    use alton_proto::SessionId;
-    use anyhow::{Context, Result};
-    use rusqlite::{Connection, OptionalExtension, params};
-
-    fn open(home: &Path) -> Result<Connection> {
-        let db = Connection::open(home.join("state.sqlite"))?;
-        db.pragma_update(None, "busy_timeout", 5000)?;
-        Ok(db)
-    }
-
-    fn row(session: &SessionId) -> Result<i64> {
-        session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
-    }
-
-    /// Notes `hash` as the diff `role` was shown in `session`, answering whether it is new to it.
-    pub(super) fn new_diff(home: &Path, session: &SessionId, role: &str, hash: u64) -> Result<bool> {
-        let db = open(home)?;
-        let kept = hash.to_string();
-        let was: Option<String> = db
-            .query_row(
-                "SELECT diff FROM session_role_hooks WHERE session_id = ?1 AND role = ?2",
-                params![row(session)?, role],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if was.as_deref() == Some(kept.as_str()) {
-            return Ok(false);
-        }
-        db.execute(
-            "INSERT INTO session_role_hooks (session_id, role, diff) VALUES (?1, ?2, ?3)
-             ON CONFLICT (session_id, role) DO UPDATE SET diff = excluded.diff",
-            params![row(session)?, role, kept],
-        )?;
-        Ok(true)
-    }
-
-    pub(super) fn mute(home: &Path, session: &SessionId, muted: bool) -> Result<()> {
-        open(home)?
-            .execute("UPDATE sessions SET role_hooks_muted = ?2 WHERE id = ?1", params![row(session)?, muted])?;
-        Ok(())
-    }
-}
-
+/// What role hooks keep in `state.sqlite` through [`Shared::store`]: the diff each role was last
+/// shown in each session, and which sessions pause them.
 #[cfg(test)]
 mod tests {
     use std::process::Command;

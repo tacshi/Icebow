@@ -1,0 +1,872 @@
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use alton_proto::{
+    Asker, Ci, Claim, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq, SessionId, SessionRole,
+    SessionState, SessionSummary,
+};
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+use crate::{files::Worktree, projects::Folder};
+
+mod canvases;
+pub(crate) mod github;
+pub(crate) mod pushes;
+pub(crate) mod roles;
+mod schema;
+mod sessions;
+#[cfg(test)]
+mod tests;
+
+use schema::SCHEMA;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Repository {
+    pub branch: Option<String>,
+    pub slug: Option<String>,
+}
+
+pub(crate) struct Store {
+    pub(super) db: Connection,
+    branches: HashMap<String, Repository>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Begun {
+    pub turn: u64,
+    pub said: u64,
+}
+
+/// What a new session opens with, besides its places.
+struct Opening<'a> {
+    title: &'a str,
+    says: &'a str,
+    taken: Taken<'a>,
+    asked: bool,
+    asked_by: Option<String>,
+    role: Option<String>,
+}
+
+/// The places of chosen projects: a session makes its own worktree of a repository not on trunk.
+fn chosen_places(projects: &[Project]) -> Vec<(String, String, bool)> {
+    let made = |project: &Project| !project.repository || crate::files::on_trunk(Path::new(&project.path));
+    projects.iter().map(|project| (project.name.clone(), project.path.clone(), made(project))).collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken<'a> {
+    pub agent: &'a str,
+    pub choice: &'a str,
+    pub hops: u32,
+}
+
+/// What a session does once the person has answered what it showed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Then<'a> {
+    /// It shows what it asks next, saying these words.
+    Asks(&'a Request, &'a str),
+    /// Its turn goes on.
+    GoesOn,
+    /// It rests, saying these words.
+    Rests(&'a str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Timed {
+    pub seq: Seq,
+    pub at: u64,
+    pub item: Item,
+}
+
+impl Timed {
+    pub(crate) fn frame(self, session: SessionId) -> alton_proto::Frame {
+        alton_proto::Frame::Item { session, seq: self.seq, at: self.at, item: self.item }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Left {
+    pub after: String,
+    pub files: u32,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Failed<'a> {
+    pub says: &'a str,
+    pub next: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Landing {
+    pub path: PathBuf,
+    pub branch: String,
+    pub head: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadePlace {
+    pub folder: PathBuf,
+    pub branches: Vec<String>,
+    pub merged_prs: Vec<(u64, String)>,
+    pub open_prs: Vec<(u64, String)>,
+    pub held_elsewhere: Vec<String>,
+}
+
+/// Pure database projection for a session's `made = 1` repositories, resolved outside the `Store`
+/// lock so filesystem checks and `git remote get-url origin` never block concurrent store readers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawMadePlace {
+    pub folder: PathBuf,
+    pub branches: Vec<String>,
+    pub links: Vec<(String, u64, String, String)>,
+    pub held_elsewhere: Vec<String>,
+}
+
+impl RawMadePlace {
+    /// Filters to git repositories and matches PR links against the folder's GitHub slug.
+    /// Avoids invoking `slug_of` when no link carries a repository slug to match against.
+    pub(crate) fn resolve(
+        self,
+        mut is_repo: impl FnMut(&Path) -> bool,
+        mut slug_of: impl FnMut(&Path) -> Option<String>,
+    ) -> Option<MadePlace> {
+        if !is_repo(&self.folder) {
+            return None;
+        }
+        let needs_slug = self.links.iter().any(|(repo, _, _, _)| !repo.is_empty());
+        let slug = if needs_slug { slug_of(&self.folder) } else { None };
+        let mut merged_prs = Vec::new();
+        let mut open_prs = Vec::new();
+        for (repo, num, state, sha) in self.links {
+            if !repo.is_empty() && slug.as_deref() != Some(repo.as_str()) {
+                continue;
+            }
+            if state == "merged" {
+                merged_prs.push((num, sha));
+            } else if !sha.is_empty() {
+                open_prs.push((num, sha));
+            }
+        }
+        Some(MadePlace {
+            folder: self.folder,
+            branches: self.branches,
+            merged_prs,
+            open_prs,
+            held_elsewhere: self.held_elsewhere,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub position: u32,
+    pub name: String,
+    pub path: PathBuf,
+    pub before: String,
+    pub after: Option<String>,
+    pub files: u32,
+}
+
+pub(super) fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+}
+
+/// A session an agent's own app kept, to bring into Alton as it stands there.
+pub(crate) struct Brought<'a> {
+    pub title: &'a str,
+    /// The agent's name, and the id of the one that takes it up again.
+    pub agent: &'a str,
+    pub choice: &'a str,
+    pub agent_session: &'a str,
+    /// The project it worked in: its name and path.
+    pub project: (&'a str, &'a str),
+    pub said: &'a [(u64, Item)],
+    /// How many turns it had, and what to show under its title.
+    pub turns: i64,
+    pub says: &'a str,
+    pub begun_ms: u64,
+    pub touched_ms: u64,
+    /// Whether it is past work, which rests settled, or news, which rests done.
+    pub settled: bool,
+}
+
+/// A session brought in that its own app may have gone on with, while Alton has not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Grown {
+    pub session: SessionId,
+    pub said: usize,
+    pub touched_ms: u64,
+}
+
+/// Puts what was said at the places after `from`, each at the time it was said.
+pub(super) fn put_said(tx: &Transaction<'_>, id: i64, from: u64, said: &[(u64, Item)]) -> Result<Vec<Timed>> {
+    let mut put = Vec::with_capacity(said.len());
+    for (n, (at, item)) in said.iter().enumerate() {
+        let place = Seq(from + n as u64 + 1);
+        tx.execute(
+            "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![id, place.0 as i64, serde_json::to_string(item)?, *at as i64],
+        )?;
+        put.push(Timed { seq: place, at: *at, item: item.clone() });
+    }
+    Ok(put)
+}
+
+pub(super) fn seq(row: &rusqlite::Row<'_>) -> rusqlite::Result<Seq> {
+    row.get::<_, i64>(0).map(|place| Seq(place as u64))
+}
+
+pub(super) fn put(tx: &Transaction<'_>, id: i64, place: Seq, item: &Item) -> Result<Timed> {
+    let at = now_ms();
+    tx.execute(
+        "INSERT INTO items (session_id, seq, body, at_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![id, place.0 as i64, serde_json::to_string(item)?, at],
+    )?;
+    Ok(Timed { seq: place, at: at as u64, item: item.clone() })
+}
+
+pub(super) fn row(session: &SessionId) -> Result<i64> {
+    session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
+}
+
+pub(super) fn state_name(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Running => "running",
+        SessionState::Waiting => "waiting",
+        SessionState::Done => "done",
+        SessionState::Stopped => "stopped",
+    }
+}
+
+pub(super) fn state_named(name: &str) -> SessionState {
+    match name {
+        "running" => SessionState::Running,
+        "waiting" => SessionState::Waiting,
+        "done" => SessionState::Done,
+        _ => SessionState::Stopped,
+    }
+}
+
+const BETWEEN: char = '\u{1f}';
+
+pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
+    (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
+    settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
+    created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks,
+    (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1),
+    (SELECT json_group_array(json_object('what', what, 'why', why, 'since_ms', since_ms))
+        FROM (SELECT what, why, since_ms FROM claims WHERE session_id = sessions.id ORDER BY since_ms)),
+    (SELECT json_group_array(json_object(
+            'kind', kind, 'number', number, 'title', title, 'url', url,
+            'state', state, 'repo', repo, 'head_sha', head_sha,
+            'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
+        FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
+              FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
+    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0), pinned
+    FROM sessions";
+
+fn agents_from(kept: Option<String>) -> Vec<String> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
+}
+
+/// Appends `agent` to the session's ordered history of agents, deduplicating earlier mentions so
+/// the most recent agent always sits last.
+pub(super) fn push_agent(mut history: Vec<String>, agent: &str) -> Vec<String> {
+    let agent = agent.trim();
+    if agent.is_empty() {
+        return history;
+    }
+    history.retain(|seen| !seen.eq_ignore_ascii_case(agent));
+    history.push(agent.to_owned());
+    history
+}
+
+pub(super) fn summed(files: &[HandedFile]) -> Option<Handed> {
+    (!files.is_empty()).then(|| Handed { files: files.len() as u32, bytes: files.iter().map(|file| file.bytes).sum() })
+}
+
+pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let projects: Option<String> = row.get(5)?;
+    let agent: String = row.get(14)?;
+    let agents = push_agent(agents_from(row.get(28)?), &agent);
+    Ok(SessionSummary {
+        id: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
+        title: row.get(1)?,
+        asked: row.get(21)?,
+        forks: row.get(22)?,
+        projects: projects.map(|names| names.split(BETWEEN).map(str::to_owned).collect()).unwrap_or_default(),
+        state: state_named(&row.get::<_, String>(2)?),
+        says: row.get(3)?,
+        updated_ms: row.get::<_, i64>(4)? as u64,
+        settled: row.get(6)?,
+        next: row.get(7)?,
+        request: row.get::<_, Option<String>>(8)?.and_then(|asked| serde_json::from_str(&asked).ok()),
+        changes: row.get::<_, Option<String>>(9)?.and_then(|changed| serde_json::from_str(&changed).ok()),
+        handed: row.get::<_, Option<String>>(10)?.and_then(|handed| serde_json::from_str(&handed).ok()),
+        attached: row
+            .get::<_, Option<String>>(11)?
+            .and_then(|kept| serde_json::from_str::<Vec<HandedFile>>(&kept).ok())
+            .and_then(|files| summed(&files)),
+        chosen: row.get::<_, Option<String>>(12)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        held: held_from(row.get(13)?)
+            .iter()
+            .filter_map(|held| {
+                Some(Held {
+                    id: held["id"].as_str()?.to_owned(),
+                    text: held["text"].as_str()?.to_owned(),
+                    error: held["error"].as_str().map(str::to_owned),
+                })
+            })
+            .collect(),
+        agent,
+        agents,
+        since_ms: row.get::<_, i64>(15)? as u64,
+        archived: row.get(16)?,
+        turns: row.get::<_, i64>(17)? as u64,
+        created_ms: row.get::<_, i64>(18)? as u64,
+        tasks: row.get::<_, Option<String>>(19)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        ci: ci_from(row.get(20)?),
+        worktree_branch: row.get(23)?,
+        claims: row.get::<_, Option<String>>(24)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        links: row.get::<_, Option<String>>(25)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        role_hooks_muted: row.get(31)?,
+        pinned: row.get(32)?,
+    })
+}
+
+/// A claim's name as claims are compared: two sessions asking for "iOS Simulator" and "ios  simulator"
+/// ask for the same thing.
+pub(super) fn claim_name(what: &str) -> String {
+    what.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+pub(super) fn holding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Holding> {
+    Ok(Holding {
+        session: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
+        title: row.get(1)?,
+        claim: Claim { what: row.get(2)?, why: row.get(3)?, since_ms: row.get::<_, i64>(4)? as u64 },
+    })
+}
+
+pub(super) const HOLDING: &str = "SELECT claims.session_id, sessions.title, claims.what, claims.why, claims.since_ms
+    FROM claims JOIN sessions ON sessions.id = claims.session_id";
+
+/// A claim and the session holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Holding {
+    pub session: SessionId,
+    pub title: String,
+    pub claim: Claim,
+}
+
+/// What asking for a claim came to.
+#[derive(Debug)]
+pub(crate) enum Claimed {
+    /// It is the session's now, and its summary says so.
+    Taken(Event),
+    /// The session held it already.
+    Kept,
+    /// Another session holds it.
+    By(Holding),
+}
+
+pub(super) fn as_it_stands(items: Vec<Timed>) -> Vec<Timed> {
+    let mut kept: Vec<Timed> = Vec::new();
+    for timed in items {
+        match timed.item {
+            Item::Rewound { to } => kept.retain(|earlier| earlier.seq.0 < to),
+            Item::Point { .. } | Item::Withdrawn { .. } => {}
+            _ => kept.push(timed),
+        }
+    }
+    kept
+}
+
+pub(super) fn add(tx: &Transaction<'_>, id: i64, item: &Item) -> Result<(Timed, Event)> {
+    let place =
+        tx.query_row("UPDATE sessions SET items = items + 1 WHERE id = ?1 RETURNING items", params![id], seq)?;
+    let timed = put(tx, id, place, item)?;
+    Ok((timed, changed(tx, id)?))
+}
+
+pub(super) fn ci_from(kept: Option<String>) -> Option<Ci> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok())
+}
+
+fn held_from(kept: Option<String>) -> Vec<Value> {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
+}
+
+fn held_in(tx: &Transaction<'_>, id: i64) -> Result<Vec<Value>> {
+    Ok(held_from(tx.query_row("SELECT held FROM sessions WHERE id = ?1", [id], |row| row.get(0))?))
+}
+
+fn keep_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<Event> {
+    write_held(tx, id, held)?;
+    changed(tx, id)
+}
+
+fn write_held(tx: &Transaction<'_>, id: i64, held: &[Value]) -> Result<()> {
+    let kept = (!held.is_empty()).then(|| serde_json::to_string(held)).transpose()?;
+    tx.execute("UPDATE sessions SET held = ?2 WHERE id = ?1", params![id, kept])?;
+    Ok(())
+}
+
+fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+    let path: String = row.get(2)?;
+    let repository: bool = row.get(3)?;
+    let stored_gh: bool = row.get(4)?;
+    let github = stored_gh;
+    Ok(Project {
+        id: ProjectId(format!("p{}", row.get::<_, i64>(0)?)),
+        name: row.get(1)?,
+        path,
+        repository,
+        branch: None,
+        github,
+        github_repo: None,
+        added_ms: row.get::<_, i64>(5)? as u64,
+    })
+}
+
+fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite::Result<Vec<Project>> {
+    let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
+    let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let seen = |mut project: Project| {
+        if let Some(repository) = branches.get(&project.path) {
+            project.branch.clone_from(&repository.branch);
+            project.github_repo.clone_from(&repository.slug);
+            project.github = repository.slug.is_some();
+        }
+        project
+    };
+    Ok(all.into_iter().map(seen).collect())
+}
+
+fn project_row(id: &ProjectId) -> Result<i64> {
+    id.0.strip_prefix('p').and_then(|n| n.parse().ok()).with_context(|| format!("no project {}", id.0))
+}
+
+pub(super) fn bump(tx: &Transaction<'_>) -> rusqlite::Result<Seq> {
+    tx.query_row(
+        "INSERT INTO meta (key, value) VALUES ('shell_seq', 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1 RETURNING value",
+        [],
+        seq,
+    )
+}
+
+pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
+    let session = tx.query_row(&format!("{SUMMARY} WHERE id = ?1"), [id], summary)?;
+    Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
+}
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let mut db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "busy_timeout", 5000)?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        }
+        Ok(Self { db, branches: HashMap::new() })
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Event> {
+        let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
+        let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
+        let sessions = all.query_map([], summary)?.collect::<rusqlite::Result<_>>()?;
+        Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects: projects(&self.db, &self.branches)? })
+    }
+
+    pub(crate) fn projects(&self) -> Result<Vec<Project>> {
+        Ok(projects(&self.db, &self.branches)?)
+    }
+
+    pub(crate) fn add_project(&mut self, name: &str, folder: &Folder) -> Result<Option<Event>> {
+        let path = folder.path.to_string_lossy();
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let added = tx.execute(
+            "INSERT INTO projects (name, path, repository, github, added_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (path) DO NOTHING",
+            params![name, path, folder.repository, folder.slug.is_some(), now_ms()],
+        )?;
+        if added == 0 {
+            return Ok(None);
+        }
+        self.branches
+            .insert(path.into_owned(), Repository { branch: folder.branch.clone(), slug: folder.slug.clone() });
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Keeps the branch each repository was seen on, by its path, and tells the projects again
+    /// when one differs from what was kept: every project told carries the branch kept for it.
+    pub(crate) fn branches_seen(&mut self, seen: HashMap<String, Repository>) -> Result<Option<Event>> {
+        let switched = seen.iter().any(|(path, branch)| self.branches.get(path) != Some(branch));
+        if !switched {
+            return Ok(None);
+        }
+        self.branches.extend(seen);
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// The branch each session's worktree was last seen on, by the worktree's path.
+    pub(crate) fn worktree_branches(&self) -> Result<Vec<(String, String)>> {
+        let mut of = self.db.prepare(
+            "SELECT DISTINCT path, branch FROM session_projects WHERE origin IS NOT NULL AND branch IS NOT NULL",
+        )?;
+        let kept = of.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(kept.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Worktrees found on another branch than the one kept, switched or renamed in them: each keeps
+    /// the branch it is on now, and the sessions working in it are told again.
+    pub(crate) fn worktree_branches_switched(&mut self, switched: &[(String, String)]) -> Result<Vec<Event>> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut sessions = Vec::new();
+        for (path, branch) in switched {
+            let mut of =
+                tx.prepare("SELECT DISTINCT session_id FROM session_projects WHERE path = ?1 AND origin IS NOT NULL")?;
+            let working = of.query_map([path], |row| row.get::<_, i64>(0))?;
+            sessions.extend(working.collect::<rusqlite::Result<Vec<_>>>()?);
+            drop(of);
+            tx.execute(
+                "UPDATE session_projects SET branch = ?2 WHERE path = ?1 AND origin IS NOT NULL",
+                params![path, branch],
+            )?;
+        }
+        sessions.sort_unstable();
+        sessions.dedup();
+        let told = sessions.into_iter().map(|id| changed(&tx, id)).collect::<Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(told)
+    }
+
+    pub(crate) fn remove_project(&mut self, id: &ProjectId) -> Result<Option<Event>> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row = project_row(id)?;
+        let path: Option<String> =
+            tx.query_row("SELECT path FROM projects WHERE id = ?1", [row], |r| r.get(0)).optional()?;
+        if tx.execute("DELETE FROM projects WHERE id = ?1", [row])? == 0 {
+            return Ok(None);
+        }
+        if let Some(path) = path {
+            self.branches.remove(&path);
+        }
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+        from: Option<&Asker>,
+    ) -> Result<Event> {
+        let asked_by = from.map(serde_json::to_string).transpose()?;
+        self.open_session(Opening { title, says, taken, asked: true, asked_by, role: None }, &chosen_places(projects))
+    }
+
+    /// Creates a draft parent session (`turns = 0`, resting in `done` state) when the user opens a
+    /// blank New Session directly with `@brainstormer` or another role sidecar before starting Main.
+    pub(crate) fn begin_draft(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+    ) -> Result<Event> {
+        let opening = Opening { title, says, taken, asked: false, asked_by: None, role: None };
+        self.open_session(opening, &chosen_places(projects))
+    }
+
+    /// Creates a `@role` sidecar session working in `places`, its parent's own folders (`made = 0`,
+    /// so the parent alone clears its worktree); `host::sessions::roles` binds it to the parent.
+    pub(crate) fn begin_role(
+        &mut self,
+        title: &str,
+        says: &str,
+        places: &[Kept],
+        taken: Taken<'_>,
+        role: &SessionRole,
+    ) -> Result<Event> {
+        let shared: Vec<_> =
+            places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
+        let role = Some(serde_json::to_string(role)?);
+        self.open_session(Opening { title, says, taken, asked: true, asked_by: None, role }, &shared)
+    }
+
+    /// A new session in `places` (name, path, and whether the session made it): asked, it starts
+    /// running its first turn; not, it rests as a draft with none.
+    fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
+        let Opening { title, says, taken, asked, asked_by, role } = opening;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_ms();
+        let agents = push_agent(Vec::new(), taken.agent);
+        let kept_agents = (!agents.is_empty()).then(|| serde_json::to_string(&agents)).transpose()?;
+        let (state, turns) = if asked { ("running", 1) } else { ("done", 0) };
+        tx.execute(
+            "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta)
+             VALUES (?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9)",
+            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops, asked_by, role, asked, state, turns],
+        )?;
+        let id = tx.last_insert_rowid();
+        for (position, (name, path, made)) in places.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, position as i64, name, path, made],
+            )?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Marks an in-place session's repositories as carrying on existing work (such as an open pull
+    /// request attached when starting the session) so Alton never auto-deletes that branch.
+    pub(crate) fn keep_carried(&mut self, session: &SessionId) -> Result<()> {
+        self.db.execute(
+            "UPDATE session_projects SET made = 0 WHERE session_id = ?1 AND origin IS NULL",
+            [row(session)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn again(
+        &mut self,
+        session: &SessionId,
+        mut said: Item,
+        says: &str,
+        taken: Taken<'_>,
+        queued: Option<&str>,
+    ) -> Result<Option<(Timed, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let prior: Option<String> =
+            tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let history = push_agent(agents_from(prior), taken.agent);
+        let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
+        let place = tx
+            .query_row(
+                "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
+                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
+                 hops = ?5, paused = NULL
+                 WHERE id = ?1 AND state IN ('done', 'stopped') RETURNING items",
+                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
+                seq,
+            )
+            .optional()?;
+        let Some(place) = place else { return Ok(None) };
+        if let Some(queued) = queued {
+            let mut held = held_in(&tx, id)?;
+            if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
+                bail!("That message is no longer next in the queue.")
+            }
+            let turn: i64 = tx.query_row("SELECT turns FROM sessions WHERE id = ?1", [id], |r| r.get(0))?;
+            let Item::Said { delivery, .. } = &mut said else { bail!("Only a message can leave the queue.") };
+            *delivery = Some(alton_proto::Delivery { held: queued.to_owned(), turn: turn as u64 });
+            held.remove(0);
+            write_held(&tx, id, &held)?;
+        }
+        let timed = put(&tx, id, place, &said)?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((timed, event)))
+    }
+
+    pub(crate) fn hold(&mut self, session: &SessionId, text: &str, sent: Value) -> Result<Option<(String, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let going: Option<String> = tx
+            .query_row("SELECT state FROM sessions WHERE id = ?1 AND state IN ('running', 'waiting')", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if going.is_none() {
+            return Ok(None);
+        }
+        let mut held = held_in(&tx, id)?;
+        let sequence: i64 = tx.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], |r| r.get(0))?;
+        let held_id = format!("q{sequence}");
+        held.push(json!({ "id": held_id, "text": text, "sent": sent }));
+        let event = keep_held(&tx, id, &held)?;
+        tx.commit()?;
+        Ok(Some((held_id, event)))
+    }
+
+    pub(crate) fn withdraw(&mut self, session: &SessionId, held: &str) -> Result<Option<(Timed, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut all = held_in(&tx, id)?;
+        let before = all.len();
+        all.retain(|kept| kept["id"].as_str() != Some(held));
+        if all.len() == before {
+            return Ok(None);
+        }
+        write_held(&tx, id, &all)?;
+        let update = add(&tx, id, &Item::Withdrawn { held: held.to_owned() })?;
+        tx.commit()?;
+        Ok(Some(update))
+    }
+
+    pub(crate) fn next_held(&self, session: &SessionId) -> Result<Option<Value>> {
+        let held: Option<String> = self
+            .db
+            .query_row(
+                "SELECT held FROM sessions WHERE id = ?1 AND state IN ('done', 'stopped')",
+                [row(session)?],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(held_from(held).into_iter().next())
+    }
+
+    pub(crate) fn held_error(
+        &mut self,
+        session: &SessionId,
+        message: &Value,
+        begun: Option<Begun>,
+        why: &str,
+    ) -> Result<Option<(Option<Timed>, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut held = held_in(&tx, id)?;
+        let mut rewound = None;
+        if let Some(begun) = begun {
+            // Its turn began, but the agent never heard it: the turn is undone and the message waits again.
+            let turns: i64 = tx.query_row("SELECT turns FROM sessions WHERE id = ?1", [id], |row| row.get(0))?;
+            if turns as u64 == begun.turn {
+                tx.execute(
+                    "UPDATE sessions SET state = 'stopped', says = ?2, updated_ms = ?3
+                     WHERE id = ?1 AND state = 'running'",
+                    params![id, why, now_ms()],
+                )?;
+                rewound = Some(add(&tx, id, &Item::Rewound { to: begun.said })?.0);
+            }
+            let mut message = message.clone();
+            message["error"] = json!(why);
+            held.insert(0, message);
+        } else {
+            let Some(entry) = held.iter_mut().find(|entry| entry["id"] == message["id"]) else { return Ok(None) };
+            entry["error"] = json!(why);
+        }
+        let event = keep_held(&tx, id, &held)?;
+        tx.commit()?;
+        Ok(Some((rewound, event)))
+    }
+
+    pub(crate) fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
+        let mut of = self.db.prepare("SELECT path FROM session_projects WHERE session_id = ?1 ORDER BY position")?;
+        let paths = of.query_map([row(session)?], |row| row.get::<_, String>(0))?;
+        Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
+    }
+
+    pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<Event> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5, made = ?6
+             WHERE session_id = ?1 AND position = ?2 AND origin IS NULL",
+            params![
+                id,
+                position,
+                worktree.at.to_string_lossy(),
+                worktree.origin.to_string_lossy(),
+                worktree.branch,
+                worktree.made
+            ],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    pub(crate) fn worktrees(&self, session: &SessionId) -> Result<Vec<Worktree>> {
+        self.worktrees_where(session, "")
+    }
+
+    pub(crate) fn worktrees_left(&self, session: &SessionId) -> Result<Vec<Worktree>> {
+        self.worktrees_where(
+            session,
+            "AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = mine.session_id
+                         AND (sessions.settled = 1 OR sessions.archived = 1))
+             AND NOT EXISTS (SELECT 1 FROM session_projects AS other JOIN sessions ON sessions.id = other.session_id
+                 WHERE other.path = mine.path AND other.session_id != mine.session_id
+                   AND sessions.settled = 0 AND sessions.archived = 0)",
+        )
+    }
+
+    pub(crate) fn is_settled_or_archived(&self, session: &SessionId) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT settled != 0 OR archived != 0 FROM sessions WHERE id = ?1", [row(session)?], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    pub(super) fn read_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let tx = self.db.unchecked_transaction()?;
+        f(&tx)
+    }
+
+    pub(super) fn write_tx<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    pub(crate) fn paused_sessions(&self, name: Option<&str>) -> Result<Vec<(SessionId, alton_proto::Paused)>> {
+        query_paused_sessions(&self.db, name)
+    }
+
+    pub(crate) fn switch_resting_agent(&mut self, session: &SessionId, name: &str, choice: &str) -> Result<bool> {
+        let id = row(session)?;
+        update_resting_agent(&self.db, id, name, choice)
+    }
+}
+
+fn query_paused_sessions(db: &Connection, name: Option<&str>) -> Result<Vec<(SessionId, alton_proto::Paused)>> {
+    let mut asked =
+        db.prepare("SELECT id, paused FROM sessions WHERE paused IS NOT NULL AND archived = 0 ORDER BY updated_ms")?;
+    let rows = asked.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let read = rows.filter_map(parse_paused_row);
+    Ok(read.filter(|(_, paused)| name.is_none_or(|n| paused.name == n)).collect())
+}
+
+fn parse_paused_row(found: rusqlite::Result<(i64, String)>) -> Option<(SessionId, alton_proto::Paused)> {
+    let (id, paused) = found.ok()?;
+    Some((SessionId(format!("w{id}")), serde_json::from_str(&paused).ok()?))
+}
+
+fn update_resting_agent(db: &Connection, id: i64, name: &str, choice: &str) -> Result<bool> {
+    let switched = db.execute(
+        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL
+         WHERE id = ?1 AND state IN ('done', 'stopped')",
+        params![id, name, choice],
+    )?;
+    Ok(switched > 0)
+}

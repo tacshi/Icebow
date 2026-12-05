@@ -4,10 +4,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, Branching, Bytes, Canvas, CanvasFocus, CanvasPatch, CanvasScope, Cells, Chosen, DeviceId, Event,
-    GitHubApproval, GitHubKind, GitHubLink, HandedFile, Hello, HostActivity, HostId, HostSettings, JobId, JobShell,
-    JobSync, Key, MergeMethod, ProjectId, Ran, ReviewVerdict, Seq, SessionId, Shell, Simulator, SimulatorId,
-    TerminalId, Touch,
+    canvas::{Canvas, CanvasFocus, CanvasPatch, CanvasScope},
+    device::{Area, HostActivity, Key, Simulator, SimulatorId, Touch},
+    files::HandedFile,
+    git::{Branching, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
+    id::{DeviceId, HostId, ProjectId, Seq, SessionId},
+    job::{JobId, JobShell, JobSync},
+    session::{Asker, Event},
+    settings::{Chosen, HostSettings},
+    terminal::{Cells, Ran, Shell, TerminalId},
+    wire::{Bytes, Hello},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -876,15 +882,6 @@ pub struct InvokeRole {
     /// Chosen main agent for the newly created draft session when `session` is `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_agent: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Asker {
-    pub session: SessionId,
-    pub title: String,
-    pub on: String,
-    #[serde(default)]
-    pub hops: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

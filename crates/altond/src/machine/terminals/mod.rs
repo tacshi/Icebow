@@ -29,6 +29,7 @@ use self::{
 const KEPT: usize = 256 * 1024;
 const CHUNK: usize = 16 * 1024;
 const MOST: usize = 32;
+const MOST_ENDED_RUNS: usize = 16;
 const AGENT: &str = "Agent";
 const DRAINS: Duration = Duration::from_secs(2);
 const READ_DEFAULT_LINES: u32 = 200;
@@ -399,7 +400,25 @@ impl Terminals {
             shell.id.clone()
         };
         match report {
-            Some(report) => report.send(pty, code),
+            Some(report) => {
+                report.send(pty, code);
+                let mut all = held(&self.all);
+                let mut ended_runs: Vec<(u64, TerminalId)> = all
+                    .iter()
+                    .filter_map(|(tid, entry)| {
+                        let shell = held(&entry.shell);
+                        (shell.command.is_some() && shell.ended.is_some())
+                            .then_some((entry.touched.load(Ordering::Relaxed), tid.clone()))
+                    })
+                    .collect();
+                if ended_runs.len() > MOST_ENDED_RUNS {
+                    ended_runs.sort_by_key(|(touched, _)| *touched);
+                    let to_drop = ended_runs.len() - MOST_ENDED_RUNS;
+                    for (_, old_id) in ended_runs.into_iter().take(to_drop) {
+                        all.remove(&old_id);
+                    }
+                }
+            }
             None => drop(held(&self.all).remove(&id)),
         }
         let _ = pty.out.send(Out::Ended);
@@ -497,15 +516,25 @@ impl Terminals {
                     .join(", ");
                 anyhow!("No open terminal with id `{}`. Open terminals: {open}", target.0)
             })?,
-            None => entries
-                .iter()
-                .max_by_key(|(_, shell, touched)| {
+            None => {
+                let mut candidates: Vec<&(Arc<Pty>, Shell, u64)> = entries
+                    .iter()
+                    .filter(|(_, shell, _)| match session {
+                        Some(s) => shell.session.as_ref() == Some(s) || shell.session.is_none(),
+                        None => true,
+                    })
+                    .collect();
+                if candidates.is_empty() {
+                    return Ok("No terminals are open for this session.".to_owned());
+                }
+                candidates.sort_by_key(|(_, shell, touched)| {
                     let is_user = !shell.agent;
                     let matches_session = is_user && session.is_some() && shell.session.as_ref() == session;
                     let running = shell.ended.is_none();
                     (matches_session, is_user, running, *touched)
-                })
-                .expect("entries is non-empty"),
+                });
+                *candidates.last().expect("candidates is non-empty")
+            }
         };
         let (pty, shell, _) = chosen;
         let (shown, cut) = {

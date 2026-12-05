@@ -10,7 +10,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{Receiver, sync_channel},
+        mpsc::{Receiver, SyncSender, sync_channel},
     },
     thread,
 };
@@ -50,6 +50,7 @@ struct State {
     /// The picture's size as the camera gives it (landscape), and how far it turns to stand upright.
     picture: (i32, i32, i32),
     frames: Option<Proxy>,
+    frames_tx: Option<SyncSender<Option<Frame>>>,
     stopped: bool,
 }
 
@@ -136,7 +137,7 @@ impl Shared {
             "(Landroid/graphics/SurfaceTexture;)V",
             &[JValue::Object(surface.as_obj())],
         )?;
-        let frames = self.frames(env)?;
+        let (frames, frames_tx) = self.frames(env)?;
         env.call_method(
             camera,
             "setPreviewCallback",
@@ -144,13 +145,15 @@ impl Shared {
             &[JValue::Object(frames.as_obj())],
         )?;
         state.frames = Some(frames);
+        state.frames_tx = Some(frames_tx);
         env.call_method(camera, "startPreview", "()V", &[])?;
         Ok(true)
     }
 
     /// Hands each frame's brightness to a thread that reads it, one at a time.
-    fn frames(self: &Arc<Self>, env: &mut JNIEnv<'_>) -> JniResult<Proxy> {
-        let (send, receive) = sync_channel::<Frame>(1);
+    fn frames(self: &Arc<Self>, env: &mut JNIEnv<'_>) -> JniResult<(Proxy, SyncSender<Option<Frame>>)> {
+        let (send, receive) = sync_channel::<Option<Frame>>(1);
+        let stop_tx = send.clone();
         let context = self.context.clone();
         let reading = Arc::clone(&self.reading);
         thread::Builder::new()
@@ -158,19 +161,20 @@ impl Shared {
             .spawn(move || read(receive, context, reading))
             .map_err(|_| nsh::jni::errors::Error::JavaException)?;
         let (reading, size) = (Arc::clone(&self.reading), Arc::clone(&self.size));
-        proxy::implement(env, &["android.hardware.Camera$PreviewCallback"], move |env, method, args| {
+        let proxy = proxy::implement(env, &["android.hardware.Camera$PreviewCallback"], move |env, method, args| {
             if method == "onPreviewFrame" && !reading.load(Ordering::Acquire) {
                 let data = JByteArray::from(env.get_object_array_element(args, 0)?);
                 let (width, height) = (size.0.load(Ordering::Relaxed), size.1.load(Ordering::Relaxed));
                 if let Some(luma) = luma(env, &data, width * height)? {
                     reading.store(true, Ordering::Release);
-                    if send.try_send(Frame { luma, width, height }).is_err() {
+                    if send.try_send(Some(Frame { luma, width, height })).is_err() {
                         reading.store(false, Ordering::Release);
                     }
                 }
             }
             Ok(None)
-        })
+        })?;
+        Ok((proxy, stop_tx))
     }
 
     /// Scales the picture to fill the view without stretching it, cutting off what overflows.
@@ -224,18 +228,28 @@ impl Shared {
             let _ = env.call_method(camera, "release", "()V", &[]);
             let _ = env.exception_clear();
         }
+        if let Some(tx) = state.frames_tx.take() {
+            let _ = tx.try_send(None);
+        }
         state.frames = None;
     }
 }
 
 /// Reads each frame it is handed until the scanner goes, telling each code it finds.
-fn read(receive: Receiver<Frame>, context: ComponentContext, reading: Arc<AtomicBool>) {
-    while let Ok(Frame { luma, width, height }) = receive.recv() {
+fn read(receive: Receiver<Option<Frame>>, context: ComponentContext, reading: Arc<AtomicBool>) {
+    struct ResetReading(Arc<AtomicBool>);
+    impl Drop for ResetReading {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    while let Ok(Some(Frame { luma, width, height })) = receive.recv() {
+        let _reset = ResetReading(Arc::clone(&reading));
         if let Some(text) = super::code_in(&luma, width, height) {
             context.emit("code", JsonValue::String(text));
         }
-        reading.store(false, Ordering::Release);
     }
+    reading.store(false, Ordering::Release);
 }
 
 /// The first `count` bytes of an NV21 frame, its brightness; `None` for a short one.
@@ -491,17 +505,26 @@ struct Blank(GlobalRef);
 
 impl Blank {
     fn new(context: &ComponentContext) -> Self {
-        let view = context
-            .with_env(|env| {
-                let view = env.new_object(
-                    "android/view/View",
-                    "(Landroid/content/Context;)V",
-                    &[JValue::Object(context.android_context().as_obj())],
-                )?;
-                env.new_global_ref(view)
-            })
-            .expect("an empty view");
-        Self(view)
+        let view = context.with_env(|env| {
+            match env.new_object(
+                "android/view/View",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(context.android_context().as_obj())],
+            ) {
+                Ok(view) => env.new_global_ref(view),
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    env.new_global_ref(JObject::null())
+                }
+            }
+        });
+        match view {
+            Ok(view) => Self(view),
+            Err(why) => {
+                log::error!("blank scanner view fallback failed: {why}");
+                panic!("android context unavailable");
+            }
+        }
     }
 }
 

@@ -130,7 +130,7 @@ impl RemoteEditor {
                 "vscode-insiders://vscode-remote/ssh-remote+{}{encoded_path}{suffix}",
                 encode_uri_host(host)
             )),
-            RemoteEditor::Zed => Some(format!("zed://ssh/{host}{encoded_path}{suffix}")),
+            RemoteEditor::Zed => Some(format!("zed://ssh/{}{encoded_path}{suffix}", encode_uri_host(host))),
             RemoteEditor::Devin => {
                 Some(format!("devin://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
             }
@@ -218,7 +218,7 @@ fn is_editor_installed(editor: RemoteEditor) -> bool {
                 return true;
             }
         }
-        return bins.iter().any(|bin| command_in_path(bin));
+        bins.iter().any(|bin| command_in_path(bin))
     }
 
     #[cfg(target_os = "windows")]
@@ -253,7 +253,7 @@ fn is_editor_installed(editor: RemoteEditor) -> bool {
                 }
             }
         }
-        return bins.iter().any(|bin| command_in_path(bin));
+        bins.iter().any(|bin| command_in_path(bin))
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -369,13 +369,9 @@ fn extract_plist_url_scheme(plist: &str) -> Option<String> {
     let mut rest = plist;
     while let Some(idx) = rest.find(marker) {
         let after = &rest[idx + marker.len()..];
-        let Some(arr_start) = after.find("<array>") else {
-            return None;
-        };
+        let arr_start = after.find("<array>")?;
         let arr = &after[arr_start + "<array>".len()..];
-        let Some(arr_end) = arr.find("</array>") else {
-            return None;
-        };
+        let arr_end = arr.find("</array>")?;
         let mut body = &arr[..arr_end];
         while let Some(s_start) = body.find("<string>") {
             let after_s = &body[s_start + "<string>".len()..];
@@ -558,10 +554,16 @@ impl Chosen {
     }
 
     fn write(&self, folder: &Path) {
+        fn clean_line(s: &str) -> String {
+            s.chars().filter(|&c| !matches!(c, '\n' | '\r')).collect()
+        }
+        fn clean_cell(s: &str) -> String {
+            s.chars().filter(|&c| !matches!(c, '\n' | '\r' | '\t')).collect()
+        }
         let _ = std::fs::create_dir_all(folder);
         let mut out = format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key());
         for (agent, model) in &self.pinned {
-            out.push_str(&format!("{PIN}={agent}\t{model}\n"));
+            out.push_str(&format!("{PIN}={}\t{}\n", clean_cell(agent), clean_cell(model)));
         }
         if let Some(width) = self.stage_width {
             out.push_str(&format!("{STAGE_WIDTH}={}\n", width.round() as u32));
@@ -579,15 +581,15 @@ impl Chosen {
             out.push_str(&format!("{REMOTE_EDITOR}={}\n", editor.key()));
         }
         if !self.custom_editor_name.trim().is_empty() {
-            out.push_str(&format!("{REMOTE_EDITOR_NAME}={}\n", self.custom_editor_name.trim()));
+            out.push_str(&format!("{REMOTE_EDITOR_NAME}={}\n", clean_line(self.custom_editor_name.trim())));
         }
         if !self.custom_editor_uri.trim().is_empty() {
-            out.push_str(&format!("{REMOTE_EDITOR_URI}={}\n", self.custom_editor_uri.trim()));
+            out.push_str(&format!("{REMOTE_EDITOR_URI}={}\n", clean_line(self.custom_editor_uri.trim())));
         }
         let mut ssh: Vec<(&String, &String)> = self.ssh_hosts.iter().collect();
         ssh.sort_by(|a, b| a.0.cmp(b.0));
         for (host_id, target) in ssh {
-            out.push_str(&format!("{SSH_HOST}={host_id}\t{target}\n"));
+            out.push_str(&format!("{SSH_HOST}={}\t{}\n", clean_cell(host_id), clean_cell(target)));
         }
         if !self.preview_tunnels {
             out.push_str(&format!("{PREVIEW_TUNNELS}=off\n"));
@@ -601,9 +603,11 @@ impl Chosen {
         if !self.spell_check {
             out.push_str(&format!("{SPELL_CHECK}=off\n"));
         }
-        out.push_str(&format!("{WELCOMED}={}\n", self.welcomed.join(",")));
+        let welcomed: Vec<String> =
+            self.welcomed.iter().map(|s| s.chars().filter(|&c| !matches!(c, '\n' | '\r' | ',')).collect()).collect();
+        out.push_str(&format!("{WELCOMED}={}\n", welcomed.join(",")));
         for key in &self.muted {
-            out.push_str(&format!("{MUTED}={key}\n"));
+            out.push_str(&format!("{MUTED}={}\n", clean_line(key)));
         }
         let tmp = folder.join("prefs.tmp");
         if std::fs::write(&tmp, out).is_ok() {
