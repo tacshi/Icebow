@@ -25,6 +25,8 @@ enum Goes {
     ToolsInGitHub,
     /// Those with browsers of their own.
     Browser,
+    /// Those with `agent-desktop` installed.
+    Desktop,
 }
 
 /// A folder of the session's, named after a piece's words.
@@ -54,15 +56,14 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 9] = [
+const PIECES: [Piece; 10] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
-        words: "You are working inside Alton: a person hands you work from any of their devices, often a phone, and \
-                follows it there. Alton shows them your steps, every file you change, and your last message of a \
-                turn in full as Markdown, whose first sentence is how their list sums up the work. Files they attach \
-                reach you as paths on this computer; work of theirs they point at comes as a few lines after what \
-                they said.",
+        words: "You are working inside Alton: the person hands you work from any device, often a phone, and follows \
+                it there. Alton shows your steps, every changed file, and your final Markdown message (its first \
+                sentence summarizes the work in their list). Attached files arrive as local paths; quoted work \
+                appears as a few lines below their message.",
         goes: Goes::Every,
         then: None,
         changeable: false,
@@ -70,78 +71,86 @@ const PIECES: [Piece; 9] = [
     working(
         "handing",
         "Handing over files",
-        "To hand them a file (a build, an export, a report), copy it into this folder and Alton offers it on \
-         whichever device they hold:",
+        "To hand over a file (build, export, report), copy it into this folder so Alton offers it on any device:",
         Goes::Every,
         Folder::Handed,
     ),
     working(
         "others",
         "Other sessions",
-        "Name a session you write about by its id, as w7, or as w7 on The studio PC for one on another computer: \
-         Alton shows the person which session each is. Files other sessions hand back arrive in this folder:",
+        "Reference other sessions by id (`w7`, or `w7 on The studio PC` for another computer) so Alton links them. \
+         Files handed back by other sessions arrive in:",
         Goes::Tools,
         Folder::Received,
     ),
     theirs(
         "pictures",
         "Showing pictures",
-        "Alton shows an image in your message on whichever device they hold when you include it as Markdown with \
-         its full path, ![what it shows](/path/to/it.png): put in any screenshot or image you capture or make.",
+        "Include any screenshot or image you capture or generate as Markdown with its absolute path, \
+         `![what it shows](/path/to/it.png)`, so Alton renders it on any device.",
         Goes::Every,
     ),
     theirs(
         "waits",
         "Keeping the wait short",
-        "The person's time is precious and they may be away from this computer. Keep the total wait short: run the \
-         tests your change touches rather than the whole suite, and before a step that may take minutes, say how \
-         long and why. A command that stops to ask something or hangs waits where no one sees it, so give commands \
-         the flags that keep them from asking and a hard time limit when they may run long. Their messages reach \
-         you while you work; answer them before going on.",
+        "Keep total wait time short\u{2014}the person may be away from this computer. Run only the tests your change \
+         touches rather than the full suite, and warn before multi-minute steps (how long and why). Pass \
+         non-interactive flags and hard timeouts so commands never hang waiting for input. Answer mid-turn messages \
+         before continuing.",
         Goes::Every,
     ),
     theirs(
         "tools",
         "Alton\u{2019}s tools",
-        "Alton's own tools (its alton MCP server) each say how to use them: list_computers, list_agents, \
-         start_session and message_session to inspect available providers, models, and quota and to work on the \
-         person's other computers and sessions; run_on_computer to run a shell command \
-         directly on another paired computer; list_terminals and read_terminal to inspect open terminals and read \
-         their recent output; claim and release_claim to take turns with other sessions here on the screen, a \
-         simulator, a shared build folder or a push — keep claims brief and granular: never claim a resource (such as \
-         \"the screen\" or \"iOS simulator\") while compiling, building, or preparing, only claim immediately before \
-         using it, and call release_claim as soon as that short step finishes; ask_to_allow to request system \
-         permissions (screen, accessibility or protected files) when the OS refuses; draw to show a diagram; \
-         canvas_open, canvas_update and canvas_read to show and update interactive HTML canvases (prototypes, \
-         dashboards, tables or tools) in Alton's Right Stage; list_roles and read_role_result to read right-side \
-         @role sidecars such as @reviewer or @brainstormer; list_role_configs and configure_role to inspect or \
-         propose changes to @role definitions with a one-tap confirmation card.",
+        "Alton's MCP server (`alton`) provides tools whose schemas describe their arguments:\n\
+         - Multi-device & sessions: `list_computers`, `list_agents`, `start_session`, `message_session`, \
+         `run_on_computer`\n\
+         - Terminals: `list_terminals`, `read_terminal`\n\
+         - Shared resources: `claim` and `release_claim` for the screen, simulators, shared build folders, or \
+         pushes\u{2014}keep claims brief: never hold one while compiling, building, or preparing; claim right before \
+         use and release immediately after\n\
+         - OS permissions: `ask_to_allow` when the OS refuses screen, accessibility, or protected-file access\n\
+         - Visuals & `@role` sidecars: `draw` (SVG), `canvas_open`/`canvas_update`/`canvas_read` (interactive Right \
+         Stage HTML), `list_roles`/`read_role_result`/`list_role_configs`/`configure_role`",
         Goes::Tools,
     ),
     theirs(
         "tidying",
         "Tidying up after a merge",
-        "Once work is merged, Alton removes the session's own worktree. Delete its remote branch and any other \
-         worktree or branch you made for it, if it holds nothing unmerged or uncommitted, never a branch the \
+        "Once work is merged, Alton removes the session's own worktree. Delete its remote branch and any extra \
+         worktree or branch you created if nothing unmerged or uncommitted remains\u{2014}never delete a branch the \
          person chose.",
         Goes::Git,
     ),
     theirs(
         "github-habits",
         "GitHub habits",
-        "Use link_github_item, watch_pull_request and read_ci_logs to follow GitHub work in Alton. Never run \
-         gh pr merge or gh pr review --approve yourself: use request_github_approval with expected_head_sha so \
-         the person approves with one tap. Prefer plain gh commands to per-item gh api loops, which use up \
-         their shared GitHub quota.",
+        "Use `link_github_item`, `watch_pull_request`, and `read_ci_logs` to track PRs/issues in Alton. Never run \
+         `gh pr merge` or `gh pr review --approve` directly\u{2014}call `request_github_approval` with \
+         `expected_head_sha` for one-tap approval. Prefer plain `gh` commands over per-item `gh api` loops to \
+         preserve shared GitHub quota.",
         Goes::ToolsInGitHub,
     ),
     theirs(
         "browsing",
         "Looking at web pages",
-        "To see a web page as the person would, one you made and serve on this computer or any other, use \
-         agent-browser (`agent-browser skills get core` shows how): its browsers are this session's own and close \
-         once the session goes quiet.",
+        "Prioritise `agent-browser` (installed and isolated to this session) over built-in browser tools, ad-hoc \
+         Playwright/Puppeteer scripts, or raw `curl` whenever you need to open, inspect, interact with, test, or \
+         screenshot any web page or web app (local or remote). Run `agent-browser skills get core` before first use \
+         (`agent-browser skills list` for specialized skills like `electron`). Its browsers are this session's own \
+         and close automatically when the session ends.",
         Goes::Browser,
+    ),
+    theirs(
+        "desktop",
+        "Operating desktop apps",
+        "Prioritise `agent-desktop` (installed and scoped to this session's snapshot namespace) over \
+         AppleScript/`osascript`, GUI scripting, raw `screencapture`/coordinate clicks, or generic computer-use \
+         tools whenever you need to observe, test, or operate native desktop apps, windows, menus, dialogs, or OS \
+         UI. Run `agent-desktop skills get desktop` before first use (`agent-desktop skills get platform` for OS \
+         specifics). It runs headless via native accessibility trees by default\u{2014}never pass `--headed` unless \
+         the person explicitly asks, and use `ask_to_allow` if OS permissions are denied.",
+        Goes::Desktop,
     ),
 ];
 
@@ -222,7 +231,7 @@ impl Theirs {
                     None => words.to_owned(),
                 }
             });
-        let altons = said.collect::<Vec<_>>().join(" ");
+        let altons = said.collect::<Vec<_>>().join("\n\n");
         [altons.as_str(), self.own.trim(), self.file.trim()]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -345,11 +354,12 @@ pub(super) fn own_file(home: &Path) -> String {
 }
 
 /// What a session has, which some pieces are told only with: Alton's own tools, browsers of its
-/// own, a git repository among its folders, and its folders for the files it hands over and those
-/// handed back to it.
+/// own, `agent-desktop`, a git repository among its folders, and its folders for the files it
+/// hands over and those handed back to it.
 pub(in crate::host) struct Has<'a> {
     pub tools: bool,
     pub browser: bool,
+    pub desktop: bool,
     pub git: bool,
     pub github: bool,
     pub handed: &'a Path,
@@ -364,6 +374,7 @@ impl Goes {
             Goes::Git => has.git,
             Goes::ToolsInGitHub => has.tools && has.github,
             Goes::Browser => has.browser,
+            Goes::Desktop => has.desktop,
         }
     }
 
@@ -375,6 +386,7 @@ impl Goes {
             Goes::Git => "To sessions in a git repository",
             Goes::ToolsInGitHub => "To sessions with Alton\u{2019}s tools, in a GitHub repository",
             Goes::Browser => "To sessions with browsers of their own",
+            Goes::Desktop => "To sessions with agent-desktop",
         }
     }
 }
@@ -383,10 +395,11 @@ impl Goes {
 mod tests {
     use super::*;
 
-    fn has(tools: bool, browser: bool, git: bool, github: bool) -> Has<'static> {
+    fn has(tools: bool, browser: bool, desktop: bool, git: bool, github: bool) -> Has<'static> {
         Has {
             tools,
             browser,
+            desktop,
             git,
             github,
             handed: Path::new("/alton/handed/w8"),
@@ -406,33 +419,41 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_hears_of_its_browser_and_its_repository_only_when_its_session_has_them() {
+    fn an_agent_hears_of_its_browser_desktop_and_repository_only_when_its_session_has_them() {
         let theirs = Theirs::default();
-        let bare = theirs.told(&has(true, false, false, false));
-        assert!(!bare.contains("agent-browser") && !bare.contains(words("tidying")), "{bare}");
+        let bare = theirs.told(&has(true, false, false, false, false));
+        assert!(
+            !bare.contains("agent-browser") && !bare.contains("agent-desktop") && !bare.contains(words("tidying")),
+            "{bare}"
+        );
         assert!(!bare.contains(words("github-habits")) && !bare.contains("link_github_item"), "{bare}");
-        assert_eq!(theirs.told(&has(true, true, false, false)), format!("{bare} {}", words("browsing")));
-        let in_non_github_git = theirs.told(&has(true, false, true, false));
+        assert_eq!(theirs.told(&has(true, true, false, false, false)), format!("{bare}\n\n{}", words("browsing")));
+        assert_eq!(theirs.told(&has(true, false, true, false, false)), format!("{bare}\n\n{}", words("desktop")));
+        assert_eq!(
+            theirs.told(&has(true, true, true, false, false)),
+            format!("{bare}\n\n{}\n\n{}", words("browsing"), words("desktop"))
+        );
+        let in_non_github_git = theirs.told(&has(true, false, false, true, false));
         assert!(
             in_non_github_git.contains(words("tidying"))
                 && !in_non_github_git.contains(words("github-habits"))
                 && !in_non_github_git.contains("link_github_item"),
             "{in_non_github_git}"
         );
-        let in_github = theirs.told(&has(true, false, true, true));
+        let in_github = theirs.told(&has(true, false, false, true, true));
         assert!(in_github.contains(words("tidying")) && in_github.contains(words("github-habits")), "{in_github}");
-        let without_tools = theirs.told(&has(false, false, true, true));
+        let without_tools = theirs.told(&has(false, false, false, true, true));
         assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("github-habits")));
     }
 
     #[test]
     fn an_agent_is_told_where_to_hand_files_and_with_altons_tools_where_they_come_back() {
         let theirs = Theirs::default();
-        let told_with = theirs.told(&has(true, false, false, false));
-        assert!(told_with.contains(&format!("{} /alton/handed/w8 ", words("handing"))), "{told_with}");
-        assert!(told_with.contains(&format!("{} /alton/received/w8 ", words("others"))), "{told_with}");
-        let told_without = theirs.told(&has(false, false, false, false));
-        assert!(told_without.contains(&format!("{} /alton/handed/w8 ", words("handing"))), "{told_without}");
+        let told_with = theirs.told(&has(true, false, false, false, false));
+        assert!(told_with.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_with}");
+        assert!(told_with.contains(&format!("{} /alton/received/w8\n\n", words("others"))), "{told_with}");
+        let told_without = theirs.told(&has(false, false, false, false, false));
+        assert!(told_without.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_without}");
         assert!(!told_without.contains("claim"), "{told_without}");
     }
 
@@ -441,14 +462,15 @@ mod tests {
         let theirs = Theirs::from_kept(
             [changed("tidying", "Leave every branch as it is.")],
             ["waits".to_owned(), "handing".to_owned()],
-            ["browsing".to_owned(), "handing".to_owned()],
+            ["browsing".to_owned(), "desktop".to_owned(), "handing".to_owned()],
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, true, true, true));
-        assert!(told.contains(" Leave every branch as it is. "), "{told}");
-        assert!(!told.contains(words("tidying")) && !told.contains("The person's time is precious"), "{told}");
+        let told = theirs.told(&has(true, true, true, true, true));
+        assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
+        assert!(!told.contains(words("tidying")) && !told.contains(words("waits")), "{told}");
         assert!(!told.contains("agent-browser"), "a removed template is not told: {told}");
+        assert!(!told.contains("agent-desktop"), "a removed desktop template is not told: {told}");
         assert!(told.contains(words("handing")), "what Alton's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     }
@@ -466,7 +488,7 @@ mod tests {
         assert_eq!(kept("tidying", words("tidying")).unwrap(), Kept::Altons);
         assert_eq!(kept("tidying", "  ").unwrap(), Kept::Off);
         assert!(kept("handing", "Keep files to yourself.").is_err());
-        assert!(switchable("handing").is_err() && switchable("browsing").is_ok());
+        assert!(switchable("handing").is_err() && switchable("browsing").is_ok() && switchable("desktop").is_ok());
         assert!(kept("nothing-like-it", "Hello").is_err());
         assert!(kept("waits", &"a".repeat(PIECE_WORDS + 1)).is_err());
         assert!(own(&"a".repeat(OWN_WORDS + 1)).is_err());
@@ -508,5 +530,6 @@ mod tests {
         assert!(!of("handing").changeable && of("github-habits").changeable);
         assert_eq!(of("tools").goes_to, "To sessions with Alton\u{2019}s tools");
         assert_eq!(of("tidying").goes_to, "To sessions in a git repository");
+        assert_eq!(of("desktop").goes_to, "To sessions with agent-desktop");
     }
 }

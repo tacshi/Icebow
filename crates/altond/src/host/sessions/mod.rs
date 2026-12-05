@@ -1061,12 +1061,20 @@ impl Sessions {
             (store.agent_session(session)?, store.allowed(session)?)
         };
         let browser = agent::Browser::for_session(session);
+        let desktop = agent::Desktop::for_session(session);
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
-        let has =
-            Has { tools: tool.is_some(), browser: browser.is_some(), git, github, handed: &outbox, received: &inbox };
+        let has = Has {
+            tools: tool.is_some(),
+            browser: browser.is_some(),
+            desktop: desktop.is_some(),
+            git,
+            github,
+            handed: &outbox,
+            received: &inbox,
+        };
         let mut told = self.setup.told(&has);
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
         let read_only = role_meta.as_ref().is_some_and(|r| r.access == alton_proto::RoleAccess::ReadOnly);
@@ -1104,6 +1112,7 @@ impl Sessions {
             tool,
             allowed,
             browser: browser.clone(),
+            desktop,
             told,
             before,
             guardian: self.setup.guardian(),
@@ -1172,6 +1181,7 @@ impl Sessions {
         let has = Has {
             tools: start.tool.is_some(),
             browser: start.browser.is_some(),
+            desktop: start.desktop.is_some(),
             git,
             github,
             handed: &start.outbox,

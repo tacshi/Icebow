@@ -260,7 +260,7 @@ fn the_persons_words_reach_each_new_session_in_place_of_altons_and_after_them() 
         _ => None,
     });
     assert!(!told.contains("Alton removes the session"), "{told}");
-    assert!(told.contains(&piece("handing").altons[..40]) && !told.contains("The person's time is precious"), "{told}");
+    assert!(told.contains(&piece("handing").altons[..40]) && !told.contains(&piece("waits").altons[..30]), "{told}");
     assert!(told.contains("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     assert!(own.does(set("instruction:tidying", &piece("tidying").altons)));
     assert!(own.does(set("instruction:waits", &piece("waits").altons)));
