@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     future::Future,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -44,6 +44,7 @@ const RELAY_WAIT: Duration = Duration::from_secs(6);
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
 const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
+const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
 const TRUSTED_STREAMS: usize = 128;
@@ -226,16 +227,39 @@ impl Door {
                     }
                     bail!("that port is not open to this device");
                 }
-                let mut result =
-                    tokio::time::timeout(LOCAL_CONNECT_WAIT, TcpStream::connect((Ipv4Addr::LOCALHOST, port)))
-                        .await
-                        .context("timed out reaching that port")?
-                        .context("nothing answers on that port")?;
+                let mut result = tokio::time::timeout(LOCAL_CONNECT_WAIT, connect_loopback(port))
+                    .await
+                    .context("timed out reaching that port")?
+                    .context("nothing answers on that port")?;
                 let mut device = tokio::io::join(recv, send);
                 tokio::io::copy_bidirectional(&mut result, &mut device).await?;
                 Ok(())
             }
         }
+    }
+}
+
+/// Connects to a local server listening on `port`, preferring IPv4 loopback (`127.0.0.1`) and
+/// falling back to IPv6 loopback (`::1`) after a brief head start (or immediately if IPv4 refuses).
+async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
+    let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    tokio::pin!(v4);
+    match tokio::time::timeout(LOOPBACK_IPV4_HEAD_START, &mut v4).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(v4_err)) => return TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.map_err(|_| v4_err),
+        Err(_) => {}
+    }
+    let v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port));
+    tokio::pin!(v6);
+    tokio::select! {
+        res = &mut v4 => match res {
+            Ok(stream) => Ok(stream),
+            Err(v4_err) => v6.await.map_err(|_| v4_err),
+        },
+        res = &mut v6 => match res {
+            Ok(stream) => Ok(stream),
+            Err(_) => v4.await,
+        },
     }
 }
 
@@ -444,5 +468,85 @@ mod tests {
     #[ignore = "talks to iroh's public relays: pass --ignored"]
     fn bytes_cross_a_relay_when_there_is_no_other_way() {
         crossing("relayed", &Relays::Public);
+    }
+
+    #[test]
+    fn open_tcp_reaches_ipv4_and_ipv6_only_loopback_servers() {
+        struct OpenAll;
+        impl Gate for OpenAll {
+            fn trusts(&self, _device: &DeviceId) -> bool {
+                true
+            }
+            fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+                true
+            }
+            fn speak(
+                &self,
+                _device: DeviceId,
+                _hears: Hears,
+                _says: Says,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async {})
+            }
+            fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+                true
+            }
+        }
+
+        let folder = folder("open-tcp-loopback");
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let v4_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let v4_port = v4_listener.local_addr().unwrap().port();
+            let v4_task = tokio::spawn(async move {
+                let (mut sock, _) = v4_listener.accept().await.unwrap();
+                let mut buf = [0u8; 4];
+                sock.read_exact(&mut buf).await.unwrap();
+                tokio::io::AsyncWriteExt::write_all(&mut sock, b"v4ok").await.unwrap();
+            });
+
+            let v6_listener = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.ok();
+            let v6_port = v6_listener.as_ref().map(|l| l.local_addr().unwrap().port());
+            let v6_task = v6_listener.map(|listener| {
+                tokio::spawn(async move {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    let mut buf = [0u8; 4];
+                    sock.read_exact(&mut buf).await.unwrap();
+                    tokio::io::AsyncWriteExt::write_all(&mut sock, b"v6ok").await.unwrap();
+                })
+            });
+
+            let listening = listen(&folder.join("host.key"), Arc::new(OpenAll), &Relays::Off).await.unwrap();
+            let reach = listening.linked().reach().await;
+            let device = carrier::endpoint(SecretKey::generate(), false, &Relays::Off, None).await.unwrap();
+            let host = carrier::address(&listening.linked().host, &reach).unwrap();
+            let connection =
+                tokio::time::timeout(Duration::from_secs(5), device.connect(host, ALPN)).await.unwrap().unwrap();
+
+            // IPv4 loopback
+            let (mut send, mut recv) = connection.open_bi().await.unwrap();
+            carrier::send_open(&mut send, &Open::Tcp { port: v4_port }).await.unwrap();
+            send.write_all(b"ping").await.unwrap();
+            let mut reply = [0u8; 4];
+            recv.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"v4ok");
+            v4_task.await.unwrap();
+
+            // IPv6-only loopback (when IPv6 loopback is available on the test machine)
+            if let (Some(port), Some(task)) = (v6_port, v6_task) {
+                let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                carrier::send_open(&mut send, &Open::Tcp { port }).await.unwrap();
+                send.write_all(b"ping").await.unwrap();
+                let mut reply = [0u8; 4];
+                recv.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"v6ok");
+                task.await.unwrap();
+            }
+
+            connection.close(0u32.into(), b"done");
+            device.close().await;
+            listening.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

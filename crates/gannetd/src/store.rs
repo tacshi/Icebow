@@ -311,6 +311,51 @@ pub(crate) struct MadePlace {
     pub held_elsewhere: Vec<String>,
 }
 
+/// Pure database projection for a session's `made = 1` repositories, resolved outside the `Store`
+/// lock so filesystem checks and `git remote get-url origin` never block concurrent store readers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawMadePlace {
+    pub folder: PathBuf,
+    pub branches: Vec<String>,
+    pub links: Vec<(String, u64, String, String)>,
+    pub held_elsewhere: Vec<String>,
+}
+
+impl RawMadePlace {
+    /// Filters to git repositories and matches PR links against the folder's GitHub slug.
+    /// Avoids invoking `slug_of` when no link carries a repository slug to match against.
+    pub(crate) fn resolve(
+        self,
+        mut is_repo: impl FnMut(&Path) -> bool,
+        mut slug_of: impl FnMut(&Path) -> Option<String>,
+    ) -> Option<MadePlace> {
+        if !is_repo(&self.folder) {
+            return None;
+        }
+        let needs_slug = self.links.iter().any(|(repo, _, _, _)| !repo.is_empty());
+        let slug = if needs_slug { slug_of(&self.folder) } else { None };
+        let mut merged_prs = Vec::new();
+        let mut open_prs = Vec::new();
+        for (repo, num, state, sha) in self.links {
+            if !repo.is_empty() && slug.as_deref() != Some(repo.as_str()) {
+                continue;
+            }
+            if state == "merged" {
+                merged_prs.push((num, sha));
+            } else if !sha.is_empty() {
+                open_prs.push((num, sha));
+            }
+        }
+        Some(MadePlace {
+            folder: self.folder,
+            branches: self.branches,
+            merged_prs,
+            open_prs,
+            held_elsewhere: self.held_elsewhere,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub position: u32,
@@ -1084,9 +1129,12 @@ impl Store {
     }
 
     /// Repositories where a settled or archived session created branches of its own (`made = 1`),
-    /// with the candidate branch names and merged PRs it left behind, excluding any branch still
+    /// with the candidate branch names and raw PR links it left behind, excluding any branch still
     /// held by another unsettled, unarchived session.
-    pub(crate) fn made_places(&self, session: &SessionId) -> Result<Vec<MadePlace>> {
+    ///
+    /// Performs only SQLite queries (no filesystem or `git` calls) so the caller can drop the
+    /// `Store` lock before resolving repositories and GitHub slugs via [`RawMadePlace::resolve`].
+    pub(crate) fn made_places(&self, session: &SessionId) -> Result<Vec<RawMadePlace>> {
         if !self.is_settled_or_archived(session)? {
             return Ok(Vec::new());
         }
@@ -1125,9 +1173,6 @@ impl Store {
         let mut places = Vec::new();
         for (pos, raw_folder) in rows {
             let folder = PathBuf::from(raw_folder);
-            if !crate::files::is_repository(&folder) {
-                continue;
-            }
             let mut branches = Vec::new();
             if !held_elsewhere.contains(&own) {
                 branches.push(own.clone());
@@ -1143,20 +1188,12 @@ impl Store {
                     branches.push(b);
                 }
             }
-            let slug = crate::files::repo_slug(&folder);
-            let mut merged_prs = Vec::new();
-            let mut open_prs = Vec::new();
-            for (repo, num, state, sha) in &links {
-                if !repo.is_empty() && slug.as_deref() != Some(repo.as_str()) {
-                    continue;
-                }
-                if state == "merged" {
-                    merged_prs.push((*num, sha.clone()));
-                } else if !sha.is_empty() {
-                    open_prs.push((*num, sha.clone()));
-                }
-            }
-            places.push(MadePlace { folder, branches, merged_prs, open_prs, held_elsewhere: held_elsewhere.clone() });
+            places.push(RawMadePlace {
+                folder,
+                branches,
+                links: links.clone(),
+                held_elsewhere: held_elsewhere.clone(),
+            });
         }
         Ok(places)
     }
@@ -3220,6 +3257,77 @@ mod tests {
         assert_eq!(store.canvases(Some(&SessionId("w1".into()))).unwrap().len(), 1);
         assert!(store.delete_canvas(&scope, gannet_proto::CANVAS_PRODUCER_AGENT, "pricing").unwrap());
         assert!(store.canvases(Some(&SessionId("w1".into()))).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
+        let (folder, mut store) = fresh("made-places-pure");
+        let missing = folder.join("nonexistent-repo");
+        let project = Project {
+            id: ProjectId("p1".into()),
+            name: "demo".into(),
+            path: missing.to_string_lossy().into_owned(),
+            repository: false,
+            branch: None,
+            github: false,
+            github_repo: None,
+            added_ms: 0,
+        };
+        let Event::Session { session, .. } = store
+            .start("Ship it", "Starting", &[project], Taken { agent: "a", choice: "auto", hops: 0 }, None)
+            .unwrap()
+        else {
+            panic!("expected session");
+        };
+        store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+        assert!(store.settled(&session.id).unwrap().is_some());
+
+        // `made_places` returns the raw DB row even when the path does not exist on disk.
+        let raw = store.made_places(&session.id).unwrap();
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].folder, missing);
+        assert_eq!(raw[0].branches, vec![format!("gannet/{}", session.id.0)]);
+        assert!(raw[0].links.is_empty());
+
+        // Resolving filters non-repositories without calling slug_of.
+        let mut slug_calls = 0;
+        let filtered = raw[0].clone().resolve(|_| false, |_| {
+            slug_calls += 1;
+            Some("acme/demo".into())
+        });
+        assert!(filtered.is_none());
+        assert_eq!(slug_calls, 0);
+
+        // Resolving a repository with no repo-qualified links skips slug_of completely.
+        let resolved_no_links = raw[0].clone().resolve(|_| true, |_| {
+            slug_calls += 1;
+            Some("acme/demo".into())
+        });
+        assert!(resolved_no_links.is_some());
+        assert_eq!(slug_calls, 0);
+
+        // Resolving repo-qualified links invokes slug_of once and matches only the folder's repo.
+        let with_links = RawMadePlace {
+            links: vec![
+                ("acme/demo".into(), 10, "merged".into(), "aaa".into()),
+                ("acme/other".into(), 11, "merged".into(), "bbb".into()),
+                ("acme/demo".into(), 12, "open".into(), "ccc".into()),
+                ("acme/demo".into(), 13, "open".into(), String::new()),
+                (String::new(), 14, "merged".into(), "ddd".into()),
+            ],
+            ..raw[0].clone()
+        };
+        let resolved = with_links
+            .resolve(|_| true, |_| {
+                slug_calls += 1;
+                Some("acme/demo".into())
+            })
+            .unwrap();
+        assert_eq!(slug_calls, 1);
+        assert_eq!(resolved.merged_prs, vec![(10, "aaa".into()), (14, "ddd".into())]);
+        assert_eq!(resolved.open_prs, vec![(12, "ccc".into())]);
+
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
