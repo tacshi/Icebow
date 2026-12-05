@@ -35,6 +35,16 @@ pub(super) struct Bars {
     pub terminal_host: Signal<Option<Host>>,
 }
 
+fn screen_symbol(host: Host) -> &'static str {
+    if host.asking() {
+        "display.trianglebadge.exclamationmark"
+    } else if host.looking().is_some() {
+        "display"
+    } else {
+        "monochrome:display"
+    }
+}
+
 impl Bars {
     fn new_session(self) -> BarButton {
         let Self { desk, field, composing, .. } = self;
@@ -53,23 +63,27 @@ impl Bars {
         let actions = move || {
             looking::screen_hosts(desk)
                 .into_iter()
-                .map(|host| {
-                    let symbol = if host.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
-                    BarAction {
-                        key: format!("look-at-screen:{}", host.key()).into(),
-                        icon: Icon::Screen,
-                        symbol,
-                        name: looking::host_action_name(host),
-                        checked: false,
-                        press: Rc::new(move || looking::look_at(desk, host)),
-                    }
+                .map(|host| BarAction {
+                    key: format!("look-at-screen:{}", host.key()).into(),
+                    icon: Icon::Screen,
+                    symbol: screen_symbol(host),
+                    name: looking::host_action_name(host),
+                    checked: false,
+                    press: Rc::new(move || looking::look_at(desk, host)),
                 })
                 .collect()
         };
-        BarButton::menu("look-at-screen", Icon::Screen, "display", move || looking::button_name(desk), actions)
-            .press_single()
-            .shown_when(move || !looking::screen_hosts(desk).is_empty())
-            .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
+        BarButton::menu(
+            "look-at-screen",
+            Icon::Screen,
+            "monochrome:display",
+            move || looking::button_name(desk),
+            actions,
+        )
+        .press_single()
+        .shown_when(move || !looking::screen_hosts(desk).is_empty())
+        .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
+        .open_while(move || looking::active_host(desk).is_some(), "display")
     }
 
     /// The unified computer menu on phones: Screen (when available), Simulator (when available),
@@ -90,23 +104,21 @@ impl Bars {
             let mut items = Vec::with_capacity(screens.len() + 2);
             if screens.len() == 1 {
                 let target = screens[0];
-                let symbol = if target.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
                 let label = if target.asking() { "Screen: its system is asking" } else { "Screen" };
                 items.push(BarAction {
                     key: "look-at-screen".into(),
                     icon: Icon::Screen,
-                    symbol,
+                    symbol: screen_symbol(target),
                     name: label.into(),
                     checked: false,
                     press: Rc::new(move || looking::look_at(desk, target)),
                 });
             } else {
                 for target in screens {
-                    let symbol = if target.asking() { "display.trianglebadge.exclamationmark" } else { "display" };
                     items.push(BarAction {
                         key: format!("look-at-screen:{}", target.key()).into(),
                         icon: Icon::Screen,
-                        symbol,
+                        symbol: screen_symbol(target),
                         name: format!("Screen \u{00b7} {}", looking::host_action_name(target)).into(),
                         checked: false,
                         press: Rc::new(move || looking::look_at(desk, target)),
@@ -116,12 +128,13 @@ impl Bars {
             let stage = desk.stage();
             let sims = host.simulators();
             if sims.current().is_some() {
+                let open = stage.is_surface_open(&SurfaceId::simulator());
                 items.push(BarAction {
                     key: simulator::KEY.into(),
                     icon: Icon::Phone,
-                    symbol: "iphone",
+                    symbol: if open { "iphone" } else { "monochrome:iphone" },
                     name: simulator::name(sims),
-                    checked: stage.is_surface_open(&SurfaceId::simulator()),
+                    checked: open,
                     press: Rc::new(move || {
                         stage.toggle(SurfaceId::simulator());
                     }),
@@ -142,10 +155,10 @@ impl Bars {
             items
         };
         let stage = desk.stage();
-        BarButton::menu("computer-tools", Icon::Computer, "display", name, actions)
+        BarButton::menu("computer-tools", Icon::Computer, "monochrome:display", name, actions)
             .shown_when(move || host().has_host() || !looking::screen_hosts(desk).is_empty())
             .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
-            .open_while(move || stage.is_open(), "display")
+            .open_while(move || stage.is_open() || looking::active_host(desk).is_some(), "display")
     }
 
     fn settings(self) -> BarButton {

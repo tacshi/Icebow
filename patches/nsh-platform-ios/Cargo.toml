@@ -357,6 +357,8 @@ features = [
     "UIGestureRecognizer",
     "UIGraphics",
     "UIImage",
+    "UIImageConfiguration",
+    "UIImageSymbolConfiguration",
     "UIInterface",
     "UILabel",
     "UILayoutGuide",
