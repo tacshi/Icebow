@@ -248,6 +248,19 @@ pub(crate) struct RoleCard {
     pub asked: SharedString,
 }
 
+/// A child session started from this session via `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpawnedCard {
+    pub child: SessionId,
+    pub computer: SharedString,
+    pub here: bool,
+    pub agent: SharedString,
+    pub model: SharedString,
+    pub effort: SharedString,
+    pub swapped_from: SharedString,
+    pub asked: SharedString,
+}
+
 /// A role's hook offering to run it: `why`, and what it would be `ask`ed, offered `at` (ms).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RoleOfferCard {
@@ -267,6 +280,7 @@ pub(crate) enum Block {
     Visual(Visual),
     Canvas(CanvasCard),
     Role(RoleCard),
+    Spawned(SpawnedCard),
     RoleOffer(RoleOfferCard),
 }
 
@@ -632,6 +646,22 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
                 }
                 built.mark(step.at);
             }
+            By::Spawned => {
+                built.close(step.at, Stands::Done);
+                if let Some(spawned) = &step.spawned {
+                    built.blocks.push(Block::Spawned(SpawnedCard {
+                        child: spawned.child.clone(),
+                        computer: spawned.computer.clone().into(),
+                        here: spawned.here,
+                        agent: spawned.agent.clone().into(),
+                        model: spawned.model.clone().into(),
+                        effort: spawned.effort.clone().into(),
+                        swapped_from: spawned.swapped_from.clone().into(),
+                        asked: step.text.clone().into(),
+                    }));
+                }
+                built.mark(step.at);
+            }
             By::RoleOffer => {
                 built.close(step.at, Stands::Done);
                 if let Some(offer) = &step.offer {
@@ -686,7 +716,13 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
         match block {
             Block::Said(said) => next = said.back.filter(|back| back.fork).map(|back| Fork::Before(back.said)),
             Block::Answer(Answer { reply: Some(reply), .. }) => reply.fork = next,
-            Block::Answer(_) | Block::Work(_) | Block::Visual(_) | Block::Canvas(_) | Block::Role(_) | Block::RoleOffer(_) => {}
+            Block::Answer(_)
+            | Block::Work(_)
+            | Block::Visual(_)
+            | Block::Canvas(_)
+            | Block::Role(_)
+            | Block::Spawned(_)
+            | Block::RoleOffer(_) => {}
         }
     }
 }
@@ -707,6 +743,7 @@ mod tests {
             drawn: None,
             canvas: None,
             role: None,
+            spawned: None,
             files: Vec::new(),
             mentions: Vec::new(),
             todos: Vec::new(),
@@ -854,6 +891,7 @@ mod tests {
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
                 Block::Role(_) => "role",
+                Block::Spawned(_) => "spawned",
                 Block::RoleOffer(_) => "role offer",
             })
             .collect();
@@ -912,6 +950,7 @@ mod tests {
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
                 Block::Role(_) => "role",
+                Block::Spawned(_) => "spawned",
                 Block::RoleOffer(_) => "role offer",
             })
             .collect();

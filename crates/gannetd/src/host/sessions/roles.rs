@@ -879,6 +879,7 @@ fn save_role_request(
                 plan: None,
                 questions: Vec::new(),
                 details,
+                errand: None,
             }
         }
         Some(cur) => {
@@ -958,6 +959,7 @@ fn save_role_request(
                 plan: None,
                 questions: Vec::new(),
                 details,
+                errand: None,
             }
         }
     }
@@ -991,6 +993,7 @@ fn delete_role_request(handle: &str, cur: &RoleSpec, all_agents: &[AgentOffer], 
         plan: None,
         questions: Vec::new(),
         details,
+        errand: None,
     }
 }
 

@@ -184,6 +184,34 @@ fn an_ended_session_is_put_away_brought_back_and_is_back_when_it_goes_on() {
 }
 
 #[test]
+fn a_session_is_pinned_unpinned_and_unpinned_when_archived() {
+    let home = home("pin");
+    let _host = host(&home, 300);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Keep on top", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: true }));
+    sessions_when(&updates, |sessions| sessions[0].pinned);
+    sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done);
+    assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
+    let archived = sessions_when(&updates, |sessions| sessions[0].archived);
+    assert!(!archived[0].pinned, "archiving a pinned session unpins it");
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: true }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.starts_with("An archived session cannot be pinned"), "{why}");
+    assert!(device.does(Call::Archive { session: session.clone(), archived: false }));
+    sessions_when(&updates, |sessions| !sessions[0].archived);
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: true }));
+    sessions_when(&updates, |sessions| sessions[0].pinned);
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: false }));
+    sessions_when(&updates, |sessions| !sessions[0].pinned);
+}
+
+#[test]
 fn what_the_host_will_not_do_is_said_in_words() {
     let home = home("refuse");
     let _host = host(&home, 5);

@@ -124,7 +124,10 @@ impl ForeignNotificationHandler for Hears {
             DENIES => deny,
             _ => return,
         };
-        super::answer::give(home, Call::Choose { session, request, choice }, || {
+        super::answer::give(
+            home,
+            Call::Choose { session, request, choice, override_agent: None, override_chosen: Vec::new() },
+            || {
             let says = "Gannet could not reach your computer. Open it to answer there.";
             post("unanswered", "Your answer did not get through", says, |_| {});
         });

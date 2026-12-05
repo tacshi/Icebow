@@ -7,6 +7,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 mod asking;
 mod drawing;
+mod errand;
 mod glance;
 mod mention;
 mod notice;
@@ -17,6 +18,7 @@ pub(super) mod turn;
 mod words;
 
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
+pub use errand::{ErrandSelection, errand_request_body};
 pub use glance::{Spot, glance, steps_aside};
 pub use tile::{Glanced, glanced};
 pub use notice::{RoleCardStatus, RoleCards};
@@ -60,6 +62,8 @@ pub struct Face {
     pub holds: SharedString,
     /// Muted: notifications and badge increments are suppressed for this session.
     pub muted: bool,
+    /// Pinned above Working in the session list.
+    pub pinned: bool,
     /// Currently open as the companion session in the Right Stage.
     pub beside: bool,
 }
@@ -70,7 +74,7 @@ const RECEDED: f32 = 0.5;
 /// The project a row names: its first folder, and how many more it works in.
 fn project_line(folders: &[SharedString]) -> SharedString {
     match folders {
-        [] => "No folder".into(),
+        [] => "Chat".into(),
         [only] => only.clone(),
         [first, more @ ..] => format!("{first} +{}", more.len()).into(),
     }
@@ -81,9 +85,10 @@ fn project_line(folders: &[SharedString]) -> SharedString {
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
+    let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
-    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), beside, muted];
+    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), pinned, beside, muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -501,6 +506,10 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
     );
     let named =
         view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id).child(origin);
+    let pinned = move || face.with(|face| face.pinned);
+    let pinned_icon = when(pinned, || {
+        view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
+    });
     let muted = move || face.with(|face| face.muted);
     let muted_icon = when(muted, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
@@ -513,6 +522,7 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .text_color(|| theme().muted_foreground)
         .child(glyph)
         .child(named)
+        .child(pinned_icon)
         .child(beside_mark)
         .child(muted_icon)
         .child(time)
@@ -751,7 +761,7 @@ pub fn request_card<M>(
     asking_card(title, body, place, choices, means)
 }
 
-fn request_details(details: Vec<RequestDetail>) -> View {
+pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
     let items: Vec<View> = details
         .into_iter()
         .enumerate()
@@ -894,6 +904,13 @@ mod tests {
     }
 
     #[test]
+    fn project_line_says_chat_when_empty_and_names_folders_otherwise() {
+        assert_eq!(project_line(&[]), "Chat");
+        assert_eq!(project_line(&names(&["Gannet"])), "Gannet");
+        assert_eq!(project_line(&names(&["Gannet", "aSnap"])), "Gannet +1");
+    }
+
+    #[test]
     fn stacked_provider_icons_deduplicate_keep_active_last_and_cap_at_three() {
         assert_eq!(agent_icons(&names(&["Claude Code"])), vec![Icon::Claude]);
         assert_eq!(agent_icons(&names(&["Claude Code", "Antigravity"])), vec![Icon::Claude, Icon::Antigravity]);
@@ -936,6 +953,7 @@ mod tests {
             recedes: false,
             holds: SharedString::default(),
             muted: false,
+            pinned: false,
             beside: false,
         };
 
@@ -947,12 +965,18 @@ mod tests {
         let direct = face("w114", "Onboarding experience design", None);
         assert_eq!(row_name(&spawned), "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running");
         assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
+        let mut chat_row = direct.clone();
+        chat_row.folders.clear();
+        assert_eq!(row_name(&chat_row), "Onboarding experience design, Chat w114, Running");
         let mut beside_row = spawned.clone();
         beside_row.beside = true;
         assert_eq!(
             row_name(&beside_row),
             "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running, open beside"
         );
+        let mut pinned_row = direct.clone();
+        pinned_row.pinned = true;
+        assert_eq!(row_name(&pinned_row), "Onboarding experience design, Gannet w114, Running, pinned");
 
         #[component]
         fn RowHarness() -> impl IntoElement {
@@ -969,6 +993,7 @@ mod tests {
                 recedes: false,
                 holds: SharedString::default(),
                 muted: false,
+                pinned: false,
                 beside: false,
             };
             let direct_face = move || Face {
@@ -984,6 +1009,7 @@ mod tests {
                 recedes: false,
                 holds: SharedString::default(),
                 muted: false,
+                pinned: false,
                 beside: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {

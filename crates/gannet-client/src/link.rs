@@ -37,6 +37,18 @@ pub struct RoleOfferRef {
     pub why: String,
 }
 
+/// A child session started from this session via `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnedRef {
+    pub child: SessionId,
+    pub computer: String,
+    pub here: bool,
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    pub swapped_from: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
@@ -46,6 +58,7 @@ pub struct Step {
     pub drawn: Option<String>,
     pub canvas: Option<CanvasRef>,
     pub role: Option<RoleRef>,
+    pub spawned: Option<SpawnedRef>,
     pub offer: Option<RoleOfferRef>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<gannet_proto::Mention>,
@@ -70,6 +83,8 @@ pub enum By {
     Visual,
     Canvas,
     Role,
+    /// A child session spawned via `start_session`.
+    Spawned,
     /// A role's hook offering to run it.
     RoleOffer,
 }

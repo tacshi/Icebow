@@ -408,6 +408,7 @@ impl GitHub {
             plan: None,
             questions: Vec::new(),
             details: Vec::new(),
+            errand: None,
         };
         struct PendingApproval<'a>(&'a Arc<Sessions>, &'a SessionId, String);
         impl Drop for PendingApproval<'_> {

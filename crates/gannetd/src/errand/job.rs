@@ -90,6 +90,7 @@ fn approval_request(id: &str, place: &Place, computer: &str, asked: &AskedJob) -
         plan: None,
         questions: Vec::new(),
         details: Vec::new(),
+        errand: None,
     }
 }
 

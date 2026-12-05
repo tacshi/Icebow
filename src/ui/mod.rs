@@ -57,9 +57,9 @@ pub(crate) use quota::{
     quota_subtitle,
 };
 pub(crate) use session::{
-    Act, Answers, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot, SwipeAct, SwipeTone,
-    Waiting, asking_card, glance, glanced, offer_card, offering, picture, plan_name, plan_tile, questions_form,
-    request_card, steps_aside, unfolded, waiting_list,
+    Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
+    SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering, picture,
+    plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
     todos::todos_card,

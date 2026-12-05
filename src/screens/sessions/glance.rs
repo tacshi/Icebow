@@ -191,6 +191,7 @@ mod tests {
             plan: None,
             questions: Vec::new(),
             details: Vec::new(),
+            errand: None,
         };
         let asking = SessionSummary { request: Some(request), ..session("w4", SessionState::Waiting, 40) };
         let all = [

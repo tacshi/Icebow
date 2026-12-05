@@ -2380,6 +2380,7 @@ impl Host {
                     let agent = self.agent.get_untracked().unwrap_or_default();
                     let summary = SessionSummary {
                         role_hooks_muted: false,
+                        pinned: false,
                         id: SessionId(STARTING_ID.to_owned()),
                         title: title.clone(),
                         asked: Some(title),
@@ -2590,8 +2591,24 @@ impl Host {
     }
 
     pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
-        if !self.ask(Call::Choose { session: session.clone(), request: request.to_owned(), choice: choice.to_owned() })
-        {
+        self.choose_with_overrides(session, request, choice, None, Vec::new());
+    }
+
+    pub(crate) fn choose_with_overrides(
+        &self,
+        session: &SessionId,
+        request: &str,
+        choice: &str,
+        override_agent: Option<String>,
+        override_chosen: Vec<Chosen>,
+    ) {
+        if !self.ask(Call::Choose {
+            session: session.clone(),
+            request: request.to_owned(),
+            choice: choice.to_owned(),
+            override_agent,
+            override_chosen,
+        }) {
             self.say("The host did not hear that.");
         }
     }
@@ -2638,6 +2655,12 @@ impl Host {
 
     pub(crate) fn archive(&self, session: &SessionId, archived: bool) {
         if !self.ask(Call::Archive { session: session.clone(), archived }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn pin(&self, session: &SessionId, pinned: bool) {
+        if !self.ask(Call::Pin { session: session.clone(), pinned }) {
             self.say("The host did not hear that.");
         }
     }
@@ -3019,6 +3042,7 @@ mod tests {
             session: None,
             summary: SessionSummary {
                 role_hooks_muted: false,
+                pinned: false,
                 id: SessionId(STARTING_ID.to_owned()),
                 title: "New chat".to_owned(),
                 asked: Some("New chat".to_owned()),

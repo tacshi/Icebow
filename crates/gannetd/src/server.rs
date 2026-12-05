@@ -427,6 +427,7 @@ impl Connection {
                 | Call::Allow { .. }
                 | Call::Errand { .. }
                 | Call::Survey {}
+                | Call::ListAgents { .. }
                 | Call::AwaitErrand { .. }
                 | Call::RunOnComputer { .. }
                 | Call::AwaitRemoteJob { .. }
@@ -496,15 +497,19 @@ impl Connection {
                 permissions::ask(permission).await?;
                 Ok(json!({ "permissions": permissions::stand(host.program()).await }))
             }
-            Call::Errand { session, computer, text, to, folders, agent, wait } => {
+            Call::Errand { session, computer, text, to, folders, agent, model, effort, chosen, wait } => {
                 let errands = errands_only()?;
-                let asked = Asked { computer, to, folders, agent, text };
+                let asked = Asked { computer, to, folders, agent, model, effort, chosen, text };
                 let errand = errands.ask(&host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
             }
             Call::Survey {} => {
                 errands_only()?;
                 Ok(json!({ "computers": errand::survey(&host).await }))
+            }
+            Call::ListAgents { computer, agent, refresh } => {
+                errands_only()?;
+                Ok(errand::list_agents(&host, &computer, agent.as_deref(), refresh).await?)
             }
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
@@ -546,13 +551,13 @@ impl Connection {
     async fn answer(&mut self, call: Call) -> Result<Value> {
         match call {
             Call::Subscribe { cursor } => {
-                self.host.in_front();
                 let snapshot = self.host.snapshot()?;
                 let seq = snapshot.seq();
                 self.shell = Some(seq);
                 if cursor != Some(seq) {
                     self.send(&Frame::Event(snapshot)).await?;
                 }
+                self.host.in_front();
                 Ok(json!({ "seq": seq }))
             }
             Call::Watch { session, cursor } => {

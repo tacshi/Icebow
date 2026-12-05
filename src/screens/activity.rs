@@ -76,7 +76,7 @@ fn collect_activity(desk: Desk) -> Vec<ActivityItem> {
         .into_iter()
         .filter_map(|Listed { host, session }| {
             let kind = classify(session.state, session.settled, session.archived)?;
-            let folder = session.projects.first().cloned().unwrap_or_else(|| "No folder".to_owned());
+            let folder = session.projects.first().cloned().unwrap_or_else(|| "Chat".to_owned());
             let title = if session.title.is_empty() { session.id.0.clone() } else { session.title };
             Some(ActivityItem {
                 host,

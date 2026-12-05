@@ -1,6 +1,6 @@
 //! The list of sessions beside or under the open one: the group each is listed in (it needs the
-//! person, it works, it is done or settled), and the row that shows it, with what can be
-//! done to it from there.
+//! person, it is pinned, it works, it is done or settled), and the row that shows it, with what can
+//! be done to it from there.
 
 use std::rc::Rc;
 
@@ -44,18 +44,23 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     };
     let count = move |holds: Holds| move || held(holds)().len();
     let needs: Holds = |_, listed| needs_you(&listed.session);
-    let working: Holds = |_, listed| at_work(&listed.session);
-    let done: Holds = |_, listed| resting(&listed.session) && !listed.session.settled && !listed.session.archived;
-    let settled: Holds = |_, listed| resting(&listed.session) && listed.session.settled && !listed.session.archived;
+    let pinned: Holds = |_, listed| in_pinned(&listed.session);
+    let working: Holds = |_, listed| in_working(&listed.session);
+    let done: Holds = |_, listed| in_done(&listed.session);
+    let settled: Holds = |_, listed| in_settled(&listed.session);
     let settled_shown: Holds = |desk, listed| {
         let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
-        resting(&listed.session) && listed.session.settled && !listed.session.archived && open
+        in_settled(&listed.session) && open
     };
     let groups = view()
         .gap_3()
         .child(when(
             move || count(needs)() > 0,
             move || group("Needs you", Tone::Attention, count(needs), None, rows(needs)),
+        ))
+        .child(when(
+            move || count(pinned)() > 0,
+            move || group("Pinned", Tone::Neutral, count(pinned), None, rows(pinned)),
         ))
         .child(when(
             move || count(working)() > 0,
@@ -95,9 +100,29 @@ pub(super) fn needs_you(session: &SessionSummary) -> bool {
     shown_state(session) == SessionState::Waiting
 }
 
-/// Whether a session is listed under Working.
+/// Whether a session is working (used by Glance and the inbox).
 pub(super) fn at_work(session: &SessionSummary) -> bool {
     shown_state(session) == SessionState::Running && !session.archived
+}
+
+/// Whether a session is listed under Pinned (above Working; Needs you still promotes it).
+fn in_pinned(session: &SessionSummary) -> bool {
+    session.pinned && !session.archived && !needs_you(session)
+}
+
+/// Whether a session is listed under Working in the inbox.
+fn in_working(session: &SessionSummary) -> bool {
+    at_work(session) && !session.pinned
+}
+
+/// Whether a session is listed under Done in the inbox.
+fn in_done(session: &SessionSummary) -> bool {
+    resting(session) && !session.settled && !session.archived && !session.pinned
+}
+
+/// Whether a session is listed under Settled in the inbox.
+fn in_settled(session: &SessionSummary) -> bool {
+    resting(session) && session.settled && !session.archived && !session.pinned
 }
 
 fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>>) -> impl IntoElement {
@@ -196,6 +221,8 @@ pub(super) fn acted_on(
         let session = id();
         match key {
             BESIDE => desk.open_beside(&host, &session),
+            PIN => host.pin(&session, true),
+            UNPIN => host.pin(&session, false),
             SETTLE => host.settle(&session),
             ARCHIVE => host.archive(&session, true),
             RESTORE => host.archive(&session, false),
@@ -231,6 +258,8 @@ fn row_key(host: Host, id: &SessionId) -> String {
 }
 
 const BESIDE: &str = "beside";
+const PIN: &str = "pin";
+const UNPIN: &str = "unpin";
 const SETTLE: &str = "settle";
 const ARCHIVE: &str = "archive";
 const RESTORE: &str = "restore";
@@ -245,6 +274,9 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     let mut items = Vec::new();
     if can_beside && !session.archived {
         items.push(act(BESIDE, "Open beside", "rectangle.split.2x1"));
+    }
+    if !session.archived && session.role.is_none() {
+        items.push(if session.pinned { act(UNPIN, "Unpin", "pin.slash") } else { act(PIN, "Pin", "pin") });
     }
     match (session.archived, ended(session), session.settled) {
         (true, ..) => items.push(act(RESTORE, "Bring back", "arrow.uturn.backward")),
@@ -312,9 +344,10 @@ pub(super) fn face(
             agents: session_agents(&session),
             when: when_line(&session, host.now_ms()),
             settles: acts(&session, muted, false).iter().any(|act| act.key == SETTLE),
-            recedes: resting(&session) && (session.settled || session.archived),
+            recedes: !session.pinned && resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
             muted,
+            pinned: session.pinned,
             beside: desk.is_beside(&host, &session.id),
         }
     }
@@ -361,6 +394,7 @@ fn offers(session: &SessionSummary) -> bool {
 pub(super) fn gone(id: &SessionId) -> SessionSummary {
     SessionSummary {
         role_hooks_muted: false,
+        pinned: false,
         id: id.clone(),
         title: String::new(),
         asked: None,
@@ -481,13 +515,18 @@ mod tests {
     }
 
     #[test]
-    fn non_archived_sessions_offer_mute_actions() {
+    fn non_archived_sessions_offer_pin_and_mute_actions() {
         let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
         let keys =
             |muted, can_beside| acts(&done, muted, can_beside).into_iter().map(|act| act.key).collect::<Vec<_>>();
-        assert_eq!(keys(false, false), vec![SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]);
-        assert_eq!(keys(true, false), vec![SETTLE, ARCHIVE, UNMUTE, PAUSE_HOOKS]);
-        assert_eq!(keys(false, true), vec![BESIDE, SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]);
+        assert_eq!(keys(false, false), vec![PIN, SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]);
+        assert_eq!(keys(true, false), vec![PIN, SETTLE, ARCHIVE, UNMUTE, PAUSE_HOOKS]);
+        assert_eq!(keys(false, true), vec![BESIDE, PIN, SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]);
+        let pinned = SessionSummary { pinned: true, ..done.clone() };
+        assert_eq!(
+            acts(&pinned, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
+            vec![UNPIN, SETTLE, ARCHIVE, MUTE, PAUSE_HOOKS]
+        );
         let paused = SessionSummary { role_hooks_muted: true, ..done.clone() };
         assert_eq!(acts(&paused, false, false).last().map(|act| act.key), Some(RESUME_HOOKS));
         let sidecar = SessionSummary {
@@ -500,8 +539,38 @@ mod tests {
             ..done.clone()
         };
         assert!(!acts(&sidecar, false, false).iter().any(|act| act.key == PAUSE_HOOKS), "a sidecar fires no hooks");
+        assert!(!acts(&sidecar, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
         let archived = SessionSummary { archived: true, ..done };
         let archived_keys: Vec<_> = acts(&archived, false, true).into_iter().map(|act| act.key).collect();
         assert_eq!(archived_keys, vec![RESTORE]);
+    }
+
+    #[test]
+    fn pinned_sessions_stay_in_pinned_unless_waiting_or_archived() {
+        let base = |state, settled, pinned| SessionSummary {
+            state,
+            settled,
+            pinned,
+            ..gone(&SessionId("w1".into()))
+        };
+        let pinned_running = base(SessionState::Running, false, true);
+        assert!(in_pinned(&pinned_running));
+        assert!(!in_working(&pinned_running));
+        assert!(at_work(&pinned_running), "Glance still sees pinned running sessions as working");
+
+        let pinned_done = base(SessionState::Done, false, true);
+        assert!(in_pinned(&pinned_done));
+        assert!(!in_done(&pinned_done));
+
+        let pinned_settled = base(SessionState::Done, true, true);
+        assert!(in_pinned(&pinned_settled));
+        assert!(!in_settled(&pinned_settled));
+
+        let pinned_waiting = base(SessionState::Waiting, false, true);
+        assert!(needs_you(&pinned_waiting), "a waiting pinned session promotes to Needs you");
+        assert!(!in_pinned(&pinned_waiting));
+
+        let archived_pinned = SessionSummary { archived: true, ..pinned_done };
+        assert!(!in_pinned(&archived_pinned));
     }
 }

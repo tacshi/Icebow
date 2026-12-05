@@ -704,6 +704,7 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
         plan,
         questions: Vec::new(),
         details: Vec::new(),
+        errand: None,
     }
 }
 
@@ -800,6 +801,7 @@ pub(super) fn approval(plan: &str, modes: &AgentOption, turn: u64) -> Request {
         plan: Some(plan.to_owned()),
         questions: Vec::new(),
         details: Vec::new(),
+        errand: None,
     }
 }
 

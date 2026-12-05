@@ -169,6 +169,20 @@ fn parse_run(args: &[String]) -> Result<(RunOptions, bool), String> {
                 opts.agent = Some(args.get(i + 1).ok_or("missing agent id after --agent")?.clone());
                 i += 2;
             }
+            "--model" => {
+                opts.model = Some(args.get(i + 1).ok_or("missing model after --model")?.clone());
+                i += 2;
+            }
+            "--effort" => {
+                opts.effort = Some(args.get(i + 1).ok_or("missing effort after --effort")?.clone());
+                i += 2;
+            }
+            "--option" => {
+                let raw = args.get(i + 1).ok_or("missing key=value after --option")?;
+                let (id, value) = raw.split_once('=').ok_or("--option takes <id>=<value>")?;
+                opts.chosen.push(gannet_proto::Chosen { id: id.trim().to_owned(), value: value.trim().to_owned() });
+                i += 2;
+            }
             "--worktree" | "-w" => {
                 worktree = true;
                 i += 1;
@@ -196,7 +210,7 @@ fn parse_run(args: &[String]) -> Result<(RunOptions, bool), String> {
             }
             flag if flag.starts_with('-') && prompt_parts.is_empty() => {
                 return Err(format!(
-                    "unknown run flag: {flag}\nusage: gannetd run [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--wait] [--timeout <secs>] [--json] <prompt>"
+                    "unknown run flag: {flag}\nusage: gannetd run [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--model <id>] [--effort <val>] [--option <id=val>]... [--wait] [--timeout <secs>] [--json] <prompt>"
                 ));
             }
             part => {
@@ -207,7 +221,7 @@ fn parse_run(args: &[String]) -> Result<(RunOptions, bool), String> {
     }
     opts.prompt = prompt_parts.join(" ");
     if opts.prompt.trim().is_empty() {
-        return Err("usage: gannetd run [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--wait] [--timeout <secs>] [--json] <prompt>".into());
+        return Err("usage: gannetd run [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--model <id>] [--effort <val>] [--option <id=val>]... [--wait] [--timeout <secs>] [--json] <prompt>".into());
     }
     opts.branching = match (branch, worktree) {
         (Some(name), _) => Some(Branching::Existing { branch: name }),
@@ -317,6 +331,41 @@ fn format_run_result(result: &RunResult, json: bool) -> Result<String, String> {
         }
         _ => Ok(format!("{} [{}]", result.session.0, state_label(result.state))),
     }
+}
+
+fn agents_cmd(args: &[String]) -> Result<String, String> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other => return Err(format!("unknown agents flag: {other}\nusage: gannetd agents [--json]")),
+        }
+    }
+    let host = Host::Here(gannet_link::home());
+    let settings = gannet_client::host_settings(&host)?;
+    let enabled: Vec<_> = settings.agents.iter().filter(|a| a.found && !a.disabled).collect();
+    if json {
+        return serde_json::to_string_pretty(&enabled).map_err(|why| why.to_string());
+    }
+    if enabled.is_empty() {
+        return Ok("No enabled agents.".to_owned());
+    }
+    let mut out = Vec::new();
+    for agent in enabled {
+        let usual = settings.taking.as_deref().is_some_and(|t| t == agent.name || t == agent.id);
+        let tag = if usual { " [default]" } else { "" };
+        out.push(format!("{} ({}){tag}", agent.name, agent.id));
+        if let Some(model_opt) = agent.options.iter().find(|o| gannet_proto::is_model_option(o)) {
+            let default_val = if !model_opt.chosen.is_empty() { &model_opt.chosen } else { &model_opt.current };
+            for c in &model_opt.choices {
+                let mark = if c.value == *default_val { "*" } else { " " };
+                out.push(format!("  {mark} {} ({})", c.name, c.value));
+            }
+        } else {
+            out.push("  (models not cached yet)".to_owned());
+        }
+    }
+    Ok(out.join("\n"))
 }
 
 fn ls_cmd(args: &[String]) -> Result<String, String> {
@@ -619,6 +668,7 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     let told = match arguments.as_slice() {
+        [command, rest @ ..] if command == "agents" => Some(agents_cmd(rest)),
         [command, rest @ ..] if command == "ls" => Some(ls_cmd(rest)),
         [command, rest @ ..] if command == "run" => Some(run_cmd(rest)),
         [command, rest @ ..] if command == "send" => Some(send_cmd(rest)),
@@ -706,11 +756,29 @@ mod tests {
         assert_eq!(parse_ls(&s(&["-a", "--json"])).unwrap(), (true, true));
         assert!(parse_ls(&s(&["--bogus"])).is_err());
 
-        let (opts, json) =
-            parse_run(&s(&["--worktree", "--agent", "codex", "--wait", "--timeout", "30", "--json", "fix", "bug"]))
-                .unwrap();
+        let (opts, json) = parse_run(&s(&[
+            "--worktree",
+            "--agent",
+            "codex",
+            "--model",
+            "gpt-5.4",
+            "--effort",
+            "high",
+            "--option",
+            "mode=auto",
+            "--wait",
+            "--timeout",
+            "30",
+            "--json",
+            "fix",
+            "bug",
+        ]))
+        .unwrap();
         assert_eq!(opts.prompt, "fix bug");
         assert_eq!(opts.agent.as_deref(), Some("codex"));
+        assert_eq!(opts.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(opts.effort.as_deref(), Some("high"));
+        assert_eq!(opts.chosen, vec![gannet_proto::Chosen { id: "mode".into(), value: "auto".into() }]);
         assert_eq!(opts.branching, Some(Branching::New { from: Base::Current }));
         assert!(opts.wait && json && opts.timeout == Some(Duration::from_secs(30)));
 

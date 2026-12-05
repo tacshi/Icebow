@@ -21,7 +21,7 @@ fn on_a_mac_assistive_tools_find_the_sessions_the_conversation_the_bar_and_the_l
     assert_eq!(line.label.as_deref(), Some("Say what you want"));
     let described = line.description.unwrap_or_default();
     assert!(described.starts_with("Say what you want. @ another session"), "described as: {described}");
-    for id in ["toggle-sessions", "go-back", "go-forward", "new-session", "open-settings", "open-github"] {
+    for id in ["toggle-sessions", "go-back", "go-forward", "new-session", "open-settings"] {
         assert_eq!(app.screen().count(&format!("id:{id}"))?, 1, "one button known as {id}");
     }
     assert_eq!(read(&app, "id:inbox")?.0, "Sessions");
@@ -37,8 +37,8 @@ fn on_a_mac_assistive_tools_find_the_sessions_the_conversation_the_bar_and_the_l
             && named("id:session-w2").is_some_and(|name| name.ends_with(", Done"))
     };
     app.wait_until("both sessions done", Duration::from_secs(10), done)?;
-    assert_eq!(read(&app, "id:session-w1")?, ("Tide tables, No folder w1, Done".to_owned(), false));
-    assert_eq!(read(&app, "id:session-w2")?, ("Moon phases, No folder w2, Done".to_owned(), true));
+    assert_eq!(read(&app, "id:session-w1")?, ("Tide tables, Chat w1, Done".to_owned(), false));
+    assert_eq!(read(&app, "id:session-w2")?, ("Moon phases, Chat w2, Done".to_owned(), true));
 
     app.press("id:session-w1")?;
     app.wait_until("the first session open", GONE, |screen| screen.selected("id:session-w1").unwrap_or(false))?;

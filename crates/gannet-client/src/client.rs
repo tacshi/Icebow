@@ -15,7 +15,7 @@ use gannet_proto::{
 };
 
 use crate::{
-    link::{By, CanvasRef, Link, Printed, RoleOfferRef, RoleRef, Said, Step, Update},
+    link::{By, CanvasRef, Link, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -261,9 +261,11 @@ impl Client {
     pub fn forward(&self, remote_port: u16) -> Result<u16, String> {
         match &self.host {
             Host::Here(_) => Ok(remote_port),
-            Host::Linked { .. } => {
-                self.shared.doors.to(remote_port).map_err(|why| format!("Could not forward port {remote_port}: {why}"))
-            }
+            Host::Linked { .. } => self
+                .shared
+                .doors
+                .forward(remote_port)
+                .map_err(|why| format!("Could not forward port {remote_port}: {why}")),
         }
     }
 
@@ -505,6 +507,7 @@ impl Keeper {
                             drawn: None,
                             canvas: None,
                             role: None,
+                            spawned: None,
                             offer: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
@@ -548,6 +551,20 @@ impl Keeper {
                                 timeline.steps.push(Step {
                                     role: Some(RoleRef { handle, label, agent, child }),
                                     ..step(asked, By::Role)
+                                });
+                            }
+                            Item::Spawned { child, computer, here, agent, model, effort, swapped_from, asked } => {
+                                timeline.steps.push(Step {
+                                    spawned: Some(SpawnedRef {
+                                        child,
+                                        computer,
+                                        here,
+                                        agent,
+                                        model,
+                                        effort,
+                                        swapped_from,
+                                    }),
+                                    ..step(asked, By::Spawned)
                                 });
                             }
                             Item::RoleOffer { handle, label, event, why, ask } => {

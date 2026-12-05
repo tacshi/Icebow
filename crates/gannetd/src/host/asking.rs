@@ -9,25 +9,52 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{Choice, ChoiceKind, QuestionAnswer, Request, SessionId, SessionState};
+use gannet_proto::{Choice, ChoiceKind, Chosen, QuestionAnswer, Request, SessionId, SessionState};
 use tokio::sync::oneshot;
 
 use super::shared::{Change, Shared};
 use crate::store::Then;
+
+/// What the person chose for a caller-raised request, plus any inline agent/option overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct CallerAnswer {
+    pub choice: String,
+    pub override_agent: Option<String>,
+    pub override_chosen: Vec<Chosen>,
+}
+
+/// Where a caller-raised request receives its answer.
+pub(super) enum CallerSink {
+    Choice(oneshot::Sender<String>),
+    WithOverrides(oneshot::Sender<CallerAnswer>),
+}
+
+impl CallerSink {
+    pub(super) fn send(self, answer: CallerAnswer) {
+        match self {
+            Self::Choice(tx) => drop(tx.send(answer.choice)),
+            Self::WithOverrides(tx) => drop(tx.send(answer)),
+        }
+    }
+}
 
 /// Who hears the person's answer to a question.
 pub(super) enum Answer {
     /// The agent asked: its answer goes back to it.
     Agent,
     /// Gannet asked, for one of its own tools: the call that asked hears the answer.
-    Caller(oneshot::Sender<String>),
+    Caller(CallerSink),
 }
 
 /// What the person answers with: one of the choices, or their answers to the questions.
 #[derive(Clone, Copy)]
 pub(super) enum Given<'a> {
     Expired,
-    Choice(&'a str),
+    Choice {
+        choice: &'a str,
+        override_agent: Option<&'a str>,
+        override_chosen: &'a [Chosen],
+    },
     Answers(&'a [QuestionAnswer]),
 }
 
@@ -58,7 +85,7 @@ fn answered(questions: &[gannet_proto::Question], answers: &[QuestionAnswer]) ->
 pub(super) struct Answered {
     pub to: Answer,
     /// Questions Gannet asked that the same "always" answers too.
-    pub also: Vec<oneshot::Sender<String>>,
+    pub also: Vec<CallerSink>,
     /// The agent's questions, by their ids, that the same "always" answers too.
     pub asked_too: Vec<String>,
     /// The session rests again, so what was said to it meanwhile can be sent.
@@ -171,7 +198,7 @@ impl Asking {
         let shown = &asking.questions[0];
         let (said, chosen) = match given {
             Given::Expired => ("Approval expired".to_owned(), None),
-            Given::Choice(choice) => {
+            Given::Choice { choice, .. } => {
                 let chosen = shown.request.choices.iter().find(|offered| offered.id == choice).cloned();
                 let chosen = chosen.context("That is not one of the choices.")?;
                 (format!("You chose \u{201c}{}\u{201d}", chosen.name), Some(chosen))
