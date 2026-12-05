@@ -227,11 +227,14 @@ pub fn pairing(
         },
     );
     if !scans() {
-        let paste = button(Variant::Default, Size::Md, "Paste a long code").on_press(move || {
+        let paste = button(Variant::Default, Size::Md, "Paste a long code").disabled(tried).on_press(move || {
+            if tried() {
+                return;
+            }
             trouble.set(None);
             spawn(async move {
                 let pasted = clipboard_string().await;
-                if !on_given(&pasted) {
+                if !tried() && !on_given(&pasted) {
                     trouble.set(Some("There is no long code to paste. Copy it on the other computer first."));
                 }
             });

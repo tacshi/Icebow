@@ -143,6 +143,8 @@ SIGNING=(--force --sign "$IDENTITY")
 [[ "$IDENTITY" == - || "$MODE" == debug ]] || SIGNING+=(--timestamp)
 HOST_INFO="$ROOT/packaging/macos/host-Info.plist"
 quiet plutil -replace NSAppleEventsUsageDescription -string   "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
+quiet plutil -replace NSLocalNetworkUsageDescription -string  "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
+quiet plutil -replace NSBonjourServices -json                 "$(plutil -extract NSBonjourServices json -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
 quiet codesign "${SIGNING[@]}" --preserve-metadata=entitlements "$APP"
 quiet codesign --verify --deep --strict "$APP"

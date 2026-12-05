@@ -6,5 +6,11 @@
 	<string>app.capyvibe.alton.host</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>An agent working in Alton controls another app when you ask it to.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Alton finds the computer you pair with on your network, and reaches it there.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_alton._udp</string>
+	</array>
 </dict>
 </plist>

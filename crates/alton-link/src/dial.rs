@@ -1,8 +1,7 @@
 use std::{
     io::{Read, Write},
     path::Path,
-    sync::mpsc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use alton_proto::{DeviceId, HostId};
@@ -14,6 +13,13 @@ use crate::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(8);
+/// Grace window for reverse-paired hosts created via `pair_with` (`Call::Join`), where the remote
+/// computer may not have finished calling `Call::Trust` on its own host yet.
+const JOIN_GRACE: Duration = Duration::from_secs(20);
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialError {
@@ -26,6 +32,8 @@ pub enum DialError {
 struct Paired {
     host: HostId,
     reach: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joining_until_ms: Option<u64>,
 }
 
 fn kept(home: &Path) -> std::path::PathBuf {
@@ -68,23 +76,28 @@ pub fn keep_host_name(home: &Path, name: &str) {
     let _ = std::fs::write(named(home), name.trim());
 }
 
-pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Result<()> {
-    let paired = Paired { host: host.clone(), reach: reach.to_vec() };
+fn keep_with_grace(home: &Path, host: &HostId, reach: &[String], joining_until_ms: Option<u64>) -> anyhow::Result<()> {
+    let paired = Paired { host: host.clone(), reach: reach.to_vec(), joining_until_ms };
     crate::carrier::write_private(&kept(home), &serde_json::to_vec(&paired)?)?;
     Ok(())
+}
+
+pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Result<()> {
+    keep_with_grace(home, host, reach, None)
 }
 
 pub fn keep_reach(home: &Path, host: &HostId, reach: &[String]) {
     let Ok(kept_host) = std::fs::read(kept(home)) else { return };
     let Ok(paired) = serde_json::from_slice::<Paired>(&kept_host) else { return };
     if paired.host == *host && !reach.is_empty() && paired.reach != reach {
-        let _ = keep(home, host, reach);
+        let _ = keep_with_grace(home, host, reach, paired.joining_until_ms);
     }
 }
 
 pub fn pair_with(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
     let device = device_of(home)?;
-    keep(home, host, reach)?;
+    let grace_until = now_ms().saturating_add(JOIN_GRACE.as_millis() as u64);
+    keep_with_grace(home, host, reach, Some(grace_until))?;
     keep_host_name(home, name);
     Ok(device)
 }
@@ -115,7 +128,7 @@ pub struct Line {
 }
 
 struct FromHost {
-    heard: mpsc::Receiver<Vec<u8>>,
+    heard: tokio::sync::mpsc::Receiver<Vec<u8>>,
     rest: Vec<u8>,
     cursor: usize,
     connection: iroh::endpoint::Connection,
@@ -130,7 +143,7 @@ impl Drop for FromHost {
 impl Read for FromHost {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
         if self.cursor >= self.rest.len() {
-            let Ok(heard) = self.heard.recv() else { return Ok(0) };
+            let Some(heard) = self.heard.blocking_recv() else { return Ok(0) };
             self.rest = heard;
             self.cursor = 0;
         }
@@ -161,9 +174,13 @@ impl Write for ToHost {
 
 pub fn dial(home: &Path) -> Result<Line, DialError> {
     let kept_host = std::fs::read(kept(home)).map_err(|_| DialError::Unpaired)?;
-    let Paired { host, reach } = serde_json::from_slice(&kept_host).map_err(|_| DialError::Unpaired)?;
+    let Paired { host, reach, joining_until_ms } =
+        serde_json::from_slice(&kept_host).map_err(|_| DialError::Unpaired)?;
     let key = identity(&home.join("device.key")).map_err(|why| DialError::Device(format!("{why:#}")))?;
     let to = address(&host, &reach).map_err(|_| DialError::Unpaired)?;
+    let home_owned = home.to_path_buf();
+    let host_for_clear = host.clone();
+    let reach_for_clear = reach.clone();
     runtime().block_on(async move {
         let endpoint = endpoint(key, false, &relays_of(&reach), None)
             .await
@@ -183,15 +200,21 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
         if !taken {
             connection.close(0u32.into(), b"bye");
             endpoint.close().await;
-            let _ = std::fs::remove_file(kept(home));
+            if joining_until_ms.is_some_and(|until| now_ms() < until) {
+                return Err(DialError::Unreachable);
+            }
+            let _ = std::fs::remove_file(kept(&home_owned));
             return Err(DialError::Unpaired);
         }
-        let (heard, from_host) = mpsc::sync_channel(64);
+        if joining_until_ms.is_some() {
+            let _ = keep(&home_owned, &host_for_clear, &reach_for_clear);
+        }
+        let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         let (to_host, mut said) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         tokio::spawn(async move {
             let mut chunk = vec![0; 8192];
             while let Ok(Some(read)) = recv.read(&mut chunk).await {
-                if heard.send(chunk[..read].to_vec()).is_err() {
+                if heard.send(chunk[..read].to_vec()).await.is_err() {
                     break;
                 }
             }
@@ -252,7 +275,8 @@ mod tests {
         let home = std::env::temp_dir().join(format!("mf-dial-nokey-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let paired = Paired { host: HostId("0".repeat(64)), reach: vec!["127.0.0.1:9".to_owned()] };
+        let paired =
+            Paired { host: HostId("0".repeat(64)), reach: vec!["127.0.0.1:9".to_owned()], joining_until_ms: None };
         std::fs::write(kept(&home), serde_json::to_vec(&paired).unwrap()).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
         let said = dial(&home).err();
@@ -260,5 +284,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let Some(DialError::Device(why)) = said else { panic!("it said {said:?}") };
         assert!(why.contains("device.key"), "{why}");
+    }
+
+    #[test]
+    fn pair_with_grace_window_survives_early_untrusted_dial_and_clears_after_connect() {
+        use std::{
+            pin::Pin,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+
+        use tokio::io::AsyncWriteExt;
+
+        struct ToggleGate {
+            trusted: Arc<AtomicBool>,
+            payload: Arc<Vec<u8>>,
+        }
+
+        impl crate::Gate for ToggleGate {
+            fn trusts(&self, _device: &DeviceId) -> bool {
+                self.trusted.load(Ordering::SeqCst)
+            }
+
+            fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+                self.trusted.store(true, Ordering::SeqCst);
+                true
+            }
+
+            fn speak(
+                &self,
+                _device: DeviceId,
+                _hears: crate::Hears,
+                mut says: crate::Says,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                let payload = self.payload.clone();
+                Box::pin(async move {
+                    let _ = says.write_all(&payload).await;
+                    let _ = says.shutdown().await;
+                })
+            }
+
+            fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+                false
+            }
+        }
+
+        let host_dir = folder("grace-host");
+        let client_dir = folder("grace-client");
+        let trusted = Arc::new(AtomicBool::new(false));
+        // >1 MiB exceeds the 64-chunk (512 KiB) dial channel to exercise async backpressure.
+        let payload = Arc::new(vec![0x5Au8; 1024 * 1024 + 137]);
+        let gate = ToggleGate { trusted: trusted.clone(), payload: payload.clone() };
+        let listening = runtime()
+            .block_on(crate::listen(&host_dir.join("host.key"), Arc::new(gate), &crate::Relays::Off))
+            .expect("listen on loopback");
+        let reach = runtime().block_on(listening.linked().reach());
+        let host_id = listening.linked().host.clone();
+
+        pair_with(&client_dir, &host_id, &reach, "Peer").unwrap();
+
+        // 1. Peer has not yet committed Call::Trust -> must NOT delete host.json or report Unpaired.
+        assert_eq!(dial(&client_dir).err(), Some(DialError::Unreachable));
+        assert!(paired(&client_dir), "host.json must survive an early untrusted dial during join grace");
+
+        // 2. Peer commits Call::Trust -> dial succeeds, streams >1 MiB cleanly, and clears grace.
+        trusted.store(true, Ordering::SeqCst);
+        let mut line = dial(&client_dir).expect("trusted dial succeeds");
+        let mut received = Vec::new();
+        std::io::Read::read_to_end(&mut line.read, &mut received).unwrap();
+        assert_eq!(received.len(), payload.len());
+        assert_eq!(received, *payload);
+        drop(line);
+
+        // 3. After first trusted connection, revoking trust immediately reports Unpaired and unpairs.
+        trusted.store(false, Ordering::SeqCst);
+        assert_eq!(dial(&client_dir).err(), Some(DialError::Unpaired));
+        assert!(!paired(&client_dir), "revoked device must unpair immediately after grace cleared");
+
+        drop(listening);
+        let _ = std::fs::remove_dir_all(&host_dir);
+        let _ = std::fs::remove_dir_all(&client_dir);
     }
 }
