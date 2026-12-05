@@ -13,7 +13,7 @@ use super::{
 
 fn chosen(names: &[SharedString]) -> SharedString {
     match names {
-        [] => "No folder".into(),
+        [] => "Just chat".into(),
         [only] => only.clone(),
         [first, rest @ ..] => format!("{first} +{}", rest.len()).into(),
     }
@@ -79,29 +79,57 @@ pub fn where_chip(
         format!("Where: {folders}{branch}{on}").into()
     };
     let lead = icon_of(move || if names().is_empty() { Icon::Chat } else { Icon::Folder }, 14.0);
-    backed(menu_chip(Some(lead), place_named(computer, names, branch), spoken)).max_w(px(WHERE_MOST))
+    menu_chip(Some(lead), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
 }
 
-/// Clears the chosen folders beside `where_chip` in one tap so the next session runs folderless.
-pub fn clear_where_chip() -> ButtonElement {
-    backed(
-        nsh_base::button()
-            .size(px(tokens::small()))
+/// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs as Just chat.
+fn clear_where_chip() -> ButtonElement {
+    nsh_base::button()
+        .h(px(tokens::small()))
+        .w(px(tokens::small() - 4.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .accessibility_label("Switch to Just chat")
+        .child(hint_on("Switch to Just chat", Placement::Top))
+        .child(icon(Icon::Close, 12.0))
+}
+
+/// Pairs `where_chip`'s trigger with an inline clear button inside one pill when folders are
+/// chosen, so clearing back to Just chat reads as part of the target chip rather than a separate
+/// button beside it.
+pub fn where_chip_group<T: IntoElement>(
+    trigger: T,
+    has_folders: impl Fn() -> bool + Copy + 'static,
+    on_clear: impl Fn() + Copy + 'static,
+) -> View {
+    let clear = when(has_folders, move || {
+        view()
+            .flex_row()
             .flex_shrink_0()
             .items_center()
-            .justify_center()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .active(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .focus_visible(focus_ring)
-            .accessibility_label("Work in no folder")
-            .child(hint_on("No folder", Placement::Bottom))
-            .child(icon(Icon::Close, 12.0)),
-    )
+            .child(view().w(px(1.0)).h(px(14.0)).flex_shrink_0().bg(|| theme().border.opacity(0.75)))
+            .child(clear_where_chip().on_press(on_clear))
+    });
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().background.opacity(BACKED))
+        .backdrop_blur(px(8.0))
+        .style_when(has_folders, |s| s.border_1().border_color(|| theme().border.opacity(0.75)))
+        .child(trigger)
+        .child(clear)
 }
 
 /// Where the next session's work goes, beside the folders it goes in: a branch, and whether it is
@@ -506,8 +534,8 @@ mod tests {
     }
 
     #[test]
-    fn where_chip_says_no_folder_when_empty_and_names_folders_otherwise() {
-        assert_eq!(chosen(&[]), "No folder");
+    fn where_chip_says_just_chat_when_empty_and_names_folders_otherwise() {
+        assert_eq!(chosen(&[]), "Just chat");
         assert_eq!(chosen(&["Gannet".into()]), "Gannet");
         assert_eq!(chosen(&["Gannet".into(), "aSnap".into()]), "Gannet +1");
     }

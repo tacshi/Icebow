@@ -1520,7 +1520,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     let (digits, _) = invited(&pc_own, &pc_heard)?;
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
-    app.wait_for("label:Where: No folder")?;
+    app.wait_for("label:Where: Just chat")?;
     app.press("label:Settings")?;
     app.press("text:/^Devices$/")?;
     app.wait_for("text:/^Away from home$/")?;
@@ -1528,9 +1528,9 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.wait_for("label:Pairing code")?;
     app.type_text("label:Pairing code", &digits)?;
     app.wait_for("text:/^The studio PC and this computer now see each other\u{2019}s sessions\\.$/")?;
-    app.wait_for("label:Where: No folder")?;
+    app.wait_for("label:Where: Just chat")?;
     assert_eq!(gannet_link::others(&pc_home).len(), 1);
-    app.press("label:Where: No folder")?;
+    app.press("label:Where: Just chat")?;
     app.press("id:where-device")?;
     app.wait_for(&format!("label:{HERE}, chosen"))?;
     app.wait_for("label:The studio PC")?;
@@ -1554,7 +1554,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     app.press("label:Where: windows-build, on The studio PC")?;
     app.press("id:where-device")?;
     app.press(&format!("label:{HERE}"))?;
-    app.wait_for("label:Where: No folder")?;
+    app.wait_for("label:Where: Just chat")?;
     done_choosing(&mut app)?;
     say(&mut app, "Tidy the notes")?;
     app.wait_for("text:/^Nothing was done/")?;
@@ -1591,7 +1591,7 @@ fn another_computer_is_added_in_settings_and_its_sessions_join_the_one_list() ->
     close_settings(&mut app)?;
     app.wait_for_gone("Build the Windows version and deliver it", GONE)?;
     app.wait_for("id:inbox >> text:/^No folder$/")?;
-    app.wait_for("label:Where: No folder")?;
+    app.wait_for("label:Where: Just chat")?;
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }
@@ -1665,7 +1665,7 @@ fn an_agent_asks_another_computer_and_the_person_says_whether_it_may() -> Result
     let (_, long) = invited(&pc_own, &pc_heard)?;
     gannet_client::join(&bench.home, &long, "This Mac", true)?;
     let mut app = bench.app(PANES);
-    app.wait_for("label:Where: No folder")?;
+    app.wait_for("label:Where: Just chat")?;
     say(&mut app, "delegate to The studio PC: Build it and deliver the build")?;
     app.wait_for("Ask The studio PC to do this?")?;
     app.wait_for("text:/^On this computer, in no folder$/")?;
@@ -2101,10 +2101,10 @@ fn a_device_paired_with_one_computer_comes_to_see_the_computer_that_one_is_paire
     app.open_with_url(&invited(&mac_own, &mac_heard)?.1)?;
     app.wait_for("Nothing here yet")?;
     app.wait_for("text:/^This device now sees The studio PC too\\.$/")?;
-    app.press("label:/^Where: No folder, on /")?;
+    app.press("label:/^Where: Just chat, on /")?;
     app.press("id:where-device")?;
     app.press("label:The studio PC")?;
-    app.wait_for("label:Where: No folder, on The studio PC")?;
+    app.wait_for("label:Where: Just chat, on The studio PC")?;
     done_choosing(&mut app)?;
     say(&mut app, "Look around the PC")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
