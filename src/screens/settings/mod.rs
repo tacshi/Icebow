@@ -11,6 +11,7 @@ use alton_proto::{
 use nsh_base::{dialog, input, theme};
 use nsh_core::{
     ModalPresentation,
+    element::IntoChild,
     file_dialog::{FileFilter, OpenDialog},
     platform::Os,
     prelude::*,
@@ -1112,6 +1113,12 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     )
 }
 
+/// Vertical stack of sign-in / sign-out buttons in an agent's Account row so the description
+/// keeps room to read and every button shares one width along the right edge.
+fn account_actions<B, S>(buttons: impl IntoChild<B>, sign_out: impl IntoChild<S>) -> View {
+    view().items_stretch().gap_2().child(buttons).child(sign_out)
+}
+
 /// What an agent's row opens on: whether new sessions start with it, the ways it signs in, and
 /// what it lets the person choose.
 fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl IntoElement {
@@ -1205,11 +1212,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     SIGN_IN.into()
                 }
             };
-            view().gap_3().child(rule()).child(setting(
-                heading,
-                about,
-                view().flex_row().flex_wrap().gap_2().child(buttons).child(sign_out),
-            ))
+            view().gap_3().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out)))
         },
     );
     let confirming_uninstall = signal(false);
