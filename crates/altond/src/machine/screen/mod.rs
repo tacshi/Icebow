@@ -1,7 +1,11 @@
-use std::time::Duration;
+use std::{
+    sync::{OnceLock, mpsc},
+    time::Duration,
+};
 
 use alton_proto::{Area, Key, Picture};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use tokio::sync::oneshot;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -21,17 +25,62 @@ pub(crate) fn shown() -> bool {
 
 pub(crate) enum Act {
     Look { display: usize, view: Option<Area>, width: u32 },
+}
+
+pub(crate) enum Input {
     Click { display: usize, x: f64, y: f64 },
     Type(String),
     Press(Key),
 }
 
+struct InputQueue<T> {
+    send: mpsc::Sender<(T, oneshot::Sender<Result<()>>)>,
+}
+
+impl<T: Send + 'static> InputQueue<T> {
+    fn start(mut run: impl FnMut(T) -> Result<()> + Send + 'static) -> Self {
+        let (send, recv) = mpsc::channel::<(T, oneshot::Sender<Result<()>>)>();
+        std::thread::Builder::new()
+            .name("alton-screen-input".into())
+            .spawn(move || {
+                while let Ok((item, reply)) = recv.recv() {
+                    let _ = reply.send(run(item));
+                }
+            })
+            .expect("screen input thread");
+        Self { send }
+    }
+
+    fn enqueue(&self, item: T) -> oneshot::Receiver<Result<()>> {
+        let (reply, done) = oneshot::channel();
+        if self.send.send((item, reply)).is_err() {
+            let (err_tx, err_rx) = oneshot::channel();
+            let _ = err_tx.send(Err(anyhow!("Screen input worker stopped.")));
+            return err_rx;
+        }
+        done
+    }
+}
+
+/// Enqueues a screen input action (`Click`, `Type`, `Press`) synchronously so actions sent back to
+/// back (such as typing a lock-screen password followed by Return) execute in strict FIFO order
+/// without interleaving keystrokes.
+pub(crate) fn enqueue_input(input: Input) -> oneshot::Receiver<Result<()>> {
+    static QUEUE: OnceLock<InputQueue<Input>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            InputQueue::start(|input| match input {
+                Input::Click { display, x, y } => system::click(display, x, y),
+                Input::Type(text) => system::type_text(&text),
+                Input::Press(key) => system::press(key),
+            })
+        })
+        .enqueue(input)
+}
+
 pub(crate) async fn act(act: Act) -> Result<Option<Picture>> {
     tokio::task::spawn_blocking(move || match act {
         Act::Look { display, view, width } => system::look(display, view, width).map(Some),
-        Act::Click { display, x, y } => system::click(display, x, y).map(|()| None),
-        Act::Type(text) => system::type_text(&text).map(|()| None),
-        Act::Press(key) => system::press(key).map(|()| None),
     })
     .await?
 }
@@ -116,5 +165,31 @@ mod tests {
         let asked = Area { x: -10.0, y: 900.0, width: 100.0, height: 200.0 };
         assert_eq!(inside(asked, 1512.0, 982.0), Some(Area { x: 0.0, y: 900.0, width: 90.0, height: 82.0 }));
         assert_eq!(inside(Area { x: 2000.0, y: 0.0, width: 10.0, height: 10.0 }, 1512.0, 982.0), None);
+    }
+
+    #[tokio::test]
+    async fn screen_inputs_execute_in_strict_fifo_order() {
+        use std::sync::{Arc, Mutex};
+
+        let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let recorded = log.clone();
+        let queue = InputQueue::start(move |step: (&'static str, Duration)| {
+            recorded.lock().unwrap().push(step.0);
+            if !step.1.is_zero() {
+                std::thread::sleep(step.1);
+            }
+            recorded.lock().unwrap().push(match step.0 {
+                "type:start" => "type:end",
+                _ => "return:end",
+            });
+            Ok(())
+        });
+
+        let first = queue.enqueue(("type:start", Duration::from_millis(60)));
+        let second = queue.enqueue(("return:start", Duration::ZERO));
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+
+        assert_eq!(*log.lock().unwrap(), vec!["type:start", "type:end", "return:start", "return:end"]);
     }
 }

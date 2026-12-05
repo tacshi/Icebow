@@ -19,7 +19,7 @@ impl Looking {
         let Some(picture) = &self.picture else {
             return Call::Look { display: 0, view: None, width: WHOLE };
         };
-        match picture.prompt.filter(|_| !self.whole) {
+        match picture.prompt.filter(|_| !self.whole && !picture.locked) {
             Some(prompt) => {
                 let view = around(prompt.area);
                 Call::Look { display: prompt.display, view: Some(view), width: (view.width * SHARP).round() as u32 }
@@ -152,6 +152,16 @@ mod tests {
         looking.shown(shown);
         assert_eq!(looking.landing(0.5, 0.25), Some(Call::Click { display: 1, x: 756.0, y: 191.5 }));
         assert_eq!(looking.landing(1.2, 0.5), None);
+    }
+
+    #[test]
+    fn while_locked_the_whole_screen_is_shown_even_when_a_prompt_lies_behind_it() {
+        let question = Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 } };
+        let mut locked = picture(Some(question));
+        locked.locked = true;
+        let mut looking = Looking::default();
+        looking.shown(locked);
+        assert_eq!(looking.next(), Call::Look { display: 1, view: None, width: WHOLE });
     }
 
     #[test]

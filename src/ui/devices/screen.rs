@@ -395,12 +395,14 @@ const SECRET: f32 = 360.0;
 /// A line for words to type on another computer: masked for its lock-screen password, or plain
 /// letters when typing into a window on it. Sent with Return or with the arrow at its end, which
 /// `acts` names; when empty and `on_empty_return` is given, pressing Return sends a Return key.
-/// It takes the keys as it shows.
+#[allow(clippy::too_many_arguments)]
 pub fn secret_field(
     name: &'static str,
     invites: impl IntoReactive<String>,
     acts: impl Fn() -> &'static str + 'static,
     masked: impl Fn() -> bool + Copy + 'static,
+    auto_focus: bool,
+    field_ref: Option<&ElementRef>,
     on_send: impl Fn(String) + Copy + 'static,
     on_empty_return: Option<impl Fn() + Copy + 'static>,
 ) -> View {
@@ -422,7 +424,7 @@ pub fn secret_field(
         .auto_fill(move || if masked() { AutoFill::Password } else { AutoFill::Off })
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
-        .auto_focus(true)
+        .auto_focus(auto_focus)
         .placeholder(invites)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
@@ -432,6 +434,10 @@ pub fn secret_field(
         .h(px(tokens::control()))
         .pl_4()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+    let field = match field_ref {
+        Some(handle) => field.element_ref(handle),
+        None => field,
+    };
     let go = commit_icon_button(|| Icon::Onward, acts).disabled(move || typed.with(String::is_empty)).on_press(send);
     view()
         .flex_row()
@@ -723,5 +729,125 @@ mod tests {
         )])
         .unwrap();
         app.wait_for("text:gestures:tap,hold,drag,swipe").unwrap();
+    }
+
+    #[test]
+    fn secret_field_does_not_reconfigure_input_on_unrelated_looking_updates_and_accepts_focus_in_ipad_sheet() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use nsh_core::{
+            MountBatch, MountItem,
+            platform::{Idiom, Os},
+        };
+        use nsh_engine::{App, Engine, EngineConfig, MountSink, Root};
+        use nsh_testing::Headless;
+
+        struct InputConfigCounter(Arc<AtomicUsize>);
+        impl MountSink for InputConfigCounter {
+            fn submit(&self, batch: MountBatch) {
+                let count = batch.items.iter().filter(|item| matches!(item, MountItem::Input { .. })).count();
+                self.0.fetch_add(count, Ordering::SeqCst);
+            }
+        }
+
+        // First: verify layout & pressability inside iPad PageSheet (`result_frame_with`).
+        #[component]
+        fn IpadSheetBench() -> impl IntoElement {
+            let sent = signal(String::new());
+            let frame = signal(0u32);
+            let locked = move || {
+                let _ = frame.get();
+                true
+            };
+            let invites = move || if locked() { "Its password".to_owned() } else { "Type letters to send".to_owned() };
+            let acts = move || if locked() { "Unlock" } else { "Type it" };
+            let field = secret_field(
+                "Type on the computer",
+                invites,
+                acts,
+                locked,
+                true,
+                None,
+                move |text| sent.set(text),
+                None::<fn()>,
+            )
+            .test_id("password-pill");
+            let controls = view().flex_row().items_center().justify_center().gap_2().w_full().child(field);
+            let typed = view()
+                .items_center()
+                .gap_2()
+                .pb_1()
+                .child(controls)
+                .child(text(move || format!("sent:{}", sent.get())));
+            let body = view()
+                .flex_1()
+                .gap_3()
+                .px_2p5()
+                .py_2()
+                .child(view().flex_1().min_h(px(0.0)).bg(|| theme().muted))
+                .child(typed);
+            crate::ui::result_frame_with(Icon::Screen, "Screen", "", None::<View>, || {}, view(), Vec::new(), body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<IpadSheetBench>());
+        config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Pad;
+        config.viewport = Size::new(Points(1180.0), Points(820.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:password-pill").unwrap();
+        let pill = app.screen().layout("id:password-pill").unwrap().expect("pill layout");
+        assert!(pill.bounds.size.width.0 > 200.0 && pill.bounds.size.height.0 >= 40.0, "pill={pill:?}");
+        app.type_text("label:Type on the computer", "secret").unwrap();
+        app.press_key("enter").unwrap();
+        app.wait_for("text:sent:secret").unwrap();
+
+        // Second: prove that updating a Looking-like signal while locked stays true
+        // currently triggers redundant MountItem::Input reconfigurations every frame!
+        #[component]
+        fn LookingTickBench() -> impl IntoElement {
+            let tick = signal(0u32);
+            let locked = move || {
+                let _ = tick.get();
+                true
+            };
+            let invites = move || if locked() { "Its password".to_owned() } else { "Type letters to send".to_owned() };
+            let acts = move || if locked() { "Unlock" } else { "Type it" };
+            let field = secret_field("Type on the computer", invites, acts, locked, true, None, |_| {}, None::<fn()>);
+            spawn(async move {
+                for _ in 0..3 {
+                    timer(Duration::from_millis(20)).await;
+                    tick.update(|n| *n += 1);
+                }
+            });
+            view().child(field)
+        }
+
+        let configs = Arc::new(AtomicUsize::new(0));
+        let mut cfg = EngineConfig::new(App::Rust(Root::of::<LookingTickBench>()));
+        cfg.environment.os = Os::Ios;
+        cfg.viewport = Size::new(Points(1180.0), Points(820.0));
+        let engine = Engine::start(cfg, || nsh_core::ApproxTextEngine, InputConfigCounter(configs.clone())).unwrap();
+        let control = engine.control();
+        let flush = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            control.flush(move |_| {
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        };
+        flush();
+        let initial = configs.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(120));
+        flush();
+        let after = configs.load(Ordering::SeqCst);
+        assert_eq!(
+            after,
+            initial,
+            "MountItem::Input fired {} extra times on unchanged locked frames!",
+            after - initial
+        );
     }
 }
