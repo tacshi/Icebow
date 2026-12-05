@@ -17,11 +17,13 @@ use super::{
 pub enum Variant {
     Default,
     Primary,
+    Ghost,
     Danger,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Size {
+    Xs,
     Sm,
     Md,
 }
@@ -30,11 +32,14 @@ impl Size {
     pub(super) fn height(self) -> f32 {
         if !is_desktop() {
             return match self {
+                Size::Xs => 28.0,
                 Size::Sm => 32.0,
                 Size::Md => 40.0,
             };
         }
         match (self, tokens::fingers()) {
+            (Size::Xs, false) => 24.0,
+            (Size::Xs, true) => 28.0,
             (Size::Sm, false) => 30.0,
             (Size::Sm, true) => 34.0,
             (Size::Md, false) => 34.0,
@@ -44,8 +49,23 @@ impl Size {
 
     fn icon(self) -> f32 {
         match self {
+            Size::Xs => 12.0,
             Size::Sm => 14.0,
             Size::Md => 16.0,
+        }
+    }
+
+    fn corner(self) -> Corner {
+        match self {
+            Size::Xs => Corner::Small,
+            Size::Sm | Size::Md => Corner::Medium,
+        }
+    }
+
+    fn text(self) -> Type {
+        match self {
+            Size::Xs => Type::Micro,
+            Size::Sm | Size::Md => Type::Step,
         }
     }
 }
@@ -82,7 +102,7 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(move || tokens::corner(size.corner()))
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -95,6 +115,7 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
         element.min_w(px(target)).hit_slop(mobile_hit_slop(height, target))
     };
     let element = match size {
+        Size::Xs => element.px_2p5().gap_1(),
         Size::Sm => element.px_3().gap_1p5(),
         Size::Md => element.px_3p5().gap_1p5(),
     };
@@ -111,6 +132,10 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
             .text_color(|| theme().primary_foreground)
             .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
             .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).scale(scale)),
+        Variant::Ghost => element
+            .text_color(|| theme().muted_foreground)
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale)),
         Variant::Danger => element
             .border_1()
             .border_color(|| theme().destructive.opacity(0.28))
@@ -121,16 +146,16 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
     }
 }
 
-fn label_text(content: impl IntoReactive<SharedString>, variant: Variant) -> Text {
-    let content = label(content, Type::Step).number_of_lines(1);
+fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: Size) -> Text {
+    let content = label(content, size.text()).number_of_lines(1);
     match variant {
         Variant::Primary => content.font_weight(STRONG),
-        Variant::Default | Variant::Danger => content.font_weight(FontWeight::MEDIUM),
+        Variant::Default | Variant::Ghost | Variant::Danger => content.font_weight(FontWeight::MEDIUM),
     }
 }
 
 pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size).child(label_text(content, variant))
+    dressed(nsh_base::button(), variant, size).child(label_text(content, variant, size))
 }
 
 /// A compact picker trigger matching [`Size::Sm`] buttons in height, surface, focus ring, and
@@ -151,7 +176,7 @@ pub fn icon_text_button(
     glyph: Icon,
     content: impl IntoReactive<SharedString>,
 ) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant))
+    dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
 }
 
 fn square(element: ButtonElement) -> ButtonElement {
