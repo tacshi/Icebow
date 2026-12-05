@@ -12,9 +12,9 @@ use std::{
 use tokio::sync::Notify;
 
 use alton_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, Event, HostId, HostSettings, KeepAwake,
-    RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER,
-    TaskState,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
+    KeepAwake, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText,
+    THIS_COMPUTER, TaskState,
 };
 use anyhow::{Result, bail};
 
@@ -28,7 +28,7 @@ use super::{
     shared::{Change, NAME, Screen, Shared},
 };
 use crate::{
-    agent::{self, Account, Agents, Login, TerminalLogin},
+    agent::{self, Account, AgentPrefs, Agents, Login, TerminalLogin},
     machine::{
         sleep::WakeLock,
         terminals::{self, Terminals},
@@ -47,6 +47,7 @@ const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
+const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
 pub(super) const GITHUB: &str = "github";
 
 /// Whether GitHub integration is enabled on this host (on by default).
@@ -81,6 +82,8 @@ const COMMANDS: &str = "commands:";
 const LOGINS: &str = "logins:";
 const OPTION: &str = "option:";
 const AGENT_DISABLED: &str = "agent-disabled:";
+const AGENT_SOURCE: &str = "agent-source:";
+const AGENT_PATH: &str = "agent-path:";
 
 #[derive(Debug, Clone)]
 enum Probe {
@@ -115,7 +118,7 @@ impl Setup {
         terminals: Arc<Terminals>,
     ) -> Arc<Self> {
         let probes = Mutex::new(HashMap::new());
-        Arc::new(Self {
+        let setup = Arc::new(Self {
             shared,
             pairing,
             given,
@@ -125,7 +128,44 @@ impl Setup {
             signed: Notify::new(),
             wake: WakeLock::new(),
             bringing: Mutex::new(None),
-        })
+        });
+        setup.sync_agent_prefs();
+        setup
+    }
+
+    fn prefer_global_agents(&self) -> bool {
+        self.store().setting(PREFER_GLOBAL_AGENTS).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off")
+    }
+
+    fn load_agent_prefs(&self) -> AgentPrefs {
+        let store = self.store();
+        let prefer_global =
+            store.setting(PREFER_GLOBAL_AGENTS).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off");
+        let sources = store
+            .settings_under(AGENT_SOURCE)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, val)| {
+                let id = key.strip_prefix(AGENT_SOURCE)?.to_owned();
+                let source = AgentSource::parse(&val)?;
+                (!source.is_auto()).then_some((id, source))
+            })
+            .collect();
+        let custom_paths = store
+            .settings_under(AGENT_PATH)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, val)| {
+                let id = key.strip_prefix(AGENT_PATH)?.to_owned();
+                let trimmed = val.trim();
+                (!trimmed.is_empty()).then(|| (id, trimmed.to_owned()))
+            })
+            .collect();
+        AgentPrefs { prefer_global, sources, custom_paths }
+    }
+
+    fn sync_agent_prefs(&self) {
+        self.agents.set_prefs(self.load_agent_prefs());
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -714,6 +754,7 @@ impl Setup {
             github_disabled: !self.github(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
+            prefer_managed_agents: !self.prefer_global_agents(),
         }
     }
 
@@ -845,6 +886,39 @@ impl Setup {
         self.probe_agents();
     }
 
+    /// Forces a fresh option/account/quota refresh for one known agent (e.g. after switching its
+    /// install source or custom binary path).
+    pub(super) fn refresh_agent(self: &Arc<Self>, id: &str) {
+        self.agents.clear_runtime_state(Some(id));
+        if let Some(name) = self.agents.name_of(id) {
+            self.probes().remove(&name);
+        }
+        self.signed.notify_waiters();
+        self.check(true);
+        if let Some((name, command)) = self.agents.start(id) {
+            self.probe(name, command);
+        }
+    }
+
+    /// Forces a fresh option/account/quota refresh for all known agents (e.g. after toggling host
+    /// install priority).
+    pub(super) fn refresh_all_agents(self: &Arc<Self>) {
+        self.agents.clear_runtime_state(None);
+        self.probes().clear();
+        self.signed.notify_waiters();
+        self.check(true);
+        let installed: Vec<(String, Vec<String>)> = self
+            .agents
+            .offers()
+            .into_iter()
+            .filter(|offer| offer.found)
+            .filter_map(|offer| self.agents.start(&offer.id))
+            .collect();
+        for (name, command) in installed {
+            self.probe(name, command);
+        }
+    }
+
     fn check(self: &Arc<Self>, again: bool) {
         let host = self.clone();
         self.agents.check(again, move || host.tell(Change::Settings));
@@ -962,7 +1036,7 @@ impl Setup {
     /// The ways an agent installed here signs in: those its ACP server offers in a terminal, run as
     /// it runs now, and one through a program of its own.
     fn logins(&self, id: &str) -> Vec<Login> {
-        let Some((name, server)) = self.agents.start(id) else { return Vec::new() };
+        let Some((name, server, prefer_global)) = self.agents.start_with_cli_pref(id) else { return Vec::new() };
         let kept = self.store().setting(&format!("{LOGINS}{name}")).ok().flatten();
         let offered: Vec<TerminalLogin> = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
         let run = |login: TerminalLogin| Login {
@@ -970,7 +1044,7 @@ impl Setup {
             argv: server.iter().cloned().chain(login.args).collect(),
             env: login.env,
         };
-        offered.into_iter().map(run).chain(agent::own_login(id, &server)).collect()
+        offered.into_iter().map(run).chain(agent::own_login(id, &server, prefer_global)).collect()
     }
 
     /// Runs one way an agent signs in, in a terminal of its own; once it ends, however it went, the
@@ -1028,6 +1102,10 @@ impl Setup {
             let _ = self.store().unset(AGENT);
         }
         self.tell(Change::Settings);
+        if let Some((name, command)) = self.agents.start(id) {
+            self.check(true);
+            self.probe(name, command);
+        }
         Ok(())
     }
 
@@ -1124,6 +1202,43 @@ impl Setup {
         if screen == Screen::Elsewhere {
             bail!("A host's settings are changed on the host's own screen.")
         }
+        if let Some(id) = key.strip_prefix(AGENT_SOURCE) {
+            if !self.agents.knows(id) {
+                bail!("This host does not know an agent called {id}.");
+            }
+            let Some(source) = AgentSource::parse(value) else {
+                bail!("Install source must be auto, global, managed, or custom, not {value}.");
+            };
+            if source.is_auto() {
+                self.store().unset(key)?;
+            } else {
+                self.store().set(key, source.as_str())?;
+            }
+            self.sync_agent_prefs();
+            self.agents.clear_runtime_state(Some(id));
+            if let Some(name) = self.agents.name_of(id) {
+                self.probes().remove(&name);
+            }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if let Some(id) = key.strip_prefix(AGENT_PATH) {
+            if !self.agents.knows(id) {
+                bail!("This host does not know an agent called {id}.");
+            }
+            if value.is_empty() {
+                self.store().unset(key)?;
+            } else {
+                self.store().set(key, value)?;
+            }
+            self.sync_agent_prefs();
+            self.agents.clear_runtime_state(Some(id));
+            if let Some(name) = self.agents.name_of(id) {
+                self.probes().remove(&name);
+            }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
         match key {
             NAME if value.is_empty() => self.store().unset(NAME),
             NAME if value.chars().count() > HOST_NAME => {
@@ -1138,6 +1253,18 @@ impl Setup {
                 self.store().set(AGENT, value)
             }
             COMMAND => self.store().set(COMMAND, value),
+            PREFER_GLOBAL_AGENTS => {
+                match value {
+                    "true" | "1" | "on" => self.store().unset(PREFER_GLOBAL_AGENTS)?,
+                    "false" | "0" | "off" | "" => self.store().set(PREFER_GLOBAL_AGENTS, "false")?,
+                    other => bail!("Install priority must be on or off, not {other}."),
+                }
+                self.sync_agent_prefs();
+                self.agents.clear_runtime_state(None);
+                self.probes().clear();
+                self.tell(Change::Settings);
+                Ok(())
+            }
             ALLOW_TUNNELS => {
                 match value {
                     "true" | "1" | "on" => self.store().set(ALLOW_TUNNELS, "true")?,

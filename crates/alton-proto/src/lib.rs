@@ -40,11 +40,11 @@ pub use session::{
     QuestionAnswer, Request, RequestDetail, SessionRole, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Bringing, Chosen, Fetched,
-    HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow, ResetTicket,
-    ResetTickets, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook,
-    RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, RoleSyncEntry, SharedConfig, SignIn, SyncedPiece, SyncedText,
-    active_option_name, built_in_role_templates, default_model_name, is_effort_option, is_model_option,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
+    Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow,
+    ResetTicket, ResetTickets, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode,
+    RoleHook, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, RoleSyncEntry, SharedConfig, SignIn, SyncedPiece,
+    SyncedText, active_option_name, built_in_role_templates, default_model_name, is_effort_option, is_model_option,
     match_option_choice, optional_role_templates, valid_role_handle,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};

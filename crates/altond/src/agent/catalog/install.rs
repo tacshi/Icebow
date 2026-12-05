@@ -260,7 +260,7 @@ pub(in crate::agent) fn on_path(name: &str) -> Option<PathBuf> {
         .find(|program| is_executable(program))
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
     if !meta.is_file() {
         return false;

@@ -12,7 +12,7 @@ use std::{
 use alton_proto::SignIn;
 use serde_json::Value;
 
-use super::install::on_path;
+use super::install::{is_executable, on_path};
 use crate::projects::home_dir;
 
 /// A way an agent signs in, with all it runs: the program, its arguments, and what is set for it.
@@ -37,11 +37,11 @@ const ASKED_FOR: Duration = Duration::from_secs(15);
 
 /// Codex's ACP server offers no sign-in in a terminal; its CLI signs in with a one-time code,
 /// entered on a page any phone or computer can open.
-pub(crate) fn own_login(id: &str, server: &[String]) -> Option<Login> {
+pub(crate) fn own_login(id: &str, server: &[String], prefer_global: bool) -> Option<Login> {
     if id != CODEX {
         return None;
     }
-    let mut argv = codex_cli(server)?;
+    let mut argv = codex_cli(server, prefer_global)?;
     argv.extend(["login", "--device-auth"].map(str::to_owned));
     let way = SignIn {
         id: format!("{CODEX}-device"),
@@ -51,72 +51,169 @@ pub(crate) fn own_login(id: &str, server: &[String]) -> Option<Login> {
     Some(Login { way, argv, env: BTreeMap::new() })
 }
 
-/// Codex's CLI: the person's own, or the one its ACP server came with, beside its script.
-pub(super) fn codex_cli(server: &[String]) -> Option<Vec<String>> {
-    if let Some(own) = on_path("codex") {
-        return Some(vec![own.to_string_lossy().into_owned()]);
-    }
+fn bundled_codex_cli(server: &[String]) -> Option<Vec<String>> {
     let script = std::fs::canonicalize(server.first()?).ok()?;
     let beside = |folder: &Path| folder.join("node_modules").join("@openai").join("codex").join("bin").join("codex.js");
     let launcher = script.ancestors().map(beside).find(|launcher| launcher.is_file())?;
     Some(vec!["node".to_owned(), launcher.to_string_lossy().into_owned()])
 }
 
-/// What asks an agent who is signed in, for the agents that say: Claude Code's ACP server carries
-/// Claude's CLI, and Codex has its own.
-fn status_of(id: &str, server: &[String]) -> Option<Vec<String>> {
-    let (mut argv, asks): (Vec<String>, &[&str]) = match id {
-        CLAUDE => (server.to_vec(), &["--cli", "auth", "status"]),
-        CODEX => (codex_cli(server)?, &["login", "status"]),
-        _ => return None,
-    };
-    argv.extend(asks.iter().map(|word| (*word).to_owned()));
-    Some(argv)
+fn sibling_codex_cli(server: &[String]) -> Option<Vec<String>> {
+    let first = server.first()?;
+    let path = Path::new(first);
+    let dir = path.parent().filter(|parent| !parent.as_os_str().is_empty())?;
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
+    let sibling =
+        endings.iter().map(|ending| dir.join(format!("codex{ending}"))).find(|candidate| is_executable(candidate))?;
+    Some(vec![sibling.to_string_lossy().into_owned()])
 }
 
-/// What signs an agent out, for the agents whose CLI supports it.
-pub(crate) fn logout_of(id: &str, server: &[String]) -> Option<Vec<String>> {
-    let (mut argv, asks): (Vec<String>, &[&str]) = match id {
-        CLAUDE => (server.to_vec(), &["--cli", "auth", "logout"]),
-        CODEX => (codex_cli(server)?, &["logout"]),
-        _ => return None,
-    };
-    argv.extend(asks.iter().map(|word| (*word).to_owned()));
-    Some(argv)
+/// Codex's CLI: prefers the sibling/global `codex` binary when `prefer_global` is set, or the one
+/// bundled beside its ACP server first when Alton's managed copy is active (falling back either way).
+pub(super) fn codex_cli(server: &[String], prefer_global: bool) -> Option<Vec<String>> {
+    if prefer_global {
+        if let Some(sibling) = sibling_codex_cli(server) {
+            return Some(sibling);
+        }
+        if let Some(own) = on_path("codex") {
+            return Some(vec![own.to_string_lossy().into_owned()]);
+        }
+        bundled_codex_cli(server)
+    } else {
+        if let Some(bundled) = bundled_codex_cli(server) {
+            return Some(bundled);
+        }
+        if let Some(own) = on_path("codex") {
+            return Some(vec![own.to_string_lossy().into_owned()]);
+        }
+        sibling_codex_cli(server)
+    }
+}
+
+/// Candidate Claude Code CLI invocations in priority order: global `claude` on PATH vs
+/// `<claude-agent-acp> --cli`, ordered by `prefer_global`.
+pub(super) fn claude_cli_candidates(server: &[String], prefer_global: bool) -> Vec<Vec<String>> {
+    let global = on_path("claude").map(|own| vec![own.to_string_lossy().into_owned()]);
+    let bundled = (!server.is_empty()).then(|| {
+        let mut argv = server.to_vec();
+        argv.push("--cli".to_owned());
+        argv
+    });
+    let mut out = Vec::with_capacity(2);
+    if prefer_global {
+        if let Some(global) = global {
+            out.push(global);
+        }
+        if let Some(bundled) = bundled {
+            out.push(bundled);
+        }
+    } else {
+        if let Some(bundled) = bundled {
+            out.push(bundled);
+        }
+        if let Some(global) = global {
+            out.push(global);
+        }
+    }
+    out
+}
+
+fn status_candidates(id: &str, server: &[String], prefer_global: bool) -> Vec<Vec<String>> {
+    match id {
+        CLAUDE => claude_cli_candidates(server, prefer_global)
+            .into_iter()
+            .map(|mut argv| {
+                argv.extend(["auth", "status"].map(str::to_owned));
+                argv
+            })
+            .collect(),
+        CODEX => codex_cli(server, prefer_global)
+            .map(|mut argv| {
+                argv.extend(["login", "status"].map(str::to_owned));
+                argv
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn can_sign_out(id: &str, server: &[String], prefer_global: bool) -> bool {
+    !logout_candidates(id, server, prefer_global).is_empty()
+}
+
+fn logout_candidates(id: &str, server: &[String], prefer_global: bool) -> Vec<Vec<String>> {
+    match id {
+        CLAUDE => claude_cli_candidates(server, prefer_global)
+            .into_iter()
+            .map(|mut argv| {
+                argv.extend(["auth", "logout"].map(str::to_owned));
+                argv
+            })
+            .collect(),
+        CODEX => codex_cli(server, prefer_global)
+            .map(|mut argv| {
+                argv.push("logout".to_owned());
+                argv
+            })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Signs an agent out using its own CLI.
-pub(crate) async fn sign_out(id: &str, server: &[String]) -> anyhow::Result<()> {
-    let Some(argv) = logout_of(id, server) else {
+pub(crate) async fn sign_out(id: &str, server: &[String], prefer_global: bool) -> anyhow::Result<()> {
+    let candidates = logout_candidates(id, server, prefer_global);
+    if candidates.is_empty() {
         anyhow::bail!("This agent does not support signing out from Alton.");
-    };
-    let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing sign-out command."))?;
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(ASKED_FOR, cmd.output())
-        .await
-        .map_err(|_| anyhow::anyhow!("Signing out timed out."))??;
-    if !out.status.success() {
+    }
+    let mut last_err = None;
+    for argv in candidates {
+        let Some((program, args)) = argv.split_first() else {
+            continue;
+        };
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let out = match tokio::time::timeout(ASKED_FOR, cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(err)) => {
+                last_err = Some(anyhow::anyhow!(err));
+                continue;
+            }
+            Err(_) => {
+                last_err = Some(anyhow::anyhow!("Signing out timed out."));
+                continue;
+            }
+        };
+        if out.status.success() {
+            return Ok(());
+        }
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
-        if detail.is_empty() {
-            anyhow::bail!("Sign out exited with status {}.", out.status);
-        }
-        anyhow::bail!("{detail}");
+        last_err = Some(if detail.is_empty() {
+            anyhow::anyhow!("Sign out exited with status {}.", out.status)
+        } else {
+            anyhow::anyhow!("{detail}")
+        });
     }
-    Ok(())
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Missing sign-out command.")))
 }
 
 /// Asks an agent who is signed in, when it says; `None` for one that does not, or did not answer.
-pub(crate) async fn ask(id: &str, server: &[String]) -> Option<Account> {
-    let argv = status_of(id, server)?;
-    let (program, args) = argv.split_first()?;
-    let mut asking = tokio::process::Command::new(program);
-    asking.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let told = tokio::time::timeout(ASKED_FOR, asking.output()).await.ok()?.ok()?;
-    let said = [told.stdout, told.stderr].map(|said| String::from_utf8_lossy(&said).into_owned()).join("\n");
-    read(id, &said)
+pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool) -> Option<Account> {
+    for argv in status_candidates(id, server, prefer_global) {
+        let Some((program, args)) = argv.split_first() else { continue };
+        let mut asking = tokio::process::Command::new(program);
+        asking.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let Ok(Ok(told)) = tokio::time::timeout(ASKED_FOR, asking.output()).await else { continue };
+        let said = [told.stdout, told.stderr].map(|said| String::from_utf8_lossy(&said).into_owned()).join("\n");
+        if let Some(account) = read(id, &said) {
+            return Some(account);
+        }
+    }
+    None
 }
 
 fn read(id: &str, said: &str) -> Option<Account> {
@@ -287,13 +384,19 @@ mod tests {
 
     #[test]
     fn only_codex_has_a_sign_in_of_its_own_beside_its_acp_server() {
-        assert_eq!(own_login("agy", &["agy".to_owned(), "acp".to_owned()]), None);
-        assert_eq!(status_of("agy", &["agy".to_owned()]), None);
-        let claude = status_of(CLAUDE, &["/opt/claude-agent-acp".to_owned()]).unwrap();
-        assert_eq!(claude, ["/opt/claude-agent-acp", "--cli", "auth", "status"]);
-        let claude_out = logout_of(CLAUDE, &["/opt/claude-agent-acp".to_owned()]).unwrap();
-        assert_eq!(claude_out, ["/opt/claude-agent-acp", "--cli", "auth", "logout"]);
-        assert_eq!(logout_of("agy", &["agy".to_owned(), "acp".to_owned()]), None);
+        assert_eq!(own_login("agy", &["agy".to_owned(), "acp".to_owned()], true), None);
+        assert!(status_candidates("agy", &["agy".to_owned()], true).is_empty());
+        let claude = status_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false);
+        assert_eq!(
+            claude.first().map(Vec::as_slice),
+            Some(["/opt/claude-agent-acp", "--cli", "auth", "status"].map(str::to_owned).as_slice())
+        );
+        let claude_out = logout_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false);
+        assert_eq!(
+            claude_out.first().map(Vec::as_slice),
+            Some(["/opt/claude-agent-acp", "--cli", "auth", "logout"].map(str::to_owned).as_slice())
+        );
+        assert!(logout_candidates("agy", &["agy".to_owned(), "acp".to_owned()], true).is_empty());
     }
 
     #[test]
