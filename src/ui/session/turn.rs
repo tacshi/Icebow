@@ -236,7 +236,16 @@ fn note(
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
-    quotable(told(words, on_run).gap_1p5(), on_ask)
+    let words = Rc::new(words);
+    let shown = told(
+        {
+            let words = words.clone();
+            move || words()
+        },
+        on_run,
+    )
+    .gap_1p5();
+    quotable(shown, move || words(), on_ask)
 }
 
 /// The agent's words: prose, its shell commands runnable, its flowcharts drawn, the sessions and
@@ -997,6 +1006,7 @@ fn said(
                         .text_size(px(tokens::prose()))
                         .line_height(px(tokens::prose_line()))
                         .text_color(|| theme().foreground),
+                        words,
                         on_ask,
                     )
                 },
@@ -1238,7 +1248,16 @@ fn answer(
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_run: impl Fn(SharedString) + Copy + 'static,
 ) -> View {
-    quotable(told(words, on_run).gap_2p5(), on_ask)
+    let words = Rc::new(words);
+    let shown = told(
+        {
+            let words = words.clone();
+            move || words()
+        },
+        on_run,
+    )
+    .gap_2p5();
+    quotable(shown, move || words(), on_ask)
 }
 
 #[cfg(test)]

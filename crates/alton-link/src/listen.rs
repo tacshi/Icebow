@@ -44,6 +44,7 @@ const RELAY_WAIT: Duration = Duration::from_secs(6);
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
 const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
+const PROBE_CONNECT_WAIT: Duration = Duration::from_secs(3);
 const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
@@ -252,13 +253,30 @@ impl Door {
                 tokio::io::copy_bidirectional(&mut result, &mut device).await?;
                 Ok(())
             }
+            Open::Probe { port } => {
+                if !self.gate.opens(&device, port) {
+                    if !self.gate.trusts(&device) {
+                        connection.close(0u32.into(), b"untrusted");
+                    }
+                    let _ = send.write_all(&[carrier::PROBE_DENIED]).await;
+                    let _ = send.finish();
+                    return Ok(());
+                }
+                let status = match tokio::time::timeout(PROBE_CONNECT_WAIT, connect_loopback(port)).await {
+                    Ok(Ok(_stream)) => carrier::PROBE_OPEN,
+                    _ => carrier::PROBE_CLOSED,
+                };
+                let _ = send.write_all(&[status]).await;
+                let _ = send.finish();
+                Ok(())
+            }
         }
     }
 }
 
 /// Connects to a local server listening on `port`, preferring IPv4 loopback (`127.0.0.1`) and
 /// falling back to IPv6 loopback (`::1`) after a brief head start (or immediately if IPv4 refuses).
-async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
+pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
     let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
     tokio::pin!(v4);
     match tokio::time::timeout(LOOPBACK_IPV4_HEAD_START, &mut v4).await {

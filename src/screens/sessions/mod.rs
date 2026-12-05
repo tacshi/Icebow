@@ -6,7 +6,10 @@ use alton_proto::{
     SessionId, SessionState, SessionSummary,
 };
 use nsh_base::theme;
-use nsh_core::{keymap::When, prelude::*};
+use nsh_core::{
+    keymap::{Modifiers, When},
+    prelude::*,
+};
 
 mod bars;
 mod beside;
@@ -17,6 +20,7 @@ mod inbox;
 
 mod composer;
 mod files;
+mod preview;
 use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
 
@@ -52,6 +56,8 @@ use crate::{
     },
     voice,
 };
+#[cfg(test)]
+use preview::parse_localhost_url;
 #[cfg(test)]
 use composer::ways_on;
 use composer::{
@@ -691,6 +697,9 @@ pub(super) fn opened_feed(
 ) -> AnyElement {
     let id = stored(id);
     let id = move || id.get();
+    provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
+        open_session_link(desk, host, Some(id()), url, message, modifiers)
+    })));
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let state = move || of().state;
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
@@ -1820,45 +1829,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let gh: github::Open = signal(None);
-    provide_context(OpenLink(Rc::new(move |url, modifiers| {
-        let browser = if matches!(os(), nsh_core::platform::Os::Ios | nsh_core::platform::Os::MacOs) {
-            modifiers.cmd
-        } else {
-            modifiers.ctrl || modifiers.cmd
-        };
+    provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
         let host = desk.current();
-        if file::is_file_link(url) {
-            if let Some(session) = host.open_session() {
-                if browser && !host.elsewhere() {
-                    host.open_file(&session.id, url);
-                } else if browser && host.elsewhere() && is_desktop() {
-                    desk.open_remote_path(host, &session.id, url, None, None);
-                } else {
-                    host.read_file(&session.id, url);
-                }
-                return true;
-            }
-            return false;
-        }
-        if host.elsewhere()
-            && is_desktop()
-            && desk.prefs().preview_tunnels()
-            && let Some((remote_port, rest)) = parse_localhost_url(url)
-        {
-            if !host.settings().is_some_and(|settings| settings.allow_tunnels) {
-                let name = host.computer_name();
-                host.say(format!(
-                    "Turn on \u{201c}Allow localhost previews\u{201d} in {name}\u{2019}s Settings \u{2192} General to \
-                     preview its local servers here."
-                ));
-                return true;
-            }
-            if let Some(local_port) = host.forward_port(remote_port) {
-                drop(open_url(format!("http://127.0.0.1:{local_port}{rest}")));
-            }
-            return true;
-        }
-        false
+        let session = host.open_session().map(|session| session.id);
+        open_session_link(desk, host, session, url, message, modifiers)
     })));
     let ways = Ways {
         desk,
@@ -1925,19 +1899,33 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     whole.child(for_form(move || screen(desk, open, ways))).child(glow)
 }
 
-fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
-    let trimmed = url.trim();
-    let after = trimmed.strip_prefix("http://")?;
-    let (authority, rest) = match after.find(['/', '?', '#']) {
-        Some(at) => (&after[..at], &after[at..]),
-        None => (after, ""),
+fn open_session_link(
+    desk: Desk,
+    host: Host,
+    session: Option<SessionId>,
+    url: &str,
+    message: Option<&str>,
+    modifiers: Modifiers,
+) -> bool {
+    let browser = if matches!(os(), nsh_core::platform::Os::Ios | nsh_core::platform::Os::MacOs) {
+        modifiers.cmd
+    } else {
+        modifiers.ctrl || modifiers.cmd
     };
-    let port_str = authority
-        .strip_prefix("localhost:")
-        .or_else(|| authority.strip_prefix("127.0.0.1:"))
-        .or_else(|| authority.strip_prefix("[::1]:"))?;
-    let port: u16 = port_str.parse().ok()?;
-    (port >= 1024).then(|| (port, rest.to_owned()))
+    if file::is_file_link(url) {
+        if let Some(session) = session {
+            if browser && !host.elsewhere() {
+                host.open_file(&session, url);
+            } else if browser && host.elsewhere() && is_desktop() {
+                desk.open_remote_path(host, &session, url, None, None);
+            } else {
+                host.read_file(&session, url);
+            }
+            return true;
+        }
+        return false;
+    }
+    preview::handle_localhost_link(desk, host, session, url, message)
 }
 
 #[cfg(test)]

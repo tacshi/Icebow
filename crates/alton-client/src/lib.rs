@@ -7,7 +7,8 @@ mod once;
 mod pair;
 mod sessions;
 
-pub use client::{Client, Host};
+pub use alton_link::PortProbe;
+pub use client::{Client, Host, PortProber};
 pub use control::{
     LogEntry, RunOptions, RunResult, host_settings, list_sessions, send_to_session, session_logs, start_session,
     wait_for_session,

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_link::{Code, DialError, Doors, Given, Invitation, Line};
+use alton_link::{Code, DialError, Doors, Given, Invitation, Line, PortProbe};
 use alton_proto::{
     Answer, Call, Event, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
     try_encode,
@@ -300,6 +300,38 @@ impl Client {
     /// Stops forwarding `remote_port` on this host.
     pub fn stop_forward(&self, remote_port: u16) {
         self.shared.doors.close(remote_port);
+    }
+
+    /// Returns a `Send` handle that probes whether a loopback TCP port is listening on this host.
+    pub fn port_prober(&self) -> PortProber {
+        match &self.host {
+            Host::Here(_) => PortProber(PortProberKind::Local),
+            Host::Linked { .. } => PortProber(PortProberKind::Linked(self.shared.clone())),
+        }
+    }
+
+    /// Probes whether a loopback TCP port is listening on this host.
+    pub fn probe_port(&self, remote_port: u16) -> PortProbe {
+        self.port_prober().probe(remote_port)
+    }
+}
+
+#[derive(Clone)]
+enum PortProberKind {
+    Local,
+    Linked(Arc<Shared>),
+}
+
+/// Thread-safe handle for checking whether a loopback TCP port is listening on a host.
+#[derive(Clone)]
+pub struct PortProber(PortProberKind);
+
+impl PortProber {
+    pub fn probe(&self, port: u16) -> PortProbe {
+        match &self.0 {
+            PortProberKind::Local => alton_link::probe_local(port),
+            PortProberKind::Linked(shared) => shared.doors.probe(port),
+        }
     }
 }
 
