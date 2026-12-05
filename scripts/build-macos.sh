@@ -7,11 +7,13 @@ show_help() {
 Builds Alton for this Mac, with a Mac's icon (src/presence/app_icon/ink.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
-  scripts/build-macos.sh debug     build/Alton-<arch>-debug.app, to run on this Mac
+  scripts/build-macos.sh debug     build/Alton-<arch>-debug.app, fast unoptimized dev build
   scripts/build-macos.sh release   build/Alton-<version>-macos-<arch>.dmg, signed and notarized
 
-Both are the same program, which `nsh package` always builds optimized; they differ in how
-they are signed and handed over. Each carries its host, altond, beside its own program: the app
+debug builds unoptimized Alton and altond with Cargo (fast incremental dev rebuilds, assembling
+the .app bundle with fonts and icon without running `nsh package`). release builds optimized
+programs with `nsh package` and `cargo build --release`, then packages, signs and notarizes the
+.dmg. Each carries its host, altond, beside its own program: the app
 starts it from there whenever it finds none. A debug app that is running is closed while it is
 replaced, and so is a host that runs from it; each starts again from the new build. A terminal
 or session of that host ends with it, so a build run there (from a phone, say) hands this last
@@ -124,14 +126,110 @@ if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
 'xcrun notarytool store-credentials $NOTARY ...', or name another in ALTON_NOTARY_PROFILE."
 fi
 
+write_macos_info_plist() {
+  python3 - "$ROOT/nsh.json" "$1" <<'PY'
+import json, plistlib, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    nsh = json.load(fh)
+
+name = nsh["name"]
+app_id = nsh["id"]
+version = str(nsh["version"])
+build = str(nsh.get("build", version))
+schemes = [str(s) for s in nsh.get("schemes", []) if s]
+
+plist = {
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleDisplayName": name,
+    "CFBundleExecutable": name,
+    "CFBundleIconFile": "AppIcon",
+    "CFBundleIdentifier": app_id,
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": name,
+    "CFBundlePackageType": "APPL",
+    "CFBundleShortVersionString": version,
+    "CFBundleVersion": build,
+    "LSMinimumSystemVersion": "14.0",
+    "NSHighResolutionCapable": True,
+    "NSSupportsAutomaticGraphicsSwitching": True,
+}
+if schemes:
+    plist["CFBundleURLTypes"] = [{
+        "CFBundleTypeRole": "Editor",
+        "CFBundleURLName": app_id,
+        "CFBundleURLSchemes": schemes,
+    }]
+
+with open(sys.argv[2], "wb") as fh:
+    plistlib.dump(plist, fh, sort_keys=True)
+PY
+}
+
+write_macos_icon() {
+  local png="$1" icns="$2"
+  if [[ -f "$icns" && ! "$png" -nt "$icns" ]]; then
+    return 0
+  fi
+  local tmp iconset rc=0
+  tmp="$(mktemp -d)"
+  iconset="$tmp/AppIcon.iconset"
+  mkdir -p "$iconset" "$(dirname "$icns")"
+  local pairs=(
+    "16 icon_16x16.png"
+    "32 icon_16x16@2x.png"
+    "32 icon_32x32.png"
+    "64 icon_32x32@2x.png"
+    "128 icon_128x128.png"
+    "256 icon_128x128@2x.png"
+    "256 icon_256x256.png"
+    "512 icon_256x256@2x.png"
+    "512 icon_512x512.png"
+    "1024 icon_512x512@2x.png"
+  )
+  local pair size name
+  for pair in "${pairs[@]}"; do
+    size="${pair%% *}"
+    name="${pair#* }"
+    quiet sips -z "$size" "$size" "$png" --out "$iconset/$name" || { rc=$?; break; }
+  done
+  if ((rc == 0)); then
+    quiet iconutil -c icns "$iconset" -o "$icns" || rc=$?
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
-nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/ink.png"
-[[ -d "$APP" ]] || die "nsh package made no $APP"
-echo "Building its host, altond"
-quiet cargo build --release -p altond --manifest-path "$ROOT/Cargo.toml"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 HOST="$APP/Contents/MacOS/altond"
-cp "$TARGET_DIR/release/altond" "$HOST"
+if [[ "$MODE" == debug ]]; then
+  command -v cargo >/dev/null 2>&1 || die "the cargo command is needed: https://rustup.rs"
+  rm -rf "$PACKAGE"
+  quiet cargo build -p alton -p altond --bin "$APP_NAME" --bin altond --manifest-path "$ROOT/Cargo.toml"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+  cp "$TARGET_DIR/debug/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
+  cp "$TARGET_DIR/debug/altond" "$HOST"
+  printf 'APPL????' >"$APP/Contents/PkgInfo"
+  write_macos_info_plist "$APP/Contents/Info.plist"
+  if [[ -d "$ROOT/assets" ]]; then
+    mkdir -p "$APP/Contents/Resources/nsh/assets/@alton"
+    cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@alton/"
+  fi
+  ICON_PNG="$ROOT/src/presence/app_icon/ink.png"
+  if [[ -f "$ICON_PNG" ]]; then
+    ICON_CACHE="$OUT/macos-icon.icns"
+    write_macos_icon "$ICON_PNG" "$ICON_CACHE"
+    cp "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
+  fi
+else
+  nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/ink.png"
+  [[ -d "$APP" ]] || die "nsh package made no $APP"
+  echo "Building its host, altond"
+  quiet cargo build --release -p altond --manifest-path "$ROOT/Cargo.toml"
+  cp "$TARGET_DIR/release/altond" "$HOST"
+fi
+[[ -x "$APP/Contents/MacOS/$APP_NAME" ]] || die "build made no $APP/Contents/MacOS/$APP_NAME"
 
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2

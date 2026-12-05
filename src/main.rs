@@ -18,7 +18,19 @@ fn main() -> impl std::process::Termination {
     ]);
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
     let app_id = "app.capyvibe.alton";
-    let nsh_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("nsh")));
+    let nsh_dir = std::env::current_exe().ok().and_then(|exe| {
+        let exe = exe.canonicalize().unwrap_or(exe);
+        #[cfg(target_os = "macos")]
+        if let Some(dir) = exe
+            .parent()
+            .and_then(|dir| dir.parent())
+            .map(|contents| contents.join("Resources/nsh"))
+            .filter(|dir| dir.is_dir())
+        {
+            return Some(dir);
+        }
+        exe.parent().map(|dir| dir.join("nsh"))
+    });
     let asset_base =
         nsh_dir.as_ref().map(|dir| dir.join("assets")).filter(|dir| dir.is_dir()).map(platform::AssetBase::Directory);
     let options = platform::AppOptions {
