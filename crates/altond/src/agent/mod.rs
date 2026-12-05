@@ -32,6 +32,7 @@ pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
+pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS};
 
 pub(crate) async fn run(
     command: Option<Vec<String>>,
