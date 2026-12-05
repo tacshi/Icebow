@@ -523,7 +523,19 @@ pub fn segmented(
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> AnyElement {
     let ways = ways.into_iter().map(|(key, glyph, says)| (key, Some(glyph), says)).collect();
-    segmented_of(name, ways, chosen, on_choose)
+    segmented_of(name, ways, chosen, on_choose, false)
+}
+
+/// A segmented control that expands to fill the width given to it, distributing extra space evenly
+/// across its segments without shrinking them below their natural labels.
+pub fn segmented_fill(
+    name: &'static str,
+    ways: Vec<(&'static str, Icon, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    let ways = ways.into_iter().map(|(key, glyph, says)| (key, Some(glyph), says)).collect();
+    segmented_of(name, ways, chosen, on_choose, true)
 }
 
 /// A segmented control with text labels alone, when icons beside them would duplicate a neighbouring
@@ -535,7 +547,7 @@ pub fn segmented_words(
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> AnyElement {
     let ways = ways.into_iter().map(|(key, says)| (key, None, says)).collect();
-    segmented_of(name, ways, chosen, on_choose)
+    segmented_of(name, ways, chosen, on_choose, false)
 }
 
 fn segmented_of(
@@ -543,16 +555,17 @@ fn segmented_of(
     ways: Vec<(&'static str, Option<Icon>, &'static str)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
+    fill: bool,
 ) -> AnyElement {
     if grouped() && os() == Os::Ios {
         let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
         let at = keys.clone();
         let items: Vec<_> = ways.iter().map(|(_, _, says)| SegmentedControlItem::new(*says)).collect();
-        return segmented_control()
+        let control = segmented_control()
             .items(items)
             .selected_index(move || at.iter().position(|key| *key == chosen()).unwrap_or_default() as u32)
-            .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose))
-            .into_element();
+            .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
+        return if fill { control.w_full().into_element() } else { control.into_element() };
     }
     let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
         let on = move || chosen() == key;
@@ -560,6 +573,7 @@ fn segmented_of(
             .selected(on)
             .on_press(move || on_choose(key))
             .flex_row()
+            .when(fill, |t| t.flex_grow(1.0))
             .items_center()
             .justify_center()
             .gap_1p5()
@@ -581,7 +595,8 @@ fn segmented_of(
         .orientation(Some(Axis::Horizontal))
         .accessibility_label(name)
         .flex_row()
-        .self_start()
+        .when(!fill, |t| t.self_start())
+        .when(fill, |t| t.self_stretch())
         .gap_0p5()
         .p(px(3.0))
         .rounded(|| tokens::corner(Corner::Medium))

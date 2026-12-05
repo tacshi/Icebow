@@ -194,7 +194,7 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
 }
 
 #[test]
-fn on_a_wide_tablet_sheet_the_github_toolbar_sits_above_the_split_and_list_rows_stay_inside_their_pane()
+fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_truncate_long_names()
 -> Result<(), String> {
     let bench = Bench::new("github-tablet-bounds");
     let gh = built("examples/fake_gh");
@@ -202,11 +202,12 @@ fn on_a_wide_tablet_sheet_the_github_toolbar_sits_above_the_split_and_list_rows_
     let _host = bench.host(5);
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;
-    on_github(&bench, "tide-tables", true);
+    let long_repo = "very-long-repository-name-that-truncates";
+    on_github(&bench, long_repo, true);
     on_github(&bench, "harbour-lights", false);
-    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for(&format!("label:Where: {long_repo}"))?;
     app.press("id:open-github")?;
-    app.wait_for(&format!("{VIEW} >> label:Project: tide-tables"))?;
+    app.wait_for(&format!("{VIEW} >> label:Project: {long_repo}"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
 
     let bounds = |app: &Headless, sel: &str| -> Result<Bounds<Points>, String> {
@@ -215,27 +216,91 @@ fn on_a_wide_tablet_sheet_the_github_toolbar_sits_above_the_split_and_list_rows_
     let sheet = bounds(&app, VIEW)?;
     let list_right = sheet.origin.x.0 + 340.0;
 
-    let project = bounds(&app, &format!("{VIEW} >> label:Project: tide-tables"))?;
-    let issues = bounds(&app, &format!("{VIEW} >> text:Issues"))?;
+    let project = bounds(&app, &format!("{VIEW} >> label:Project: {long_repo}"))?;
+    let kind = bounds(&app, &format!("{VIEW} >> label:GitHub kind"))?;
+    let issues_tab = bounds(&app, &format!("{VIEW} >> label:GitHub kind >> role:tab >> nth=1"))?;
     let filter = bounds(&app, &format!("{VIEW} >> label:Filter\u{2026}"))?;
-    let all_state = bounds(&app, &format!("{VIEW} >> text:All"))?;
+    let state = bounds(&app, &format!("{VIEW} >> label:Item state"))?;
     let row = bounds(&app, &format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
 
+    let project_right = project.origin.x.0 + project.size.width.0;
+    let kind_right = kind.origin.x.0 + kind.size.width.0;
+    let issues_tab_right = issues_tab.origin.x.0 + issues_tab.size.width.0;
+    let state_right = state.origin.x.0 + state.size.width.0;
+
+    assert!(
+        (project.origin.y.0 - kind.origin.y.0).abs() < 2.0,
+        "project picker ({project:?}) and GitHub kind ({kind:?}) should stay on one row without wrapping"
+    );
+    assert!(
+        project_right <= kind.origin.x.0,
+        "truncated project picker ({project:?}) must not overlap GitHub kind ({kind:?})"
+    );
     assert!(
         project.origin.y.0 + project.size.height.0 <= filter.origin.y.0,
-        "project picker ({project:?}) should sit in the top toolbar above the filter ({filter:?})"
+        "project picker ({project:?}) should sit in the list header above the filter ({filter:?})"
     );
     assert!(
-        issues.origin.y.0 + issues.size.height.0 <= filter.origin.y.0,
-        "Pull requests / Issues ({issues:?}) should sit in the top toolbar above the filter ({filter:?})"
+        kind.origin.y.0 + kind.size.height.0 <= filter.origin.y.0,
+        "GitHub kind ({kind:?}) should sit in the list header above the filter ({filter:?})"
     );
     assert!(
-        all_state.origin.x.0 + all_state.size.width.0 <= list_right,
-        "Open / All ({all_state:?}) must stay inside the 340px list pane (right edge {list_right})"
+        (kind_right - state_right).abs() < 1.0,
+        "GitHub kind right edge ({kind_right}) should align with Open / All right edge ({state_right})"
+    );
+    assert!(
+        (kind_right - issues_tab_right - 3.0).abs() < 1.0,
+        "Issues tab right edge ({issues_tab_right}) should fill to the 3px inner padding of GitHub kind ({kind_right})"
+    );
+    assert!(
+        state_right <= list_right,
+        "Open / All ({state:?}) must stay inside the 340px list pane (right edge {list_right})"
     );
     assert!(
         row.origin.x.0 + row.size.width.0 <= list_right,
         "list row ({row:?}) must stay inside the 340px list pane (right edge {list_right})"
+    );
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_the_github_kind_segmented_control_expands_to_align_with_open_all_below() -> Result<(), String> {
+    let bench = Bench::new("github-phone-align");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("GANNET_GH", gh.as_os_str())]);
+    let _host = bench.host(5);
+    on_github(&bench, "tide-tables", true);
+    on_github(&bench, "harbour-lights", false);
+    let mut app = bench.touch(PHONE);
+    app.wait_for("Nothing here yet")?;
+    app.wait_for("id:open-github")?;
+    app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+
+    let bounds = |app: &Headless, sel: &str| -> Result<Bounds<Points>, String> {
+        Ok(app.screen().layout(sel)?.ok_or_else(|| format!("{sel} is laid out nowhere"))?.bounds)
+    };
+    let project = bounds(&app, &format!("{VIEW} >> label:Project: All projects"))?;
+    let kind = bounds(&app, &format!("{VIEW} >> label:GitHub kind"))?;
+    let state = bounds(&app, &format!("{VIEW} >> label:Item state"))?;
+    let issues_tab = bounds(&app, &format!("{VIEW} >> label:GitHub kind >> role:tab >> nth=1"))?;
+
+    let kind_right = kind.origin.x.0 + kind.size.width.0;
+    let state_right = state.origin.x.0 + state.size.width.0;
+    let issues_tab_right = issues_tab.origin.x.0 + issues_tab.size.width.0;
+
+    assert!(
+        (project.origin.y.0 - kind.origin.y.0).abs() < 2.0,
+        "project picker ({project:?}) and GitHub kind ({kind:?}) should share the top row"
+    );
+    assert!(
+        (kind_right - state_right).abs() < 1.0,
+        "GitHub kind right edge ({kind_right}) should align with Open / All right edge ({state_right})"
+    );
+    assert!(
+        (kind_right - issues_tab_right - 3.0).abs() < 1.0,
+        "Issues tab right edge ({issues_tab_right}) should fill to the 3px inner padding of GitHub kind ({kind_right})"
     );
     Ok(())
 }
