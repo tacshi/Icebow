@@ -179,3 +179,67 @@ fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
     assert_eq!(add_to_order(&["claude".to_owned()], "codex"), "claude,codex");
     assert_eq!(add_to_order(&["claude".to_owned()], "claude"), "claude");
 }
+
+#[test]
+fn account_actions_stack_vertically_with_matching_width() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn AccountRowBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let ways = move || {
+                vec![
+                    alton_proto::SignIn {
+                        id: "claude".into(),
+                        name: "Claude Subscription".into(),
+                        about: String::new(),
+                    },
+                    alton_proto::SignIn {
+                        id: "console".into(),
+                        name: "Anthropic Console".into(),
+                        about: String::new(),
+                    },
+                ]
+            };
+            let buttons = each(
+                ways,
+                |way: &alton_proto::SignIn| way.id.clone(),
+                |way, _| {
+                    let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
+                    row_button(name).test_id(&format!("way-{id}"))
+                },
+            );
+            let sign_out = danger_row_button("Sign out").test_id("way-sign-out");
+            view().w(px(500.0)).p_4().child(setting(
+                "Account",
+                "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
+                account_actions(buttons, sign_out),
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<AccountRowBench>());
+    config.environment.os = Os::Windows;
+    config.viewport = nsh_core::Size::new(Points(900.0), Points(700.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:way-sign-out")?;
+    let first = app.screen().layout("id:way-claude")?.ok_or("missing way-claude")?.bounds;
+    let second = app.screen().layout("id:way-console")?.ok_or("missing way-console")?.bounds;
+    let third = app.screen().layout("id:way-sign-out")?.ok_or("missing way-sign-out")?.bounds;
+    assert!(
+        first.origin.y.0 + first.size.height.0 < second.origin.y.0
+            && second.origin.y.0 + second.size.height.0 < third.origin.y.0,
+        "account buttons must stack vertically: {first:?}, {second:?}, {third:?}"
+    );
+    assert!(
+        (first.origin.x.0 - second.origin.x.0).abs() <= 0.5 && (first.origin.x.0 - third.origin.x.0).abs() <= 0.5,
+        "stacked account buttons must share their left edge: {first:?}, {second:?}, {third:?}"
+    );
+    assert!(
+        (first.size.width.0 - second.size.width.0).abs() <= 0.5
+            && (first.size.width.0 - third.size.width.0).abs() <= 0.5,
+        "stacked account buttons must share one width: {first:?}, {second:?}, {third:?}"
+    );
+    Ok(())
+}
