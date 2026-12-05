@@ -44,6 +44,7 @@ const AGENT: &str = "agent";
 const ROLES: &str = "roles";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
+const IMPORT: &str = "import";
 const ARCHIVED: &str = "archived";
 const PROJECTS: &str = "projects";
 pub(crate) const PAIRED: &str = "paired";
@@ -112,6 +113,13 @@ fn parts(desk: Desk) -> Vec<Part> {
         Icon::Shield,
         agents,
         "allow screen recording accessibility full disk access mouse keyboard",
+    ));
+    parts.push(part(
+        IMPORT,
+        "Import",
+        Icon::Download,
+        agents,
+        "import bring in sessions history claude code codex earlier past apps",
     ));
     parts.push(part(
         ARCHIVED,
@@ -785,9 +793,11 @@ fn per_computer(desk: Desk, open: Open, part: fn(Host, Open) -> AnyElement) -> i
 }
 
 fn agent(desk: Desk, open: Open) -> impl IntoElement {
-    view()
-        .child(per_computer(desk, open, |host, open| agent_on(host, open).into_element()))
-        .child(view().mt_8().child(welcome::from_apps(desk, open)))
+    per_computer(desk, open, |host, open| agent_on(host, open).into_element())
+}
+
+fn import_sessions(desk: Desk, open: Open) -> impl IntoElement {
+    per_computer(desk, open, |host, _| welcome::import_on(host).into_element())
 }
 
 fn instructions(desk: Desk, open: Open) -> impl IntoElement {
@@ -1867,6 +1877,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (ROLES, _) => roles::page(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
+        (IMPORT, _) => import_sessions(desk, open).into_element(),
         (ARCHIVED, _) => archived(desk, open).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),

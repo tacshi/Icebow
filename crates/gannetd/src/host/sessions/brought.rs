@@ -31,6 +31,40 @@ const LOOKED: &str = "history-looked";
 /// A folder the person chose not to bring sessions from.
 const PASSED: &str = "history-passed:";
 
+/// Whether `path` sits inside `home` without passing through any hidden dot-folder (like
+/// `~/.claude` or `~/.codex/worktrees/…`). Paths outside `home` (displayed starting with `/`)
+/// and `home` itself return `false`.
+fn is_under_home_visible(path: &Path, home: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(home) else {
+        return false;
+    };
+    let mut saw_any = false;
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(name) => {
+                if name.to_string_lossy().starts_with('.') {
+                    return false;
+                }
+                saw_any = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_any
+}
+
+/// Whether `folder` (canonicalized as `canonical`) should be added to Gannet's projects list
+/// when bringing in past sessions. Only user-created project folders inside the home directory
+/// — not root/system paths (shown starting with `/`) or hidden tool folders like `~/.xxx` —
+/// become projects; sessions from other folders are still imported without adding a repo.
+fn should_make_project(folder: &Path, canonical: &Path, home: &Path) -> bool {
+    if folder.starts_with(home) {
+        return is_under_home_visible(folder, home);
+    }
+    let canon_home = home.canonicalize().map(projects::plain).unwrap_or_else(|_| home.to_path_buf());
+    is_under_home_visible(canonical, &canon_home)
+}
+
 /// The home folder the agents' own apps keep their sessions under: the person's, or
 /// `GANNET_AGENT_HISTORY` when given.
 fn apps_home() -> Option<PathBuf> {
@@ -152,9 +186,14 @@ impl Sessions {
         Ok(())
     }
 
-    /// Makes `folder` one of the host's projects, unless it is one or is gone.
+    /// Makes `folder` one of the host's projects, unless it is one, is gone, or is outside the
+    /// user's own non-hidden folders under home (e.g. `/tmp/...` or `~/.xxx/...`).
     fn make_project(&self, folder: &Path) {
+        let Some(home) = apps_home() else { return };
         let Ok(found) = projects::look(&folder.to_string_lossy()) else { return };
+        if !should_make_project(folder, &found.path, &home) {
+            return;
+        }
         let mut store = self.store();
         let Ok(known) = store.projects() else { return };
         if known.iter().any(|project| Path::new(&project.path) == found.path) {
@@ -269,5 +308,57 @@ impl Sessions {
             }
         }
         self.store().set(LOOKED, &now.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_non_hidden_folders_under_home_become_projects() {
+        let home = Path::new("/Users/alice");
+        assert!(should_make_project(Path::new("/Users/alice/Code/gannet"), Path::new("/Users/alice/Code/gannet"), home));
+        assert!(should_make_project(
+            Path::new("/Users/alice/Code/my.app"),
+            Path::new("/Users/alice/Code/my.app"),
+            home
+        ));
+        // Home directory itself is not a project.
+        assert!(!should_make_project(home, home, home));
+        // Paths outside home (displayed starting with `/`) are ignored as repos.
+        assert!(!should_make_project(Path::new("/"), Path::new("/"), home));
+        assert!(!should_make_project(Path::new("/tmp/scratch"), Path::new("/private/tmp/scratch"), home));
+        assert!(!should_make_project(Path::new("/var/folders/abc"), Path::new("/private/var/folders/abc"), home));
+        assert!(!should_make_project(Path::new("/Users/bob/Code/app"), Path::new("/Users/bob/Code/app"), home));
+        // Hidden folders under home (`~/.xxx` or nested `.xxx`) are ignored as repos.
+        assert!(!should_make_project(Path::new("/Users/alice/.claude"), Path::new("/Users/alice/.claude"), home));
+        assert!(!should_make_project(
+            Path::new("/Users/alice/.codex/worktrees/1234/gannet"),
+            Path::new("/Users/alice/.codex/worktrees/1234/gannet"),
+            home
+        ));
+        assert!(!should_make_project(
+            Path::new("/Users/alice/.gannet/worktrees/w1/repo"),
+            Path::new("/Users/alice/.gannet/worktrees/w1/repo"),
+            home
+        ));
+        assert!(!should_make_project(
+            Path::new("/Users/alice/Code/app/.worktrees/feat"),
+            Path::new("/Users/alice/Code/app/.worktrees/feat"),
+            home
+        ));
+        // Symlink inside visible home folder pointing outside home still counts as user folder.
+        assert!(should_make_project(
+            Path::new("/Users/alice/work/gannet"),
+            Path::new("/Volumes/SSD/work/gannet"),
+            home
+        ));
+        // Symlink inside hidden dot-folder pointing into visible home folder is still ignored.
+        assert!(!should_make_project(
+            Path::new("/Users/alice/.codex/link"),
+            Path::new("/Users/alice/Code/gannet"),
+            home
+        ));
     }
 }
