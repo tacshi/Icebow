@@ -104,14 +104,16 @@ const PIECES: [Piece; 9] = [
         "tools",
         "Gannet\u{2019}s tools",
         "Gannet's own tools (its gannet MCP server) each say how to use them: list_computers, start_session and \
-         message_session to work on the person's other computers and sessions; list_terminals and read_terminal to \
-         inspect open terminals and read their recent output; claim and release_claim to take \
-         turns with other sessions here on the screen, a simulator, a shared build folder or a push — keep claims \
-         brief and granular: never claim a resource (such as \"the screen\" or \"iOS simulator\") while compiling, \
-         building, or preparing, only claim immediately before using it, and call release_claim as soon as that \
-         short step finishes; draw to show \
-         a diagram; list_roles and read_role_result to read right-side @role sidecars such as @reviewer or \
-         @brainstormer.",
+         message_session to work on the person's other computers and sessions; run_on_computer to run a shell command \
+         directly on another paired computer; list_terminals and read_terminal to inspect open terminals and read \
+         their recent output; claim and release_claim to take turns with other sessions here on the screen, a \
+         simulator, a shared build folder or a push — keep claims brief and granular: never claim a resource (such as \
+         \"the screen\" or \"iOS simulator\") while compiling, building, or preparing, only claim immediately before \
+         using it, and call release_claim as soon as that short step finishes; ask_to_allow to request system \
+         permissions (screen, accessibility or protected files) when the OS refuses; draw to show a diagram; \
+         canvas_open, canvas_update and canvas_read to show and update interactive HTML canvases (prototypes, \
+         dashboards, tables or tools) in Gannet's Right Stage; list_roles and read_role_result to read right-side \
+         @role sidecars such as @reviewer or @brainstormer.",
         Goes::Tools,
     ),
     theirs(
