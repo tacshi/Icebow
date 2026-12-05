@@ -249,10 +249,8 @@ impl Sessions {
         if !canonical.is_dir() {
             bail!("Dev server folder is not a directory: {}", canonical.display());
         }
-        let allowed = roots
-            .iter()
-            .filter_map(|root| std::fs::canonicalize(root).ok())
-            .any(|root| canonical.starts_with(&root));
+        let allowed =
+            roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).any(|root| canonical.starts_with(&root));
         if !allowed {
             bail!("Dev server folder must stay inside this session's workspace folders.");
         }
@@ -271,10 +269,8 @@ impl Sessions {
         wait: u64,
     ) -> Result<Value> {
         let dir = self.dev_server_folder(session, folder.as_deref())?;
-        let started = self
-            .terminals
-            .start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait)
-            .await?;
+        let started =
+            self.terminals.start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait).await?;
         let status = if started.shell.ended.is_some() {
             "exited"
         } else if started.ready {
@@ -1177,8 +1173,13 @@ impl Sessions {
         } else {
             None
         };
+        let mut env = self.setup.agent_env_for(session);
         let profile = self.setup.profile_for(session);
-        let (env, mut disabled_tools) = profile.map(|p| (p.env, p.disabled_tools)).unwrap_or_default();
+        let mut disabled_tools = Vec::new();
+        if let Some(p) = profile {
+            env.extend(p.env);
+            disabled_tools = p.disabled_tools;
+        }
         if let Some(role) = &role_meta {
             let (role_extra, role_disabled) = self.role_system_prompt(role);
             told.push_str(&role_extra);

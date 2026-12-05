@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 /// How Alton asks an agent for the person's likely next request when it sends none of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Guessing {
-    /// In the agent's own session.
+    /// Do not inject synthetic next-prompt requests (still accepts native `prompt_suggestions_update`).
     #[default]
+    Off,
+    /// In the agent's own session (for steering-capable adapters such as Claude Code and Codex).
     InSession,
     /// In a separate side session on the same wire, given the last exchange, so the agent's main
     /// conversation and planning stay untouched.
@@ -55,10 +57,17 @@ impl Dialect {
         } else {
             Steering::Waits
         };
+        let guessing = if is_antigravity {
+            Guessing::Aside
+        } else if steering == Steering::Request {
+            Guessing::InSession
+        } else {
+            Guessing::Off
+        };
         Self {
             images: agent["agentCapabilities"]["promptCapabilities"]["image"] == true,
             steering,
-            guessing: if is_antigravity { Guessing::Aside } else { Guessing::InSession },
+            guessing,
             auto_routine_git: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
         }
@@ -87,6 +96,10 @@ impl Dialect {
         if bin.contains("codex") || joined.contains("codex-acp") {
             env.push(("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#));
         }
+        if bin == "droid" || bin.ends_with("-droid") || joined.contains("factory-droid") {
+            env.push(("DROID_DISABLE_AUTO_UPDATE", "true"));
+            env.push(("FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"));
+        }
         env
     }
 }
@@ -113,6 +126,14 @@ mod tests {
         assert!(place.get("_meta").is_none());
         assert_eq!(place["systemPrompt"]["content"][0]["text"], "be concise");
 
+        let generic = json!({
+            "agentCapabilities": { "promptCapabilities": { "image": false } }
+        });
+        let d_generic = Dialect::from_initialize(&generic);
+        assert_eq!(d_generic.steering, Steering::Waits);
+        assert_eq!(d_generic.guessing, Guessing::Off);
+        assert!(!d_generic.images);
+
         let agy = json!({
             "agentCapabilities": {
                 "_meta": { "antigravity": { "tier": true, "systemPrompt": { "append": true } } }
@@ -137,8 +158,12 @@ mod tests {
         let codex = Dialect::spawn_env(&["npx".into(), "@agentclientprotocol/codex-acp@2.12.1".into()]);
         assert_eq!(codex, vec![("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#)]);
 
+        let droid = Dialect::spawn_env(&["droid".into(), "exec".into(), "--output-format".into(), "acp-daemon".into()]);
+        assert_eq!(droid, vec![("DROID_DISABLE_AUTO_UPDATE", "true"), ("FACTORY_DROID_AUTO_UPDATE_ENABLED", "false")]);
+
         assert!(Dialect::spawn_env(&["agy".into(), "acp".into()]).is_empty());
         assert!(Dialect::spawn_env(&["opencode".into(), "acp".into()]).is_empty());
         assert!(Dialect::spawn_env(&["gemini".into(), "--acp".into()]).is_empty());
+        assert!(Dialect::spawn_env(&["android-helper".into()]).is_empty());
     }
 }

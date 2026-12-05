@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -65,6 +65,7 @@ impl Lists {
 pub(crate) struct Installed {
     pub version: String,
     pub command: Vec<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 impl Installed {
@@ -72,8 +73,9 @@ impl Installed {
         let receipt: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(RECEIPT)).ok()?).ok()?;
         let version = receipt["version"].as_str()?.to_owned();
         let command: Vec<String> = serde_json::from_value(receipt["command"].clone()).ok()?;
+        let env: BTreeMap<String, String> = serde_json::from_value(receipt["env"].clone()).unwrap_or_default();
         let there = command.first().is_some_and(|program| Path::new(program).is_file());
-        there.then_some(Installed { version, command })
+        there.then_some(Installed { version, command, env })
     }
 }
 
@@ -126,17 +128,26 @@ impl Registry {
         let version = agent["version"].as_str()?.to_owned();
         let ways = &agent["distribution"];
         let args = |way: &Value| serde_json::from_value::<Vec<String>>(way["args"].clone()).unwrap_or_default();
+        let env = |way: &Value| -> BTreeMap<String, String> {
+            way["env"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect()
+        };
         let archive = this_computer().map(|target| &ways["binary"][target]).and_then(|built| {
             let checksum = Checksum::Sha256(built["sha256"].as_str()?.to_ascii_lowercase());
             Some(Get::Archive {
                 download: Download { address: built["archive"].as_str()?.to_owned(), checksum, local: self.local },
                 program: built["cmd"].as_str()?.to_owned(),
                 args: args(built),
+                env: env(built),
             })
         });
         let npm = || {
             let package = &ways["npx"];
-            Some(Get::Npm { package: package["package"].as_str()?.to_owned(), args: args(package) })
+            Some(Get::Npm { package: package["package"].as_str()?.to_owned(), args: args(package), env: env(package) })
         };
         Some(Offered { version, get: archive.or_else(npm) })
     }
@@ -166,11 +177,11 @@ pub(crate) struct Offered {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Get {
     /// An archive, kept as it unpacks, with the program at `program` inside it.
-    Archive { download: Download, program: String, args: Vec<String> },
+    Archive { download: Download, program: String, args: Vec<String>, env: BTreeMap<String, String> },
     /// The program alone: as it is, or taken out of an archive that holds it as `packed`.
     Program { download: Download, packed: String, args: Vec<String> },
     /// A package npm installs, with a program of the name Alton gives it.
-    Npm { package: String, args: Vec<String> },
+    Npm { package: String, args: Vec<String>, env: BTreeMap<String, String> },
 }
 
 /// A file to download, what it must hash to, and whether it may be on this computer, as the
@@ -211,18 +222,18 @@ impl Offered {
         let _ = tokio::fs::remove_dir_all(&partial).await;
         tokio::fs::create_dir_all(&partial).await.context("Alton could not make a folder for it")?;
         let fetched = match get {
-            Get::Archive { download, program, args } => {
-                unpacked(download, program, &partial, called, arrived).await.map(|program| (program, args.clone()))
-            }
+            Get::Archive { download, program, args, env } => unpacked(download, program, &partial, called, arrived)
+                .await
+                .map(|program| (program, args.clone(), env.clone())),
             Get::Program { download, packed, args } => {
                 let alone = alone(download, packed, program, &partial, called, arrived);
-                alone.await.map(|program| (program, args.clone()))
+                alone.await.map(|program| (program, args.clone(), BTreeMap::new()))
             }
-            Get::Npm { package, args } => {
-                npm_install(package, program, &partial, called).await.map(|program| (program, args.clone()))
-            }
+            Get::Npm { package, args, env } => npm_install(package, program, &partial, called)
+                .await
+                .map(|program| (program, args.clone(), env.clone())),
         };
-        let (within, args) = match fetched {
+        let (within, args, env) = match fetched {
             Ok(fetched) => fetched,
             Err(failed) => {
                 let _ = tokio::fs::remove_dir_all(&partial).await;
@@ -233,7 +244,7 @@ impl Offered {
         tokio::fs::rename(&partial, &place).await.context("Alton could not put it in place")?;
         let program = place.join(within).to_string_lossy().into_owned();
         let installed =
-            Installed { version: self.version.clone(), command: std::iter::once(program).chain(args).collect() };
+            Installed { version: self.version.clone(), command: std::iter::once(program).chain(args).collect(), env };
         let before = Installed::kept(folder).map(|before| before.version);
         keep_receipt(folder, &installed).await?;
         forget_all_but(folder, &[Some(self.version.as_str()), before.as_deref()]).await;
@@ -538,7 +549,10 @@ fn runnable(program: &Path) -> io::Result<()> {
 }
 
 async fn keep_receipt(folder: &Path, installed: &Installed) -> Result<()> {
-    let receipt = json!({ "version": installed.version, "command": installed.command });
+    let mut receipt = json!({ "version": installed.version, "command": installed.command });
+    if !installed.env.is_empty() {
+        receipt["env"] = json!(installed.env);
+    }
     let writing = folder.join(format!(".{RECEIPT}"));
     tokio::fs::write(&writing, receipt.to_string()).await.context("Alton could not note what it installed")?;
     tokio::fs::rename(&writing, folder.join(RECEIPT)).await.context("Alton could not note what it installed")?;
@@ -598,9 +612,9 @@ mod tests {
         let registry = Registry {
             listed: json!({ "agents": [
             { "id": "both", "version": "1.0.0", "distribution": {
-                "binary": { target: { "archive": "https://example.com/a.zip", "cmd": "./a", "sha256": "AB12" } },
+                "binary": { target: { "archive": "https://example.com/a.zip", "cmd": "./a", "sha256": "AB12", "env": { "A_MODE": "1" } } },
                 "npx": { "package": "a@1.0.0" } } },
-            { "id": "package", "version": "2.0.0", "distribution": { "npx": { "package": "b@2.0.0", "args": ["--acp"] } } },
+            { "id": "package", "version": "2.0.0", "distribution": { "npx": { "package": "b@2.0.0", "args": ["--acp"], "env": { "B_NO_UPDATE": "true" } } } },
             { "id": "unchecked", "version": "3.0.0", "distribution": {
                 "binary": { target: { "archive": "https://example.com/c.zip", "cmd": "./c" } } } },
         ] }),
@@ -612,10 +626,22 @@ mod tests {
             checksum: Checksum::Sha256("ab12".into()),
             local: false,
         };
-        let archive = Get::Archive { download, program: "./a".into(), args: vec![] };
+        let archive = Get::Archive {
+            download,
+            program: "./a".into(),
+            args: vec![],
+            env: BTreeMap::from([("A_MODE".into(), "1".into())]),
+        };
         assert_eq!(both, Offered { version: "1.0.0".into(), get: Some(archive) });
         let package = registry.offered("package").unwrap();
-        assert_eq!(package.get, Some(Get::Npm { package: "b@2.0.0".into(), args: vec!["--acp".into()] }));
+        assert_eq!(
+            package.get,
+            Some(Get::Npm {
+                package: "b@2.0.0".into(),
+                args: vec!["--acp".into()],
+                env: BTreeMap::from([("B_NO_UPDATE".into(), "true".into())]),
+            })
+        );
         assert_eq!(registry.offered("unchecked").unwrap().get, None);
         assert_eq!(registry.offered("absent"), None);
     }
