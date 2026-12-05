@@ -42,13 +42,13 @@ pub use session::notice;
 pub use session::{
     Changes, Choice, ChoiceKind, Chosen, Ci, CiState, Claim, Device, Event, FileChangeKind, Handed, Held, Numeric,
     Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer,
-    Request, SessionRole, SessionState, SessionSummary, Task, TaskState,
+    Request, RequestDetail, SessionRole, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, Bringing, Fetched, HostSettings,
     Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets,
-    RoleAccess, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, SignIn,
-    built_in_role_templates, optional_role_templates, valid_role_handle,
+    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
+    RoleHookMode, RoleOffer, RoleSpec, SignIn, built_in_role_templates, optional_role_templates, valid_role_handle,
 };
 pub use simulator::{Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch};
 

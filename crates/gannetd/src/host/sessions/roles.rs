@@ -3,13 +3,19 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    AGENT_AUTO, Branching, Event, HandedFile, InvokeRole, Item, Project, ProjectId, RoleAccess, RoleContextMode,
-    SessionId, SessionRole, SessionState,
+    AGENT_AUTO, AgentOffer, Branching, Choice, ChoiceKind, Event, HandedFile, InvokeRole, Item, Project, ProjectId,
+    Request, RequestDetail, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode,
+    RoleHookEvent, RoleHookMode, RoleSpec, SessionId, SessionRole, SessionState, built_in_role_templates,
+    optional_role_templates, valid_role_handle,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +41,13 @@ pub(super) const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
     "watch_pull_request",
     "unwatch_pull_request",
 ];
+/// Gannet MCP tools always hidden from every `@role` sidecar (including `Workspace` roles)
+/// so a sidecar cannot alter its own or sibling roles' prompts or permissions.
+pub(super) const ROLE_SIDECAR_DISABLED_TOOLS: &[&str] = &["configure_role"];
+
+static ROLE_CONFIG_APPROVALS: AtomicU64 = AtomicU64::new(1);
+const DEFAULT_ROLE_APPROVAL_WAIT: u64 = 50;
+const MAX_ROLE_APPROVAL_WAIT: u64 = 600;
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let kept: String = text.chars().take(max_chars).collect();
@@ -147,6 +160,11 @@ impl Sessions {
                 extra.push_str(spec.system_prompt.trim());
             }
             disabled.extend(spec.disabled_tools);
+        }
+        for tool in ROLE_SIDECAR_DISABLED_TOOLS {
+            if !disabled.iter().any(|existing| existing == tool) {
+                disabled.push((*tool).to_owned());
+            }
         }
         if role.access == RoleAccess::ReadOnly {
             extra.push_str(
@@ -571,13 +589,524 @@ impl Sessions {
         }
         Ok(result)
     }
+
+    /// Lists all configured `@role` definitions on this host along with installed/enabled agents
+    /// (backing MCP `list_role_configs`).
+    pub(in crate::host) fn list_role_configs(&self, include_templates: bool) -> Result<Value> {
+        let settings = self.setup.settings();
+        let agents: Vec<Value> = settings
+            .agents
+            .iter()
+            .filter(|a| a.found && !a.disabled)
+            .map(|a| json!({ "id": a.id, "name": a.name }))
+            .collect();
+        let existing: Vec<String> = settings.roles.iter().map(|r| r.handle.clone()).collect();
+        let mut out = json!({
+            "agents": agents,
+            "roles": settings.roles,
+        });
+        if include_templates {
+            let templates: Vec<Value> = built_in_role_templates()
+                .into_iter()
+                .chain(optional_role_templates())
+                .filter(|(h, _)| !existing.contains(h))
+                .map(|(handle, spec)| json!({ "handle": handle, "spec": spec }))
+                .collect();
+            out["templates"] = Value::Array(templates);
+        }
+        Ok(out)
+    }
+
+    /// Proposes creating, updating, or deleting a `@role` in `<GANNET_HOME>/roles.json`, gated by
+    /// a one-tap confirmation card with expandable prompt details (backing MCP `configure_role`).
+    pub(in crate::host) async fn configure_role(
+        self: &Arc<Self>,
+        session: &SessionId,
+        proposal: RoleConfigProposal,
+        wait: u64,
+    ) -> Result<String> {
+        if self.store().summary(session)?.is_some_and(|s| s.role.is_some()) {
+            bail!("Role sidecar sessions cannot configure roles.");
+        }
+        let handle = proposal.handle.trim().trim_start_matches('@').to_ascii_lowercase();
+        if !valid_role_handle(&handle) {
+            bail!(
+                "Invalid role handle `{handle}`: use 1–32 lowercase letters, digits, '-' or '_', starting with a \
+                 letter (not w12, all, here, main, auto, or custom)."
+            );
+        }
+
+        let current = self.setup.role(&handle)?.map(|(_, spec)| spec);
+        let all_agents = self.setup.settings().agents;
+
+        let (request, next_spec, verb_done) = match proposal.action {
+            RoleConfigAction::Delete => {
+                let Some(cur) = current else {
+                    return Ok(format!("Role `@{handle}` does not exist. Nothing to delete."));
+                };
+                let request = delete_role_request(&handle, &cur, &all_agents, &proposal.summary);
+                (request, None, format!("Deleted role `@{handle}`."))
+            }
+            RoleConfigAction::Save => {
+                let next = apply_role_proposal(&handle, current.as_ref(), &proposal, &all_agents)?;
+                if current.as_ref() == Some(&next) {
+                    return Ok(format!("Role `@{handle}` already matches that configuration. No changes needed."));
+                }
+                let is_new = current.is_none();
+                let request = save_role_request(&handle, current.as_ref(), &next, &all_agents, &proposal.summary);
+                let verb = if is_new {
+                    format!("Created role `@{handle}`.")
+                } else {
+                    format!("Updated role `@{handle}`.")
+                };
+                (request, Some(next), verb)
+            }
+        };
+
+        struct PendingRoleApproval<'a>(&'a Arc<Sessions>, &'a SessionId, String);
+        impl Drop for PendingRoleApproval<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.expire_approval(self.1, &self.2);
+            }
+        }
+        let pending = PendingRoleApproval(self, session, request.id.clone());
+        let mut answered = self.raise(session, request)?;
+        let secs = if wait == 0 { DEFAULT_ROLE_APPROVAL_WAIT } else { wait.min(MAX_ROLE_APPROVAL_WAIT) };
+        let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
+            Ok(Ok(choice)) => choice,
+            Ok(Err(_)) => return Ok("The role configuration request was cancelled. Nothing was changed.".to_owned()),
+            Err(_) => {
+                if self.expire_approval(session, &pending.2)? {
+                    return Ok(format!("Approval expired after {secs}s. Role `@{handle}` was not changed."));
+                }
+                return Ok("The role configuration request was no longer pending.".to_owned());
+            }
+        };
+        if choice != "allow" {
+            return Ok(format!("Declined by the person. Role `@{handle}` was not changed."));
+        }
+        self.setup.save_role(&handle, next_spec)?;
+        Ok(verb_done)
+    }
+}
+
+fn capitalize_handle(handle: &str) -> String {
+    let mut chars = handle.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn agent_display(agent: Option<&str>, all_agents: &[AgentOffer]) -> String {
+    match agent.map(str::trim).filter(|a| !a.is_empty()) {
+        None => "Auto".to_owned(),
+        Some(id) => all_agents
+            .iter()
+            .find(|offer| offer.id == id || offer.name.eq_ignore_ascii_case(id))
+            .map(|offer| offer.name.clone())
+            .unwrap_or_else(|| id.to_owned()),
+    }
+}
+
+fn access_label(access: RoleAccess) -> &'static str {
+    match access {
+        RoleAccess::ReadOnly => "Read-only",
+        RoleAccess::Workspace => "Workspace",
+    }
+}
+
+fn context_label(mode: RoleContextMode) -> &'static str {
+    match mode {
+        RoleContextMode::DiffAndGoal => "Diff & goal",
+        RoleContextMode::RepoOnly => "Repo only",
+        RoleContextMode::RecentSummary => "Recent chat",
+    }
+}
+
+fn hook_event_label(event: RoleHookEvent) -> &'static str {
+    match event {
+        RoleHookEvent::AfterTurnWithChanges => "After changes",
+        RoleHookEvent::OnPlanProposal => "On a plan",
+        RoleHookEvent::OnCiFail => "On CI fail",
+    }
+}
+
+fn hook_mode_label(mode: RoleHookMode, min_lines: u32) -> String {
+    match mode {
+        RoleHookMode::Off => "Off".to_owned(),
+        RoleHookMode::Offer if min_lines > 0 => format!("Offer ({min_lines}+ lines)"),
+        RoleHookMode::Offer => "Offer".to_owned(),
+        RoleHookMode::Auto if min_lines > 0 => format!("Run ({min_lines}+ lines)"),
+        RoleHookMode::Auto => "Run".to_owned(),
+    }
+}
+
+fn apply_role_proposal(
+    handle: &str,
+    current: Option<&RoleSpec>,
+    proposal: &RoleConfigProposal,
+    all_agents: &[AgentOffer],
+) -> Result<RoleSpec> {
+    let mut next = match current {
+        Some(cur) => cur.clone(),
+        None => RoleSpec {
+            label: capitalize_handle(handle),
+            access: RoleAccess::ReadOnly,
+            context_mode: RoleContextMode::DiffAndGoal,
+            ..RoleSpec::default()
+        },
+    };
+    if let Some(label) = &proposal.label {
+        let trimmed = label.trim();
+        next.label = if trimmed.is_empty() { capitalize_handle(handle) } else { trimmed.to_owned() };
+    }
+    if let Some(choice) = &proposal.agent {
+        match choice {
+            RoleAgentChoice::Auto => next.agent = None,
+            RoleAgentChoice::Agent(id) => {
+                let raw = id.trim();
+                let matched = all_agents
+                    .iter()
+                    .find(|offer| (offer.id == raw || offer.name.eq_ignore_ascii_case(raw)) && offer.found && !offer.disabled);
+                match matched {
+                    Some(offer) => next.agent = Some(offer.id.clone()),
+                    None => {
+                        let available: Vec<&str> = all_agents
+                            .iter()
+                            .filter(|a| a.found && !a.disabled)
+                            .map(|a| a.id.as_str())
+                            .collect();
+                        bail!(
+                            "Agent `{raw}` is not installed or enabled on this computer. Available: {}",
+                            if available.is_empty() { "none".to_owned() } else { available.join(", ") }
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if let Some(access) = proposal.access {
+        next.access = access;
+    }
+    if let Some(mode) = proposal.context_mode {
+        next.context_mode = mode;
+    }
+    if let Some(prompt) = &proposal.system_prompt {
+        next.system_prompt = prompt.trim().to_owned();
+    }
+    if let Some(ask) = &proposal.default_ask {
+        next.default_ask = ask.trim().to_owned();
+    }
+    if let Some(hooks) = &proposal.hooks {
+        for hook in hooks {
+            next.set_hook(hook.event, hook.mode);
+            if hook.mode != RoleHookMode::Off {
+                next.set_hook_min_changed_lines(hook.event, hook.min_changed_lines);
+            }
+        }
+    }
+    Ok(next)
+}
+
+fn save_role_request(
+    handle: &str,
+    current: Option<&RoleSpec>,
+    next: &RoleSpec,
+    all_agents: &[AgentOffer],
+    summary: &str,
+) -> Request {
+    let id = format!("role-cfg-{}", ROLE_CONFIG_APPROVALS.fetch_add(1, Ordering::Relaxed));
+    let mut lines = Vec::new();
+    if !summary.trim().is_empty() {
+        lines.push(summary.trim().to_owned());
+    }
+    let mut details = Vec::new();
+
+    match current {
+        None => {
+            lines.push(format!(
+                "Label: {} · Provider: {} · Access: {} · Context: {}",
+                next.label,
+                agent_display(next.agent.as_deref(), all_agents),
+                access_label(next.access),
+                context_label(next.context_mode),
+            ));
+            let active_hooks: Vec<String> = [
+                RoleHookEvent::AfterTurnWithChanges,
+                RoleHookEvent::OnPlanProposal,
+                RoleHookEvent::OnCiFail,
+            ]
+            .into_iter()
+            .filter_map(|event| {
+                let mode = next.hook_mode(event);
+                (mode != RoleHookMode::Off).then(|| {
+                    format!("{}: {}", hook_event_label(event), hook_mode_label(mode, next.hook_min_changed_lines(event)))
+                })
+            })
+            .collect();
+            if !active_hooks.is_empty() {
+                lines.push(format!("Hooks: {}", active_hooks.join(" · ")));
+            }
+            if !next.default_ask.is_empty() {
+                lines.push(format!("Default prompt: {}", next.default_ask));
+            }
+            if next.access == RoleAccess::Workspace {
+                lines.push("\u{26a0} Workspace access allows editing files and running commands.".to_owned());
+            }
+            if next.hooks.iter().any(|h| h.mode == RoleHookMode::Auto) {
+                lines.push("\u{26a0} Auto hook enabled: runs this role automatically without asking.".to_owned());
+            }
+            if !next.system_prompt.is_empty() {
+                details.push(RequestDetail { label: "System prompt".into(), text: next.system_prompt.clone() });
+            }
+            Request {
+                id,
+                title: format!("Create @{handle} role?"),
+                what: Some(lines.join("\n")),
+                choices: vec![
+                    Choice { id: "allow".into(), name: format!("Create @{handle}"), kind: ChoiceKind::AllowOnce },
+                    Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
+                ],
+                plan: None,
+                questions: Vec::new(),
+                details,
+            }
+        }
+        Some(cur) => {
+            if cur.label != next.label {
+                lines.push(format!("Label: {} \u{2192} {}", cur.label, next.label));
+            }
+            if cur.agent != next.agent {
+                lines.push(format!(
+                    "Provider: {} \u{2192} {}",
+                    agent_display(cur.agent.as_deref(), all_agents),
+                    agent_display(next.agent.as_deref(), all_agents),
+                ));
+            }
+            if cur.access != next.access {
+                lines.push(format!("Access: {} \u{2192} {}", access_label(cur.access), access_label(next.access)));
+            }
+            if cur.context_mode != next.context_mode {
+                lines.push(format!(
+                    "Context: {} \u{2192} {}",
+                    context_label(cur.context_mode),
+                    context_label(next.context_mode),
+                ));
+            }
+            for event in [RoleHookEvent::AfterTurnWithChanges, RoleHookEvent::OnPlanProposal, RoleHookEvent::OnCiFail] {
+                let before_mode = cur.hook_mode(event);
+                let after_mode = next.hook_mode(event);
+                let before_lines = cur.hook_min_changed_lines(event);
+                let after_lines = next.hook_min_changed_lines(event);
+                if before_mode != after_mode || (after_mode != RoleHookMode::Off && before_lines != after_lines) {
+                    lines.push(format!(
+                        "{}: {} \u{2192} {}",
+                        hook_event_label(event),
+                        hook_mode_label(before_mode, before_lines),
+                        hook_mode_label(after_mode, after_lines),
+                    ));
+                }
+            }
+            if cur.default_ask != next.default_ask {
+                let after = if next.default_ask.is_empty() { "(cleared)" } else { next.default_ask.as_str() };
+                lines.push(format!("Default prompt: {after}"));
+            }
+            if cur.system_prompt != next.system_prompt {
+                lines.push("System prompt: updated (expand below to review).".to_owned());
+                details.push(RequestDetail {
+                    label: "Proposed system prompt".into(),
+                    text: if next.system_prompt.is_empty() {
+                        "(cleared)".to_owned()
+                    } else {
+                        next.system_prompt.clone()
+                    },
+                });
+                if !cur.system_prompt.is_empty() {
+                    details.push(RequestDetail {
+                        label: "Current system prompt".into(),
+                        text: cur.system_prompt.clone(),
+                    });
+                }
+            }
+            if next.access == RoleAccess::Workspace && cur.access != RoleAccess::Workspace {
+                lines.push("\u{26a0} Workspace access allows editing files and running commands.".to_owned());
+            }
+            let newly_auto = next
+                .hooks
+                .iter()
+                .any(|h| h.mode == RoleHookMode::Auto && cur.hook_mode(h.event) != RoleHookMode::Auto);
+            if newly_auto {
+                lines.push("\u{26a0} Auto hook enabled: runs this role automatically without asking.".to_owned());
+            }
+            Request {
+                id,
+                title: format!("Update @{handle} role?"),
+                what: Some(lines.join("\n")),
+                choices: vec![
+                    Choice { id: "allow".into(), name: format!("Save @{handle}"), kind: ChoiceKind::AllowOnce },
+                    Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
+                ],
+                plan: None,
+                questions: Vec::new(),
+                details,
+            }
+        }
+    }
+}
+
+fn delete_role_request(handle: &str, cur: &RoleSpec, all_agents: &[AgentOffer], summary: &str) -> Request {
+    let id = format!("role-cfg-{}", ROLE_CONFIG_APPROVALS.fetch_add(1, Ordering::Relaxed));
+    let mut lines = Vec::new();
+    if !summary.trim().is_empty() {
+        lines.push(summary.trim().to_owned());
+    }
+    lines.push(format!(
+        "{} · {} · {}",
+        cur.label,
+        agent_display(cur.agent.as_deref(), all_agents),
+        access_label(cur.access),
+    ));
+    lines.push(format!("Removes @{handle} from roles.json."));
+    let mut details = Vec::new();
+    if !cur.system_prompt.is_empty() {
+        details.push(RequestDetail { label: "Current system prompt".into(), text: cur.system_prompt.clone() });
+    }
+    Request {
+        id,
+        title: format!("Delete @{handle} role?"),
+        what: Some(lines.join("\n")),
+        choices: vec![
+            Choice { id: "allow".into(), name: format!("Delete @{handle}"), kind: ChoiceKind::AllowOnce },
+            Choice { id: "reject".into(), name: "Cancel".into(), kind: ChoiceKind::RejectOnce },
+        ],
+        plan: None,
+        questions: Vec::new(),
+        details,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::process::Command;
 
-    use super::build_diff_pack;
+    use gannet_proto::{
+        AgentOffer, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook,
+        RoleHookEvent, RoleHookMode, RoleSpec,
+    };
+
+    use super::{
+        ROLE_SIDECAR_DISABLED_TOOLS, apply_role_proposal, build_diff_pack, delete_role_request, save_role_request,
+    };
+
+    fn fake_agents() -> Vec<AgentOffer> {
+        vec![
+            AgentOffer { id: "claude-acp".into(), name: "Claude Code".into(), found: true, ..AgentOffer::default() },
+            AgentOffer { id: "codex-acp".into(), name: "Codex".into(), found: true, ..AgentOffer::default() },
+            AgentOffer {
+                id: "disabled-acp".into(),
+                name: "Disabled".into(),
+                found: true,
+                disabled: true,
+                ..AgentOffer::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn role_proposal_creates_with_safe_defaults_and_validates_agents() {
+        let agents = fake_agents();
+        let proposal = RoleConfigProposal {
+            action: RoleConfigAction::Save,
+            handle: "security".into(),
+            label: None,
+            agent: Some(RoleAgentChoice::Agent("Codex".into())),
+            access: None,
+            context_mode: None,
+            system_prompt: Some("Audit auth and SQL.".into()),
+            default_ask: Some("Audit this diff.".into()),
+            hooks: Some(vec![RoleHook {
+                event: RoleHookEvent::AfterTurnWithChanges,
+                mode: RoleHookMode::Offer,
+                min_changed_lines: 20,
+            }]),
+            summary: "Adds a security auditor.".into(),
+        };
+        let spec = apply_role_proposal("security", None, &proposal, &agents).unwrap();
+        assert_eq!(spec.label, "Security");
+        assert_eq!(spec.agent.as_deref(), Some("codex-acp"));
+        assert_eq!(spec.access, RoleAccess::ReadOnly);
+        assert_eq!(spec.context_mode, RoleContextMode::DiffAndGoal);
+        assert_eq!(spec.hook_mode(RoleHookEvent::AfterTurnWithChanges), RoleHookMode::Offer);
+        assert_eq!(spec.hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges), 20);
+
+        let card = save_role_request("security", None, &spec, &agents, &proposal.summary);
+        assert_eq!(card.title, "Create @security role?");
+        assert_eq!(card.details.len(), 1);
+        assert_eq!(card.details[0].label, "System prompt");
+        assert_eq!(card.details[0].text, "Audit auth and SQL.");
+        assert!(!card.what.as_deref().unwrap_or_default().contains('\u{26a0}'));
+
+        let bad_agent = RoleConfigProposal { agent: Some(RoleAgentChoice::Agent("disabled-acp".into())), ..proposal };
+        assert!(apply_role_proposal("security", None, &bad_agent, &agents).is_err());
+    }
+
+    #[test]
+    fn role_proposal_partial_update_preserves_untouched_fields_and_warns_on_escalation() {
+        let agents = fake_agents();
+        let existing = RoleSpec {
+            label: "Reviewer".into(),
+            agent: None,
+            access: RoleAccess::ReadOnly,
+            context_mode: RoleContextMode::DiffAndGoal,
+            system_prompt: "Old reviewer prompt.".into(),
+            default_ask: "Review changes.".into(),
+            disabled_tools: vec!["draw".into()],
+            hooks: Vec::new(),
+        };
+        let patch = RoleConfigProposal {
+            action: RoleConfigAction::Save,
+            handle: "reviewer".into(),
+            label: None,
+            agent: Some(RoleAgentChoice::Agent("codex-acp".into())),
+            access: Some(RoleAccess::Workspace),
+            context_mode: None,
+            system_prompt: Some("New reviewer prompt.".into()),
+            default_ask: None,
+            hooks: Some(vec![RoleHook {
+                event: RoleHookEvent::AfterTurnWithChanges,
+                mode: RoleHookMode::Auto,
+                min_changed_lines: 50,
+            }]),
+            summary: "Switch reviewer to Codex.".into(),
+        };
+        let next = apply_role_proposal("reviewer", Some(&existing), &patch, &agents).unwrap();
+        assert_eq!(next.label, "Reviewer");
+        assert_eq!(next.default_ask, "Review changes.");
+        assert_eq!(next.disabled_tools, vec!["draw"]);
+        assert_eq!(next.agent.as_deref(), Some("codex-acp"));
+        assert_eq!(next.access, RoleAccess::Workspace);
+
+        let card = save_role_request("reviewer", Some(&existing), &next, &agents, &patch.summary);
+        assert_eq!(card.title, "Update @reviewer role?");
+        let what = card.what.as_deref().unwrap_or_default();
+        assert!(what.contains("Provider: Auto \u{2192} Codex"), "{what}");
+        assert!(what.contains("Access: Read-only \u{2192} Workspace"), "{what}");
+        assert!(what.contains("After changes: Off \u{2192} Run (50+ lines)"), "{what}");
+        assert!(what.contains("\u{26a0} Workspace access"), "{what}");
+        assert!(what.contains("\u{26a0} Auto hook enabled"), "{what}");
+        assert_eq!(card.details.len(), 2);
+        assert_eq!(card.details[0].label, "Proposed system prompt");
+        assert_eq!(card.details[0].text, "New reviewer prompt.");
+        assert_eq!(card.details[1].label, "Current system prompt");
+        assert_eq!(card.details[1].text, "Old reviewer prompt.");
+
+        let del = delete_role_request("reviewer", &existing, &agents, "");
+        assert_eq!(del.title, "Delete @reviewer role?");
+        assert_eq!(del.details.len(), 1);
+        assert_eq!(del.details[0].label, "Current system prompt");
+        assert!(ROLE_SIDECAR_DISABLED_TOOLS.contains(&"configure_role"));
+    }
 
     #[test]
     fn the_diff_pack_shows_new_files_git_does_not_track_yet() {

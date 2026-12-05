@@ -113,7 +113,8 @@ const PIECES: [Piece; 9] = [
          permissions (screen, accessibility or protected files) when the OS refuses; draw to show a diagram; \
          canvas_open, canvas_update and canvas_read to show and update interactive HTML canvases (prototypes, \
          dashboards, tables or tools) in Gannet's Right Stage; list_roles and read_role_result to read right-side \
-         @role sidecars such as @reviewer or @brainstormer.",
+         @role sidecars such as @reviewer or @brainstormer; list_role_configs and configure_role to inspect or \
+         propose changes to @role definitions with a one-tap confirmation card.",
         Goes::Tools,
     ),
     theirs(

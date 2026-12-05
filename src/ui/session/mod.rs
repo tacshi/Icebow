@@ -1,4 +1,4 @@
-use gannet_proto::SessionState;
+use gannet_proto::{RequestDetail, SessionState};
 
 use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
@@ -21,7 +21,7 @@ pub use notice::{RoleCardStatus, RoleCards};
 
 use super::{
     button::{focus_ring, small_icon_button},
-    icons::{Icon, icon},
+    icons::{Icon, icon, icon_of},
     motion,
     status::{session_badge, spoken},
     text::{STRONG, Type, code_tile, label},
@@ -428,14 +428,93 @@ pub fn picture(src: impl Fn() -> SharedString + 'static, name: impl Fn() -> Shar
 pub fn request_card<M>(
     title: impl IntoReactive<SharedString>,
     command: impl IntoReactive<SharedString>,
+    details: Vec<RequestDetail>,
     place: impl IntoReactive<SharedString>,
     choices: impl IntoChild<M>,
     means: Vec<SharedString>,
 ) -> View {
     let command = command.into_reactive();
     let has_command = command.clone();
-    let what = when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card));
-    asking_card(title, what, place, choices, means)
+    let has_details = !details.is_empty();
+    let body = view()
+        .gap_2()
+        .child(when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card)))
+        .child(has_details.then(|| request_details(details)));
+    asking_card(title, body, place, choices, means)
+}
+
+fn request_details(details: Vec<RequestDetail>) -> View {
+    let items: Vec<View> = details
+        .into_iter()
+        .enumerate()
+        .map(|(index, detail)| {
+            let open = signal(false);
+            let title = stored(SharedString::from(detail.label));
+            let body = stored(SharedString::from(detail.text));
+            let toggle = nsh_base::button()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .min_h(px(if tokens::fingers() { tokens::small() } else { 28.0 }))
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().card)
+                .border_1()
+                .border_color(|| theme().border.opacity(0.75))
+                .text_color(|| theme().foreground)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .test_id(&format!("request-detail-{index}"))
+                .accessibility_label(move || {
+                    let verb = if open.get() { "Hide" } else { "Show" };
+                    Some(SharedString::from(format!("{verb} {}", title.get())))
+                })
+                .on_press(move || open.update(|v| *v = !*v))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            view()
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
+                        )
+                        .child(label(move || title.get(), Type::Meta).font_weight(STRONG)),
+                )
+                .child(
+                    label(move || SharedString::from(if open.get() { "Hide" } else { "Show" }), Type::Micro)
+                        .text_color(|| theme().muted_foreground),
+                );
+            let expanded = when(
+                move || open.get(),
+                move || {
+                    view()
+                        .rounded(|| tokens::corner(Corner::Small))
+                        .bg(|| theme().card)
+                        .border_1()
+                        .border_color(|| theme().border.opacity(0.6))
+                        .px_3()
+                        .py_2p5()
+                        .child(
+                            label(move || body.get(), Type::Meta)
+                                .text_pretty()
+                                .selectable(true)
+                                .text_color(|| theme().foreground),
+                        )
+                },
+            );
+            view().gap_1p5().child(toggle).child(expanded)
+        })
+        .collect();
+    view().gap_1p5().children(items)
 }
 
 /// What the agent asks, about `what` it shows: its plan, or its questions.

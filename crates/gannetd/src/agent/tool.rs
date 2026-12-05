@@ -5,7 +5,9 @@ use std::{
 
 use gannet_proto::{
     CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Described, Errand, ErrandState, GitHubApproval, GitHubKind,
-    GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, SessionId, SessionState, Shell, TerminalId,
+    GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, RoleAccess, RoleAgentChoice, RoleConfigAction,
+    RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, SessionId, SessionState, Shell,
+    TerminalId,
 };
 use serde_json::{Value, json};
 
@@ -35,10 +37,12 @@ const LIST_TERMINALS: &str = "list_terminals";
 const READ_TERMINAL: &str = "read_terminal";
 const LIST_ROLES: &str = "list_roles";
 const READ_ROLE_RESULT: &str = "read_role_result";
+const LIST_ROLE_CONFIGS: &str = "list_role_configs";
+const CONFIGURE_ROLE: &str = "configure_role";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 23] = [
+const BUSY: [(&str, &str); 25] = [
     (LIST, "Looking at your computers\u{2026}"),
     (START, "Working in another session\u{2026}"),
     (MESSAGE, "Talking to another session\u{2026}"),
@@ -62,6 +66,8 @@ const BUSY: [(&str, &str); 23] = [
     (READ_TERMINAL, "Reading terminal output\u{2026}"),
     (LIST_ROLES, "Checking right-side roles\u{2026}"),
     (READ_ROLE_RESULT, "Reading role result\u{2026}"),
+    (LIST_ROLE_CONFIGS, "Reading role configurations\u{2026}"),
+    (CONFIGURE_ROLE, "Asking to configure a role\u{2026}"),
 ];
 
 fn busy(tool: &str) -> Option<&'static str> {
@@ -150,7 +156,7 @@ fn tools() -> Value {
         "type": "string",
         "description": "The computer, by its name as list_computers gives it. Leave it out for this computer."
     });
-    json!([
+    let mut list = match json!([
         {
             "name": LIST,
             "description": "Lists the computers where work can be done in Gannet: this one, and this person's \
@@ -571,7 +577,109 @@ fn tools() -> Value {
                 "required": ["role"]
             }
         }
-    ])
+    ]) {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    list.extend(role_config_tools());
+    Value::Array(list)
+}
+
+fn role_config_tools() -> [Value; 2] {
+    [
+        json!({
+            "name": LIST_ROLE_CONFIGS,
+            "description": "Lists all configured @role definitions on this computer (from roles.json) along with \
+                            installed and enabled agent IDs that can be assigned to a role. Use this before calling \
+                            configure_role so you know existing roles and valid agent IDs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_templates": {
+                        "type": "boolean",
+                        "description": "Also include uninstalled built-in/optional role templates (default false)."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": CONFIGURE_ROLE,
+            "description": "Proposes creating, updating, or deleting a @role in Gannet's roles.json via a one-tap \
+                            confirmation card with an expandable prompt view. For updates, omitted fields keep their \
+                            current values. Nothing is persisted unless the person approves.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["save", "delete"],
+                        "description": "Whether to create/update a role ('save') or delete an existing one ('delete')."
+                    },
+                    "handle": {
+                        "type": "string",
+                        "description": "Role handle without '@' (1-32 lowercase letters, digits, '-' or '_', starting with a letter; not w12/all/main)."
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Short display label (e.g. 'Security Auditor'). Defaults to capitalized handle on create."
+                    },
+                    "agent": {
+                        "type": ["string", "null"],
+                        "description": "Installed agent ID from list_role_configs, or null/'auto' for Auto (picks another agent)."
+                    },
+                    "access": {
+                        "type": "string",
+                        "enum": ["read_only", "workspace"],
+                        "description": "Permission boundary. Defaults to 'read_only'."
+                    },
+                    "context_mode": {
+                        "type": "string",
+                        "enum": ["diff_and_goal", "repo_only", "recent_summary"],
+                        "description": "What Gannet packs automatically when invoking this role. Defaults to 'diff_and_goal'."
+                    },
+                    "system_prompt": {
+                        "type": "string",
+                        "description": "Instructions telling this role how to inspect and respond."
+                    },
+                    "default_ask": {
+                        "type": "string",
+                        "description": "Default prompt used when the person sends a bare @handle."
+                    },
+                    "hooks": {
+                        "type": "array",
+                        "description": "Lifecycle hook overrides; omitted events stay unchanged on update (or off on create).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "event": {
+                                    "type": "string",
+                                    "enum": ["after_turn_with_changes", "on_plan_proposal", "on_ci_fail"]
+                                },
+                                "mode": {
+                                    "type": "string",
+                                    "enum": ["off", "offer", "auto"]
+                                },
+                                "min_changed_lines": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                }
+                            },
+                            "required": ["event", "mode"]
+                        }
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "One-sentence plain summary of why this change is proposed, shown on the confirmation card."
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "description": "How long to wait for the person to respond (default 50, max 600)."
+                    }
+                },
+                "required": ["action", "handle"]
+            }
+        }),
+    ]
 }
 
 fn listed_terminals(shells: &[Shell]) -> String {
@@ -883,6 +991,89 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
+        LIST_ROLE_CONFIGS => {
+            let include_templates = given["include_templates"].as_bool().unwrap_or(false);
+            let answer = gannet_client::ask_once(home, Call::ListRoleConfigs { include_templates })?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        CONFIGURE_ROLE => {
+            let action = match text("action")?.as_str() {
+                "save" => RoleConfigAction::Save,
+                "delete" => RoleConfigAction::Delete,
+                other => return Err(format!("{name}: unknown action `{other}` (use save or delete).")),
+            };
+            let handle = text("handle")?.trim().trim_start_matches('@').to_ascii_lowercase();
+            let obj = given.as_object();
+            let agent = match obj.and_then(|map| map.get("agent")) {
+                None => None,
+                Some(Value::Null) => Some(RoleAgentChoice::Auto),
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                        Some(RoleAgentChoice::Auto)
+                    } else {
+                        Some(RoleAgentChoice::Agent(trimmed.to_owned()))
+                    }
+                }
+                Some(_) => return Err(format!("{name}: `agent` must be a string or null.")),
+            };
+            let access = match obj.and_then(|map| map.get("access")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(
+                    RoleAccess::parse(s)
+                        .ok_or_else(|| format!("{name}: unknown access `{s}` (use read_only or workspace)."))?,
+                ),
+                Some(_) => return Err(format!("{name}: `access` must be a string.")),
+            };
+            let context_mode = match obj.and_then(|map| map.get("context_mode")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(RoleContextMode::parse(s).ok_or_else(|| {
+                    format!("{name}: unknown context_mode `{s}` (use diff_and_goal, repo_only, or recent_summary).")
+                })?),
+                Some(_) => return Err(format!("{name}: `context_mode` must be a string.")),
+            };
+            let hooks = match obj.and_then(|map| map.get("hooks")) {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let mut parsed = Vec::with_capacity(items.len());
+                    for item in items {
+                        let event_raw = item["event"]
+                            .as_str()
+                            .ok_or_else(|| format!("{name}: each hook needs string `event`."))?;
+                        let event = RoleHookEvent::parse(event_raw)
+                            .ok_or_else(|| format!("{name}: unknown hook event `{event_raw}`."))?;
+                        let mode_raw = item["mode"]
+                            .as_str()
+                            .ok_or_else(|| format!("{name}: each hook needs string `mode`."))?;
+                        let mode = RoleHookMode::parse(mode_raw)
+                            .ok_or_else(|| format!("{name}: unknown hook mode `{mode_raw}` (use off, offer, or auto)."))?;
+                        let min_changed_lines = item["min_changed_lines"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+                        parsed.push(RoleHook { event, mode, min_changed_lines });
+                    }
+                    Some(parsed)
+                }
+                Some(_) => return Err(format!("{name}: `hooks` must be an array.")),
+            };
+            let proposal = RoleConfigProposal {
+                action,
+                handle,
+                label: obj.and_then(|m| m.get("label")).and_then(Value::as_str).map(str::to_owned),
+                agent,
+                access,
+                context_mode,
+                system_prompt: obj.and_then(|m| m.get("system_prompt")).and_then(Value::as_str).map(str::to_owned),
+                default_ask: obj.and_then(|m| m.get("default_ask")).and_then(Value::as_str).map(str::to_owned),
+                hooks,
+                summary: maybe("summary").unwrap_or_default(),
+            };
+            let wait = given["seconds"].as_u64().unwrap_or(0);
+            let answer = gannet_client::ask_once(
+                home,
+                Call::ConfigureRole { session: session.clone(), proposal, wait },
+            )?;
+            let told = answer["told"].as_str().unwrap_or("Done.").to_owned();
+            Ok((told, None))
+        }
         LINK_GITHUB => {
             let kind = match text("kind")?.as_str() {
                 "pull_request" => GitHubKind::PullRequest,
@@ -1161,6 +1352,8 @@ mod tests {
                 READ_TERMINAL,
                 LIST_ROLES,
                 READ_ROLE_RESULT,
+                LIST_ROLE_CONFIGS,
+                CONFIGURE_ROLE,
             ]
         );
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();

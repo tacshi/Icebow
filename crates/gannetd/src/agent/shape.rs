@@ -703,6 +703,7 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
         choices,
         plan,
         questions: Vec::new(),
+        details: Vec::new(),
     }
 }
 
@@ -798,6 +799,7 @@ pub(super) fn approval(plan: &str, modes: &AgentOption, turn: u64) -> Request {
         choices: yeses.into_iter().map(|(_, yes)| yes).chain([no]).collect(),
         plan: Some(plan.to_owned()),
         questions: Vec::new(),
+        details: Vec::new(),
     }
 }
 

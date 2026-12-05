@@ -14,6 +14,12 @@ pub enum SessionState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestDetail {
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub id: String,
     pub title: String,
@@ -28,6 +34,10 @@ pub struct Request {
     /// once, or skipped with the choice that declines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    /// Optional expandable detail sections (e.g. a proposed role's full system prompt), collapsed
+    /// by default so the confirmation card stays scannable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<RequestDetail>,
 }
 
 /// One thing the agent asks the person.
