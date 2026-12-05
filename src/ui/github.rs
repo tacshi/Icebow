@@ -1020,7 +1020,7 @@ mod tests {
                 .child(gh_check_log_row(
                     "cargo test".into(),
                     "Failed".into(),
-                    "https://github.com/ada/gannet/actions/runs/42/job/1".into(),
+                    "https://github.com/ada/alton/actions/runs/42/job/1".into(),
                     move || expanded.get(),
                     move || state.get(),
                     move || {

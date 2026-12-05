@@ -1,0 +1,278 @@
+//! What a host's files are to a device: the folders it lists, the files it finds, those a session
+//! hands over, is given or shows, and how an agent's words point at a picture kept beside its
+//! session, so that every device can load it.
+
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub repository: bool,
+    #[serde(default)]
+    pub project: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FolderListing {
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub up: Option<String>,
+    #[serde(default)]
+    pub folders: Vec<FolderEntry>,
+    #[serde(default)]
+    pub unreadable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Found {
+    pub query: String,
+    #[serde(default)]
+    pub files: Vec<FoundFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FoundFile {
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub under: String,
+    #[serde(default)]
+    pub rank: u8,
+}
+
+/// A file a session handed over, was given, or showed: `at` is where it is kept beside the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedFile {
+    pub name: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub place: String,
+}
+
+/// A file read from the host to display in Alton, such as an agent artifact (`walkthrough.md`)
+/// or a file linked from a session's folders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownFile {
+    pub name: String,
+    pub path: String,
+    pub text: String,
+    #[serde(default)]
+    pub markdown: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    #[serde(default)]
+    pub cut: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(u32, u32)>,
+    #[serde(default)]
+    pub can_open: bool,
+}
+
+/// Where an agent's words point at a picture kept beside its session: this, then the file's place
+/// and name, escaped as a URL's path is.
+const KEPT: &str = "alton:";
+
+impl HandedFile {
+    /// The address an agent's words give this picture, kept beside its session.
+    pub fn in_words(&self) -> String {
+        format!("{KEPT}{}", escaped(&format!("{}/{}", self.at, self.name)))
+    }
+
+    /// The picture kept beside a session that `address`, from an agent's words, points at.
+    pub fn from_words(address: &str) -> Option<Self> {
+        let (at, name) = unescaped(address.strip_prefix(KEPT)?)?
+            .split_once('/')
+            .map(|(at, name)| (at.to_owned(), name.to_owned()))?;
+        (is_safe_segment(&at) && is_safe_segment(&name)).then_some(Self { name, bytes: 0, at, place: String::new() })
+    }
+}
+
+fn is_safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.contains('\0')
+}
+
+/// `text` with each picture its Markdown shows, outside code, pointed where `change` says for the
+/// address it was given; one `change` says nothing of keeps its address.
+pub fn change_pictures(text: &str, mut change: impl FnMut(&str) -> Option<String>) -> String {
+    let mut changed = String::with_capacity(text.len());
+    let mut kept = 0;
+    for at in addresses(text) {
+        if let Some(now) = change(unbracketed(&text[at.clone()])) {
+            changed.push_str(&text[kept..at.start]);
+            changed.push_str(&now);
+            kept = at.end;
+        }
+    }
+    changed.push_str(&text[kept..]);
+    changed
+}
+
+/// Whether `text` shows a picture kept beside its session.
+pub fn shows_kept_pictures(text: &str) -> bool {
+    addresses(text).into_iter().any(|at| HandedFile::from_words(unbracketed(&text[at])).is_some())
+}
+
+fn unbracketed(address: &str) -> &str {
+    address.strip_prefix('<').and_then(|inside| inside.strip_suffix('>')).unwrap_or(address)
+}
+
+/// Where in `text` the address of each picture its Markdown shows is, outside fenced code and code
+/// spans.
+fn addresses(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let opening = line.trim_start();
+        let marker = ["```", "~~~"].into_iter().find(|marker| opening.starts_with(marker));
+        match (fence, marker) {
+            (Some(open), Some(marker)) if marker == open => fence = None,
+            (None, Some(marker)) => fence = Some(marker),
+            (None, None) => found.extend(in_line(line).into_iter().map(|at| start + at.start..start + at.end)),
+            (Some(_), _) => {}
+        }
+        start += line.len();
+    }
+    found
+}
+
+fn in_line(line: &str) -> Vec<Range<usize>> {
+    let bytes = line.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'`' {
+            let run = bytes[at..].iter().take_while(|byte| **byte == b'`').count();
+            let closing = "`".repeat(run);
+            at = match line[at + run..].find(&closing) {
+                Some(end) => at + run + end + run,
+                None => at + run,
+            };
+            continue;
+        }
+        if line[at..].starts_with("![")
+            && let Some(close) = line[at + 2..].find("](")
+        {
+            let from = at + 2 + close + 2;
+            if let Some(address) = address_at(line, from) {
+                at = address.end;
+                found.push(address);
+                continue;
+            }
+        }
+        at += line[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    found
+}
+
+/// The address that begins at `from`, just inside a picture's parenthesis, as Markdown reads it:
+/// in angle brackets, or up to a space or the closing parenthesis, with parentheses inside it
+/// balanced.
+fn address_at(line: &str, from: usize) -> Option<Range<usize>> {
+    let rest = &line[from..];
+    if rest.starts_with('<') {
+        let end = rest.find('>')?;
+        return Some(from..from + end + 1);
+    }
+    let mut depth = 0_usize;
+    for (at, letter) in rest.char_indices() {
+        match letter {
+            '(' => depth += 1,
+            ')' if depth == 0 => return (at > 0).then_some(from..from + at),
+            ')' => depth -= 1,
+            letter if letter.is_whitespace() => return (at > 0).then_some(from..from + at),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn escaped(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => escaped.push(byte as char),
+            other => escaped.push_str(&format!("%{other:02X}")),
+        }
+    }
+    escaped
+}
+
+fn unescaped(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = text.get(at + 1..at + 3)?;
+            plain.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            plain.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(plain).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(name: &str) -> HandedFile {
+        HandedFile { name: name.into(), bytes: 0, at: "shown".into(), place: String::new() }
+    }
+
+    #[test]
+    fn a_picture_kept_beside_a_session_is_pointed_at_by_its_place_and_name_whatever_the_name_holds() {
+        let chip = kept("github chip (light).png");
+        assert_eq!(chip.in_words(), "alton:shown/github%20chip%20%28light%29.png");
+        assert_eq!(HandedFile::from_words(&chip.in_words()), Some(chip));
+        let inherited = HandedFile { at: "shown-w24".into(), ..kept("merge.png") };
+        assert_eq!(HandedFile::from_words("alton:shown-w24/merge.png"), Some(inherited));
+        assert_eq!(HandedFile::from_words("/Users/ada/merge.png"), None);
+        assert_eq!(HandedFile::from_words("alton:merge.png"), None, "a kept picture has a place");
+        assert_eq!(HandedFile::from_words("alton:shown/a/b.png"), None, "and a name of one part");
+    }
+
+    #[test]
+    fn each_picture_the_words_show_is_pointed_anew_and_code_and_links_are_left_as_written() {
+        let text = "Here it is:\n\n![The chip](/Users/ada/out/chip.png)\n\
+            ![Two words](</Users/ada/out/the merge.png> \"Merge\") and [a link](/Users/ada/notes.md)\n\
+            `![not this](/a.png)` nor\n```md\n![nor this](/b.png)\n```\n![last](out/(1).png)";
+        let mut asked = Vec::new();
+        let changed = change_pictures(text, |address| {
+            asked.push(address.to_owned());
+            Some(format!("alton:shown/{}", asked.len()))
+        });
+        assert_eq!(asked, ["/Users/ada/out/chip.png", "/Users/ada/out/the merge.png", "out/(1).png"]);
+        assert_eq!(
+            changed,
+            "Here it is:\n\n![The chip](alton:shown/1)\n\
+             ![Two words](alton:shown/2 \"Merge\") and [a link](/Users/ada/notes.md)\n\
+             `![not this](/a.png)` nor\n```md\n![nor this](/b.png)\n```\n![last](alton:shown/3)"
+        );
+        assert_eq!(change_pictures(text, |_| None), text, "nothing said, nothing changed");
+    }
+
+    #[test]
+    fn words_show_a_kept_picture_only_when_a_picture_points_at_one() {
+        assert!(shows_kept_pictures("Look: ![chip](alton:shown/chip.png)"));
+        assert!(!shows_kept_pictures("Look: ![chip](/Users/ada/chip.png)"));
+        assert!(!shows_kept_pictures("`![chip](alton:shown/chip.png)`"));
+        assert!(!shows_kept_pictures("[not a picture](alton:shown/chip.png)"));
+    }
+}

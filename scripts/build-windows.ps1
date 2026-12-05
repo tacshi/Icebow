@@ -10,29 +10,29 @@ function Stop-Build([string]$Why) {
 trap { Stop-Build "$_" }
 
 $Help = @'
-Builds Gannet for this PC, with a PC's icon (src/presence/app_icon/ink-windows.png, rounded out to its
+Builds Alton for this PC, with a PC's icon (src/presence/app_icon/ink-windows.png, rounded out to its
 edges: nsh.json's is square, for a phone's system to round).
 
-  scripts\build-windows.ps1 debug     build\Gannet-<arch>-debug\Gannet.exe, fast unoptimized dev build
-  scripts\build-windows.ps1 release   build\Gannet-<version>-windows-<arch>-setup.exe, and the
+  scripts\build-windows.ps1 debug     build\Alton-<arch>-debug\Alton.exe, fast unoptimized dev build
+  scripts\build-windows.ps1 release   build\Alton-<version>-windows-<arch>-setup.exe, and the
                                       same programs as a .zip, for nsh's updater
 
-debug builds unoptimized Gannet.exe and gannetd.exe with Cargo (fast incremental dev rebuilds,
+debug builds unoptimized Alton.exe and altond.exe with Cargo (fast incremental dev rebuilds,
 staging fonts and icon beside them without running `nsh package`). release builds optimized
 programs with `nsh package` and `cargo build --release`, then packages the .zip and installer.
-Each carries its host, gannetd.exe, beside its own program: the app starts it from there whenever
+Each carries its host, altond.exe, beside its own program: the app starts it from there whenever
 it finds none. A debug app that is running is closed while it is replaced, and so is a host that
 runs from it; each starts again from the new build. A terminal or session of that host ends with
 it, so a build run there (from a phone, say) hands this last step to `scripts\build-windows.ps1 replace`,
-started apart from the host, and Gannet comes back a few seconds later. What that step did is kept
+started apart from the host, and Alton comes back a few seconds later. What that step did is kept
 in build\logs\windows-replace.log. The installer takes Inno Setup 6
 (https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
 
-Signing: GANNET_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
-certificate store or as a .pfx file (its password in GANNET_WIN_SIGN_PASSWORD), and signtool
+Signing: ALTON_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
+certificate store or as a .pfx file (its password in ALTON_WIN_SIGN_PASSWORD), and signtool
 from the Windows SDK signs the programs and the installer with it. Unset, nothing is signed,
 and SmartScreen warns about a release on other PCs. A release's signatures are timestamped by
-GANNET_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
+ALTON_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
 
 Runs in Windows PowerShell 5.1 and PowerShell 7.
 '@
@@ -95,7 +95,7 @@ function Test-RunsUnder([string]$Program) {
 function Set-DebugApp {
     if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "there is no build in $Built to put in place" }
     $app = Join-Path $DebugApp "$Name.exe"
-    $daemon = Join-Path $DebugApp 'gannetd.exe'
+    $daemon = Join-Path $DebugApp 'altond.exe'
     $wasOpen = Stop-Running $app 'the debug app, which is running'
     $hostRan = Stop-Running $daemon 'the host that runs from the debug app'
     try {
@@ -125,7 +125,7 @@ function Start-Replace {
     $line = "cmd.exe /d /s /c `"`"$shell`" -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" replace > `"$ReplaceLog`" 2>&1`""
     $hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
     Write-Host 'Next a process of its own closes the old host, and this terminal or session with it, puts the new build'
-    Write-Host "in place and starts Gannet again, in a few seconds. Its log: $ReplaceLog"
+    Write-Host "in place and starts Alton again, in a few seconds. Its log: $ReplaceLog"
     if (Test-Path -LiteralPath $ReplaceLog) { Remove-Item -LiteralPath $ReplaceLog -Force }
     $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = $line; CurrentDirectory = $Root; ProcessStartupInformation = $hidden
@@ -153,7 +153,7 @@ if ($Mode -eq 'release') {
     $Wanted = if ($Locked) { $Locked.Context.PostContext[0] -replace '^version = "(.+)"$', '$1' }
     $Have = ("$(& nsh --version)" -split ' ')[1]
     if ($Wanted -and $Have -ne $Wanted) {
-        Stop-Build ("nsh $Have is installed, and Gannet is built on nsh $Wanted. Install that one, then build again:`n" +
+        Stop-Build ("nsh $Have is installed, and Alton is built on nsh $Wanted. Install that one, then build again:`n" +
             "  `$env:NSH_VERSION = 'v$Wanted'; irm https://nsh.dev/install.ps1 | iex")
     }
 }
@@ -231,19 +231,19 @@ function Find-InnoSetup {
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
 
-$Certificate = $env:GANNET_WIN_SIGN_CERT
+$Certificate = $env:ALTON_WIN_SIGN_CERT
 if ($Certificate) {
     $SignTool = Find-SignTool
     if (-not $SignTool) { Stop-Build 'signing takes signtool, from the Windows SDK: https://developer.microsoft.com/windows/downloads/windows-sdk' }
     $Signing = @('sign', '/fd', 'SHA256')
     if (Test-Path -LiteralPath $Certificate -PathType Leaf) {
         $Signing += '/f', (Resolve-Path -LiteralPath $Certificate).Path
-        if ($env:GANNET_WIN_SIGN_PASSWORD) { $Signing += '/p', $env:GANNET_WIN_SIGN_PASSWORD }
+        if ($env:ALTON_WIN_SIGN_PASSWORD) { $Signing += '/p', $env:ALTON_WIN_SIGN_PASSWORD }
     } else {
         $Signing += '/sha1', ($Certificate -replace '\s', '')
     }
     if ($Mode -eq 'release') {
-        $Timestamp = if ($env:GANNET_WIN_TIMESTAMP) { $env:GANNET_WIN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
+        $Timestamp = if ($env:ALTON_WIN_TIMESTAMP) { $env:ALTON_WIN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
         $Signing += '/tr', $Timestamp, '/td', 'SHA256'
     }
 }
@@ -315,14 +315,14 @@ if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurs
 Push-Location $Root
 try {
     if ($Mode -eq 'debug') {
-        Invoke-Logged 'cargo' @('build', '-p', 'gannet', '-p', 'gannetd', '--bin', $Name, '--bin', 'gannetd')
+        Invoke-Logged 'cargo' @('build', '-p', 'alton', '-p', 'altond', '--bin', $Name, '--bin', 'altond')
         New-Item -ItemType Directory -Force -Path $Built | Out-Null
         $DebugTarget = Join-Path $Target 'debug'
         Copy-Item -LiteralPath (Join-Path $DebugTarget "$Name.exe") -Destination $Built
-        Copy-Item -LiteralPath (Join-Path $DebugTarget 'gannetd.exe') -Destination $Built
+        Copy-Item -LiteralPath (Join-Path $DebugTarget 'altond.exe') -Destination $Built
         $AssetsSource = Join-Path $Root 'assets'
         if (Test-Path -LiteralPath $AssetsSource -PathType Container) {
-            $AssetsDest = Join-Path $Built 'nsh\assets\@gannet'
+            $AssetsDest = Join-Path $Built 'nsh\assets\@alton'
             New-Item -ItemType Directory -Force -Path $AssetsDest | Out-Null
             Copy-Item -Path (Join-Path $AssetsSource '*') -Destination $AssetsDest -Recurse -Force
         }
@@ -337,10 +337,10 @@ try {
     } else {
         Remove-StaleBuilds
         Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\presence\app_icon\ink-windows.png'))
-        Write-Host 'Building its host, gannetd'
-        Invoke-Logged 'cargo' @('build', '--release', '-p', 'gannetd')
+        Write-Host 'Building its host, altond'
+        Invoke-Logged 'cargo' @('build', '--release', '-p', 'altond')
         if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
-        Copy-Item -LiteralPath (Join-Path $Target 'release\gannetd.exe') -Destination $Built
+        Copy-Item -LiteralPath (Join-Path $Target 'release\altond.exe') -Destination $Built
     }
 } finally {
     Pop-Location
@@ -349,13 +349,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf))
 
 if ($Certificate) {
     Write-Host "Signing with $(Split-Path -Leaf $Certificate)"
-    Add-Signatures @("$Name.exe", 'gannetd.exe' | ForEach-Object { Join-Path $Built $_ })
+    Add-Signatures @("$Name.exe", 'altond.exe' | ForEach-Object { Join-Path $Built $_ })
 } elseif ($Mode -eq 'release') {
-    Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in GANNET_WIN_SIGN_CERT (see --help).'
+    Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in ALTON_WIN_SIGN_CERT (see --help).'
 }
 
 if ($Mode -eq 'debug') {
-    if (Test-RunsUnder (Join-Path $DebugApp 'gannetd.exe')) { Start-Replace } else { Set-DebugApp }
+    if (Test-RunsUnder (Join-Path $DebugApp 'altond.exe')) { Start-Replace } else { Set-DebugApp }
     exit 0
 }
 

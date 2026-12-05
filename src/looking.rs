@@ -1,4 +1,4 @@
-use gannet_proto::{Area, Call, Picture};
+use alton_proto::{Area, Call, Picture};
 use nsh_core::prelude::*;
 
 const WHOLE: u32 = 1600;
@@ -104,7 +104,7 @@ fn around(area: Area) -> Area {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::{Bytes, Display, Prompt};
+    use alton_proto::{Bytes, Display, Prompt};
 
     use super::*;
 

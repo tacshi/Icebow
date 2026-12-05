@@ -1,11 +1,11 @@
 //! Writes a compact JSON quota snapshot into the shared iOS App Group container
-//! (`group.app.capyvibe.gannet/quota.json`) so Gannet's WidgetKit extension can display
+//! (`group.app.capyvibe.alton/quota.json`) so Alton's WidgetKit extension can display
 //! remaining agent quotas and live offline reset countdowns.
 
 #[cfg(target_os = "ios")]
 mod ios;
 
-use gannet_proto::{AgentOffer, AgentQuota, HostSettings};
+use alton_proto::{AgentOffer, AgentQuota, HostSettings};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,7 +77,7 @@ fn widget_agent(agent: &AgentOffer) -> Option<WidgetAgent> {
 
 pub(crate) fn snapshot_from(host_name: &str, settings: &HostSettings, now_ms: u64) -> QuotaSnapshot {
     let name = if host_name.trim().is_empty() {
-        if settings.name.trim().is_empty() { "Gannet" } else { settings.name.trim() }
+        if settings.name.trim().is_empty() { "Alton" } else { settings.name.trim() }
     } else {
         host_name.trim()
     };
@@ -94,7 +94,7 @@ pub(crate) fn sync(snapshot: &QuotaSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::{AgentQuota, QuotaWindow};
+    use alton_proto::{AgentQuota, QuotaWindow};
 
     use super::*;
 

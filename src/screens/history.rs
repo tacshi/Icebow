@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gannet_proto::SessionId;
+use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
 use crate::desk::Desk;

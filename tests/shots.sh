@@ -9,13 +9,13 @@ daemon=""
 home=""
 host() {
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  export GANNET_HOME="$home"
+  export ALTON_HOME="$home"
   # Set up already, unless a part shows setting up.
   [ -n "${welcoming:-}" ] || printf 'welcomed=role,agents,history,permissions,phone\n' > "$home/prefs"
-  GANNET_RELAY=off target/debug/gannetd serve &
+  ALTON_RELAY=off target/debug/altond serve &
   daemon=$!
   for _ in $(seq 100); do
-    [ -S "$home/gannetd.sock" ] && return
+    [ -S "$home/altond.sock" ] && return
     perl -e 'select(undef, undef, undef, 0.05)'
   done
   echo "the host did not start" >&2
@@ -35,19 +35,19 @@ tides() {
   git -C "$repo" -c init.defaultBranch=main init --quiet
   git -C "$repo" add --all
   git -C "$repo" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
-  target/debug/gannetd add "$repo"
+  target/debug/altond add "$repo"
 }
 
-cargo build -p gannetd
+cargo build -p altond
 if [[ " $parts " == *" works "* ]]; then
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  GANNET_HOME="$home" GANNET_DAEMON="$home/no-such-program" nsh test --target macos tests/sessions-shots.test.tsx --filter "no host"
+  ALTON_HOME="$home" ALTON_DAEMON="$home/no-such-program" nsh test --target macos tests/sessions-shots.test.tsx --filter "no host"
   rm -r "$home"; home=""
-  GANNET_AGENT="" host
-  mkdir -p /tmp/gannet-shots && cp tests/fixtures/tide-chart.png "/tmp/gannet-shots/tide chart.png"
-  printf 'High water at 04:12.\n' > "/tmp/gannet-shots/tide notes.txt"
+  ALTON_AGENT="" host
+  mkdir -p /tmp/alton-shots && cp tests/fixtures/tide-chart.png "/tmp/alton-shots/tide chart.png"
+  printf 'High water at 04:12.\n' > "/tmp/alton-shots/tide notes.txt"
   nsh test --target macos tests/sessions-shots.test.tsx --filter "a host" || status=$?
-  rm -r /tmp/gannet-shots
+  rm -r /tmp/alton-shots
   gone
   [ -z "${status:-}" ] || exit "$status"
 fi
@@ -71,9 +71,9 @@ kept() {
 }
 
 if [[ " $parts " == *" welcome "* ]]; then
-  cargo build -p gannetd --examples
+  cargo build -p altond --examples
   home="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  GANNET_HOME="$home" GANNET_DAEMON="$home/no-such-program" nsh test --target macos tests/welcome-shots.test.tsx --filter "where agents work" || status=$?
+  ALTON_HOME="$home" ALTON_DAEMON="$home/no-such-program" nsh test --target macos tests/welcome-shots.test.tsx --filter "where agents work" || status=$?
   rm -r "$home"; home=""
   [ -z "${status:-}" ] || exit "$status"
   apps="$(mktemp -d "${TMPDIR:-/tmp}/mf-apps.XXXXXX")"
@@ -83,29 +83,29 @@ if [[ " $parts " == *" welcome "* ]]; then
   kept codex "$apps/code/tide-tables" t3 "" "Print the next high water" "Done."
   kept codex "$apps/code/harbour-site" h1 "" "Make the harbour map load faster" "It loads in half the time."
   kept claude "$apps/code/scratch" s1 "Try a CSV parser" "Which CSV parser is smallest?" "csv-core."
-  export GANNET_AGENT_HISTORY="$apps"
-  welcoming=1 GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  export ALTON_AGENT_HISTORY="$apps"
+  welcoming=1 ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   nsh test --target macos tests/welcome-shots.test.tsx --filter "the steps" || status=$?
   gone
-  unset GANNET_AGENT_HISTORY
+  unset ALTON_AGENT_HISTORY
   rm -r "$apps"
   [ -z "${status:-}" ] || exit "$status"
 fi
 
 if [[ " $parts " == *" resize "* ]]; then
-  GANNET_AGENT="" host
+  ALTON_AGENT="" host
   nsh test --target macos tests/resize-shots.test.tsx
   gone
 fi
 
 if [[ " $parts " == *" simulator "* ]]; then
-  cargo build -p gannetd --examples
+  cargo build -p altond --examples
   ports="$(mktemp)"
   target/debug/examples/fake_adb > "$ports" &
   adb=$!
   until [ -s "$ports" ]; do perl -e 'select(undef, undef, undef, 0.05)'; done
   export ANDROID_ADB_SERVER_PORT="$(cat "$ports")"
-  GANNET_AGENT="" host
+  ALTON_AGENT="" host
   nsh test --target macos tests/simulator-shots.test.tsx || status=$?
   gone
   kill "$adb" 2>/dev/null || true; wait "$adb" 2>/dev/null || true
@@ -115,59 +115,59 @@ if [[ " $parts " == *" simulator "* ]]; then
 fi
 
 if [[ " $parts " == *" devices "* ]]; then
-  GANNET_AGENT="" host
+  ALTON_AGENT="" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the devices"
   gone
 fi
 
 if [[ " $parts " == *" history "* ]]; then
-  cargo build -p gannetd --examples
-  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p altond --examples
+  ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the history"
   gone
 fi
 
 if [[ " $parts " == *" choices "* ]]; then
-  cargo build -p gannetd --examples
-  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p altond --examples
+  ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the choices"
   gone
 fi
 
 if [[ " $parts " == *" changes "* ]]; then
-  cargo build -p gannetd --examples
-  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p altond --examples
+  ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the changes"
   gone
 fi
 
 if [[ " $parts " == *" results "* ]]; then
-  cargo build -p gannetd --examples
-  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p altond --examples
+  ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "the results"
   gone
 fi
 
 if [[ " $parts " == *" settings "* ]]; then
-  cargo build -p gannetd --examples
+  cargo build -p altond --examples
   other="$(mktemp -d "${TMPDIR:-/tmp}/mf-shots.XXXXXX")"
-  GANNET_HOME="$other" GANNET_RELAY=off GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" target/debug/gannetd serve &
+  ALTON_HOME="$other" ALTON_RELAY=off ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" target/debug/altond serve &
   second=$!
   for _ in $(seq 100); do
-    [ -S "$other/gannetd.sock" ] && break
+    [ -S "$other/altond.sock" ] && break
     perl -e 'select(undef, undef, undef, 0.05)'
   done
-  GANNET_HOME="$other" target/debug/gannetd name "The studio PC"
+  ALTON_HOME="$other" target/debug/altond name "The studio PC"
   mkdir -p "$other/code/windows-build"
-  GANNET_HOME="$other" target/debug/gannetd add "$other/code/windows-build"
-  GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  ALTON_HOME="$other" target/debug/altond add "$other/code/windows-build"
+  ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   tides
-  target/debug/gannetd pair "$(GANNET_HOME="$other" target/debug/gannetd invite | tail -n 1)"
-  mkdir -p /tmp/gannet-shots && cp tests/fixtures/tide-chart.png "/tmp/gannet-shots/tide chart.png"
-  GANNET_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
-  rm -r /tmp/gannet-shots
+  target/debug/altond pair "$(ALTON_HOME="$other" target/debug/altond invite | tail -n 1)"
+  mkdir -p /tmp/alton-shots && cp tests/fixtures/tide-chart.png "/tmp/alton-shots/tide chart.png"
+  ALTON_DOWNLOADS="$home/downloads" nsh test --target macos tests/settings-shots.test.tsx || status=$?
+  rm -r /tmp/alton-shots
   kill "$second" 2>/dev/null || true; wait "$second" 2>/dev/null || true
   rm -r "$other"
   gone
@@ -175,8 +175,8 @@ if [[ " $parts " == *" settings "* ]]; then
 fi
 
 if [[ " $parts " == *" github "* ]]; then
-  cargo build -p gannetd --examples
-  GANNET_GH="$PWD/target/debug/examples/fake_gh" GANNET_AGENT="$PWD/target/debug/examples/scripted_agent" host
+  cargo build -p altond --examples
+  ALTON_GH="$PWD/target/debug/examples/fake_gh" ALTON_AGENT="$PWD/target/debug/examples/scripted_agent" host
   repo="$home/code/tide-tables"
   mkdir -p "$repo"
   printf '# tide-tables\n\nPrints high and low water for Whitby, from a table in `tides.csv`.\n' > "$repo/README.md"
@@ -251,7 +251,7 @@ if [[ " $parts " == *" github "* ]]; then
   }
 }
 EOF
-  target/debug/gannetd add "$repo"
+  target/debug/altond add "$repo"
   other="$home/code/harbour-lights"
   mkdir -p "$other"
   printf '# harbour-lights\n' > "$other/README.md"
@@ -259,28 +259,28 @@ EOF
   git -C "$other" add --all
   git -C "$other" -c user.name=Ada -c user.email=ada@example.com commit --quiet -m first
   git -C "$other" remote add origin https://github.com/ada/harbour-lights.git
-  target/debug/gannetd add "$other"
+  target/debug/altond add "$other"
   nsh test --target macos tests/github-shots.test.tsx || status=$?
   gone
   [ -z "${status:-}" ] || exit "$status"
 fi
 
 if [[ " $parts " == *" agents "* ]]; then
-  GANNET_AGENT="" host
+  ALTON_AGENT="" host
   nsh test --target macos tests/agents-shots.test.tsx || status=$?
   gone
   [ -z "${status:-}" ] || exit "$status"
 fi
 
 if [[ " $parts " == *" agent "* ]] && [ -n "$adapter" ]; then
-  GANNET_AGENT="$adapter" host
+  ALTON_AGENT="$adapter" host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "an agent"
   gone
 fi
 
 if [[ " $parts " == *" ask "* ]] && [ -n "$adapter" ]; then
-  GANNET_AGENT="$adapter" GANNET_MODE=default host
+  ALTON_AGENT="$adapter" ALTON_MODE=default host
   tides
   nsh test --target macos tests/sessions-shots.test.tsx --filter "a request"
   gone

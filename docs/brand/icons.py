@@ -38,7 +38,7 @@ WINDOWS_INSET = 0
 
 # macOS draws its own apps' tiles with corners that ease out of the straight edges, each a
 # quarter superellipse a third of the tile wide. These two numbers, and the shadow, were
-# measured from the icons the Dock shows beside Gannet's, so its tile reads as one of them.
+# measured from the icons the Dock shows beside Alton's, so its tile reads as one of them.
 MAC_CORNER = 1 / 3
 MAC_CORNER_POWER = 2.7
 MAC_SHADOW = '<feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#000" flood-opacity="0.24"/>'

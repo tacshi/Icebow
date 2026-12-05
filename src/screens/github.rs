@@ -2,7 +2,7 @@
 //! (*Work on issue*, *Brainstorm / Plan*, *Review PR*, *Carry on / Fix*, *Resolve conflicts*,
 //! `expectedHeadSha`-verified *Merge PR*, and, once merged, *Delete branch* and *Revert*).
 
-use gannet_proto::{
+use alton_proto::{
     Base, BranchLeft, Branching, Call, CheckItem, CheckRollup, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
     IssueSummary, MergeMethod, Mergeability, PrOffer, Project, ProjectId, PullDetail, PullSummary, ReviewDecision,
     Saying, SessionId, SessionSummary,
@@ -225,13 +225,11 @@ pub(super) fn close(host: Host, open: Open) {
 fn start_session(host: Host, open: Open, project: ProjectId, link: GitHubLink, branching: Branching, prompt: String) {
     let (agent, preferred) = untracked(|| (host.next_agent(), host.preferred()));
     close(host, open);
-    let worktree = branching != Branching::Here;
     let saying = Saying {
         text: prompt,
         projects: vec![project],
         chosen: preferred,
         agent,
-        worktree,
         branching: Some(branching),
         links: vec![link],
         ..Saying::default()
@@ -855,9 +853,17 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
         });
     };
     let many = computed(move || projects.with(|all| all.len() > 2));
-    when(move || many.get(), move || {
-        view().min_w(px(0.0)).flex_shrink(1.0).child(pick_one(|| "Project".into(), move || projects.get(), chosen, choose))
-    })
+    when(
+        move || many.get(),
+        move || {
+            view().min_w(px(0.0)).flex_shrink(1.0).child(pick_one(
+                || "Project".into(),
+                move || projects.get(),
+                chosen,
+                choose,
+            ))
+        },
+    )
 }
 
 /// A word where a list or a pull request would be: on its way, missing, or none.
@@ -944,7 +950,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             .children(rows)
     });
 
-    let build_thread_card = |t: &gannet_proto::ReviewThread| {
+    let build_thread_card = |t: &alton_proto::ReviewThread| {
         let entries: Vec<(String, String, View)> = t
             .entries()
             .into_iter()
@@ -1239,7 +1245,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
                     .into_iter()
                     .map(|f| {
                         let path_key = stored(f.path.clone());
-                        let file_threads: Vec<gannet_proto::ReviewThread> =
+                        let file_threads: Vec<alton_proto::ReviewThread> =
                             all_threads.with(|ts| ts.iter().filter(|t| t.path == f.path).cloned().collect());
                         let thread_count = file_threads.len();
                         let threads_stored = stored(file_threads);
@@ -1786,19 +1792,29 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                 })
             };
             let tools = dynamic(tools);
-            let body = dynamic(move || {
-                if empty.get() {
-                    return untracked(no_repositories).into_element();
-                }
-                untracked(|| {
-                    for_form(move || {
-                        if panes() { side_by_side(host, open).into_element() } else { one_at_a_time(host, open) }
+            let body =
+                dynamic(move || {
+                    if empty.get() {
+                        return untracked(no_repositories).into_element();
+                    }
+                    untracked(|| {
+                        for_form(move || {
+                            if panes() { side_by_side(host, open).into_element() } else { one_at_a_time(host, open) }
+                        })
+                        .into_element()
                     })
-                    .into_element()
-                })
-            });
+                });
             let of = SharedString::default();
-            result_frame_with(Icon::PullRequest, "GitHub", of, Some(middle), move || back(host, open), tools, Vec::new(), body)
+            result_frame_with(
+                Icon::PullRequest,
+                "GitHub",
+                of,
+                Some(middle),
+                move || back(host, open),
+                tools,
+                Vec::new(),
+                body,
+            )
         },
     )
 }
@@ -1868,11 +1884,8 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
         );
         let detail = dynamic(move || {
             let target = picked.get()?;
-            let key = format!(
-                "github-{}-{}",
-                if target.kind == GitHubKind::Issue { "issue" } else { "pr" },
-                target.number
-            );
+            let key =
+                format!("github-{}-{}", if target.kind == GitHubKind::Issue { "issue" } else { "pr" }, target.number);
             let title = SharedString::from(format!("#{}", target.number));
             let bar = PageBar::new(move || title.clone()).trail(make_trail());
             Some(untracked(|| {
@@ -1885,12 +1898,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
 
 /// Tablet side-by-side GitHub view: swipe left across the list pane to collapse it for wider PR
 /// reading, and swipe right from the leading edge of the detail pane to reveal it again.
-fn side_by_side_touch(
-    host: Host,
-    open: Open,
-    list_hidden: Signal<bool>,
-    has_picked: Memo<bool>,
-) -> View {
+fn side_by_side_touch(host: Host, open: Open, list_hidden: Signal<bool>, has_picked: Memo<bool>) -> View {
     let drag_x = animated_value(0.0);
     let slide_left = drag_x.node().interpolate(&[-LIST, 0.0], &[-LIST, 0.0]);
     let list = view()
@@ -2058,7 +2066,13 @@ fn awaited_item(host: Host, project: &ProjectId, kind: GitHubKind, number: u64, 
                     .iter()
                     .find(|i| i.number == number && i.project.as_ref().is_none_or(|p| p == project))?;
                 let title = format!("#{} {}", s.number, s.title).into();
-                Some(gh_detail_head(Icon::Issue, issue_tone(&s.state), title, item_of(host, project, &s.author), s.url.clone()))
+                Some(gh_detail_head(
+                    Icon::Issue,
+                    issue_tone(&s.state),
+                    title,
+                    item_of(host, project, &s.author),
+                    s.url.clone(),
+                ))
             }
             _ => {
                 let s = list
@@ -2097,7 +2111,7 @@ mod tests {
             summary: IssueSummary {
                 number: 18,
                 title: "Support dark theme".into(),
-                url: "https://github.com/ada/gannet/issues/18".into(),
+                url: "https://github.com/ada/alton/issues/18".into(),
                 ..IssueSummary::default()
             },
             body: "Add dark tokens.".into(),
@@ -2112,7 +2126,7 @@ mod tests {
             summary: PullSummary {
                 number: 42,
                 title: "Add GitHub browser".into(),
-                url: "https://github.com/ada/gannet/pull/42".into(),
+                url: "https://github.com/ada/alton/pull/42".into(),
                 head_branch: "gh-ui".into(),
                 base_branch: "main".into(),
                 head_sha: "abc123456789".into(),
@@ -2129,19 +2143,16 @@ mod tests {
 
     #[test]
     fn parses_github_pr_and_issue_urls() {
-        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/pull/44").as_deref(), Some("ada/Gannet"));
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/pull/44").as_deref(), Some("ada/Alton"));
         assert_eq!(
-            parse_github_repo_slug("https://www.GitHub.com/ada/Gannet/pull/44/#issuecomment-99").as_deref(),
-            Some("ada/Gannet")
+            parse_github_repo_slug("https://www.GitHub.com/ada/Alton/pull/44/#issuecomment-99").as_deref(),
+            Some("ada/Alton")
         );
-        assert_eq!(
-            parse_github_repo_slug("https://github.com/ada/Gannet/issues/18?w=1").as_deref(),
-            Some("ada/Gannet")
-        );
-        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/pull/44/files"), None);
-        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/pull/0"), None);
-        assert_eq!(parse_github_repo_slug("https://github.com/ada/Gannet/issues/new"), None);
-        assert_eq!(parse_github_repo_slug("https://example.com/ada/Gannet/pull/44"), None);
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/issues/18?w=1").as_deref(), Some("ada/Alton"));
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/pull/44/files"), None);
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/pull/0"), None);
+        assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/issues/new"), None);
+        assert_eq!(parse_github_repo_slug("https://example.com/ada/Alton/pull/44"), None);
     }
 
     #[test]
@@ -2156,9 +2167,9 @@ mod tests {
             github_repo: Some(slug.into()),
             added_ms: 0,
         };
-        let projects = [project("p1", "ada/gannet"), project("p2", "studio/gannet")];
-        assert_eq!(resolve_project(&projects, "Studio/Gannet"), Some(ProjectId("p2".into())));
-        assert_eq!(resolve_project(&projects, "other/gannet"), None);
+        let projects = [project("p1", "ada/alton"), project("p2", "studio/alton")];
+        assert_eq!(resolve_project(&projects, "Studio/Alton"), Some(ProjectId("p2".into())));
+        assert_eq!(resolve_project(&projects, "other/alton"), None);
     }
 
     #[test]

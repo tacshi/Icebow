@@ -2,7 +2,7 @@
 //! `agent-browser` session is actively being driven.
 //!
 //! Renders a click-through, non-activating, capture-excluded overlay around the computer's main
-//! display so the person sitting at the computer sees the cue even when Gannet is behind another
+//! display so the person sitting at the computer sees the cue even when Alton is behind another
 //! app or minimized.
 
 #[cfg(target_os = "macos")]
@@ -10,7 +10,7 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
-use gannet_proto::HostActivity;
+use alton_proto::HostActivity;
 
 /// Which glow mode the native display border should show, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +34,7 @@ impl BorderMode {
         }
     }
 
-    /// RGB color matching Gannet's `theme.json` tokens (`attention` amber / `live` sea-teal).
+    /// RGB color matching Alton's `theme.json` tokens (`attention` amber / `live` sea-teal).
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) const fn rgb(self) -> (u8, u8, u8) {
         match self {
@@ -56,7 +56,7 @@ pub(crate) fn update(mode: Option<BorderMode>) {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::SessionId;
+    use alton_proto::SessionId;
 
     use super::*;
 

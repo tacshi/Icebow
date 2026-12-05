@@ -65,7 +65,7 @@ pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
         }
         Ok(Permission::Default) => {
             let asked = permissions::request(&[RECORD_AUDIO]);
-            let _ = thread::Builder::new().name("gannet-voice-ask".into()).spawn(move || {
+            let _ = thread::Builder::new().name("alton-voice-ask".into()).spawn(move || {
                 let answer = futures_executor::block_on(asked);
                 if GENERATION.load(Ordering::SeqCst) != generation {
                     return;

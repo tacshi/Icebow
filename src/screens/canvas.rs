@@ -2,11 +2,11 @@
 //!
 //! Renders host-owned canvases produced by agents (`canvas:agent:<id>`) and future daemon plugins
 //! (`canvas:<plugin>:<id>`) inside an incognito, offline-CSP `WebView` with a bi-directional
-//! `window.gannet` bridge and live Gannet theme CSS variables.
+//! `window.alton` bridge and live Alton theme CSS variables.
 
 use std::{cell::RefCell, collections::HashSet};
 
-use gannet_proto::{CanvasFocus, CanvasScope};
+use alton_proto::{CanvasFocus, CanvasScope};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, prelude::*};
 use regex::Regex;
@@ -25,7 +25,7 @@ pub(crate) const OFFLINE_CSP: &str = "default-src 'none'; script-src 'unsafe-inl
     font-src data:; media-src data: blob:; \
     connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
 
-const BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(--gannet-bg);color:var(--gannet-fg);\
+const BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(--alton-bg);color:var(--alton-fg);\
     font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;\
     -webkit-font-smoothing:antialiased;box-sizing:border-box;}*,*::before,*::after{box-sizing:inherit;}";
 
@@ -62,7 +62,7 @@ fn js_json(value: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// Strips any author-supplied CSP `<meta>` tags and injects Gannet's strict offline CSP, viewport,
+/// Strips any author-supplied CSP `<meta>` tags and injects Alton's strict offline CSP, viewport,
 /// and base reset styles into `raw_html`.
 pub(crate) fn prepare_html(raw_html: &str) -> String {
     let strip_csp = Regex::new(r#"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>"#).ok();
@@ -97,7 +97,7 @@ pub(crate) fn prepare_html(raw_html: &str) -> String {
     format!("<!doctype html><html><head>{head_inject}</head><body>{cleaned}</body></html>")
 }
 
-/// Builds the pre-content JS shim exposing `window.gannet` and applying Gannet's theme tokens.
+/// Builds the pre-content JS shim exposing `window.alton` and applying Alton's theme tokens.
 pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> String {
     let state_js = js_json(initial_state);
     let theme_js = js_json(initial_theme);
@@ -109,14 +109,14 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
     if (!t || typeof t !== 'object') return;
     const root = document.documentElement;
     if (!root) return;
-    root.style.setProperty('--gannet-bg', t.bg || '');
-    root.style.setProperty('--gannet-fg', t.fg || '');
-    root.style.setProperty('--gannet-card', t.card || '');
-    root.style.setProperty('--gannet-muted', t.muted || '');
-    root.style.setProperty('--gannet-muted-fg', t.mutedFg || '');
-    root.style.setProperty('--gannet-accent', t.accent || '');
-    root.style.setProperty('--gannet-accent-fg', t.accentFg || '');
-    root.style.setProperty('--gannet-border', t.border || '');
+    root.style.setProperty('--alton-bg', t.bg || '');
+    root.style.setProperty('--alton-fg', t.fg || '');
+    root.style.setProperty('--alton-card', t.card || '');
+    root.style.setProperty('--alton-muted', t.muted || '');
+    root.style.setProperty('--alton-muted-fg', t.mutedFg || '');
+    root.style.setProperty('--alton-accent', t.accent || '');
+    root.style.setProperty('--alton-accent-fg', t.accentFg || '');
+    root.style.setProperty('--alton-border', t.border || '');
     root.style.colorScheme = t.dark ? 'dark' : 'light';
   }}
   function merge(base, patch) {{
@@ -128,7 +128,7 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
     }}
     return out;
   }}
-  const gannet = {{
+  const alton = {{
     state: {state_js},
     theme: {theme_js},
     onState(fn) {{
@@ -145,24 +145,24 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
       }}
     }},
     setState(patch) {{
-      gannet.state = merge(gannet.state, patch);
+      alton.state = merge(alton.state, patch);
       if (window.nsh && typeof window.nsh.postMessage === 'function') {{
         window.nsh.postMessage(JSON.stringify({{ type: 'state', patch: patch === undefined ? null : patch }}));
       }}
     }},
   }};
-  window.gannet = gannet;
-  window.__gannetApplyState = function(next) {{
-    gannet.state = next;
+  window.alton = alton;
+  window.__altonApplyState = function(next) {{
+    alton.state = next;
     stateListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
   }};
-  window.__gannetApplyTheme = function(next) {{
-    gannet.theme = next;
+  window.__altonApplyTheme = function(next) {{
+    alton.theme = next;
     applyThemeVars(next);
     themeListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
   }};
-  applyThemeVars(gannet.theme);
-  document.addEventListener('DOMContentLoaded', () => applyThemeVars(gannet.theme), {{ once: true }});
+  applyThemeVars(alton.theme);
+  document.addEventListener('DOMContentLoaded', () => applyThemeVars(alton.theme), {{ once: true }});
 }})();"#
     )
 }
@@ -276,7 +276,7 @@ impl Surface for CanvasSurface {
                 }
             });
             if changed {
-                let js = format!("window.__gannetApplyState && window.__gannetApplyState({});", js_json(&canvas.state));
+                let js = format!("window.__altonApplyState && window.__altonApplyState({});", js_json(&canvas.state));
                 web_ref.inject_java_script(js);
             }
         });
@@ -295,7 +295,7 @@ impl Surface for CanvasSurface {
                 }
             });
             if changed {
-                let js = format!("window.__gannetApplyTheme && window.__gannetApplyTheme({});", js_json(&next));
+                let js = format!("window.__altonApplyTheme && window.__altonApplyTheme({});", js_json(&next));
                 web_ref.inject_java_script(js);
             }
         });
@@ -511,14 +511,17 @@ mod tests {
         let script = bridge_script(&state, &theme);
         assert!(!script.contains("</script>"));
         assert!(script.contains("\\u003c/script\\u003e"));
-        assert!(script.contains("window.gannet = gannet;"));
+        assert!(script.contains("window.alton = alton;"));
     }
 
     #[test]
     fn bridge_script_applies_muted_fg_and_accent_fg_vars() {
-        let script = bridge_script(&json!({}), &json!({ "dark": true, "mutedFg": "#a3a29a", "accent": "#ecebe6", "accentFg": "#141413" }));
-        assert!(script.contains("--gannet-muted-fg"));
-        assert!(script.contains("--gannet-accent-fg"));
+        let script = bridge_script(
+            &json!({}),
+            &json!({ "dark": true, "mutedFg": "#a3a29a", "accent": "#ecebe6", "accentFg": "#141413" }),
+        );
+        assert!(script.contains("--alton-muted-fg"));
+        assert!(script.contains("--alton-accent-fg"));
         assert!(script.contains("#a3a29a"));
         assert!(script.contains("#141413"));
     }

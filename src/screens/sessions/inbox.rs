@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gannet_proto::{CiState, PrOffer, SessionId, SessionState, SessionSummary};
+use alton_proto::{CiState, PrOffer, SessionId, SessionState, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -313,7 +313,7 @@ fn session_agents(session: &SessionSummary) -> Vec<SharedString> {
     if session.agent.is_empty() { Vec::new() } else { vec![SharedString::from(session.agent.clone())] }
 }
 
-fn session_origin(asker: &gannet_proto::Asker, host_name: &str) -> Origin {
+fn session_origin(asker: &alton_proto::Asker, host_name: &str) -> Origin {
     let id = SharedString::from(asker.session.0.clone());
     let on = asker.on.trim();
     let spoken = if on.is_empty() || on.eq_ignore_ascii_case(host_name.trim()) {
@@ -449,11 +449,11 @@ mod tests {
         assert_eq!(when_line(&of(SessionState::Running, 0, 0), now), "");
         assert_eq!(when_line(&of(SessionState::Waiting, since(5.0), 0), now), "Needs you");
         assert_eq!(when_line(&of(SessionState::Done, 0, since(3.0 * 24.0 * 60.0)), now), "3d");
-        let task = gannet_proto::Task {
+        let task = alton_proto::Task {
             id: "t1".into(),
             name: "dev server".into(),
             kind: String::new(),
-            state: gannet_proto::TaskState::Running,
+            state: alton_proto::TaskState::Running,
             says: String::new(),
             since_ms: 0,
             ended_ms: 0,
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_session_that_offers_what_follows_its_push_needs_you_until_it_is_put_away() {
-        let pushed = |state| gannet_proto::Ci {
+        let pushed = |state| alton_proto::Ci {
             state,
             branch: "main".into(),
             commit: "abc1234".into(),
@@ -474,8 +474,7 @@ mod tests {
             since_ms: 0,
             pr: None,
         };
-        let watched =
-            |offer| gannet_proto::PrWatchState { number: 7, pending_offer: Some(offer), ..Default::default() };
+        let watched = |offer| alton_proto::PrWatchState { number: 7, pending_offer: Some(offer), ..Default::default() };
         let ended = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
         let merge = PrOffer::ReadyToMerge { pr: 7, head_sha: "abc1234".into() };
         let offering = [
@@ -504,7 +503,7 @@ mod tests {
     #[test]
     fn a_session_whose_agent_cannot_work_says_it_waits_for_it() {
         let paused =
-            gannet_proto::Paused { agent: "claude-agent-acp".into(), name: "Claude Code".into(), ..Default::default() };
+            alton_proto::Paused { agent: "claude-agent-acp".into(), name: "Claude Code".into(), ..Default::default() };
         let waits = SessionSummary { paused: Some(paused), ..gone(&SessionId("w1".into())) };
         assert_eq!(when_line(&waits, 0.0), "Waits for Claude Code");
     }
@@ -530,11 +529,11 @@ mod tests {
         let paused = SessionSummary { role_hooks_muted: true, ..done.clone() };
         assert_eq!(acts(&paused, false, false).last().map(|act| act.key), Some(RESUME_HOOKS));
         let sidecar = SessionSummary {
-            role: Some(gannet_proto::SessionRole {
+            role: Some(alton_proto::SessionRole {
                 handle: "reviewer".into(),
                 label: "Reviewer".into(),
                 parent: SessionId("w0".into()),
-                access: gannet_proto::RoleAccess::ReadOnly,
+                access: alton_proto::RoleAccess::ReadOnly,
             }),
             ..done.clone()
         };
@@ -547,12 +546,7 @@ mod tests {
 
     #[test]
     fn pinned_sessions_stay_in_pinned_unless_waiting_or_archived() {
-        let base = |state, settled, pinned| SessionSummary {
-            state,
-            settled,
-            pinned,
-            ..gone(&SessionId("w1".into()))
-        };
+        let base = |state, settled, pinned| SessionSummary { state, settled, pinned, ..gone(&SessionId("w1".into())) };
         let pinned_running = base(SessionState::Running, false, true);
         assert!(in_pinned(&pinned_running));
         assert!(!in_working(&pinned_running));

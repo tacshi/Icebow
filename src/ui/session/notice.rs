@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gannet_proto::{Quote, RoleHookEvent, SessionId, SessionState};
+use alton_proto::{Quote, RoleHookEvent, SessionId, SessionState};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
@@ -20,7 +20,7 @@ use crate::{
     },
 };
 
-/// Severity/tone of an automated Gannet wake notice, mapped directly to semantic theme tokens.
+/// Severity/tone of an automated Alton wake notice, mapped directly to semantic theme tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tone {
     /// Merge conflicts or items needing attention (`Ink::Attention`).
@@ -41,9 +41,9 @@ pub(super) struct AutomatedNotice {
     pub subject: Option<SharedString>,
     /// Optional concise event badge, e.g. `"Merge conflict"`, `"CI failed"`, `"2 comments"`.
     pub badge: Option<SharedString>,
-    /// Human-readable one-line summary of why Gannet woke the session.
+    /// Human-readable one-line summary of why Alton woke the session.
     pub summary: SharedString,
-    /// Full prompt sent to the agent (without the raw `(Gannet ...)` prefix).
+    /// Full prompt sent to the agent (without the raw `(Alton ...)` prefix).
     pub prompt: SharedString,
     pub tone: Tone,
     /// What leads the header, and the word at its end: PR Watch's eye and "Auto-woke".
@@ -171,9 +171,9 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
         SharedString::default()
     };
     let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
-    let opens = card.here.then(|| {
-        SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" })
-    });
+    let opens = card
+        .here
+        .then(|| SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" }));
     let icon = if card.agent.is_empty() { Icon::Agent } else { Icon::of_agent(&card.agent) };
     AutomatedNotice {
         source,
@@ -188,14 +188,14 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
     }
 }
 
-/// Parses an automated Gannet wake prompt such as `(Gannet PR Watch)\n...` into a structured
+/// Parses an automated Alton wake prompt such as `(Alton PR Watch)\n...` into a structured
 /// [`AutomatedNotice`]. Returns `None` for ordinary user messages so they keep the standard bubble.
 pub(super) fn parse_automated(text: &str) -> Option<AutomatedNotice> {
     let trimmed = text.trim_start();
     let (first_line, rest) = trimmed.split_once('\n')?;
     let header = first_line.trim();
     let inner = header.strip_prefix('(')?.strip_suffix(')')?;
-    let source_raw = inner.strip_prefix("Gannet ")?.trim();
+    let source_raw = inner.strip_prefix("Alton ")?.trim();
     if source_raw.is_empty() {
         return None;
     }
@@ -359,7 +359,7 @@ fn badge_fg(tone: Tone) -> AdaptiveColor {
     }
 }
 
-/// Option A + D: Left-aligned System Event Card for automated Gannet wakes, with a semantic accent
+/// Option A + D: Left-aligned System Event Card for automated Alton wakes, with a semantic accent
 /// stripe, structured header + summary, and a collapsible prompt toggle.
 pub(super) fn automated_card(
     notice: impl Fn() -> AutomatedNotice + Copy + 'static,
@@ -551,20 +551,20 @@ mod tests {
 
     #[test]
     fn parses_pr_watch_merge_conflict() {
-        let raw = "(Gannet PR Watch)\nPR #139 now has merge conflicts with `main`. Merge `origin/main` (do not force-push), resolve the conflicts preserving intent without asking questions, run tests, and push.";
+        let raw = "(Alton PR Watch)\nPR #139 now has merge conflicts with `main`. Merge `origin/main` (do not force-push), resolve the conflicts preserving intent without asking questions, run tests, and push.";
         let parsed = parse_automated(raw).expect("PR Watch conflict should parse");
         assert_eq!(parsed.source.as_ref(), "PR Watch");
         assert_eq!(parsed.subject.as_deref(), Some("PR #139"));
         assert_eq!(parsed.badge.as_deref(), Some("Merge conflict"));
         assert_eq!(parsed.summary.as_ref(), "PR #139 has merge conflicts with main");
         assert_eq!(parsed.tone, Tone::Attention);
-        assert!(!parsed.prompt.starts_with("(Gannet PR Watch)"));
+        assert!(!parsed.prompt.starts_with("(Alton PR Watch)"));
         assert!(parsed.prompt.starts_with("PR #139 now has merge conflicts"));
     }
 
     #[test]
     fn parses_pr_watch_ci_failure() {
-        let raw = "(Gannet PR Watch)\nCI failed on PR #42 (build, test). Use `read_ci_logs` or check https://example.com, fix the cause, and push.";
+        let raw = "(Alton PR Watch)\nCI failed on PR #42 (build, test). Use `read_ci_logs` or check https://example.com, fix the cause, and push.";
         let parsed = parse_automated(raw).expect("PR Watch CI failure should parse");
         assert_eq!(parsed.subject.as_deref(), Some("PR #42"));
         assert_eq!(parsed.badge.as_deref(), Some("CI failed"));
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn parses_pr_watch_review_comments() {
-        let raw = "(Gannet PR Watch)\n2 new review comment(s) on PR #88:\n- @alice (src/main.rs:10): Please rename this\n- @bob: Looks good otherwise\nAddress the feedback or explain why if a change is not appropriate.";
+        let raw = "(Alton PR Watch)\n2 new review comment(s) on PR #88:\n- @alice (src/main.rs:10): Please rename this\n- @bob: Looks good otherwise\nAddress the feedback or explain why if a change is not appropriate.";
         let parsed = parse_automated(raw).expect("PR Watch review comments should parse");
         assert_eq!(parsed.subject.as_deref(), Some("PR #88"));
         assert_eq!(parsed.badge.as_deref(), Some("2 comments"));
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn parses_combined_pr_watch_events() {
-        let raw = "(Gannet PR Watch)\nCI failed on PR #77 (lint). Use `read_ci_logs` or check https://example.com, fix the cause, and push.\n\nPR #77 now has merge conflicts with `main`. Merge `origin/main` (do not force-push), resolve the conflicts preserving intent without asking questions, run tests, and push.";
+        let raw = "(Alton PR Watch)\nCI failed on PR #77 (lint). Use `read_ci_logs` or check https://example.com, fix the cause, and push.\n\nPR #77 now has merge conflicts with `main`. Merge `origin/main` (do not force-push), resolve the conflicts preserving intent without asking questions, run tests, and push.";
         let parsed = parse_automated(raw).expect("combined events should parse");
         assert_eq!(parsed.subject.as_deref(), Some("PR #77"));
         assert_eq!(parsed.badge.as_deref(), Some("CI failed"));
@@ -682,7 +682,7 @@ mod tests {
     fn ignores_normal_user_messages() {
         assert!(parse_automated("Fix the login bug").is_none());
         assert!(parse_automated("(note)\nPlease check this").is_none());
-        assert!(parse_automated("(Gannet PR Watch)").is_none());
-        assert!(parse_automated("(Gannet PR Watch)\n   ").is_none());
+        assert!(parse_automated("(Alton PR Watch)").is_none());
+        assert!(parse_automated("(Alton PR Watch)\n   ").is_none());
     }
 }

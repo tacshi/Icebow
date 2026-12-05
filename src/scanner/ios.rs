@@ -45,7 +45,7 @@ impl Running {
 
 fn cameras() -> &'static DispatchQueue {
     static QUEUE: OnceLock<DispatchRetained<DispatchQueue>> = OnceLock::new();
-    QUEUE.get_or_init(|| DispatchQueue::new("app.capyvibe.gannet.scanner", DispatchQueueAttr::SERIAL))
+    QUEUE.get_or_init(|| DispatchQueue::new("app.capyvibe.alton.scanner", DispatchQueueAttr::SERIAL))
 }
 
 struct Ivars {
@@ -58,7 +58,7 @@ struct Ivars {
 define_class!(
     #[unsafe(super(UIView, UIResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "GannetScannerView"]
+    #[name = "AltonScannerView"]
     #[ivars = Ivars]
     struct ScannerView;
 

@@ -1,0 +1,360 @@
+//! Sessions brought in from the agents' own apps: those the person picks when they first set
+//! Alton up, which rest settled as past work, and, while they ask for it, each new one they have
+//! in those apps once it goes quiet there, which rests done as news. One its app goes on with
+//! later gets what was said there too, until Alton takes it up: from then on it is Alton's.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use alton_proto::{Bringing, Item, KeptBy, KeptFolder};
+use anyhow::{Result, bail};
+
+use super::Sessions;
+use crate::{
+    host::shared::Change,
+    machine::history::{self, Past},
+    projects,
+    store::{Brought, Grown},
+};
+
+/// How long a session must have gone unwritten in its app before it is brought: one written to
+/// more lately may still be going on there.
+const QUIET: Duration = Duration::from_secs(120);
+/// How often the apps are looked at for new sessions, while the person asks for them.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// When the apps were last looked at for new sessions.
+const LOOKED: &str = "history-looked";
+/// A folder the person chose not to bring sessions from.
+const PASSED: &str = "history-passed:";
+
+/// Whether `path` sits inside `home` without passing through any hidden dot-folder (like
+/// `~/.claude` or `~/.codex/worktrees/…`). Paths outside `home` (displayed starting with `/`)
+/// and `home` itself return `false`.
+fn is_under_home_visible(path: &Path, home: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(home) else {
+        return false;
+    };
+    let mut saw_any = false;
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(name) => {
+                if name.to_string_lossy().starts_with('.') {
+                    return false;
+                }
+                saw_any = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_any
+}
+
+/// Whether `folder` (canonicalized as `canonical`) should be added to Alton's projects list
+/// when bringing in past sessions. Only user-created project folders inside the home directory
+/// — not root/system paths (shown starting with `/`) or hidden tool folders like `~/.xxx` —
+/// become projects; sessions from other folders are still imported without adding a repo.
+fn should_make_project(folder: &Path, canonical: &Path, home: &Path) -> bool {
+    if folder.starts_with(home) {
+        return is_under_home_visible(folder, home);
+    }
+    let canon_home = home.canonicalize().map(projects::plain).unwrap_or_else(|_| home.to_path_buf());
+    is_under_home_visible(canonical, &canon_home)
+}
+
+/// The home folder the agents' own apps keep their sessions under: the person's, or
+/// `ALTON_AGENT_HISTORY` when given.
+fn apps_home() -> Option<PathBuf> {
+    std::env::var_os("ALTON_AGENT_HISTORY")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(projects::home_dir)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
+}
+
+fn quiet(past: &Past, now_ms: u64) -> bool {
+    now_ms.saturating_sub(past.touched_ms) >= QUIET.as_millis() as u64
+}
+
+/// What the last reply in `said` says first, to show under a session's title.
+fn opening_line(said: &[(u64, Item)]) -> String {
+    let last = said.iter().rev().find_map(|(_, item)| match item {
+        Item::Message { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    let line = last.and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty())).unwrap_or_default();
+    line.chars().take(160).collect()
+}
+
+/// How many turns `said` holds: the person's words begin each.
+fn turns_in(said: &[(u64, Item)]) -> i64 {
+    said.iter().filter(|(_, item)| matches!(item, Item::Said { .. })).count() as i64
+}
+
+/// The folders the sessions in `found` worked in, the newest first, each with how many each
+/// agent's app kept there.
+fn folders(found: &[Past]) -> Vec<KeptFolder> {
+    let mut kept: Vec<KeptFolder> = Vec::new();
+    for past in found {
+        let folder = past.project().to_string_lossy().into_owned();
+        let at = match kept.iter().position(|known| known.folder == folder) {
+            Some(at) => at,
+            None => {
+                kept.push(KeptFolder { folder, ..KeptFolder::default() });
+                kept.len() - 1
+            }
+        };
+        let known = &mut kept[at];
+        known.newest_ms = known.newest_ms.max(past.touched_ms);
+        match known.agents.iter_mut().find(|by| by.agent == past.app.agent()) {
+            Some(by) => by.sessions += 1,
+            None => known.agents.push(KeptBy {
+                agent: past.app.agent().to_owned(),
+                name: past.app.name().to_owned(),
+                sessions: 1,
+            }),
+        }
+    }
+    for known in &mut kept {
+        known.agents.sort_by_key(|by| std::cmp::Reverse(by.sessions));
+    }
+    kept.sort_by_key(|known| std::cmp::Reverse(known.newest_ms));
+    kept
+}
+
+impl Sessions {
+    /// The sessions the agents' apps kept since `since_ms`, quiet now, that are not here yet.
+    fn unbrought(&self, since_ms: u64) -> Result<Vec<Past>> {
+        let Some(home) = apps_home() else { return Ok(Vec::new()) };
+        let known = self.store().agent_sessions()?;
+        let now = now_ms();
+        let found = history::kept_since(&home, since_ms, self.shared.home());
+        Ok(found.into_iter().filter(|past| !known.contains_key(&past.id) && quiet(past, now)).collect())
+    }
+
+    pub(in crate::host) async fn kept(self: &Arc<Self>, since_ms: u64) -> Result<Vec<KeptFolder>> {
+        let sessions = self.clone();
+        let found = tokio::task::spawn_blocking(move || sessions.unbrought(since_ms)).await??;
+        Ok(folders(&found))
+    }
+
+    /// Brings in, as past work and newest first, the sessions kept since `since_ms` in `chosen`,
+    /// and keeps `passed` from being brought in from later. It goes on after this answers, and
+    /// tells every device how far it has come.
+    pub(in crate::host) fn bring_in(
+        self: &Arc<Self>,
+        since_ms: u64,
+        chosen: Vec<String>,
+        passed: Vec<String>,
+    ) -> Result<()> {
+        {
+            let mut store = self.store();
+            for folder in &passed {
+                store.set(&format!("{PASSED}{folder}"), "true")?;
+            }
+            for folder in &chosen {
+                store.unset(&format!("{PASSED}{folder}"))?;
+            }
+            store.set(LOOKED, &now_ms().to_string())?;
+        }
+        if !self.setup.start_bringing() {
+            bail!("Sessions are being brought in already.")
+        }
+        let sessions = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let chosen: HashSet<PathBuf> = chosen.into_iter().map(PathBuf::from).collect();
+            let found = sessions.unbrought(since_ms).unwrap_or_default();
+            let found: Vec<Past> = found.into_iter().filter(|past| chosen.contains(&past.project())).collect();
+            for folder in &chosen {
+                sessions.make_project(folder);
+            }
+            let of = found.len() as u32;
+            for (done, past) in found.iter().enumerate() {
+                sessions.setup.bringing(Some(Bringing { done: done as u32, of }));
+                if let Err(why) = sessions.bring(past, true) {
+                    eprintln!("altond: could not bring in {} from {}: {why:#}", past.id, past.app.name());
+                }
+            }
+            sessions.setup.bringing(None);
+        });
+        Ok(())
+    }
+
+    /// Makes `folder` one of the host's projects, unless it is one, is gone, or is outside the
+    /// user's own non-hidden folders under home (e.g. `/tmp/...` or `~/.xxx/...`).
+    fn make_project(&self, folder: &Path) {
+        let Some(home) = apps_home() else { return };
+        let Ok(found) = projects::look(&folder.to_string_lossy()) else { return };
+        if !should_make_project(folder, &found.path, &home) {
+            return;
+        }
+        let mut store = self.store();
+        let Ok(known) = store.projects() else { return };
+        if known.iter().any(|project| Path::new(&project.path) == found.path) {
+            return;
+        }
+        let taken: Vec<String> = known.into_iter().map(|project| project.name).collect();
+        let name = projects::name(&found.path, &taken);
+        if let Ok(Some(added)) = store.add_project(&name, &found) {
+            drop(store);
+            self.tell(Change::Shell(added));
+        }
+    }
+
+    /// Brings one past session in: settled as past work, or done as news.
+    fn bring(&self, past: &Past, settled: bool) -> Result<()> {
+        let said: Vec<(u64, Item)> = past.read()?.into_iter().map(|one| (one.at_ms, one.item)).collect();
+        let turns = turns_in(&said);
+        if turns == 0 {
+            return Ok(());
+        }
+        let says = opening_line(&said);
+        let choice = past.app.agent();
+        let agent = self.setup.taking_by(choice).map_or_else(|| past.app.name().to_owned(), |(name, _)| name);
+        let folder = if past.folder.is_dir() { past.folder.clone() } else { past.project() };
+        let path = folder.to_string_lossy().into_owned();
+        let mut store = self.store();
+        let known = store.projects()?;
+        let name = match known.iter().find(|project| project.path == path) {
+            Some(project) => project.name.clone(),
+            None => projects::name(&folder, &known.into_iter().map(|project| project.name).collect::<Vec<_>>()),
+        };
+        let event = store.bring_in(&Brought {
+            title: &past.title,
+            agent: &agent,
+            choice,
+            agent_session: &past.id,
+            project: (&name, &path),
+            said: &said,
+            turns,
+            says: &says,
+            begun_ms: past.begun_ms,
+            touched_ms: past.touched_ms,
+            settled,
+        })?;
+        drop(store);
+        self.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    /// Brings what a session's app said in it since it was brought in.
+    fn bring_more(&self, past: &Past, grown: &Grown) -> Result<()> {
+        let said = past.read()?;
+        let more: Vec<(u64, Item)> = said.into_iter().skip(grown.said).map(|one| (one.at_ms, one.item)).collect();
+        if more.is_empty() {
+            return Ok(());
+        }
+        let told = (turns_in(&more), opening_line(&more));
+        let Some((put, event)) = self.store().bring_more(&grown.session, &more, (told.0, &told.1), past.touched_ms)?
+        else {
+            return Ok(());
+        };
+        for timed in put {
+            self.tell(Change::Item { session: grown.session.clone(), timed });
+        }
+        self.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    /// Once a minute while the person asks for it, brings in each session they had in the
+    /// agents' own apps that has gone quiet there since the last look, and what was said since in
+    /// each brought in before.
+    pub(in crate::host) fn watch_kept(self: &Arc<Self>) {
+        let sessions = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(LOOK_EVERY).await;
+                let Some(sessions) = sessions.upgrade() else { return };
+                if !sessions.setup.bring_in_new() || sessions.setup.is_bringing() {
+                    continue;
+                }
+                let looked = tokio::task::spawn_blocking(move || sessions.look_again()).await;
+                if let Ok(Err(why)) = looked {
+                    eprintln!("altond: could not look for new sessions in the agents' apps: {why:#}");
+                }
+            }
+        });
+    }
+
+    fn look_again(&self) -> Result<()> {
+        let Some(home) = apps_home() else { return Ok(()) };
+        let now = now_ms();
+        let last: u64 = self.store().setting(LOOKED)?.and_then(|at| at.parse().ok()).unwrap_or(now);
+        let since = last.saturating_sub((QUIET + LOOK_EVERY).as_millis() as u64);
+        let passed: HashSet<String> = self
+            .store()
+            .settings_under(PASSED)?
+            .into_iter()
+            .filter_map(|(key, _)| key.strip_prefix(PASSED).map(str::to_owned))
+            .collect();
+        let known = self.store().agent_sessions()?;
+        for past in history::kept_since(&home, since, self.shared.home()) {
+            if !quiet(&past, now) || passed.contains(&*past.project().to_string_lossy()) {
+                continue;
+            }
+            let done = match known.get(&past.id) {
+                None => self.bring(&past, false),
+                Some(Some(grown)) if past.touched_ms > grown.touched_ms => self.bring_more(&past, grown),
+                Some(_) => Ok(()),
+            };
+            if let Err(why) = done {
+                eprintln!("altond: could not bring in {} from {}: {why:#}", past.id, past.app.name());
+            }
+        }
+        self.store().set(LOOKED, &now.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_non_hidden_folders_under_home_become_projects() {
+        let home = Path::new("/Users/alice");
+        assert!(should_make_project(Path::new("/Users/alice/Code/alton"), Path::new("/Users/alice/Code/alton"), home));
+        assert!(should_make_project(
+            Path::new("/Users/alice/Code/my.app"),
+            Path::new("/Users/alice/Code/my.app"),
+            home
+        ));
+        // Home directory itself is not a project.
+        assert!(!should_make_project(home, home, home));
+        // Paths outside home (displayed starting with `/`) are ignored as repos.
+        assert!(!should_make_project(Path::new("/"), Path::new("/"), home));
+        assert!(!should_make_project(Path::new("/tmp/scratch"), Path::new("/private/tmp/scratch"), home));
+        assert!(!should_make_project(Path::new("/var/folders/abc"), Path::new("/private/var/folders/abc"), home));
+        assert!(!should_make_project(Path::new("/Users/bob/Code/app"), Path::new("/Users/bob/Code/app"), home));
+        // Hidden folders under home (`~/.xxx` or nested `.xxx`) are ignored as repos.
+        assert!(!should_make_project(Path::new("/Users/alice/.claude"), Path::new("/Users/alice/.claude"), home));
+        assert!(!should_make_project(
+            Path::new("/Users/alice/.codex/worktrees/1234/alton"),
+            Path::new("/Users/alice/.codex/worktrees/1234/alton"),
+            home
+        ));
+        assert!(!should_make_project(
+            Path::new("/Users/alice/.alton/worktrees/w1/repo"),
+            Path::new("/Users/alice/.alton/worktrees/w1/repo"),
+            home
+        ));
+        assert!(!should_make_project(
+            Path::new("/Users/alice/Code/app/.worktrees/feat"),
+            Path::new("/Users/alice/Code/app/.worktrees/feat"),
+            home
+        ));
+        // Symlink inside visible home folder pointing outside home still counts as user folder.
+        assert!(should_make_project(Path::new("/Users/alice/work/alton"), Path::new("/Volumes/SSD/work/alton"), home));
+        // Symlink inside hidden dot-folder pointing into visible home folder is still ignored.
+        assert!(!should_make_project(
+            Path::new("/Users/alice/.codex/link"),
+            Path::new("/Users/alice/Code/alton"),
+            home
+        ));
+    }
+}

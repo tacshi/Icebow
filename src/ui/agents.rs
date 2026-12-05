@@ -3,7 +3,7 @@
 //! - [`agent_split`]: a rail of agents beside the chosen one's header and settings, or a strip of
 //!   them above it on a narrow window (Settings → Agents).
 
-use gannet_proto::AgentQuota;
+use alton_proto::AgentQuota;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -28,9 +28,9 @@ pub struct AgentRow {
     pub says: SharedString,
     /// New sessions start with it.
     pub usual: bool,
-    /// Turned off in Gannet.
+    /// Turned off in Alton.
     pub disabled: bool,
-    /// It can be turned on and off in Gannet: an installed agent Gannet knows.
+    /// It can be turned on and off in Alton: an installed agent Alton knows.
     pub toggleable: bool,
     pub act: SharedString,
     /// Remaining quota snapshot, when known.
@@ -171,7 +171,7 @@ fn card() -> View {
 const AGENT_RAIL: f32 = 204.0;
 
 /// A computer's agents for Settings: a rail of them beside the chosen one's header (its
-/// Use in Gannet switch and what it waits to have done) and what `body` holds for it. On a
+/// Use in Alton switch and what it waits to have done) and what `body` holds for it. On a
 /// narrow window the rail becomes a strip of chips above it. A `+` button in the rail header
 /// (or pinned at the end of the chip strip) opens `add` in-place so a custom agent can be set up
 /// without cluttering the list. The one new sessions start with is chosen at first.
@@ -329,17 +329,13 @@ pub fn agent_split<B: IntoElement + 'static>(
             .border_b(px(1.0))
             .border_color(|| theme().border)
             .bg(|| theme().muted.opacity(0.28))
-            .child(
-                scroll()
-                    .horizontal()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(view().flex_row().items_center().gap_1p5().pl_2p5().pr_2().py_2().child(each(
-                        all,
-                        |agent: &AgentRow| agent.key.clone(),
-                        chip,
-                    ))),
-            )
+            .child(scroll().horizontal().flex_1().min_w(px(0.0)).child(
+                view().flex_row().items_center().gap_1p5().pl_2p5().pr_2().py_2().child(each(
+                    all,
+                    |agent: &AgentRow| agent.key.clone(),
+                    chip,
+                )),
+            ))
             .child(
                 view()
                     .flex_shrink_0()
@@ -412,7 +408,7 @@ pub fn agent_split<B: IntoElement + 'static>(
     let switch = move || {
         when(
             move || row().toggleable,
-            move || toggle("Use in Gannet", move || !row().disabled, move |on| on_toggle(&chosen_key.get(), on)),
+            move || toggle("Use in Alton", move || !row().disabled, move |on| on_toggle(&chosen_key.get(), on)),
         )
     };
     let glyph = move || {

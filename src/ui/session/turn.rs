@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use gannet_proto::{HandedFile, Mention, Quote, SessionId};
+use alton_proto::{HandedFile, Mention, Quote, SessionId};
 use nsh_base::{
     ButtonElement, TextViewElement, TextViewLinkPressEvent, TextViewLinks, TextViewPart, TextViewParts,
     TextViewSelectionEvent, TextViewStyles, button as base_button, input, text_view,
@@ -241,9 +241,9 @@ fn reply_acts(
         },
     );
     let whole = move || reply().map(|reply| reply.whole).unwrap_or_default();
-    let send_main = use_context::<RoleCards>().and_then(|roles| roles.send_to_main).map(|send| {
-        when(move || !whole().trim().is_empty(), move || send_to_main_act(whole, send.clone()))
-    });
+    let send_main = use_context::<RoleCards>()
+        .and_then(|roles| roles.send_to_main)
+        .map(|send| when(move || !whole().trim().is_empty(), move || send_to_main_act(whole, send.clone())));
     let row = view()
         .child(copy_act(whole))
         .child(send_main)
@@ -380,18 +380,16 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
     let mut inner_code = code.clone();
     inner_code.code = trimmed_code(&code.code).to_owned();
     let inner_doc = Document::new(vec![TextBlock::CodeBlock(inner_code)]);
-    let inner = text_view()
-        .document(move || Some(inner_doc.clone()))
-        .styles(move || {
-            let mut styles = TextViewStyles::default();
-            styles.code_block = Some(
-                Style::from(StyleRefinement::default().border(px(0.0)).rounded(px(0.0)).bg(theme().muted.opacity(0.0)))
-                    .into(),
-            );
-            styles.code_block_code =
-                Some(Style::from(StyleRefinement::default().pl(px(12.0)).pr(px(16.0)).pt(px(top_pad)).pb(px(14.0))).into());
-            styles
-        });
+    let inner = text_view().document(move || Some(inner_doc.clone())).styles(move || {
+        let mut styles = TextViewStyles::default();
+        styles.code_block = Some(
+            Style::from(StyleRefinement::default().border(px(0.0)).rounded(px(0.0)).bg(theme().muted.opacity(0.0)))
+                .into(),
+        );
+        styles.code_block_code =
+            Some(Style::from(StyleRefinement::default().pl(px(12.0)).pr(px(16.0)).pt(px(top_pad)).pb(px(14.0))).into());
+        styles
+    });
     let body = view().flex_row().items_start().child(gutter).child(view().flex_1().min_w(px(0.0)).child(inner));
 
     view()
@@ -982,7 +980,7 @@ pub fn history(
                 let notice = move || {
                     let text = of().text;
                     parse_automated(&text).unwrap_or_else(|| AutomatedNotice {
-                        source: SharedString::from("Gannet"),
+                        source: SharedString::from("Alton"),
                         summary: text.clone(),
                         prompt: text,
                         ..AutomatedNotice::new(Tone::Live)
@@ -1324,7 +1322,8 @@ fn swipe_to_quote(
             if event.origin.x.0 <= 24.0 {
                 return;
             }
-            if motion::swipe_committed(event.cancelled, dx, event.velocity_x, 220.0, motion::SwipeRule::HORIZONTAL_ROW) {
+            if motion::swipe_committed(event.cancelled, dx, event.velocity_x, 220.0, motion::SwipeRule::HORIZONTAL_ROW)
+            {
                 let snippet = quote_snippet(&untracked(words));
                 if !snippet.is_empty() {
                     on_ask(Quote::from(snippet.as_str()));

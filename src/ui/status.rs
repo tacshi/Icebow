@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::OnceLock};
 
-use gannet_proto::SessionState;
+use alton_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::{prelude::*, shader::Shader};
 
@@ -81,7 +81,7 @@ fn tidal_shader() -> Option<Shader> {
     SHADER.get_or_init(|| Shader::compile(TIDAL_DROP_WGSL).ok()).clone()
 }
 
-/// Gannet's ongoing indicator ("Tidal Drop"): a GPU metaball water droplet whose companion bud
+/// Alton's ongoing indicator ("Tidal Drop"): a GPU metaball water droplet whose companion bud
 /// stretches a smooth liquid neck, glides around its edge, and coalesces in a calm 2.4s rhythm,
 /// resting as a still droplet with a soft halo under reduced motion.
 pub fn tidal_drop(ink: Ink) -> View {
@@ -101,16 +101,13 @@ pub fn tidal_drop(ink: Ink) -> View {
     if shaders_available()
         && let Some(program) = tidal_shader()
     {
-        return view()
-            .size(px(TIDE_SLOT))
-            .flex_shrink_0()
-            .child(
-                shader()
-                    .size(px(TIDE_SLOT))
-                    .source(program)
-                    .uniform("color", move || color(tokens::ink(ink)))
-                    .accessibility_elements_hidden(true),
-            );
+        return view().size(px(TIDE_SLOT)).flex_shrink_0().child(
+            shader()
+                .size(px(TIDE_SLOT))
+                .source(program)
+                .uniform("color", move || color(tokens::ink(ink)))
+                .accessibility_elements_hidden(true),
+        );
     }
 
     let halo = motion();
@@ -425,7 +422,7 @@ mod tests {
 
     #[test]
     fn a_project_is_marked_by_two_letters_of_its_name() {
-        assert_eq!(initials("Gannet"), "Ga");
+        assert_eq!(initials("Alton"), "Al");
         assert_eq!(initials("storefront-web"), "SW");
         assert_eq!(initials("tide tables"), "TT");
         assert_eq!(initials("x"), "X");
@@ -438,27 +435,27 @@ mod tests {
 
     #[test]
     fn a_project_keeps_its_color_however_its_name_is_written() {
-        assert_eq!(own_hue("Gannet"), own_hue("gannet"));
-        let worn = worn(&names(&["Gannet", "gannet", "GANNET"]));
+        assert_eq!(own_hue("Alton"), own_hue("alton"));
+        let worn = worn(&names(&["Alton", "alton", "ALTON"]));
         assert_eq!(worn.len(), 1);
-        assert_eq!(worn["gannet"], own_hue("Gannet"));
+        assert_eq!(worn["alton"], own_hue("Alton"));
     }
 
     #[test]
     fn two_projects_whose_names_give_the_same_hue_wear_different_ones() {
-        assert_eq!(own_hue("Gannet"), own_hue("Leaflet"));
-        let worn = worn(&names(&["Leaflet", "Gannet"]));
-        assert_eq!(worn["gannet"], own_hue("Gannet"), "the first in the alphabet keeps its own");
-        assert_ne!(worn["leaflet"], worn["gannet"]);
+        assert_eq!(own_hue("Alton"), own_hue("Leaflet"));
+        let worn = worn(&names(&["Leaflet", "Alton"]));
+        assert_eq!(worn["alton"], own_hue("Alton"), "the first in the alphabet keeps its own");
+        assert_ne!(worn["leaflet"], worn["alton"]);
     }
 
     #[test]
     fn a_project_moved_off_its_hue_takes_the_one_furthest_from_those_worn() {
-        let worn = worn(&names(&["Gannet", "Leaflet", "MyGo"]));
-        let (gannet, mygo) = (worn["gannet"], worn["mygo"]);
+        let worn = worn(&names(&["Alton", "Leaflet", "MyGo"]));
+        let (alton, mygo) = (worn["alton"], worn["mygo"]);
         assert_eq!(mygo, own_hue("MyGo"));
-        let nearest = |hue: usize| apart(hue, gannet).min(apart(hue, mygo));
-        let furthest = (0..HUES.len()).filter(|&hue| hue != gannet && hue != mygo).map(nearest).max();
+        let nearest = |hue: usize| apart(hue, alton).min(apart(hue, mygo));
+        let furthest = (0..HUES.len()).filter(|&hue| hue != alton && hue != mygo).map(nearest).max();
         assert_eq!(Some(nearest(worn["leaflet"])), furthest);
     }
 

@@ -1,0 +1,796 @@
+//! Agentless command jobs run on this host for a paired computer: unpacks an optional git bundle
+//! and diff, runs the command in its own process tree, captures output, and serves matched
+//! artifacts through a per-job HTTP door.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io::Write,
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use alton_proto::{HandedFile, JobId, JobShell, JobState, JobStatus, JobSync};
+use anyhow::{Context, Result, bail};
+use tokio::{
+    io::AsyncReadExt,
+    process::Command,
+    sync::{Notify, mpsc, watch},
+};
+
+use super::shared::Shared;
+use crate::{
+    attached,
+    files::bundle,
+    machine::terminals::job::Tree,
+    router::{self, Told},
+};
+
+const MAX_TAIL: usize = 64 * 1024;
+const DEFAULT_TIMEOUT_SECS: u64 = 1800;
+const MAX_TIMEOUT_SECS: u64 = 14_400;
+const MAX_WAIT_SECS: u64 = 600;
+const MAX_ARTIFACTS: usize = 256;
+const MAX_RETAINED_JOBS: usize = 64;
+
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub(crate) struct StartRequest {
+    pub command: String,
+    pub folder: Option<String>,
+    pub shell: JobShell,
+    pub sync: JobSync,
+    pub env: BTreeMap<String, String>,
+    pub artifacts: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+struct JobEntry {
+    seq: u64,
+    now: watch::Sender<JobStatus>,
+    cancel: Notify,
+}
+
+pub(crate) struct Jobs {
+    shared: Arc<Shared>,
+    entries: Mutex<HashMap<JobId, Arc<JobEntry>>>,
+    doors: Mutex<HashMap<JobId, router::Door>>,
+    active_workdirs: Mutex<HashSet<PathBuf>>,
+    made: AtomicU64,
+}
+
+struct WorkdirGuard {
+    jobs: Arc<Jobs>,
+    path: PathBuf,
+}
+
+impl Drop for WorkdirGuard {
+    fn drop(&mut self) {
+        self.jobs.active_workdirs.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.path);
+    }
+}
+
+fn is_terminal(state: JobState) -> bool {
+    matches!(state, JobState::Done | JobState::Failed | JobState::Stopped)
+}
+
+fn valid_job_id(id: &JobId) -> bool {
+    id.0.strip_prefix('j')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+impl Jobs {
+    pub(crate) fn new(shared: Arc<Shared>) -> Arc<Self> {
+        Arc::new(Self {
+            shared,
+            entries: Mutex::new(HashMap::new()),
+            doors: Mutex::new(HashMap::new()),
+            active_workdirs: Mutex::new(HashSet::new()),
+            made: AtomicU64::new(0),
+        })
+    }
+
+    fn evict_old(&self) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if entries.len() <= MAX_RETAINED_JOBS {
+            return;
+        }
+        let mut terminal: Vec<(u64, JobId)> = entries
+            .iter()
+            .filter(|(_, entry)| is_terminal(entry.now.borrow().state))
+            .map(|(id, entry)| (entry.seq, id.clone()))
+            .collect();
+        terminal.sort_by_key(|(seq, _)| *seq);
+        let to_drop = entries.len().saturating_sub(MAX_RETAINED_JOBS);
+        let mut doors = self.doors.lock().unwrap_or_else(|p| p.into_inner());
+        for (_, id) in terminal.into_iter().take(to_drop) {
+            entries.remove(&id);
+            doors.remove(&id);
+        }
+    }
+
+    pub(crate) fn serves(&self, port: u16) -> bool {
+        let doors = self.doors.lock().unwrap_or_else(|p| p.into_inner());
+        doors.values().any(|door| door.port() == port)
+    }
+
+    fn job_dir(&self, id: &JobId) -> PathBuf {
+        self.shared.home().join("jobs").join(&id.0)
+    }
+
+    fn out_dir(&self, id: &JobId) -> PathBuf {
+        self.job_dir(id).join("out")
+    }
+
+    pub(crate) async fn start(self: &Arc<Self>, req: StartRequest) -> Result<JobId> {
+        let command = req.command.trim().to_owned();
+        if command.is_empty() {
+            bail!("There was no command to run.");
+        }
+        for pattern in &req.artifacts {
+            validate_glob(pattern)?;
+        }
+
+        let seq = self.made.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut salt = [0_u8; 4];
+        let _ = getrandom::fill(&mut salt);
+        let id = JobId(format!("j{seq}-{:02x}{:02x}{:02x}{:02x}", salt[0], salt[1], salt[2], salt[3]));
+
+        let home = self.shared.home().to_path_buf();
+        let job_dir = self.job_dir(&id);
+        let out_dir = self.out_dir(&id);
+        std::fs::create_dir_all(&out_dir).with_context(|| format!("could not make {}", out_dir.display()))?;
+
+        // Prepare working directory (blocking git unpack if requested).
+        let folder = req.folder.clone().filter(|f| !f.trim().is_empty());
+        let sync = req.sync;
+        let id_str = id.0.clone();
+
+        // Guard against two concurrent jobs clobbering the same warm worktree.
+        let warm_guard = if matches!(sync, JobSync::GitBundle { .. })
+            && let Some(ref dir) = folder
+            && crate::files::is_repository(Path::new(dir.trim()))
+        {
+            let wt = bundle::warm_worktree_path(&home, Path::new(dir.trim()));
+            let mut active = self.active_workdirs.lock().unwrap_or_else(|p| p.into_inner());
+            if !active.insert(wt.clone()) {
+                bail!(
+                    "Another remote job is already running in the warm worktree for {dir}. Wait for it to finish, or \
+                     omit `folder` to use an isolated clone."
+                );
+            }
+            Some(WorkdirGuard { jobs: self.clone(), path: wt })
+        } else {
+            None
+        };
+
+        let workdir = tokio::task::spawn_blocking(move || prepare_workdir(&home, &id_str, folder.as_deref(), &sync))
+            .await
+            .context("job setup task failed")??;
+
+        let initial = JobStatus {
+            id: id.clone(),
+            state: JobState::Running,
+            exit_code: None,
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+            error: None,
+        };
+        let entry = Arc::new(JobEntry { seq, now: watch::channel(initial).0, cancel: Notify::new() });
+        self.entries.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), entry.clone());
+        self.evict_old();
+
+        let timeout_secs = match req.timeout_secs {
+            0 => DEFAULT_TIMEOUT_SECS,
+            n => n.min(MAX_TIMEOUT_SECS),
+        };
+
+        let id_out = id.clone();
+        tokio::spawn(async move {
+            let _guard = warm_guard;
+            run_job(
+                entry,
+                id,
+                workdir,
+                job_dir,
+                out_dir,
+                command,
+                req.shell,
+                req.env,
+                req.artifacts,
+                Duration::from_secs(timeout_secs),
+            )
+            .await;
+        });
+
+        Ok(id_out)
+    }
+
+    pub(crate) async fn status(&self, id: &JobId, wait: u64) -> Result<JobStatus> {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .with_context(|| format!("There is no job {} on this host.", id.0))?;
+        let wait = wait.min(MAX_WAIT_SECS);
+        if wait > 0 {
+            let mut rx = entry.now.subscribe();
+            let done = rx.wait_for(|status| is_terminal(status.state));
+            let _ = tokio::time::timeout(Duration::from_secs(wait), done).await;
+        }
+        Ok(entry.now.borrow().clone())
+    }
+
+    pub(crate) async fn stop(&self, id: &JobId) -> Result<JobStatus> {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .with_context(|| format!("There is no job {} on this host.", id.0))?;
+        entry.cancel.notify_one();
+        let mut rx = entry.now.subscribe();
+        let done = rx.wait_for(|status| is_terminal(status.state));
+        let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+        Ok(entry.now.borrow().clone())
+    }
+
+    pub(crate) fn files(&self, id: &JobId) -> Vec<HandedFile> {
+        if !valid_job_id(id) {
+            return Vec::new();
+        }
+        list_out_files(&self.out_dir(id))
+    }
+
+    pub(crate) fn open_files(self: &Arc<Self>, id: &JobId) -> Result<(String, Vec<HandedFile>)> {
+        if !valid_job_id(id) || !self.entries.lock().unwrap_or_else(|p| p.into_inner()).contains_key(id) {
+            bail!("That job is no longer on this host.");
+        }
+        let files = self.files(id);
+        if files.is_empty() {
+            bail!("That job produced no files.");
+        }
+        let mut doors = self.doors.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(door) = doors.get(id) {
+            return Ok((door.files(), files));
+        }
+        let out_dir = self.out_dir(id);
+        let told = move |path: &str, asked: &HashMap<String, String>| {
+            let name = asked.get("name").filter(|_| path == router::GET)?;
+            if Path::new(name).file_name().is_none_or(|only| only != name.as_str()) {
+                return None;
+            }
+            let file = out_dir.join(name);
+            std::fs::symlink_metadata(&file).ok().filter(std::fs::Metadata::is_file)?;
+            Some(Told::File(file))
+        };
+        let door = router::open("", Arc::new(told))?;
+        let base = door.files();
+        doors.insert(id.clone(), door);
+        Ok((base, files))
+    }
+}
+
+fn prepare_workdir(home: &Path, job_id: &str, folder: Option<&str>, sync: &JobSync) -> Result<PathBuf> {
+    match sync {
+        JobSync::None => match folder {
+            Some(dir) => {
+                let path = PathBuf::from(dir.trim());
+                if !path.is_dir() {
+                    bail!("{} is not a folder on this computer.", path.display());
+                }
+                Ok(path)
+            }
+            None => {
+                let work = home.join("jobs").join(job_id).join("work");
+                std::fs::create_dir_all(&work).with_context(|| format!("could not make {}", work.display()))?;
+                Ok(work)
+            }
+        },
+        JobSync::GitBundle { bundle_id, bundle_name, patch_id, patch_name, head } => {
+            let bundle_path = attached::kept_file(home, bundle_id, bundle_name)
+                .with_context(|| format!("Uploaded git bundle {bundle_id}/{bundle_name} was not found."))?;
+            let patch_path = match (patch_id, patch_name) {
+                (Some(id), Some(name)) => Some(
+                    attached::kept_file(home, id, name)
+                        .with_context(|| format!("Uploaded diff patch {id}/{name} was not found."))?,
+                ),
+                _ => None,
+            };
+            let target_folder = folder.map(Path::new);
+            let result = bundle::unpack(home, job_id, target_folder, &bundle_path, patch_path.as_deref(), head);
+            // Best-effort cleanup of uploaded temporary bundle/patch files.
+            let _ = std::fs::remove_file(&bundle_path);
+            if let Some(p) = &patch_path {
+                let _ = std::fs::remove_file(p);
+            }
+            result
+        }
+    }
+}
+
+fn shell_command(shell: JobShell, command: &str) -> Command {
+    let mut cmd = match shell {
+        JobShell::Default => {
+            if cfg!(windows) {
+                let mut c = Command::new("powershell");
+                c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", command]);
+                c
+            }
+        }
+        JobShell::Powershell => {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+            c
+        }
+        JobShell::Cmd => {
+            let mut c = Command::new("cmd");
+            c.args(["/C", command]);
+            c
+        }
+        JobShell::Sh => {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            c
+        }
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(unix)]
+async fn terminate_tree(pid: Option<u32>, _tree: &Option<Tree>) {
+    let Some(pid) = pid else { return };
+    let pgid = format!("-{pid}");
+    let _ = std::process::Command::new("/bin/kill")
+        .args(["-TERM", &pgid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = std::process::Command::new("/bin/kill")
+        .args(["-KILL", &pgid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+async fn terminate_tree(_pid: Option<u32>, tree: &Option<Tree>) {
+    if let Some(tree) = tree {
+        tree.end();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn terminate_tree(_pid: Option<u32>, _tree: &Option<Tree>) {}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_job(
+    entry: Arc<JobEntry>,
+    id: JobId,
+    workdir: PathBuf,
+    job_dir: PathBuf,
+    out_dir: PathBuf,
+    command: String,
+    shell: JobShell,
+    env: BTreeMap<String, String>,
+    artifacts: Vec<String>,
+    timeout: Duration,
+) {
+    let mut cmd = shell_command(shell, &command);
+    cmd.current_dir(&workdir);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(why) => {
+            entry.now.send_modify(|s| {
+                s.state = JobState::Failed;
+                s.error = Some(format!("Could not start command: {why}"));
+            });
+            return;
+        }
+    };
+
+    let pid = child.id();
+    let tree = Tree::of(pid);
+
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+    let mut readers = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let tx = tx.clone();
+        readers.push(tokio::spawn(async move {
+            let mut buf = [0_u8; 8192];
+            while let Ok(n) = stdout.read(&mut buf).await {
+                if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let tx = tx.clone();
+        readers.push(tokio::spawn(async move {
+            let mut buf = [0_u8; 8192];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    drop(tx);
+
+    let log_path = job_dir.join("output.log");
+    let log_handle = tokio::spawn({
+        let log_path = log_path.clone();
+        async move {
+            let mut file = std::fs::File::create(&log_path).ok();
+            let mut tail = Vec::<u8>::new();
+            let mut cut = false;
+            while let Some(chunk) = rx.recv().await {
+                if let Some(f) = file.as_mut() {
+                    let _ = f.write_all(&chunk);
+                }
+                append_tail(&mut tail, &chunk, &mut cut);
+            }
+            (String::from_utf8_lossy(&tail).into_owned(), cut)
+        }
+    });
+
+    enum Outcome {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        Stopped,
+        TimedOut,
+    }
+
+    let outcome = tokio::select! {
+        status = child.wait() => Outcome::Exited(status),
+        () = entry.cancel.notified() => {
+            terminate_tree(pid, &tree).await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Outcome::Stopped
+        }
+        () = tokio::time::sleep(timeout) => {
+            terminate_tree(pid, &tree).await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Outcome::TimedOut
+        }
+    };
+
+    for reader in readers {
+        let _ = reader.await;
+    }
+    let (tail, cut) = log_handle.await.unwrap_or_default();
+
+    // Collect matched artifacts + output.log into out_dir.
+    let files = tokio::task::spawn_blocking({
+        let workdir = workdir.clone();
+        let out_dir = out_dir.clone();
+        let log_path = log_path.clone();
+        move || collect_artifacts(&workdir, &out_dir, &artifacts, &log_path)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+
+    entry.now.send_modify(|s| {
+        s.id = id;
+        s.tail = tail;
+        s.cut = cut;
+        s.files = files;
+        match outcome {
+            Outcome::Exited(Ok(status)) => {
+                s.exit_code = status.code();
+                s.state = if status.success() { JobState::Done } else { JobState::Failed };
+                if !status.success() {
+                    s.error = Some(match status.code() {
+                        Some(code) => format!("Command exited with status {code}."),
+                        None => "Command was terminated by a signal.".to_owned(),
+                    });
+                }
+            }
+            Outcome::Exited(Err(why)) => {
+                s.state = JobState::Failed;
+                s.error = Some(format!("Could not wait for command: {why}"));
+            }
+            Outcome::Stopped => {
+                s.state = JobState::Stopped;
+                s.error = Some("Job was stopped.".to_owned());
+            }
+            Outcome::TimedOut => {
+                s.state = JobState::Failed;
+                s.error = Some(format!("Job timed out after {} seconds.", timeout.as_secs()));
+            }
+        }
+    });
+}
+
+fn append_tail(buf: &mut Vec<u8>, chunk: &[u8], cut: &mut bool) {
+    buf.extend_from_slice(chunk);
+    if buf.len() > MAX_TAIL {
+        let drop_n = buf.len() - MAX_TAIL;
+        // Advance to a UTF-8 char boundary so we don't split multi-byte characters.
+        let mut start = drop_n;
+        while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
+            start += 1;
+        }
+        buf.drain(..start);
+        *cut = true;
+    }
+}
+
+fn normalize_glob(raw: &str) -> String {
+    raw.trim().replace('\\', "/")
+}
+
+fn validate_glob(raw: &str) -> Result<()> {
+    let norm = normalize_glob(raw);
+    if norm.is_empty() {
+        bail!("An artifact pattern cannot be empty.");
+    }
+    if norm.starts_with('/') || norm.as_bytes().get(1) == Some(&b':') {
+        bail!("Artifact pattern `{raw}` must be relative to the working folder.");
+    }
+    for part in norm.split('/') {
+        if part == ".." {
+            bail!("Artifact pattern `{raw}` cannot escape the working folder.");
+        }
+    }
+    Ok(())
+}
+
+/// Matches a normalized relative path (`a/b/c.dmg`) against a normalized glob (`build/**/*.dmg`).
+fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match_segments(&pat, &seg)
+}
+
+fn match_segments(pat: &[&str], seg: &[&str]) -> bool {
+    match (pat.first(), seg.first()) {
+        (None, None) => true,
+        (Some(&"**"), _) => match_segments(&pat[1..], seg) || (!seg.is_empty() && match_segments(pat, &seg[1..])),
+        (Some(p), Some(s)) => wildcard_match(p.as_bytes(), s.as_bytes()) && match_segments(&pat[1..], &seg[1..]),
+        _ => false,
+    }
+}
+
+fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut star_text) = (None, 0);
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            star_text = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            star_text += 1;
+            ti = star_text;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn collect_artifacts(workdir: &Path, out_dir: &Path, patterns: &[String], log_path: &Path) -> Result<Vec<HandedFile>> {
+    std::fs::create_dir_all(out_dir)?;
+    let normalized: Vec<String> = patterns.iter().map(|p| normalize_glob(p)).collect();
+    let mut used = HashSet::new();
+    if !normalized.is_empty() {
+        let canonical_root = workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf());
+        let mut matched = Vec::new();
+        walk_files(workdir, workdir, &normalized, &canonical_root, &mut matched);
+        matched.sort();
+        matched.dedup();
+        for src in matched.into_iter().take(MAX_ARTIFACTS) {
+            let Some(raw_name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let dest_name = unique_name(&raw_name, &mut used);
+            let _ = std::fs::copy(&src, out_dir.join(dest_name));
+        }
+    }
+    if std::fs::metadata(log_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        let log_name = unique_name("output.log", &mut used);
+        let _ = std::fs::copy(log_path, out_dir.join(log_name));
+    }
+    Ok(list_out_files(out_dir))
+}
+
+fn unique_name(name: &str, used: &mut HashSet<String>) -> String {
+    if used.insert(name.to_owned()) {
+        return name.to_owned();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    for n in 2.. {
+        let candidate = format!("{stem} ({n}){ext}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn walk_files(root: &Path, dir: &Path, patterns: &[String], canonical_root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_ARTIFACTS {
+            return;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            walk_files(root, &path, patterns, canonical_root, out);
+        } else if ft.is_file() {
+            let Ok(rel) = path.strip_prefix(root) else { continue };
+            let rel_str = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(s) => Some(s.to_string_lossy()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            if patterns.iter().any(|pat| glob_matches(pat, &rel_str))
+                && let Ok(canon) = path.canonicalize()
+                && canon.starts_with(canonical_root)
+            {
+                out.push(canon);
+            }
+        }
+    }
+}
+
+fn list_out_files(out_dir: &Path) -> Vec<HandedFile> {
+    let Ok(entries) = std::fs::read_dir(out_dir) else { return Vec::new() };
+    let mut files: Vec<HandedFile> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = std::fs::symlink_metadata(entry.path()).ok().filter(std::fs::Metadata::is_file)?;
+            Some(HandedFile {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                bytes: meta.len(),
+                at: String::new(),
+                place: String::new(),
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_matching_handles_wildcards_double_star_and_rejects_traversal() {
+        assert!(glob_matches("build/*.dmg", "build/Alton-1.0.dmg"));
+        assert!(!glob_matches("build/*.dmg", "build/sub/Alton-1.0.dmg"));
+        assert!(glob_matches("build/**/*.dmg", "build/Alton-1.0.dmg"));
+        assert!(glob_matches("build/**/*.dmg", "build/a/b/Alton-1.0.dmg"));
+        assert!(glob_matches("*.txt", "notes.txt"));
+        assert!(glob_matches("a?c.bin", "abc.bin"));
+
+        assert!(validate_glob("build/*.dmg").is_ok());
+        assert!(validate_glob("../secret").is_err());
+        assert!(validate_glob("/etc/passwd").is_err());
+        assert!(validate_glob("C:\\Windows\\System32").is_err());
+        assert!(validate_glob("").is_err());
+    }
+
+    #[tokio::test]
+    async fn run_job_captures_output_collects_artifacts_and_serves_door() {
+        let dir = std::env::temp_dir().join(format!("alton-jobs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::open(&dir).unwrap();
+        let jobs = Jobs::new(shared);
+
+        let cmd = if cfg!(windows) {
+            "New-Item -ItemType Directory -Force build | Out-Null; Set-Content build\\app.txt 'hello-artifact'; Write-Output 'build-ok'"
+        } else {
+            "mkdir -p build && printf 'hello-artifact' > build/app.txt && echo build-ok"
+        };
+
+        let id = jobs
+            .start(StartRequest {
+                command: cmd.into(),
+                folder: None,
+                shell: JobShell::Default,
+                sync: JobSync::None,
+                env: BTreeMap::new(),
+                artifacts: vec!["build/*.txt".into()],
+                timeout_secs: 30,
+            })
+            .await
+            .unwrap();
+
+        let status = jobs.status(&id, 15).await.unwrap();
+        assert_eq!(status.state, JobState::Done, "status: {status:?}");
+        assert_eq!(status.exit_code, Some(0));
+        assert!(status.tail.contains("build-ok"), "tail: {:?}", status.tail);
+        assert!(status.files.iter().any(|f| f.name == "app.txt"));
+
+        let (base, served) = jobs.open_files(&id).unwrap();
+        assert!(base.starts_with("http://127.0.0.1:"));
+        assert!(served.iter().any(|f| f.name == "app.txt"));
+
+        let saved_dir = dir.join("downloaded");
+        let saved = tokio::task::spawn_blocking(move || alton_client::save(&base, "app.txt", &saved_dir))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(std::fs::read_to_string(saved).unwrap().contains("hello-artifact"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stop_job_terminates_running_command() {
+        let dir = std::env::temp_dir().join(format!("alton-jobs-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::open(&dir).unwrap();
+        let jobs = Jobs::new(shared);
+
+        let cmd = if cfg!(windows) { "Start-Sleep -Seconds 30" } else { "sleep 30" };
+        let id = jobs
+            .start(StartRequest {
+                command: cmd.into(),
+                folder: None,
+                shell: JobShell::Default,
+                sync: JobSync::None,
+                env: BTreeMap::new(),
+                artifacts: Vec::new(),
+                timeout_secs: 60,
+            })
+            .await
+            .unwrap();
+
+        let stopped = jobs.stop(&id).await.unwrap();
+        assert_eq!(stopped.state, JobState::Stopped);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

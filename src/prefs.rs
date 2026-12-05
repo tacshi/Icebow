@@ -23,9 +23,6 @@ const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
 const SPELL_CHECK: &str = "spell_check";
 const WELCOMED: &str = "welcomed";
-/// The steps of setting Gannet up that someone who used it before they came had done already:
-/// all but bringing in sessions from the agents' own apps.
-const WELCOMED_BEFORE: [&str; 4] = ["role", "agents", "permissions", "phone"];
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,10 +165,7 @@ pub(crate) fn custom_ssh_uri(template: &str, ssh_host: &str, remote_path: &str, 
         return None;
     }
     let has_line = raw.contains("{line}");
-    let mut uri = raw
-        .replace("{host}", &encoded_host)
-        .replace("{path}", &encoded_path)
-        .replace("{line}", &suffix);
+    let mut uri = raw.replace("{host}", &encoded_host).replace("{path}", &encoded_path).replace("{line}", &suffix);
     if !has_line && !suffix.is_empty() {
         uri.push_str(&suffix);
     }
@@ -230,10 +224,9 @@ fn is_editor_installed(editor: RemoteEditor) -> bool {
     #[cfg(target_os = "windows")]
     {
         let (rel_exes, bins): (&[&str], &[&str]) = match editor {
-            RemoteEditor::GrokBuild => (
-                &["Grok Build\\Grok Build.exe", "cursor\\Cursor.exe", "Cursor\\Cursor.exe"],
-                &["grok-build", "cursor"],
-            ),
+            RemoteEditor::GrokBuild => {
+                (&["Grok Build\\Grok Build.exe", "cursor\\Cursor.exe", "Cursor\\Cursor.exe"], &["grok-build", "cursor"])
+            }
             RemoteEditor::VsCode => (&["Microsoft VS Code\\Code.exe"], &["code"]),
             RemoteEditor::VsCodeInsiders => (&["Microsoft VS Code Insiders\\Code - Insiders.exe"], &["code-insiders"]),
             RemoteEditor::Zed => (&["Zed\\Zed.exe"], &["zed"]),
@@ -313,9 +306,11 @@ fn command_in_path(name: &str) -> bool {
 
 /// Inspects a manually picked application or executable path and returns `(display_name, ssh_uri_template)`.
 pub(crate) fn inspect_editor_app(path: &Path) -> (String, String) {
-    let raw_name = path
+    let raw_str = path.to_string_lossy();
+    let leaf = raw_str.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+    let raw_name = Path::new(leaf)
         .file_stem()
-        .or_else(|| path.file_name())
+        .or_else(|| Path::new(leaf).file_name())
         .map(|s| s.to_string_lossy().trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Custom editor".to_owned());
@@ -349,8 +344,7 @@ pub(crate) fn inspect_editor_app(path: &Path) -> (String, String) {
     } else if lower.contains("positron") {
         "positron".to_owned()
     } else {
-        let slug: String =
-            lower.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        let slug: String = lower.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         if slug.is_empty() { "vscode".to_owned() } else { slug }
     };
     (raw_name, template_for_scheme(&scheme))
@@ -426,7 +420,7 @@ fn encode_uri_path(path: &str) -> String {
     out
 }
 
-/// Whether this desktop runs a local `gannetd` host or works as a client to paired computers.
+/// Whether this desktop runs a local `altond` host or works as a client to paired computers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalHost {
     /// Fresh desktop install: ask whether to connect to another computer or run locally.
@@ -463,7 +457,7 @@ struct Chosen {
     notifications: bool,
     quota_strip: bool,
     spell_check: bool,
-    /// The steps of setting Gannet up done or passed by.
+    /// The steps of setting Alton up done or passed by.
     welcomed: Vec<String>,
 }
 
@@ -495,11 +489,6 @@ impl Chosen {
     fn read(folder: &Path) -> Self {
         let file = std::fs::read_to_string(folder.join("prefs")).unwrap_or_default();
         let mut chosen = Self::default();
-        let said_welcomed =
-            file.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == WELCOMED));
-        if !file.trim().is_empty() && !said_welcomed {
-            chosen.welcomed = WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect();
-        }
         for (key, value) in file.lines().filter_map(|line| line.split_once('=')) {
             match (key.trim(), value.trim()) {
                 (LOOK, "light") => chosen.look = Appearance::Light,
@@ -754,9 +743,9 @@ impl Prefs {
 
     pub(crate) fn remote_editor(&self) -> RemoteEditor {
         self.chosen.with(|chosen| {
-            chosen.remote_editor.unwrap_or_else(|| {
-                detected_remote_editors().first().copied().unwrap_or(RemoteEditor::LocalCopy)
-            })
+            chosen
+                .remote_editor
+                .unwrap_or_else(|| detected_remote_editors().first().copied().unwrap_or(RemoteEditor::LocalCopy))
         })
     }
 
@@ -843,7 +832,7 @@ impl Prefs {
         self.keep(|chosen| chosen.notifications = on);
     }
 
-    /// Whether this step of setting Gannet up is done or was passed by.
+    /// Whether this step of setting Alton up is done or was passed by.
     pub(crate) fn welcomed(&self, step: &str) -> bool {
         self.chosen.with(|chosen| chosen.welcomed.iter().any(|done| done == step))
     }
@@ -901,7 +890,7 @@ pub(crate) fn quota_strip_hideable() -> bool {
 }
 
 fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {
-    if cfg!(any(target_os = "ios", target_os = "android")) || std::env::var_os("GANNET_REMOTE").is_some() {
+    if cfg!(any(target_os = "ios", target_os = "android")) || std::env::var_os("ALTON_REMOTE").is_some() {
         return LocalHost::Off;
     }
     match explicit {
@@ -915,10 +904,10 @@ fn infer_local_host(folder: &Path) -> LocalHost {
     if folder.join("host.key").is_file() {
         return LocalHost::On;
     }
-    if gannet_link::paired(folder) {
+    if alton_link::paired(folder) {
         return LocalHost::Off;
     }
-    if folder.join("prefs").is_file() || !gannet_link::others(folder).is_empty() {
+    if folder.join("prefs").is_file() || !alton_link::others(folder).is_empty() {
         return LocalHost::On;
     }
     LocalHost::Ask
@@ -930,7 +919,7 @@ mod tests {
 
     #[test]
     fn a_new_device_has_every_step_of_setting_up_ahead_and_one_written_since_keeps_its_own() {
-        let folder = std::env::temp_dir().join(format!("gannet-prefs-welcomed-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("alton-prefs-welcomed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert!(Chosen::read(&folder).welcomed.is_empty());
         Chosen::default().write(&folder);
@@ -948,7 +937,7 @@ mod tests {
 
     #[test]
     fn what_was_chosen_reads_back_and_anything_else_is_as_it_was() {
-        let folder = std::env::temp_dir().join(format!("gannet-prefs-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("alton-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(Chosen::read(&folder), Chosen::default());
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {
@@ -999,8 +988,7 @@ mod tests {
                 notifications: true,
                 quota_strip: true,
                 spell_check: true,
-                // Someone who used Gannet before setting up had steps did all but the new one.
-                welcomed: WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect(),
+                welcomed: Vec::new(),
             }
         );
         std::fs::write(
@@ -1008,14 +996,13 @@ mod tests {
             "appearance = sepia\nicon=tartan\nstage_width=9999\nstage_split=0.05\nlater=1\n",
         )
         .unwrap();
-        let before = WELCOMED_BEFORE.iter().map(|step| (*step).to_owned()).collect();
-        assert_eq!(Chosen::read(&folder), Chosen { welcomed: before, ..Chosen::default() });
+        assert_eq!(Chosen::read(&folder), Chosen::default());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
     fn fresh_folder_asks_while_existing_host_defaults_on() {
-        let folder = std::env::temp_dir().join(format!("gannet-prefs-mode-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("alton-prefs-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(infer_local_host(&folder), LocalHost::Ask);
         std::fs::create_dir_all(&folder).unwrap();

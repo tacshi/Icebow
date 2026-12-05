@@ -1,7 +1,7 @@
 pub(crate) mod naming;
 
-use gannet_client::{By, Step};
-use gannet_proto::{HandedFile, Mention, Quote, SessionId, SessionSummary, Task, TaskState, Todo};
+use alton_client::{By, Step};
+use alton_proto::{HandedFile, Mention, Quote, SessionId, SessionSummary, Task, TaskState, Todo};
 use nsh_core::prelude::SharedString;
 
 pub(crate) fn live(task: &Task) -> bool {
@@ -81,7 +81,7 @@ pub(crate) struct Picture {
 pub(crate) fn shows_pictures(steps: &[Step]) -> bool {
     steps.iter().any(|step| match step.by {
         By::Picture => true,
-        By::Answer | By::AgentSaid => gannet_proto::shows_kept_pictures(&step.text),
+        By::Answer | By::AgentSaid => alton_proto::shows_kept_pictures(&step.text),
         _ => false,
     })
 }
@@ -118,15 +118,15 @@ fn sent<'a>(
 }
 
 /// Where the picture this device loads from `address`, served from `from`, is kept beside its
-/// session, as words point at it: the way back from [`gannet_client::address`].
+/// session, as words point at it: the way back from [`alton_client::address`].
 pub(crate) fn kept_at(from: &str, address: &str) -> Option<String> {
-    HandedFile::from_words(&format!("gannet:{}", address.strip_prefix(from)?)).map(|file| file.in_words())
+    HandedFile::from_words(&format!("alton:{}", address.strip_prefix(from)?)).map(|file| file.in_words())
 }
 
 /// Where this device loads the picture kept beside a session, served from `from`, that `address`,
 /// from words, points at.
 pub(crate) fn loads_at(from: &str, address: &str) -> Option<String> {
-    HandedFile::from_words(address).map(|file| gannet_client::address(from, &file))
+    HandedFile::from_words(address).map(|file| alton_client::address(from, &file))
 }
 
 impl Attached {
@@ -136,7 +136,7 @@ impl Attached {
             .filter(|file| shows_as_picture(file))
             .map(|file| Picture {
                 name: file.name.clone().into(),
-                address: gannet_client::address(&self.from, file).into(),
+                address: alton_client::address(&self.from, file).into(),
             })
             .collect()
     }
@@ -144,7 +144,7 @@ impl Attached {
     /// The agent's words with each picture they show from beside the session pointed at where
     /// this device loads it.
     fn shown_in(&self, text: &str) -> String {
-        gannet_proto::change_pictures(text, |address| self.loads(address))
+        alton_proto::change_pictures(text, |address| self.loads(address))
     }
 
     /// Where this device loads the picture kept beside the session that `address`, from words,
@@ -266,7 +266,7 @@ pub(crate) struct SpawnedCard {
 pub(crate) struct RoleOfferCard {
     pub handle: SharedString,
     pub label: SharedString,
-    pub event: gannet_proto::RoleHookEvent,
+    pub event: alton_proto::RoleHookEvent,
     pub why: SharedString,
     pub ask: SharedString,
     pub at: u64,
@@ -367,7 +367,7 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
         .map(|step| plain(&step.text))
         .find(|said| !said.is_empty());
     let todos = turn.iter().rev().find(|step| step.by == By::Todos).map(|step| {
-        let done = step.todos.iter().filter(|todo| todo.state == gannet_proto::TodoState::Done).count();
+        let done = step.todos.iter().filter(|todo| todo.state == alton_proto::TodoState::Done).count();
         (done, step.todos.len())
     });
     let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment)).count();
@@ -388,7 +388,7 @@ pub(crate) fn pinned_todos(steps: &[Step], live: bool) -> Vec<Todo> {
         steps.iter().rev().find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
     };
     let left = |todos: Vec<Todo>| {
-        if todos.iter().any(|todo| todo.state != gannet_proto::TodoState::Done) { todos } else { Vec::new() }
+        if todos.iter().any(|todo| todo.state != alton_proto::TodoState::Done) { todos } else { Vec::new() }
     };
     if !live {
         return left(last(steps));
@@ -729,7 +729,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::TodoState;
+    use alton_proto::TodoState;
 
     use super::*;
 
@@ -838,7 +838,7 @@ mod tests {
 
     #[test]
     fn a_reply_forks_from_before_the_next_message_or_from_the_end_and_a_message_goes_back_only_once_still() {
-        let point = Some(gannet_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
+        let point = Some(alton_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
         let second = Step { seq: 4, point, ..step(By::Person, "Second", 20) };
         let steps = [step(By::Answer, "One", 10), second, step(By::Answer, "Two", 30)];
         let looks = |now: Now| {
@@ -1082,9 +1082,9 @@ mod tests {
     fn a_quoted_picture_is_loaded_from_where_the_host_keeps_it() {
         let from = "http://h/";
         let address = "http://h/shown%2Fthe%20chip.png";
-        assert_eq!(kept_at(from, address).as_deref(), Some("gannet:shown/the%20chip.png"));
+        assert_eq!(kept_at(from, address).as_deref(), Some("alton:shown/the%20chip.png"));
         assert_eq!(kept_at(from, "https://example.com/chip.png"), None);
-        let quote = Quote { reply: "Why red?".into(), ..Quote::picture("The chip", "gannet:shown/the%20chip.png") };
+        let quote = Quote { reply: "Why red?".into(), ..Quote::picture("The chip", "alton:shown/the%20chip.png") };
         let said = Step { about: vec![quote, Quote::from("at 02:14")], ..step(By::Person, "", 1_000) };
         let attached = Attached { from: from.into(), files: Vec::new() };
         let blocks = build(&[said], Now { attached: Some(attached), ..Now::default() }, None);
@@ -1096,7 +1096,7 @@ mod tests {
 
     #[test]
     fn a_picture_the_agents_words_show_is_loaded_from_the_session_wherever_it_is_read() {
-        let words = "Here it is:\n\n![The chip](gannet:shown/the%20chip.png)";
+        let words = "Here it is:\n\n![The chip](alton:shown/the%20chip.png)";
         let steps = [step(By::AgentSaid, words, 1_000), step(By::Answer, words, 2_000)];
         assert!(shows_pictures(&steps), "the session opens where its pictures are kept");
         assert!(!shows_pictures(&[step(By::Answer, "![a file](/Users/ada/chip.png)", 1_000)]));

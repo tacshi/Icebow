@@ -1,0 +1,200 @@
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use alton_proto::{Task, TaskState};
+use anyhow::{Context, Result};
+use serde_json::Value;
+
+const KEPT: usize = 8;
+const PRINTED: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub task: Task,
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Noticed {
+    Nothing,
+    Listed,
+    Woke(String),
+    Rested,
+}
+
+#[derive(Default)]
+pub(super) struct Tasks {
+    all: Vec<Listed>,
+    own_turn: Option<String>,
+}
+
+pub(crate) fn printed(file: &Path) -> Result<(String, bool)> {
+    let mut opened = std::fs::File::open(file).with_context(|| format!("could not open {}", file.display()))?;
+    let length = opened.metadata()?.len();
+    let cut = length > PRINTED;
+    if cut {
+        opened.seek(SeekFrom::Start(length - PRINTED))?;
+    }
+    let mut kept = Vec::new();
+    opened.take(PRINTED).read_to_end(&mut kept)?;
+    let text = String::from_utf8_lossy(&kept).into_owned();
+    let text = match text.split_once('\n') {
+        Some((_, whole)) if cut => whole.to_owned(),
+        _ => text,
+    };
+    Ok((text, cut))
+}
+
+pub(crate) fn live(state: TaskState) -> bool {
+    matches!(state, TaskState::Running | TaskState::Paused)
+}
+
+fn state(said: &Value) -> TaskState {
+    serde_json::from_value(said.clone()).unwrap_or(TaskState::Unknown)
+}
+
+fn text(said: &Value) -> Option<String> {
+    said.as_str().map(str::trim).filter(|said| !said.is_empty()).map(str::to_owned)
+}
+
+impl Tasks {
+    pub(super) fn hear(&mut self, update: &Value, now_ms: u64) -> Noticed {
+        let Some(id) = update["asyncTaskId"].as_str() else { return Noticed::Nothing };
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        if self.own_turn.as_deref() == Some(id) {
+            if kind == "async_task_state_update" && !live(state(&update["state"])) {
+                self.own_turn = None;
+                return Noticed::Rested;
+            }
+            return Noticed::Nothing;
+        }
+        match kind {
+            "async_task_spawned" if update["taskType"] == "turn" => {
+                self.own_turn = Some(id.to_owned());
+                Noticed::Woke(text(&update["description"]).unwrap_or_default())
+            }
+            "async_task_spawned" => {
+                let name = text(&update["name"]).or_else(|| text(&update["description"])).unwrap_or_default();
+                let task = Task {
+                    id: id.to_owned(),
+                    name,
+                    kind: text(&update["taskType"]).unwrap_or_default(),
+                    state: TaskState::Running,
+                    says: String::new(),
+                    since_ms: now_ms,
+                    ended_ms: 0,
+                    can_stop: update["canStop"].as_bool().unwrap_or(false),
+                };
+                self.all.retain(|known| known.task.id != id);
+                self.all.push(Listed { task, output: text(&update["outputFilePath"]).map(PathBuf::from) });
+                self.trim();
+                Noticed::Listed
+            }
+            "async_task_progress" | "async_task_state_update" => {
+                let Some(known) = self.all.iter_mut().find(|known| known.task.id == id) else {
+                    return Noticed::Nothing;
+                };
+                if let Some(output) = text(&update["outputFilePath"]) {
+                    known.output = Some(PathBuf::from(output));
+                }
+                if let Some(says) = text(&update["summary"]).or_else(|| text(&update["description"])) {
+                    known.task.says = says;
+                }
+                if kind == "async_task_state_update" {
+                    known.task.state = state(&update["state"]);
+                    if !live(known.task.state) {
+                        known.task.ended_ms = now_ms;
+                        known.task.can_stop = false;
+                    }
+                }
+                self.trim();
+                Noticed::Listed
+            }
+            _ => Noticed::Nothing,
+        }
+    }
+
+    fn trim(&mut self) {
+        self.all.sort_by_key(|known| (!live(known.task.state), std::cmp::Reverse(known.task.since_ms)));
+        let live = self.all.iter().filter(|known| live(known.task.state)).count();
+        self.all.truncate(live.max(KEPT));
+    }
+
+    pub(super) fn listed(&self) -> Vec<Listed> {
+        self.all.clone()
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.own_turn.is_some() || self.all.iter().any(|known| live(known.task.state))
+    }
+
+    pub(super) fn stoppable(&self) -> Vec<String> {
+        let live = self.all.iter().filter(|known| live(known.task.state) && known.task.can_stop);
+        live.map(|known| known.task.id.clone()).chain(self.own_turn.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_background_command_is_listed_while_it_runs_and_kept_once_it_ends() {
+        let mut tasks = Tasks::default();
+        let spawned = json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "Build for the simulator", "taskType": "shell", "canStop": true, "outputFilePath": "/tmp/b1.output" });
+        assert_eq!(tasks.hear(&spawned, 1_000), Noticed::Listed);
+        assert!(tasks.busy());
+        assert_eq!(tasks.stoppable(), ["b1"]);
+        let listed = tasks.listed();
+        assert_eq!((listed[0].task.name.as_str(), listed[0].task.kind.as_str()), ("Build for the simulator", "shell"));
+        assert_eq!(listed[0].output, Some(PathBuf::from("/tmp/b1.output")));
+        let ended = json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "completed", "summary": "Built in 3 min" });
+        assert_eq!(tasks.hear(&ended, 4_000), Noticed::Listed);
+        assert!(!tasks.busy());
+        let listed = tasks.listed();
+        assert_eq!((listed[0].task.state, listed[0].task.says.as_str()), (TaskState::Completed, "Built in 3 min"));
+        assert_eq!(listed[0].task.ended_ms, 4_000);
+        assert!(tasks.stoppable().is_empty());
+    }
+
+    #[test]
+    fn the_agent_working_on_its_own_is_a_turn_and_not_a_listed_task() {
+        let mut tasks = Tasks::default();
+        let woke = json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": "autonomous-turn-1", "name": "Claude is working", "taskType": "turn", "description": "Build finished" });
+        assert_eq!(tasks.hear(&woke, 1), Noticed::Woke("Build finished".into()));
+        assert!(tasks.listed().is_empty());
+        assert!(tasks.busy());
+        let progress = json!({ "sessionUpdate": "async_task_progress", "asyncTaskId": "autonomous-turn-1", "description": "Reading" });
+        assert_eq!(tasks.hear(&progress, 2), Noticed::Nothing);
+        let rested = json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "autonomous-turn-1", "state": "completed" });
+        assert_eq!(tasks.hear(&rested, 3), Noticed::Rested);
+        assert!(!tasks.busy());
+        assert_eq!(tasks.hear(&json!({ "sessionUpdate": "plan", "entries": [] }), 4), Noticed::Nothing);
+    }
+
+    #[test]
+    fn finished_tasks_beyond_a_few_are_forgotten_and_running_ones_never_are() {
+        let mut tasks = Tasks::default();
+        for at in 0..12_u64 {
+            let id = format!("b{at}");
+            let spawned =
+                json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": id, "name": id, "taskType": "shell" });
+            tasks.hear(&spawned, at);
+            if at < 10 {
+                tasks.hear(
+                    &json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": id, "state": "failed" }),
+                    at,
+                );
+            }
+        }
+        let listed = tasks.listed();
+        assert_eq!(listed.len(), KEPT);
+        assert_eq!(listed[0].task.id, "b11");
+        assert_eq!(listed[1].task.id, "b10");
+        assert!(listed[2..].iter().all(|known| known.task.state == TaskState::Failed));
+    }
+}

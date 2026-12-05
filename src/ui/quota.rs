@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gannet_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
+use alton_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
 use nsh_base::theme;
 use nsh_core::{color::rgb, prelude::*};
 
@@ -49,7 +49,8 @@ fn sample_ramp(pct: u8, stops: &[(u8, (u8, u8, u8))]) -> u32 {
         let ((p0, c0), (p1, c1)) = (pair[0], pair[1]);
         if p <= p1 {
             let t = if p1 == p0 { 0.0 } else { f32::from(p - p0) / f32::from(p1 - p0) };
-            let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u32;
+            let lerp =
+                |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u32;
             return (lerp(c0.0, c1.0) << 16) | (lerp(c0.1, c1.1) << 8) | lerp(c0.2, c1.2);
         }
     }
@@ -100,7 +101,7 @@ impl QuotaTone {
 }
 
 /// One agent in the expandable at-a-glance strip; `quota` is `None` until the agent has told
-/// Gannet anything.
+/// Alton anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaEntry {
     pub id: SharedString,
@@ -109,7 +110,7 @@ pub struct QuotaEntry {
     pub quota: Option<AgentQuota>,
 }
 
-/// What the strip shows for an agent that has not told Gannet its quota.
+/// What the strip shows for an agent that has not told Alton its quota.
 const UNKNOWN: &str = "\u{2014}";
 /// The expanded strip's note for such an agent.
 const UNKNOWN_NOTE: &str = "No live reading. Shown once it reaches a limit.";
@@ -336,14 +337,12 @@ fn ticket_use_control(
                 .gap_1p5()
                 .flex_shrink_0()
                 .child(button(Variant::Default, Size::Sm, "Cancel").on_press(move || confirming.set(None)))
-                .child(
-                    button(Variant::Primary, Size::Sm, "Confirm")
-                        .accessibility_label(confirm_label)
-                        .on_press(move || {
-                            confirming.set(None);
-                            (on_use)(ticket_id.clone());
-                        }),
-                )
+                .child(button(Variant::Primary, Size::Sm, "Confirm").accessibility_label(confirm_label).on_press(
+                    move || {
+                        confirming.set(None);
+                        (on_use)(ticket_id.clone());
+                    },
+                ))
                 .into_element();
         }
         let confirm_key = confirm_key.clone();
@@ -356,12 +355,7 @@ fn ticket_use_control(
 }
 
 /// Reset tickets pill/row shown in the expanded state whenever the provider reports reset tickets.
-fn tickets_row(
-    tickets: &ResetTickets,
-    now_ms: f64,
-    detailed: bool,
-    use_ticket: Option<&UseTicketAction>,
-) -> View {
+fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: Option<&UseTicketAction>) -> View {
     let has_any = tickets.available > 0;
     let count = SharedString::from(tickets_label(tickets.available));
     let expiry = (tickets.next_expires_ms > 0).then(|| {
@@ -372,9 +366,7 @@ fn tickets_row(
         && tickets.items.iter().any(|item| !item.title.is_empty() || item.expires_at_ms > 0 || !item.id.is_empty());
     let summary_use = (has_any && !show_item_rows)
         .then(|| {
-            use_ticket.map(|action| {
-                ticket_use_control(action, "next".to_owned(), None, "reset ticket".to_owned())
-            })
+            use_ticket.map(|action| ticket_use_control(action, "next".to_owned(), None, "reset ticket".to_owned()))
         })
         .flatten();
     let badge = view()
@@ -417,13 +409,15 @@ fn tickets_row(
                 let left = timeline::resets_in(now_ms, item.expires_at_ms);
                 SharedString::from(if left == "now" { "Expiring".to_owned() } else { format!("Exp. {left}") })
             });
-            let action_btn = has_any.then(|| {
-                use_ticket.map(|action| {
-                    let key = if item.id.is_empty() { format!("idx:{idx}") } else { item.id.clone() };
-                    let ticket_id = (!item.id.is_empty()).then(|| item.id.clone());
-                    ticket_use_control(action, key, ticket_id, format!("reset ticket: {title}"))
+            let action_btn = has_any
+                .then(|| {
+                    use_ticket.map(|action| {
+                        let key = if item.id.is_empty() { format!("idx:{idx}") } else { item.id.clone() };
+                        let ticket_id = (!item.id.is_empty()).then(|| item.id.clone());
+                        ticket_use_control(action, key, ticket_id, format!("reset ticket: {title}"))
+                    })
                 })
-            }).flatten();
+                .flatten();
             view()
                 .flex_row()
                 .items_center()
@@ -650,7 +644,8 @@ fn quota_sections(
                         Some(quota) => {
                             let windows: Vec<View> =
                                 quota.windows.iter().map(|window| window_row(window, now)).collect();
-                            let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, detailed_tickets, None));
+                            let tickets =
+                                quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, detailed_tickets, None));
                             let credits = quota.credits.as_ref().map(credits_row);
                             view().gap_1p5().child(windows).child(tickets).child(credits)
                         }
@@ -1269,10 +1264,10 @@ mod tests {
 
     #[test]
     fn reset_ticket_use_requires_inline_confirmation() {
-        use std::sync::{Arc, Mutex};
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
         use nsh_testing::Headless;
+        use std::sync::{Arc, Mutex};
 
         static USED: std::sync::OnceLock<Arc<Mutex<Vec<Option<String>>>>> = std::sync::OnceLock::new();
         let used = USED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
@@ -1295,7 +1290,7 @@ mod tests {
                 reset_tickets: Some(ResetTickets {
                     available: 1,
                     next_expires_ms: 8_000_000,
-                    items: vec![gannet_proto::ResetTicket {
+                    items: vec![alton_proto::ResetTicket {
                         id: "credit-1".into(),
                         title: "Full reset (Weekly + 5 hr)".into(),
                         expires_at_ms: 8_000_000,
@@ -1303,10 +1298,7 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let action = UseTicketAction {
-                confirming,
-                on_use: Rc::new(move |id| used.lock().unwrap().push(id)),
-            };
+            let action = UseTicketAction { confirming, on_use: Rc::new(move |id| used.lock().unwrap().push(id)) };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view().flex_1().w(px(420.0)).p_3().child(quota_details_with(&quota, 1_000_000.0, Some(action.clone())))
             })

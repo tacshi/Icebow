@@ -30,7 +30,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.press("text:/^System$/")?;
     assert_eq!(kept(), format!("appearance=system\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\n"));
     app.press("text:/^About$/")?;
-    app.wait_for("text:/^The studio Mac: Gannet\u{2019}s host /")?;
+    app.wait_for("text:/^The studio Mac: Alton\u{2019}s host /")?;
     app.press("label:Close Settings")?;
     app.wait_for_gone("text:/^Light or dark$/", GONE)?;
     app.wait_for("Nothing here yet")?;
@@ -62,7 +62,7 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
 }
 
 #[test]
-fn what_gannet_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_words_put_back() -> Result<(), String> {
+fn what_alton_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_words_put_back() -> Result<(), String> {
     let bench = Bench::new("instructions");
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
@@ -74,7 +74,7 @@ fn what_gannet_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_wor
     };
     open(&mut app)?;
     app.wait_for("text:/^Handing over files$/")?;
-    assert_eq!(app.screen().count("label:Handing over files")?, 0, "how Gannet works is not changed here");
+    assert_eq!(app.screen().count("label:Handing over files")?, 0, "how Alton works is not changed here");
     assert_eq!(app.screen().count("label:Tidying up after a merge")?, 0, "details start folded");
     assert_eq!(app.screen().count("text:/^Yours$/")?, 0);
     app.press("id:instruction-tidying >> text:/^Tidying up after a merge$/")?;
@@ -96,7 +96,7 @@ fn what_gannet_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_wor
     app.press("id:instruction-tidying >> text:/^Tidying up after a merge$/")?;
     app.wait_for("label:Tidying up after a merge")?;
     assert_eq!(kept(&app, "label:Tidying up after a merge")?, "Leave every branch as it is.");
-    app.press("text:/^Use Gannet\u{2019}s words$/")?;
+    app.press("text:/^Use Alton\u{2019}s words$/")?;
     app.wait_for_gone("text:/^Yours$/", GONE)?;
     let back = kept(&app, "label:Tidying up after a merge")?;
     assert!(back.starts_with("Once work is merged"), "{back}");
@@ -137,16 +137,16 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     app.wait_for("text:/^What agents may do$/")?;
     if cfg!(windows) {
         app.wait_for("text:/^Mouse and keyboard$/")?;
-        app.wait_for("Every agent Gannet starts on this computer can do these.")?;
+        app.wait_for("Every agent Alton starts on this computer can do these.")?;
         assert_eq!(app.screen().count("text:/^Allowed$/")?, 2);
         assert_eq!(app.screen().count("label:/^Allow /")?, 0);
     } else if cfg!(target_os = "macos") {
         app.wait_for("text:/^Full Disk Access$/")?;
-        app.wait_for("text:/^The system asks about every agent Gannet starts on this computer/")?;
+        app.wait_for("text:/^The system asks about every agent Alton starts on this computer/")?;
         let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else {
-        app.wait_for("Gannet knows of nothing this computer has to allow first.")?;
+        app.wait_for("Alton knows of nothing this computer has to allow first.")?;
     }
     close_settings(&mut app)?;
     app.wait_for_gone("text:/^What agents may do$/", GONE)?;
@@ -157,14 +157,14 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
 fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
     let bench = Bench::new("agents");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let known = |id: &str, name: &str, found: bool| gannetd::KnownAgent {
+    let known = |id: &str, name: &str, found: bool| altond::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: vec![scripted.clone()],
         found,
         listed: None,
     };
-    let _host = gannetd::start(Config {
+    let _host = altond::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -172,7 +172,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(gannet_link::Relays::Off),
+        relays: Some(alton_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.app(PANES);
@@ -181,14 +181,14 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.press("text:/^Agents$/")?;
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
     app.wait_for("text:/^New sessions on this computer start with it/")?;
-    app.wait_for("label:Use in Gannet")?;
+    app.wait_for("label:Use in Alton")?;
     app.wait_for("label:/^Absent, Not installed\\. Show its settings$/")?;
     assert_eq!(app.screen().count("text:Choose for me")?, 0);
     assert_eq!(app.screen().count("label:Agent command")?, 0);
-    app.press("label:Use in Gannet")?;
+    app.press("label:Use in Alton")?;
     app.wait_for("text:/^Hidden from new sessions and the quota bar/")?;
     assert_eq!(app.screen().count("label:/^Quill, .*new sessions start with it/")?, 0);
-    app.press("label:Use in Gannet")?;
+    app.press("label:Use in Alton")?;
     app.wait_for("text:/^New sessions on this computer start with it/")?;
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
     assert_eq!(app.screen().count("label:/^Another agent, /")?, 0);
@@ -204,141 +204,6 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     close_settings(&mut app)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/Looked\\./ >> nth=0")?;
-    Ok(())
-}
-
-#[test]
-fn settings_switch_computers_without_a_redundant_heading() -> Result<(), String> {
-    let bench = Bench::new("computer-scope");
-    let _host = linked_host(&bench.home);
-    let pc_home = std::env::temp_dir().join(format!("mf-app-scope-pc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&pc_home);
-    let _pc = computer(&pc_home, false);
-    let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
-    let (_, long) = invited(&pc_own, &pc_heard)?;
-    gannet_client::join(&bench.home, &long, "The studio PC", true)?;
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    app.wait_for("label:Settings")?;
-    app.press("label:Settings")?;
-    app.press("id:settings >> text:/^Agents$/")?;
-    app.wait_for("text:/^The studio PC$/")?;
-    assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "no redundant Computer heading or row label");
-    app.press("text:/^The studio PC$/")?;
-    app.wait_for("text:/on The studio PC/")?;
-
-    let wait_pc_settings = |what: &str, check: fn(&gannet_proto::HostSettings) -> bool| -> Result<(), String> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while std::time::Instant::now() < deadline {
-            if let Ok(gannet_client::Update::Settings(s)) = pc_heard.recv_timeout(Duration::from_millis(50))
-                && check(&s)
-            {
-                return Ok(());
-            }
-        }
-        Err(format!("timed out waiting for PC settings: {what}"))
-    };
-
-    // Roles and Instructions are unified across devices (no per-computer switcher) and sync both ways.
-    app.press("id:settings >> text:/^Roles$/")?;
-    app.wait_for("text:/^Configured roles$/")?;
-    assert_eq!(app.screen().count("text:/^The studio PC$/")?, 0, "Roles has no per-computer switcher");
-    app.type_text("label:New role handle", "security")?;
-    app.type_text("label:New role label", "Security")?;
-    app.press("text:/^Add role$/")?;
-    app.wait_for("id:settings-role-security")?;
-    wait_pc_settings("role @security synced to PC", |s| {
-        s.roles.iter().any(|r| r.handle == "security" && r.label == "Security")
-    })?;
-
-    app.press("id:settings >> text:/^Instructions$/")?;
-    app.wait_for("text:/^Tidying up after a merge$/")?;
-    assert_eq!(app.screen().count("text:/^The studio PC$/")?, 0, "Instructions has no per-computer switcher");
-    app.type_text("label:Your own words", "Prefer short replies.")?;
-    app.press("text:/^Save$/")?;
-    wait_pc_settings("own_words synced to PC", |s| s.own_words == "Prefer short replies.")?;
-
-    // Reverse direction: an edit made directly on The studio PC syncs back to the Mac UI.
-    asked(&pc_own, gannet_proto::Call::Set { key: "instruction-off:browsing".into(), value: "true".into() })?;
-    app.wait_for("id:instruction-browsing >> text:/^Off$/")?;
-
-    let _ = std::fs::remove_dir_all(&pc_home);
-    Ok(())
-}
-
-#[test]
-fn projects_settings_switch_computers_and_place_github_above_folders() -> Result<(), String> {
-    let bench = Bench::new("projects-scope");
-    let _host = linked_host(&bench.home);
-    let pc_home = std::env::temp_dir().join(format!("mf-app-projects-pc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&pc_home);
-    let _pc = computer(&pc_home, false);
-    let (pc_own, pc_heard) = device(&pc_home, None);
-    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
-    let (_, long) = invited(&pc_own, &pc_heard)?;
-    gannet_client::join(&bench.home, &long, "The studio PC", true)?;
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    bench.project("local-repo");
-    let remote_repo = pc_home.join("code/windows-build");
-    std::fs::create_dir_all(&remote_repo).unwrap();
-    asked(&pc_own, gannet_proto::Call::AddProject { path: remote_repo.to_string_lossy().into_owned() })?;
-    app.wait_for("label:Settings")?;
-    app.press("label:Settings")?;
-    app.wait_for("id:settings")?;
-    app.press("id:settings >> text:/^Projects$/")?;
-    app.wait_for("id:settings-body >> text:/^The studio PC$/")?;
-    app.wait_for("id:settings-body >> text:/^local-repo$/")?;
-    assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "no redundant Computer heading");
-    assert_eq!(
-        app.screen().count("id:settings-body >> text:/^windows-build$/")?,
-        0,
-        "remote projects are in their computer tab, not stacked below local projects"
-    );
-    let github = app
-        .screen()
-        .layout("id:settings-body >> label:GitHub integration")?
-        .ok_or("GitHub integration toggle is not laid out")?
-        .bounds;
-    let local_row = app
-        .screen()
-        .layout("id:settings-body >> text:/^local-repo$/")?
-        .ok_or("local-repo row is not laid out")?
-        .bounds;
-    assert!(
-        github.origin.y.0 < local_row.origin.y.0,
-        "GitHub integration ({:?}) must appear above project rows ({:?})",
-        github,
-        local_row
-    );
-    // Toggle GitHub integration off and back on for this computer.
-    app.press("id:settings-body >> label:GitHub integration")?;
-    app.press("id:settings-body >> label:GitHub integration")?;
-    app.press("id:settings-body >> text:/^The studio PC$/")?;
-    app.wait_for("id:settings-body >> text:/^windows-build$/")?;
-    assert_eq!(
-        app.screen().count("id:settings-body >> text:/^local-repo$/")?,
-        0,
-        "local projects are hidden when viewing the remote computer tab"
-    );
-    let remote_github = app
-        .screen()
-        .layout("id:settings-body >> label:GitHub integration")?
-        .ok_or("remote GitHub integration toggle is not laid out")?
-        .bounds;
-    let remote_row = app
-        .screen()
-        .layout("id:settings-body >> text:/^windows-build$/")?
-        .ok_or("windows-build row is not laid out")?
-        .bounds;
-    assert!(
-        remote_github.origin.y.0 < remote_row.origin.y.0,
-        "GitHub integration ({:?}) must appear above remote project rows ({:?})",
-        remote_github,
-        remote_row
-    );
-    let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }
 

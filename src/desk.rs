@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use gannet_client::Link;
-use gannet_proto::{
+use alton_client::Link;
+use alton_proto::{
     AgentCommand, AgentOffer, Computer, FoundFile, HostId, Instruction, Project, ProjectId, Quote, RoleOffer, RoleSpec,
     RoleSyncEntry, SessionId, SessionSummary, SharedConfig, SyncedPiece, SyncedText, built_in_role_templates,
     valid_role_handle,
@@ -29,13 +29,11 @@ const OFFERED: usize = 6;
 const PASTED: &str = "pasted";
 const PASTED_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
 const SHARED_CONFIG_FILE: &str = "shared_config.json";
-/// The link the quota widgets open (packaging/ios/widgets): Gannet shows the Quota sheet.
-const QUOTA_LINK: &str = "gannet1://quota";
+/// The link the quota widgets open (packaging/ios/widgets): Alton shows the Quota sheet.
+const QUOTA_LINK: &str = "alton1://quota";
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(1, |since| (since.as_millis() as u64).max(1))
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |since| (since.as_millis() as u64).max(1))
 }
 
 fn bump_ms(prev: u64) -> u64 {
@@ -299,10 +297,10 @@ pub(crate) enum Offered {
 /// Picks the best available agent for a role in Auto mode, preferring a signed-in agent different
 /// from `main_agent` with healthy remaining quota.
 pub(crate) fn auto_pick_role_agent(
-    available: &[gannet_proto::AgentOffer],
+    available: &[alton_proto::AgentOffer],
     main_agent: &str,
-) -> Option<gannet_proto::AgentOffer> {
-    let mut ranked: Vec<&gannet_proto::AgentOffer> = available.iter().collect();
+) -> Option<alton_proto::AgentOffer> {
+    let mut ranked: Vec<&alton_proto::AgentOffer> = available.iter().collect();
     ranked.sort_by_key(|a| {
         let signed_out = usize::from(a.signed_in == Some(false));
         let same_as_main = usize::from(
@@ -364,8 +362,8 @@ fn session_pref_key(host: &Host, session: &SessionId) -> String {
 
 fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
-        Some(own) if phone && std::env::var_os("GANNET_HOME").is_none() => own,
-        _ => gannet_link::home(),
+        Some(own) if phone && std::env::var_os("ALTON_HOME").is_none() => own,
+        _ => alton_link::home(),
     }
 }
 
@@ -377,17 +375,17 @@ static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
     let home = KEPT.get()?;
-    let kept = std::iter::once(home.clone()).chain(gannet_link::others(home));
-    kept.into_iter().find(|folder| gannet_link::host_of(folder).as_ref() == Some(id))
+    let kept = std::iter::once(home.clone()).chain(alton_link::others(home));
+    kept.into_iter().find(|folder| alton_link::host_of(folder).as_ref() == Some(id))
 }
 
 fn daemon() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "gannetd.exe" } else { "gannetd" };
+    let name = if cfg!(windows) { "altond.exe" } else { "altond" };
     let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
-    if let Some(named) = std::env::var_os("GANNET_DAEMON") {
+    if let Some(named) = std::env::var_os("ALTON_DAEMON") {
         return there(PathBuf::from(named));
     }
-    let beside = gannet_link::own_program().and_then(|app| there(app.parent()?.join(name)));
+    let beside = alton_link::own_program().and_then(|app| there(app.parent()?.join(name)));
     let on_path = || std::env::split_paths(&std::env::var_os("PATH")?).find_map(|folder| there(folder.join(name)));
     let built = || {
         let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("debug").join(name);
@@ -398,7 +396,7 @@ fn daemon() -> Option<PathBuf> {
 
 fn keep_host_running() -> Result<(), String> {
     let Some(program) = daemon() else {
-        return Err("Gannet could not find its host. Installing Gannet again puts it back.".to_owned());
+        return Err("Alton could not find its host. Installing Alton again puts it back.".to_owned());
     };
     let mut start = std::process::Command::new(&program);
     start.arg("start").stdin(std::process::Stdio::null());
@@ -409,7 +407,7 @@ fn keep_host_running() -> Result<(), String> {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&told.stderr);
-    let why = said.trim().trim_start_matches("gannetd: ");
+    let why = said.trim().trim_start_matches("altond: ");
     Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
 }
 
@@ -475,12 +473,12 @@ impl Desk {
         let own_now = prefs.local_host() == LocalHost::On;
         let initial_hosts = if own_now {
             vec![Host::start(Place::Here(home.clone()), shared)]
-        } else if gannet_link::paired(&home) {
+        } else if alton_link::paired(&home) {
             vec![Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared)]
         } else {
-            let paired: Vec<Host> = gannet_link::others(&home)
+            let paired: Vec<Host> = alton_link::others(&home)
                 .into_iter()
-                .filter(|folder| gannet_link::paired(folder))
+                .filter(|folder| alton_link::paired(folder))
                 .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared))
                 .collect();
             if paired.is_empty() {
@@ -560,10 +558,8 @@ impl Desk {
         // Cross-device LWW reconciliation for portable user config (roles + instructions).
         effect(move || {
             let hosts = desk.hosts();
-            let snapshots: Vec<(Host, PathBuf, bool, Option<SharedConfig>)> = hosts
-                .into_iter()
-                .map(|h| (h, h.place().home().clone(), h.connected(), h.shared_config()))
-                .collect();
+            let snapshots: Vec<(Host, PathBuf, bool, Option<SharedConfig>)> =
+                hosts.into_iter().map(|h| (h, h.place().home().clone(), h.connected(), h.shared_config())).collect();
             let local_now = desk.shared_config.get();
             untracked(|| {
                 let mut merged = local_now.clone();
@@ -619,7 +615,7 @@ impl Desk {
         effect(move || {
             // Only a computer this one is paired with makes it one that looks in: the place held
             // for pairing says it has a host while it first tries to reach one.
-            let paired = |host: &Host| host.elsewhere() && host.has_host() && gannet_link::paired(host.place().home());
+            let paired = |host: &Host| host.elsewhere() && host.has_host() && alton_link::paired(host.place().home());
             if desk.prefs.local_host() == LocalHost::Ask && desk.hosts.with(|all| all.iter().any(paired)) {
                 untracked(|| desk.prefs.set_local_host(false));
             }
@@ -756,7 +752,7 @@ impl Desk {
         self.prefs.local_host() == LocalHost::Ask && !self.hosts.with(|all| all.iter().any(Host::has_host))
     }
 
-    /// Turns this computer's local `gannetd` host on or off at runtime.
+    /// Turns this computer's local `altond` host on or off at runtime.
     pub(crate) fn set_local_host(&self, on: bool) {
         self.prefs.set_local_host(on);
         let was = self.own.get_untracked();
@@ -816,7 +812,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn devices(&self) -> Vec<gannet_proto::Device> {
+    pub(crate) fn devices(&self) -> Vec<alton_proto::Device> {
         let Some(own) = self.own() else { return Vec::new() };
         let computers: Vec<_> = self.hosts.with(|all| all.iter().filter_map(Host::screen).collect());
         own.devices().into_iter().filter(|device| !computers.contains(&device.id)).collect()
@@ -888,9 +884,9 @@ impl Desk {
     /// Resolves which installed agent will power `role` right now, returning `(agent, is_auto)`.
     /// Prefers an explicit composer override, then the role's configured agent, then auto-picks a
     /// different signed-in agent than the main session for a second opinion.
-    pub(crate) fn resolved_role_agent(&self, role: &RoleOffer) -> Option<(gannet_proto::AgentOffer, bool)> {
+    pub(crate) fn resolved_role_agent(&self, role: &RoleOffer) -> Option<(alton_proto::AgentOffer, bool)> {
         let host = self.current();
-        let available: Vec<gannet_proto::AgentOffer> =
+        let available: Vec<alton_proto::AgentOffer> =
             host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
         if available.is_empty() {
             return None;
@@ -929,15 +925,6 @@ impl Desk {
         edit(&mut next);
         self.shared_config.set(next.clone());
         self.persist_shared_config(next);
-    }
-
-    /// Hosts that are connected and running an older daemon without `shared_config` LWW support.
-    fn legacy_hosts(&self) -> Vec<Host> {
-        self.hosts
-            .get_untracked()
-            .into_iter()
-            .filter(|h| h.connected() && h.settings().is_some() && h.shared_config().is_none())
-            .collect()
     }
 
     /// Asks every known host for its latest settings so cross-device config can reconcile.
@@ -1029,9 +1016,6 @@ impl Desk {
             let prev = cfg.roles.get(&handle).map_or(0, |e| e.updated_ms);
             cfg.roles.insert(handle.clone(), RoleSyncEntry { updated_ms: bump_ms(prev), spec: normalized.clone() });
         });
-        for host in self.legacy_hosts() {
-            host.save_role(&handle, normalized.clone());
-        }
     }
 
     /// Restores built-in role templates across all paired computers via LWW sync.
@@ -1047,13 +1031,10 @@ impl Desk {
                 cfg.roles.insert(handle, RoleSyncEntry { updated_ms: bump_ms(prev), spec: Some(template) });
             }
         });
-        for host in self.legacy_hosts() {
-            host.restore_default_roles();
-        }
     }
 
-    /// Unified Gannet instructions list across paired computers (changeable pieces overlaid with
-    /// LWW synced state; fixed "How Gannet works" pieces taken from the reference host).
+    /// Unified Alton instructions list across paired computers (changeable pieces overlaid with
+    /// LWW synced state; fixed "How Alton works" pieces taken from the reference host).
     pub(crate) fn synced_instructions(&self) -> Vec<Instruction> {
         let base = self
             .current()
@@ -1076,8 +1057,7 @@ impl Desk {
                     && let Some(synced) = cfg.instructions.get(&piece.id)
                 {
                     piece.yours = synced.yours.clone();
-                    piece.moved =
-                        synced.yours.is_some() && !synced.from.is_empty() && synced.from != piece.gannets;
+                    piece.moved = synced.yours.is_some() && !synced.from.is_empty() && synced.from != piece.altons;
                     piece.off = synced.off;
                     piece.deleted = synced.deleted;
                 }
@@ -1098,13 +1078,13 @@ impl Desk {
         self.current().settings().map(|s| s.own_words).unwrap_or_default()
     }
 
-    /// Saves replacement words (or resets to Gannet's words / off) for an instruction piece across computers.
+    /// Saves replacement words (or resets to Alton's words / off) for an instruction piece across computers.
     pub(crate) fn set_synced_instruction_words(&self, id: &str, words: String) {
-        let gannets = untracked(|| {
+        let altons = untracked(|| {
             self.synced_instructions()
                 .into_iter()
                 .find(|piece| piece.id == id)
-                .map(|piece| piece.gannets)
+                .map(|piece| piece.altons)
                 .unwrap_or_default()
         });
         let trimmed = words.trim();
@@ -1112,23 +1092,19 @@ impl Desk {
             let prev = cfg.instructions.get(id).map_or(0, |p| p.updated_ms);
             let next = if trimmed.is_empty() {
                 SyncedPiece { updated_ms: bump_ms(prev), yours: None, from: String::new(), off: true, deleted: false }
-            } else if trimmed == gannets {
+            } else if trimmed == altons {
                 SyncedPiece { updated_ms: bump_ms(prev), yours: None, from: String::new(), off: false, deleted: false }
             } else {
                 SyncedPiece {
                     updated_ms: bump_ms(prev),
                     yours: Some(words.clone()),
-                    from: gannets.clone(),
+                    from: altons.clone(),
                     off: false,
                     deleted: false,
                 }
             };
             cfg.instructions.insert(id.to_owned(), next);
         });
-        let key = format!("instruction:{id}");
-        for host in self.legacy_hosts() {
-            host.set(&key, &words);
-        }
     }
 
     /// Turns an instruction piece on or off across computers.
@@ -1138,11 +1114,6 @@ impl Desk {
             entry.off = off;
             entry.updated_ms = bump_ms(entry.updated_ms);
         });
-        let key = format!("instruction-off:{id}");
-        let val = if off { "true" } else { "" };
-        for host in self.legacy_hosts() {
-            host.set(&key, val);
-        }
     }
 
     /// Removes or restores an instruction template (`"*"` restores all removed templates) across computers.
@@ -1171,11 +1142,6 @@ impl Desk {
             }
             entry.updated_ms = bump_ms(entry.updated_ms);
         });
-        let key = format!("instruction-deleted:{id}");
-        let val = if deleted { "true" } else { "" };
-        for host in self.legacy_hosts() {
-            host.set(&key, val);
-        }
     }
 
     /// Saves "Your own words" across computers.
@@ -1184,9 +1150,6 @@ impl Desk {
             let prev = cfg.own_words.updated_ms;
             cfg.own_words = SyncedText { updated_ms: bump_ms(prev), text: words.clone() };
         });
-        for host in self.legacy_hosts() {
-            host.set("own-words", &words);
-        }
     }
 
     pub(crate) fn several(&self) -> bool {
@@ -1672,8 +1635,8 @@ impl Desk {
 
     fn look(&self) {
         let mut added_first = None;
-        for folder in self.home.with(|home| gannet_link::others(home)) {
-            if gannet_link::paired(&folder) && !self.has(&folder) {
+        for folder in self.home.with(|home| alton_link::others(home)) {
+            if alton_link::paired(&folder) && !self.has(&folder) {
                 let shared = self.shared;
                 let host =
                     self.owner.run(|| Host::start(Place::Elsewhere { home: folder.clone(), code: None }, shared));
@@ -1716,7 +1679,7 @@ impl Desk {
     fn meet(&self) {
         let hosts = self.hosts.get_untracked();
         let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
-        seen.extend(self.home.with(|home| gannet_link::own_host(home)));
+        seen.extend(self.home.with(|home| alton_link::own_host(home)));
         for host in hosts {
             if !matches!(host.place(), Place::Elsewhere { .. }) {
                 continue;
@@ -1739,7 +1702,7 @@ impl Desk {
         let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
         let meets = async move {
             let name = computer.name.clone();
-            let met = off_thread(move || gannet_client::introduce(&home, &by, &computer, &called, own)).await;
+            let met = off_thread(move || alton_client::introduce(&home, &by, &computer, &called, own)).await;
             match met {
                 Some(Ok(_)) => {
                     desk.look();
@@ -1790,7 +1753,7 @@ impl Desk {
         let (desk, code, home, hosts, called) = (*self, code.trim().to_owned(), self.home.get(), own, device_name());
         self.pairing.set(true);
         let pairs = async move {
-            let answer = off_thread(move || gannet_client::join(&home, &code, &called, hosts)).await;
+            let answer = off_thread(move || alton_client::join(&home, &code, &called, hosts)).await;
             desk.pairing.set(false);
             match answer {
                 Some(Ok(paired)) => {
@@ -1822,8 +1785,7 @@ impl Desk {
         }
         let editor = self.prefs.remote_editor();
         let has_ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0)).is_some();
-        let can_ssh = has_ssh
-            && (editor != RemoteEditor::Custom || !self.prefs.custom_editor_uri().trim().is_empty());
+        let can_ssh = has_ssh && (editor != RemoteEditor::Custom || !self.prefs.custom_editor_uri().trim().is_empty());
         match (editor, can_ssh) {
             (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
             (_, true) => format!("Open in {} (SSH)", self.prefs.remote_editor_name()).into(),
@@ -1831,7 +1793,7 @@ impl Desk {
     }
 
     /// Opens a file on a paired remote `host` using the desktop's configured local IDE over SSH,
-    /// falling back to a temporary local copy (when `fallback_text` is provided) or Gannet's
+    /// falling back to a temporary local copy (when `fallback_text` is provided) or Alton's
     /// in-app file viewer.
     pub(crate) fn open_remote_path(
         &self,
@@ -1887,7 +1849,7 @@ fn write_local_copy(computer: &str, remote_path: &str, text: &str) -> Result<Pat
     let name = remote_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("file.txt");
     let safe_name: String =
         name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
-    let dir = std::env::temp_dir().join("gannet-remote").join(host_dir);
+    let dir = std::env::temp_dir().join("alton-remote").join(host_dir);
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(safe_name);
     std::fs::write(&target, text)?;
@@ -1905,7 +1867,7 @@ fn is_quota_link(link: &str) -> bool {
 mod tests {
     use nsh_core::prelude::PastedFile;
 
-    use gannet_proto::{AgentCommand, Project, ProjectId};
+    use alton_proto::{AgentCommand, Project, ProjectId};
 
     use super::{
         asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
@@ -1927,23 +1889,23 @@ mod tests {
 
     #[test]
     fn quota_link_opens_the_quota_sheet() {
-        assert!(super::is_quota_link("gannet1://quota"));
-        assert!(super::is_quota_link("gannet1://quota/"));
-        assert!(super::is_quota_link("GANNET1://QUOTA?source=widget"));
-        assert!(!super::is_quota_link("gannet1://quotas"));
-        assert!(!super::is_quota_link("gannet1://pair/abc"));
+        assert!(super::is_quota_link("alton1://quota"));
+        assert!(super::is_quota_link("alton1://quota/"));
+        assert!(super::is_quota_link("ALTON1://QUOTA?source=widget"));
+        assert!(!super::is_quota_link("alton1://quotas"));
+        assert!(!super::is_quota_link("alton1://pair/abc"));
     }
 
     #[test]
     fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
-        let session = |projects: &[&str], updated_ms| gannet_proto::SessionSummary {
+        let session = |projects: &[&str], updated_ms| alton_proto::SessionSummary {
             role_hooks_muted: false,
             pinned: false,
-            id: gannet_proto::SessionId(format!("w{updated_ms}")),
+            id: alton_proto::SessionId(format!("w{updated_ms}")),
             title: String::new(),
             asked: None,
             projects: projects.iter().map(|name| (*name).to_owned()).collect(),
-            state: gannet_proto::SessionState::Done,
+            state: alton_proto::SessionState::Done,
             says: String::new(),
             updated_ms,
             settled: false,
@@ -1975,29 +1937,29 @@ mod tests {
         assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");
         assert_eq!(last_used(&project("harbour", 100), &sessions), 900, "one of several folders a session works in");
         assert_eq!(last_used(&project("build", 300), &sessions), 300, "no session yet: when it was added");
-        assert_eq!(last_used(&project("gannet", 1000), &sessions), 1000, "added after its last session");
+        assert_eq!(last_used(&project("alton", 1000), &sessions), 1000, "added after its last session");
         let ranked = most_recent_first(vec![
             ("mac", project("build", 300), 300),
             ("mac", project("tides", 100), 900),
             ("pc", project("harbour", 100), 900),
-            ("pc", project("gannet", 1000), 1000),
+            ("pc", project("alton", 1000), 1000),
         ]);
         let names: Vec<String> = ranked.into_iter().map(|(_, project, _)| project.name).collect();
-        assert_eq!(names, ["gannet", "tides", "harbour", "build"], "used at once, they keep their order");
+        assert_eq!(names, ["alton", "tides", "harbour", "build"], "used at once, they keep their order");
     }
 
     #[test]
     fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
-        // As the computers list them: this Mac's, then the PC's. Gannet and build came before
+        // As the computers list them: this Mac's, then the PC's. Alton and build came before
         // hosts kept when a project was added.
         let listed = vec![
-            ("mac", project("gannet", 0)),
+            ("mac", project("alton", 0)),
             ("mac", project("tides", 300)),
             ("pc", project("build", 0)),
             ("pc", project("harbour", 200)),
         ];
         let names: Vec<String> = in_order_added(listed).into_iter().map(|(_, project)| project.name).collect();
-        assert_eq!(names, ["gannet", "build", "harbour", "tides"]);
+        assert_eq!(names, ["alton", "build", "harbour", "tides"]);
     }
 
     #[test]
@@ -2095,13 +2057,13 @@ mod tests {
 
     #[test]
     fn auto_pick_role_agent_prefers_different_signed_in_agent_with_quota() {
-        let make = |id: &str, name: &str, signed_in: Option<bool>, remaining: u8| gannet_proto::AgentOffer {
+        let make = |id: &str, name: &str, signed_in: Option<bool>, remaining: u8| alton_proto::AgentOffer {
             id: id.into(),
             name: name.into(),
             found: true,
             signed_in,
-            quota: Some(gannet_proto::AgentQuota {
-                windows: vec![gannet_proto::QuotaWindow {
+            quota: Some(alton_proto::AgentQuota {
+                windows: vec![alton_proto::QuotaWindow {
                     id: "5h".into(),
                     label: "5-hour".into(),
                     remaining_pct: remaining,

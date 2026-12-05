@@ -14,15 +14,15 @@ fn main() -> impl std::process::Termination {
         nsh_base::registry(),
         nsh_extra::registry(),
         nsh_system_controls::registry(),
-        gannet::registry(),
+        alton::registry(),
     ]);
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
-    let app_id = "app.capyvibe.gannet";
+    let app_id = "app.capyvibe.alton";
     let nsh_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("nsh")));
     let asset_base =
         nsh_dir.as_ref().map(|dir| dir.join("assets")).filter(|dir| dir.is_dir()).map(platform::AssetBase::Directory);
     let options = platform::AppOptions {
-        title: "Gannet".to_owned(),
+        title: "Alton".to_owned(),
         app_id: app_id.to_owned(),
         size: (1200, 800),
         asset_base,
@@ -31,11 +31,11 @@ fn main() -> impl std::process::Termination {
         #[cfg(target_os = "windows")]
         icon: nsh_dir.as_ref().map(|dir| dir.join("icon.ico")).filter(|file| file.is_file()),
         #[cfg(any(target_os = "windows", target_os = "linux"))]
-        schemes: vec!["gannet1".to_owned()],
+        schemes: vec!["alton1".to_owned()],
         ..Default::default()
     };
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<gannet::App>().tokens(theme.into_tokens()).app_id(app_id)),
+        platform::AppSource::Rust(platform::Root::of::<alton::App>().tokens(theme.into_tokens()).app_id(app_id)),
         options,
     )
 }

@@ -170,13 +170,11 @@ fn a_pinned_session_sits_above_working_and_does_not_fade_when_settled() -> Resul
     // Start a second session that runs; Pinned must sit above Working.
     say(&mut app, "Long running task")?;
     app.wait_for("id:inbox >> text:/^Working$/")?;
-    let pinned_y = app.screen().layout("id:inbox >> text:/^Pinned$/")?.ok_or("Pinned header missing")?.bounds.origin.y.0;
+    let pinned_y =
+        app.screen().layout("id:inbox >> text:/^Pinned$/")?.ok_or("Pinned header missing")?.bounds.origin.y.0;
     let working_y =
         app.screen().layout("id:inbox >> text:/^Working$/")?.ok_or("Working header missing")?.bounds.origin.y.0;
-    assert!(
-        pinned_y < working_y,
-        "Pinned header (y={pinned_y}) must sit above Working header (y={working_y})"
-    );
+    assert!(pinned_y < working_y, "Pinned header (y={pinned_y}) must sit above Working header (y={working_y})");
     let a11y = app.screen().accessibility(Some("id:session-w1"))?.ok_or("session-w1 missing")?;
     assert!(
         a11y.label.as_deref().is_some_and(|label| label.contains("pinned")),

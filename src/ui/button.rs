@@ -532,10 +532,7 @@ pub fn commit_icon_button(
 /// A secondary round action button beside [`commit_icon_button`] in the Line (such as Talk while
 /// Stop or Send holds the primary slot): matching diameter, round shape, and glyph scale on a
 /// quiet surface so the primary action stays unmistakable.
-pub fn secondary_commit_icon_button(
-    glyph: Icon,
-    name: impl Fn() -> SharedString + Copy + 'static,
-) -> ButtonElement {
+pub fn secondary_commit_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     let side = commit_side();
     let scale = motion::press_scale(true);
     square(nsh_base::button())
@@ -585,7 +582,7 @@ type BarMenu = Rc<dyn Fn() -> Vec<BarAction>>;
 
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless
-/// runs), it is Gannet's, pressing the same.
+/// runs), it is Alton's, pressing the same.
 #[derive(Clone)]
 pub struct BarButton {
     key: &'static str,
@@ -656,12 +653,12 @@ impl BarButton {
         Self { shown: Some(Rc::new(shown)), ..self }
     }
 
-    /// While `waits`, Gannet's button wears a dot and iOS's shows `symbol`.
+    /// While `waits`, Alton's button wears a dot and iOS's shows `symbol`.
     pub fn waiting(self, waits: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { waits: Some((Rc::new(waits), symbol)), ..self }
     }
 
-    /// A tool's button: while `open`, the panel it opens is, Gannet's button is filled as
+    /// A tool's button: while `open`, the panel it opens is, Alton's button is filled as
     /// [`tool_button`]'s, and iOS's shows `symbol`.
     pub fn open_while(self, open: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { open: Some((Rc::new(open), symbol)), ..self }
@@ -702,7 +699,7 @@ impl BarButton {
         Some(item.on_press(move || press()))
     }
 
-    /// Gannet's, while it is shown.
+    /// Alton's, while it is shown.
     pub(super) fn drawn(self) -> impl IntoElement {
         let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
         when(shown, move || {
@@ -900,7 +897,7 @@ fn frosted(pill: View) -> View {
     }
 }
 
-/// Bar buttons Gannet draws, gathered in one floating capsule at the bottom of the list: of glass
+/// Bar buttons Alton draws, gathered in one floating capsule at the bottom of the list: of glass
 /// on iOS, of the card surface frosted elsewhere.
 pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
     let gathered = view().flex_row().items_center().gap_0p5().p_1().flex_shrink_0().rounded_full();
@@ -1038,16 +1035,22 @@ mod target_tests {
         );
         assert!(full.item().is_some(), "a non-empty bar menu produces a native header item");
 
-        let single = BarButton::menu("look-at-screen", Icon::Screen, "display", || "Screen".into(), || {
-            vec![BarAction {
-                key: "look-at-screen:one".into(),
-                icon: Icon::Screen,
-                symbol: "display",
-                name: "Mac Studio".into(),
-                checked: false,
-                press: Rc::new(|| {}),
-            }]
-        })
+        let single = BarButton::menu(
+            "look-at-screen",
+            Icon::Screen,
+            "display",
+            || "Screen".into(),
+            || {
+                vec![BarAction {
+                    key: "look-at-screen:one".into(),
+                    icon: Icon::Screen,
+                    symbol: "display",
+                    name: "Mac Studio".into(),
+                    checked: false,
+                    press: Rc::new(|| {}),
+                }]
+            },
+        )
         .press_single();
         assert!(single.item().is_some(), "a single-action press_single bar button produces a direct header item");
     }
@@ -1057,9 +1060,10 @@ mod target_tests {
         let open = std::rc::Rc::new(std::cell::Cell::new(false));
         let waits = std::rc::Rc::new(std::cell::Cell::new(false));
         let (o, w) = (open.clone(), waits.clone());
-        let button = BarButton::new("computer-tools", Icon::Computer, "monochrome:display", || "Computer".into(), || {})
-            .waiting(move || w.get(), "display.trianglebadge.exclamationmark")
-            .open_while(move || o.get(), "display");
+        let button =
+            BarButton::new("computer-tools", Icon::Computer, "monochrome:display", || "Computer".into(), || {})
+                .waiting(move || w.get(), "display.trianglebadge.exclamationmark")
+                .open_while(move || o.get(), "display");
 
         assert_eq!(button.symbol(), "monochrome:display");
         open.set(true);

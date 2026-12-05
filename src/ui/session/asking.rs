@@ -1,7 +1,7 @@
 //! What an agent asks the person besides leave to do something: to approve its plan, which the
 //! person can read whole first, and questions, answered by picking or in their own words.
 
-use gannet_proto::{OptionChoice, Question, QuestionAnswer};
+use alton_proto::{OptionChoice, Question, QuestionAnswer};
 use nsh_base::{ButtonElement, input, theme};
 use nsh_core::prelude::*;
 

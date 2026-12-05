@@ -16,7 +16,7 @@ pub use picker::{Computer, Place, WherePicker};
 
 use std::{path::PathBuf, rc::Rc};
 
-use gannet_proto::Quote;
+use alton_proto::Quote;
 use nsh_base::theme;
 use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 
@@ -570,14 +570,7 @@ where
             .child(listening_pill)
             .child(talk_extra)
             .child(commit);
-        let controls = view()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .child(adds)
-            .child(agent)
-            .child(between)
-            .child(actions);
+        let controls = view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(actions);
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {
@@ -1119,12 +1112,8 @@ mod tests {
 
         // The desktop Tab hint sits inline to the right of the ghost text inside the Line.
         let line_bounds = app.screen().layout("id:the-line").unwrap().unwrap().bounds;
-        let ghost_bounds = app
-            .screen()
-            .layout("text:Looks good, run the full test suite and commit.")
-            .unwrap()
-            .unwrap()
-            .bounds;
+        let ghost_bounds =
+            app.screen().layout("text:Looks good, run the full test suite and commit.").unwrap().unwrap().bounds;
         let hint_bounds = app.screen().layout("label:Use suggestion").unwrap().unwrap().bounds;
         assert!(
             hint_bounds.origin.x.0 >= ghost_bounds.origin.x.0 + ghost_bounds.size.width.0 - 0.5,

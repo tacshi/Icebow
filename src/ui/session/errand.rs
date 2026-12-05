@@ -2,7 +2,7 @@
 //! inline override picker (so the person can swap model or provider right on the card before
 //! tapping Start), readable prompt preview, and expandable full prompt details.
 
-use gannet_proto::{
+use alton_proto::{
     AgentOffer, Chosen, ErrandOffer, RequestDetail, active_option_name, is_effort_option, is_model_option,
 };
 use nsh_base::theme;
@@ -317,7 +317,10 @@ fn picker_panel(selection: ErrandSelection) -> View {
             sections.push(
                 view()
                     .gap_1()
-                    .child(label(SharedString::from(effort_opt.name.clone()), Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(
+                        label(SharedString::from(effort_opt.name.clone()), Type::Micro)
+                            .text_color(|| theme().muted_foreground),
+                    )
                     .child(view().flex_row().flex_wrap().gap_1p5().children(chips)),
             );
         }
@@ -337,11 +340,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
 
 /// Renders the errand launch spec strip, optional inline provider/model/effort swap panel,
 /// readable prompt preview, and expandable full prompt details inside `asking_card`.
-pub fn errand_request_body(
-    selection: ErrandSelection,
-    prompt: SharedString,
-    details: Vec<RequestDetail>,
-) -> View {
+pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, details: Vec<RequestDetail>) -> View {
     let open = signal(false);
     let can_swap = selection.can_swap();
     let min_h = if tokens::fingers() { tokens::small().max(44.0) } else { 34.0 };
@@ -415,19 +414,13 @@ pub fn errand_request_body(
                         .min_w_0(),
                 ),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .flex_shrink_0()
-                .child(quota_badge)
-                .child(can_swap.then(|| {
-                    view()
-                        .text_color(|| theme().muted_foreground)
-                        .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
-                })),
-        );
+        .child(view().flex_row().items_center().gap_1p5().flex_shrink_0().child(quota_badge).child(can_swap.then(
+            || {
+                view()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
+            },
+        )));
 
     let caption = dynamic(move || match selection.caption() {
         Some((text, attention)) => label(move || text.clone(), Type::Micro)

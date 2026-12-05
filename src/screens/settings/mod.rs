@@ -3,7 +3,7 @@ mod welcome;
 
 use std::{rc::Rc, time::Duration};
 
-use gannet_proto::{
+use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, KeepAwake,
     Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
 };
@@ -27,10 +27,9 @@ use crate::{
         PageBar, Paired, Part, Pick, Projects, STRONG, Size, Type, UseTicketAction, Variant, Way, agent_split,
         allowances, button, compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here,
         grouped_page, habits, kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes,
-        pick, quota_details_with,
-        result_closes, result_opens, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
-        settings_list, small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways,
-        workings,
+        pick, quota_details_with, result_closes, result_opens, row_button, rule, scope_pick, segmented,
+        segmented_words, setting, settings_frame, settings_list, small_icon_button, spaced, stack, stacked,
+        status_note, swatches, tile_row, toggle, ways, workings,
     },
 };
 
@@ -53,7 +52,7 @@ pub(crate) const ABOUT: &str = "about";
 /// The sheet's first page, the parts of Settings listed.
 const LIST: &str = "list";
 
-/// Settings is the system's sheet on a phone or a tablet, and Gannet's own
+/// Settings is the system's sheet on a phone or a tablet, and Alton's own
 /// page over the screen on a computer.
 fn on_sheet() -> bool {
     !is_desktop()
@@ -129,14 +128,20 @@ fn parts(desk: Desk) -> Vec<Part> {
         "archived sessions restore bring back hidden put away",
     ));
     let workspace = Some("Workspace");
-    parts.push(part(PROJECTS, "Projects", Icon::Folder, workspace, "folders add remove repositories github pull requests issues"));
+    parts.push(part(
+        PROJECTS,
+        "Projects",
+        Icon::Folder,
+        workspace,
+        "folders add remove repositories github pull requests issues",
+    ));
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
     parts.push(part(PAIRED, paired, glyph, workspace, "phones computers pair pairing code relay tailnet away remove"));
     parts.push(part(
         ABOUT,
         "About",
         Icon::About,
-        Some("Gannet"),
+        Some("Alton"),
         "version host build folder diagnostics logs debug copy",
     ));
     parts
@@ -164,7 +169,7 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let local_host = is_desktop().then(|| {
         let about = move || -> SharedString {
             if desk.own().is_some() {
-                "Runs Gannet\u{2019}s host here so you can work on local folders too.".into()
+                "Runs Alton\u{2019}s host here so you can work on local folders too.".into()
             } else {
                 "Client only. Sessions run on your paired computers; no local host runs here.".into()
             }
@@ -210,7 +215,7 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
             "Paired computers",
             setting(
                 "Allow localhost previews",
-                "Lets your paired computers open local dev servers running here (like localhost:3000) in their browser over Gannet\u{2019}s encrypted link. Ports 1024+ only.",
+                "Lets your paired computers open local dev servers running here (like localhost:3000) in their browser over Alton\u{2019}s encrypted link. Ports 1024+ only.",
                 toggle(
                     "Allow localhost previews",
                     allow_tunnels,
@@ -528,7 +533,7 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .child(rule())
                 .child(setting(
                     "Preview remote servers locally",
-                    "Tunnel localhost URLs from paired computers over Gannet\u{2019}s link into this browser.",
+                    "Tunnel localhost URLs from paired computers over Alton\u{2019}s link into this browser.",
                     toggle(
                         "Preview remote servers locally",
                         move || prefs.preview_tunnels(),
@@ -557,11 +562,7 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
             setting(
                 "Check spelling and grammar",
                 "Underline spelling and grammar issues while typing in the composer.",
-                toggle(
-                    "Check spelling and grammar",
-                    move || prefs.spell_check(),
-                    move |on| prefs.set_spell_check(on),
-                ),
+                toggle("Check spelling and grammar", move || prefs.spell_check(), move |on| prefs.set_spell_check(on)),
             ),
         )
     });
@@ -604,7 +605,7 @@ fn notifications(desk: Desk) -> impl IntoElement {
         "Notifications",
         setting(
             "Show notifications",
-            "When a session finishes or needs you while Gannet is in the background.",
+            "When a session finishes or needs you while Alton is in the background.",
             toggle("Show notifications", move || prefs.notifications(), move |on| prefs.set_notifications(on)),
         ),
     )
@@ -757,8 +758,8 @@ fn agent_says(agent: &AgentOffer) -> String {
         None => None,
     };
     let from = match (agent.version.is_empty(), agent.latest.is_empty()) {
-        (false, false) => format!("Gannet\u{2019}s own copy, {} is out", agent.latest),
-        (false, true) => "Gannet\u{2019}s own copy".to_owned(),
+        (false, false) => format!("Alton\u{2019}s own copy, {} is out", agent.latest),
+        (false, true) => "Alton\u{2019}s own copy".to_owned(),
         (true, _) => "Your own install".to_owned(),
     };
     signed.into_iter().chain([from]).collect::<Vec<_>>().join(" \u{b7} ")
@@ -824,7 +825,7 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
 
 /// Settings → Instructions: unified across paired computers, with the pieces the person may turn
 /// off or reword from any device; their own words, synced everywhere and followed by each
-/// computer's AGENTS.md; and how Gannet works, which stays in Gannet's words.
+/// computer's AGENTS.md; and how Alton works, which stays in Alton's words.
 fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     desk.look_all_settings();
     let pieces = move || desk.synced_instructions();
@@ -839,10 +840,10 @@ fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         let words: usize = pieces()
             .iter()
             .filter(|piece| !piece.off && !piece.deleted)
-            .map(|piece| piece.yours.as_ref().unwrap_or(&piece.gannets).split_whitespace().count())
+            .map(|piece| piece.yours.as_ref().unwrap_or(&piece.altons).split_whitespace().count())
             .sum();
         SharedString::from(format!(
-            "Gannet tells each agent it starts these words, after the agent\u{2019}s own instructions: {words} \
+            "Alton tells each agent it starts these words, after the agent\u{2019}s own instructions: {words} \
              words at most, fewer where a piece is not for that session. Instructions sync across your paired \
              computers; new sessions start with them."
         ))
@@ -852,7 +853,7 @@ fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         SharedString::from(match host.settings() {
             None => format!("Asking {} what it tells its agents\u{2026}", called(host)),
             Some(_) => {
-                format!("Gannet on {} is too old to say what it tells its agents. Update it there.", called(host))
+                format!("Alton on {} is too old to say what it tells its agents. Update it there.", called(host))
             }
         })
     };
@@ -860,18 +861,18 @@ fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     let file = move || {
         if desk.several() {
             return SharedString::from(
-                "Told after all of Gannet\u{2019}s words, followed by AGENTS.md in Gannet\u{2019}s home on each \
+                "Told after all of Alton\u{2019}s words, followed by AGENTS.md in Alton\u{2019}s home on each \
                  computer if you keep one.",
             );
         }
         let home = desk.current().settings().map(|settings| settings.home).unwrap_or_default();
         let sep = if home.contains('\\') { '\\' } else { '/' };
         let file = if home.is_empty() {
-            "AGENTS.md in Gannet\u{2019}s home".to_owned()
+            "AGENTS.md in Alton\u{2019}s home".to_owned()
         } else {
             format!("{home}{sep}AGENTS.md")
         };
-        SharedString::from(format!("Told after all of Gannet\u{2019}s words, followed by {file} if you keep one."))
+        SharedString::from(format!("Told after all of Alton\u{2019}s words, followed by {file} if you keep one."))
     };
     let all = move || {
         let own_words = kept_words(
@@ -884,7 +885,7 @@ fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         view()
             .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))
             .child(group_of("Your own words", spaced(view().gap_2().child(note(file)).child(own_words))))
-            .child(group_of("How Gannet works", workings(kind(false))))
+            .child(group_of("How Alton works", workings(kind(false))))
     };
     view()
         .child(view().mb_6().gap_2().child(note(says)).child(offline_sync_note(desk)))
@@ -892,7 +893,7 @@ fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         .child(when(heard, all))
 }
 
-/// Runs a way an agent signs in, in Gannet's terminal, out from Settings, which stands over it.
+/// Runs a way an agent signs in, in Alton's terminal, out from Settings, which stands over it.
 fn sign_in(host: Host, open: Open, agent: &str, way: &str) {
     host.sign_in(agent, way);
     open.set(None);
@@ -907,7 +908,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         move || {
             note(move || {
                 SharedString::from(format!(
-                    "No agent would start on {} now. Until one is installed, Gannet only says back what it heard.",
+                    "No agent would start on {} now. Until one is installed, Alton only says back what it heard.",
                     called(host)
                 ))
             })
@@ -1099,11 +1100,11 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     }
     if !why.is_empty() {
         let why = why.trim_end_matches('.');
-        return format!("{agent} did not say what it lets you choose: {why}. Gannet asks again when this page opens.");
+        return format!("{agent} did not say what it lets you choose: {why}. Alton asks again when this page opens.");
     }
     format!(
-        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Gannet \
-         has heard from it. Gannet asks it when this page opens."
+        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Alton \
+         has heard from it. Alton asks it when this page opens."
     )
 }
 
@@ -1176,13 +1177,13 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         move || {
             let about = move || {
                 SharedString::from(match offer().unwrap_or_default().signed_in {
-                    Some(true) => "Signing in again can switch its account. It runs in Gannet\u{2019}s terminal.",
-                    _ => "Its own sign-in runs in Gannet\u{2019}s terminal, so you can finish it from a phone.",
+                    Some(true) => "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
+                    _ => "Its own sign-in runs in Alton\u{2019}s terminal, so you can finish it from a phone.",
                 })
             };
             let buttons = each(
                 ways,
-                |way: &gannet_proto::SignIn| way.id.clone(),
+                |way: &alton_proto::SignIn| way.id.clone(),
                 move |way, _| {
                     let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
                     row_button(name).on_press(move || sign_in(host, open, &key.get(), &id))
@@ -1213,7 +1214,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     let uninstall = when(can_uninstall, move || {
         let about = move || {
             let ver = offer().map(|a| a.version).unwrap_or_default();
-            SharedString::from(format!("Version {ver}. Removes Gannet\u{2019}s copy from this computer."))
+            SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
         };
         let controls = dynamic(move || {
             if confirming_uninstall.get() {
@@ -1233,7 +1234,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 .on_press(move || confirming_uninstall.set(true))
                 .into_element()
         });
-        view().gap_3().child(rule()).child(setting("Gannet\u{2019}s copy", about, controls))
+        view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls))
     });
     let options = move || {
         let settings = settings();
@@ -1271,7 +1272,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                         "What it lets you choose, such as its model, shows here once it is signed in.".to_owned()
                     }
                     _ if usual() => unheard(&named(), settings.asking, &settings.unheard),
-                    _ => "What it lets you choose, such as its model, shows here once Gannet has heard from it."
+                    _ => "What it lets you choose, such as its model, shows here once Alton has heard from it."
                         .to_owned(),
                 })
             })
@@ -1336,7 +1337,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
-    let row = |permission: &gannet_proto::Permission| Allowance {
+    let row = |permission: &alton_proto::Permission| Allowance {
         key: permission.id.clone().into(),
         name: permission.name.clone().into(),
         about: permission.about.clone().into(),
@@ -1354,10 +1355,10 @@ fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
 fn standing(stand: Option<&Permissions>, called: &str) -> String {
     match stand {
         None => format!("Asking {called} what its system allows\u{2026}"),
-        Some(stand) if stand.needed.is_empty() => format!("Gannet knows of nothing {called} has to allow first."),
-        Some(stand) if stand.program.is_empty() => format!("Every agent Gannet starts on {called} can do these."),
+        Some(stand) if stand.needed.is_empty() => format!("Alton knows of nothing {called} has to allow first."),
+        Some(stand) if stand.program.is_empty() => format!("Every agent Alton starts on {called} can do these."),
         Some(Permissions { program, .. }) => format!(
-            "The system asks about every agent Gannet starts on {called} as \u{201c}{program}\u{201d}: what it allows \
+            "The system asks about every agent Alton starts on {called} as \u{201c}{program}\u{201d}: what it allows \
              {program}, they all have, in every session. Nobody needs to be at the computer to say yes while one works."
         ),
     }
@@ -1432,7 +1433,7 @@ fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
         act: SharedString::default(),
     };
     let own =
-        if owning { "Its address, as gannet-relay prints it:" } else { "A relay you run yourself, with gannet-relay." };
+        if owning { "Its address, as alton-relay prints it:" } else { "A relay you run yourself, with alton-relay." };
     let only_here = if tailnet {
         "Nothing leaves your network or your tailnet. Your phone sees this computer at home, and through Tailscale \
          from anywhere else."
@@ -1454,7 +1455,7 @@ fn reach_ways(owning: bool, tailnet: bool) -> Vec<Way> {
 fn tailnet_says(tailnet: &[String]) -> Option<String> {
     let at = tailnet.first()?;
     Some(format!(
-        "This computer is on a tailnet, at {at}. Gannet gives that address to each phone and computer it is paired \
+        "This computer is on a tailnet, at {at}. Alton gives that address to each phone and computer it is paired \
          with, so one on the same tailnet reaches it from any network, with no relay."
     ))
 }
@@ -1478,7 +1479,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             SharedString::from(match (host.connected(), host.elsewhere()) {
                 (true, true) if both => "Here now \u{00b7} sees this computer too",
                 (true, true) => "Here now",
-                (true, false) => "Gannet\u{2019}s host is running",
+                (true, false) => "Alton\u{2019}s host is running",
                 (false, true) if !host.has_host() => "Not paired",
                 (false, _) => "Away",
             })
@@ -1566,7 +1567,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
         if !adding.get() {
             let add = tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view());
             let start = move || {
-                gannet_link::ask_leave_to_look();
+                alton_link::ask_leave_to_look();
                 adding.set(true);
             };
             return view().mx(px(-6.0)).child(add.on_press(start)).into_element();
@@ -1585,25 +1586,25 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             }
         };
         let given = move |text: &str| {
-            let pairs = gannet_link::Given::parse(text).is_ok();
+            let pairs = alton_link::Given::parse(text).is_ok();
             if pairs {
                 add(text);
             }
             pairs
         };
         let says = SharedString::from(if own {
-            "On the other computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+            "On the other computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the \
              code it shows here, or paste its long code if it is on another network. Each computer then sees the \
              other\u{2019}s sessions."
                 .to_owned()
         } else if scans() {
             format!(
-                "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                 crate::host::this_device()
             )
         } else {
-            "On the computer, open Gannet\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
+            "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
              shows, or paste its long code if it is on another network."
                 .to_owned()
         });
@@ -1627,7 +1628,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
         on_invite: move || own.invite(),
         on_remove: move |device: &SharedString| own.remove_device(&DeviceId(device.to_string())),
         on_name: move |device: &SharedString, name: String| own.name_device(&DeviceId(device.to_string()), name),
-        on_copy: move |long: &gannet_link::Ticket| own.copy_long(long),
+        on_copy: move |long: &alton_link::Ticket| own.copy_long(long),
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
     let tailnet = move || own.settings().map(|settings| settings.tailnet).unwrap_or_default();
@@ -1678,7 +1679,7 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
                         move || !tailnet().is_empty(),
                         move || note(move || SharedString::from(tailnet_says(&tailnet()).unwrap_or_default())),
                     ))
-                    .child(note("A change here is used the next time Gannet\u{2019}s host starts on this computer.")),
+                    .child(note("A change here is used the next time Alton\u{2019}s host starts on this computer.")),
             ),
         ))
 }
@@ -1709,7 +1710,7 @@ fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<String> {
 }
 
 fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
-    let mut lines = vec![format!("Gannet: {app} ({:?})", os())];
+    let mut lines = vec![format!("Alton: {app} ({:?})", os())];
     match host.settings() {
         Some(settings) => {
             lines.push(format!("Host: {} ({} on {})", settings.name, settings.build, settings.system));
@@ -1747,7 +1748,7 @@ fn about(desk: Desk) -> impl IntoElement {
     let host_says = move || {
         SharedString::from(match host.settings() {
             Some(settings) => {
-                format!("{}: Gannet\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
+                format!("{}: Alton\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
             }
             None if host.has_host() => "Not heard from just now.".to_owned(),
             None => "This device has no host yet.".to_owned(),
@@ -1847,7 +1848,7 @@ fn about(desk: Desk) -> impl IntoElement {
         },
     );
     view()
-        .child(group_of("This device", setting("Gannet", SharedString::from(format!("Version {app}.")), copy_info)))
+        .child(group_of("This device", setting("Alton", SharedString::from(format!("Version {app}.")), copy_info)))
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
         .child(diagnostics)
 }
@@ -2033,7 +2034,7 @@ fn sheet(desk: Desk, open: Open) -> impl IntoElement {
 }
 
 /// Back from Settings: on the sheet, from a part to the list of them, and
-/// from the list, or from Gannet's own page, out of Settings.
+/// from the list, or from Alton's own page, out of Settings.
 pub(crate) fn back(open: Open) {
     let part = open.get_untracked().filter(|part| on_sheet() && !panes() && *part != LIST);
     open.set(part.map(|_| LIST));
@@ -2060,7 +2061,7 @@ mod tests {
             account: "ada@example.com \u{b7} Max 20x".into(),
             ..offered("Claude", true)
         };
-        let way = gannet_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
+        let way = alton_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
         let out = AgentOffer { signed_in: Some(false), sign_ins: vec![way], ..offered("Codex", true) };
         let settings = HostSettings {
             agents: vec![signed, out, offered("Quill", false)],
@@ -2068,7 +2069,7 @@ mod tests {
             taking: Some("Claude".to_owned()),
             ..HostSettings::default()
         };
-        let own = "Gannet\u{2019}s own copy";
+        let own = "Alton\u{2019}s own copy";
         assert_eq!(
             rows(&settings, true),
             [
@@ -2105,15 +2106,15 @@ mod tests {
 
     #[test]
     fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
-        let permission = |id: &str, allowed: Option<bool>, askable: bool| gannet_proto::Permission {
+        let permission = |id: &str, allowed: Option<bool>, askable: bool| alton_proto::Permission {
             id: id.to_owned(),
             name: id.to_owned(),
             allowed,
             askable,
-            ..gannet_proto::Permission::default()
+            ..alton_proto::Permission::default()
         };
         let stand = Permissions {
-            program: "gannetd".to_owned(),
+            program: "altond".to_owned(),
             needed: vec![
                 permission("accessibility", Some(true), true),
                 permission("screen", Some(false), true),
@@ -2132,14 +2133,14 @@ mod tests {
     fn the_permissions_page_says_whom_the_system_asks_about() {
         assert_eq!(standing(None, "this computer"), "Asking this computer what its system allows\u{2026}");
         let none = Permissions::default();
-        assert_eq!(standing(Some(&none), "Studio"), "Gannet knows of nothing Studio has to allow first.");
-        let windows = Permissions { needed: vec![gannet_proto::Permission::default()], ..Permissions::default() };
+        assert_eq!(standing(Some(&none), "Studio"), "Alton knows of nothing Studio has to allow first.");
+        let windows = Permissions { needed: vec![alton_proto::Permission::default()], ..Permissions::default() };
         assert_eq!(
             standing(Some(&windows), "this computer"),
-            "Every agent Gannet starts on this computer can do these."
+            "Every agent Alton starts on this computer can do these."
         );
-        let mac = Permissions { program: "Gannet".to_owned(), ..windows };
-        assert!(standing(Some(&mac), "this computer").contains("as \u{201c}Gannet\u{201d}: what it allows Gannet,"));
+        let mac = Permissions { program: "Alton".to_owned(), ..windows };
+        assert!(standing(Some(&mac), "this computer").contains("as \u{201c}Alton\u{201d}: what it allows Alton,"));
     }
 
     #[test]
@@ -2148,7 +2149,7 @@ mod tests {
         assert_eq!(
             unheard("Codex", false, "The agent could not open its own session: not signed in."),
             "Codex did not say what it lets you choose: The agent could not open its own session: not signed in. \
-             Gannet asks again when this page opens."
+             Alton asks again when this page opens."
         );
         assert!(unheard("Codex", false, "").starts_with("What Codex lets you choose"));
     }
@@ -2167,9 +2168,9 @@ mod tests {
         let installing = AgentOffer { installing: true, ..claude.clone() };
         assert_eq!(row(installing, true), ("Installing\u{2026}".into(), String::new()));
         let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
-        assert_eq!(row(installed.clone(), true), ("Gannet\u{2019}s own copy".into(), String::new()));
+        assert_eq!(row(installed.clone(), true), ("Alton\u{2019}s own copy".into(), String::new()));
         let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
-        assert_eq!(row(behind.clone(), true), ("Gannet\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
+        assert_eq!(row(behind.clone(), true), ("Alton\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
         assert_eq!(row(AgentOffer { installing: true, ..behind }, true), ("Updating\u{2026}".into(), String::new()));
         let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
         assert_eq!(row(failed, true), ("npm could not install Claude: offline.".into(), "Install".into()));
@@ -2181,7 +2182,7 @@ mod tests {
 
     #[test]
     fn read_log_tail_returns_last_lines_and_handles_missing_files() {
-        let dir = std::env::temp_dir().join(format!("gannet-log-tail-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("alton-log-tail-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("host.log");
         assert_eq!(read_log_tail(&path, 5), None);

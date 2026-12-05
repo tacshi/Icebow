@@ -9,7 +9,7 @@ pub(crate) use android::register;
 #[cfg(target_os = "ios")]
 pub(crate) use ios::register;
 
-const NAME: &str = "gannet.scanner";
+const NAME: &str = "alton.scanner";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seen {
@@ -53,8 +53,8 @@ mod tests {
 
     #[test]
     fn a_view_says_what_it_read_or_why_it_shows_nothing() {
-        let code = JsonValue::String("gannet1:abc".into());
-        assert_eq!(seen("code", &code), Some(Seen::Code("gannet1:abc".into())));
+        let code = JsonValue::String("alton1:abc".into());
+        assert_eq!(seen("code", &code), Some(Seen::Code("alton1:abc".into())));
         assert_eq!(seen("refused", &JsonValue::Null), Some(Seen::Refused));
         assert_eq!(seen("unavailable", &JsonValue::Null), Some(Seen::NoCamera));
         assert_eq!(seen("code", &JsonValue::Null), None);
@@ -65,7 +65,7 @@ mod tests {
     /// a frame.
     #[test]
     fn a_frame_gives_the_pairing_link_its_code_holds() {
-        let link = "gannet1:01234567";
+        let link = "alton1:01234567";
         let code = qrcodegen::QrCode::encode_text(link, qrcodegen::QrCodeEcc::Low).unwrap();
         let (width, height, scale, left, top) = (640, 480, 6, 200, 120);
         let mut luma = vec![150_u8; width * height];

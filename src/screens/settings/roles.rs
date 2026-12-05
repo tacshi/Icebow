@@ -1,4 +1,4 @@
-use gannet_proto::{
+use alton_proto::{
     RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, built_in_role_templates,
     optional_role_templates, valid_role_handle,
 };
@@ -131,9 +131,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         about,
                     });
                 }
-                if !has_current
-                    && let Some(id) = current_id
-                {
+                if !has_current && let Some(id) = current_id {
                     let name = role.with(|r| {
                         if r.agent_name.is_empty() {
                             format!("{id} (Auto fallback)")
@@ -210,7 +208,8 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         "Minimum changed lines",
                         vec![("0", "Any"), ("10", "10+ lines"), ("50", "50+ lines")],
                         move || {
-                            let n = role.with(|r| r.to_spec().hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges));
+                            let n =
+                                role.with(|r| r.to_spec().hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges));
                             if n >= 50 {
                                 "50"
                             } else if n >= 10 {
@@ -227,11 +226,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                             }
                         },
                     );
-                    setting(
-                        "Minimum diff",
-                        "Skip tiny edits so the role only triggers on meaningful changes.",
-                        control,
-                    )
+                    setting("Minimum diff", "Skip tiny edits so the role only triggers on meaningful changes.", control)
                 },
             );
 
@@ -267,7 +262,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     provider_control,
                 ))
                 .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control))
-                .child(setting("Context", "What Gannet packs automatically when invoking this role.", context_control))
+                .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control))
                 .child(setting(
                     "After changes",
                     "When a turn of the session changes files: offer a one-tap run, or run it at once.",
@@ -393,9 +388,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     })
                     .collect();
                 actions.push(
-                    row_button("Restore defaults")
-                        .on_press(move || desk.restore_default_synced_roles())
-                        .into_element(),
+                    row_button("Restore defaults").on_press(move || desk.restore_default_synced_roles()).into_element(),
                 );
                 view().flex_row().flex_wrap().items_center().gap_2().pt_1().children(actions).into_element()
             }))

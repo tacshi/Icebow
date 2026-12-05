@@ -5,7 +5,7 @@
 
 use std::{cell::Cell, path::PathBuf};
 
-use gannet_proto::{CiState, SessionId, SessionSummary};
+use alton_proto::{CiState, SessionId, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -140,7 +140,7 @@ fn tile(desk: Desk, (home, id): Key, spot: Spot) -> AnyElement {
     acted_on(desk, host, id, shown).into_element()
 }
 
-/// What a session that needs the person asks of them: its request, or what Gannet offers after its
+/// What a session that needs the person asks of them: its request, or what Alton offers after its
 /// push.
 fn asks(session: &SessionSummary) -> Option<SharedString> {
     if let Some(request) = &session.request {
@@ -165,7 +165,7 @@ fn pull(session: &SessionSummary) -> Option<SharedString> {
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::{Request, SessionState};
+    use alton_proto::{Request, SessionState};
 
     use super::*;
 
@@ -246,7 +246,7 @@ mod tests {
     fn a_tile_names_the_pull_request_its_session_follows() {
         let mut followed = session("w1", SessionState::Running, 10);
         assert_eq!(pull(&followed), None);
-        followed.pr_watch = Some(gannet_proto::PrWatchState { number: 31, ..Default::default() });
+        followed.pr_watch = Some(alton_proto::PrWatchState { number: 31, ..Default::default() });
         assert_eq!(pull(&followed).as_deref(), Some("PR #31"));
     }
 }

@@ -1,8 +1,8 @@
 CARGO := cargo
 
-ifeq ($(GANNET_AGENT),)
+ifeq ($(ALTON_AGENT),)
 ifneq ($(shell command -v claude-agent-acp),)
-export GANNET_AGENT := claude-agent-acp
+export ALTON_AGENT := claude-agent-acp
 endif
 endif
 
@@ -48,14 +48,14 @@ test:
 pr: check test
 
 run:
-	$(CARGO) build -p gannetd
+	$(CARGO) build -p altond
 	$(CARGO) run
 
 shots:
 	bash tests/shots.sh
 
 daemon:
-	$(CARGO) run -p gannetd -- serve
+	$(CARGO) run -p altond -- serve
 
 agent-test:
-	$(CARGO) test -p gannetd --test real_agent -- --ignored --nocapture
+	$(CARGO) test -p altond --test real_agent -- --ignored --nocapture

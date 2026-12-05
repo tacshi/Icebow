@@ -279,7 +279,7 @@ const BESIDE: f32 = 272.0;
 const CLEAR: f32 = 12.0;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
-/// prefix (`Gannet/`) wears that project's colour.
+/// prefix (`Alton/`) wears that project's colour.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarTitle {
     pub project: Option<SharedString>,
@@ -557,10 +557,8 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
                 },
             )
         });
-        let stage_edge = (!is_desktop())
-            .then(|| swipes.on_open_stage.zip(swipes.stage_open))
-            .flatten()
-            .map(|(on_open_stage, is_stage_open)| {
+        let stage_edge = (!is_desktop()).then(|| swipes.on_open_stage.zip(swipes.stage_open)).flatten().map(
+            |(on_open_stage, is_stage_open)| {
                 let is_open_check = is_stage_open.clone();
                 when(
                     move || !is_open_check() && !stage_full(),
@@ -593,7 +591,8 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
                             })
                     },
                 )
-            });
+            },
+        );
         let beside = view()
             .flex_1()
             .min_w(px(0.0))
@@ -854,13 +853,8 @@ where
 /// Safe-area and keyboard insets for one page inside a mobile/tablet result sheet.
 pub fn sheet_page_body<B>(body: impl IntoChild<B>) -> View {
     let shown = || keyboard_height().0 > 0.0;
-    let inner = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .px_safe_area()
-        .pb_safe_area()
-        .style_when(shown, |s| s.pb(px(0.0)))
-        .child(body);
+    let inner =
+        view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(body);
     view().flex_1().min_h(px(0.0)).pb_keyboard().child(inner)
 }
 
@@ -1885,8 +1879,8 @@ impl PageBar {
     fn over(self, page: NavPage) -> NavPage {
         let Self { title, title_view, lead, trail } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
-        // The bar is Gannet's own background: under it, the system's would
-        // show its own white, not the page's. Its title takes Gannet's ink:
+        // The bar is Alton's own background: under it, the system's would
+        // show its own white, not the page's. Its title takes Alton's ink:
         // Android's own follows the system theme, black on a dark page.
         let page = page
             .header_visible(move || !squeezed())
@@ -2355,9 +2349,12 @@ mod tests {
 
         #[component]
         fn ScreenSheetBench() -> impl IntoElement {
-            let trigger = picker_button(|| false)
-                .test_id("switch-screen-host")
-                .child(label("Very Long Studio MacBook Pro Name", Type::Step).min_w(px(0.0)).flex_shrink(1.0).number_of_lines(1));
+            let trigger = picker_button(|| false).test_id("switch-screen-host").child(
+                label("Very Long Studio MacBook Pro Name", Type::Step)
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .number_of_lines(1),
+            );
             let middle = system_menu(
                 || "Choose computer".into(),
                 || vec![MenuButtonItem::new("mac", "Very Long Studio MacBook Pro Name")],

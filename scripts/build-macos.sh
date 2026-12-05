@@ -4,25 +4,25 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Gannet for this Mac, with a Mac's icon (src/presence/app_icon/ink.png, on Apple's grid like the
+Builds Alton for this Mac, with a Mac's icon (src/presence/app_icon/ink.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
-  scripts/build-macos.sh debug     build/Gannet-<arch>-debug.app, to run on this Mac
-  scripts/build-macos.sh release   build/Gannet-<version>-macos-<arch>.dmg, signed and notarized
+  scripts/build-macos.sh debug     build/Alton-<arch>-debug.app, to run on this Mac
+  scripts/build-macos.sh release   build/Alton-<version>-macos-<arch>.dmg, signed and notarized
 
 Both are the same program, which `nsh package` always builds optimized; they differ in how
-they are signed and handed over. Each carries its host, gannetd, beside its own program: the app
+they are signed and handed over. Each carries its host, altond, beside its own program: the app
 starts it from there whenever it finds none. A debug app that is running is closed while it is
 replaced, and so is a host that runs from it; each starts again from the new build. A terminal
 or session of that host ends with it, so a build run there (from a phone, say) hands this last
-step to `scripts/build-macos.sh replace`, started in a session of its own, and Gannet comes back
+step to `scripts/build-macos.sh replace`, started in a session of its own, and Alton comes back
 a few seconds later. What that step did is kept in build/logs/macos-replace.log.
 
-Signing: GANNET_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
+Signing: ALTON_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
 Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
 Developer ID identity if it holds just one, and is signed ad hoc otherwise; a release build
 is signed ad hoc and will not pass Gatekeeper on other Macs. Notarizing uses the notarytool
-keychain profile GANNET_NOTARY_PROFILE (default "Gannet").
+keychain profile ALTON_NOTARY_PROFILE (default "Alton").
 HELP
 }
 
@@ -32,7 +32,7 @@ if [[ "$MODE" == -h || "$MODE" == --help ]]; then show_help; exit 0; fi
   die "usage: scripts/build-macos.sh debug|release (see --help)"
 [[ "$(uname -s)" == Darwin ]] || die "a Mac build runs on a Mac."
 ARCH="$(uname -m)"
-NOTARY="${GANNET_NOTARY_PROFILE:-Gannet}"
+NOTARY="${ALTON_NOTARY_PROFILE:-Alton}"
 PACKAGE="$OUT/nsh/macos"
 APP="$PACKAGE/$APP_NAME.app"
 DEBUG_APP="$OUT/$APP_NAME-$ARCH-debug.app"
@@ -72,7 +72,7 @@ runs_under() {
 
 replace_debug_app() {
   [[ -d "$APP" ]] || die "there is no build in $APP to put in place"
-  local daemon="$DEBUG_APP/Contents/MacOS/gannetd" was_open="" host_ran="" failed=""
+  local daemon="$DEBUG_APP/Contents/MacOS/altond" was_open="" host_ran="" failed=""
   if stop_running "$DEBUG_APP/Contents/MacOS/$APP_NAME" "Closing the debug app that is running"; then was_open=1; fi
   if stop_running "$daemon" "Stopping the host that runs from the debug app"; then host_ran=1; fi
   if rm -rf "$DEBUG_APP" && ditto "$APP" "$DEBUG_APP"; then
@@ -95,7 +95,7 @@ start_replace() {
   python3 -c 'import os, sys; os.fork() and os._exit(0); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     bash "$ROOT/scripts/build-macos.sh" replace </dev/null >"$REPLACE_LOG" 2>&1
   echo "Next the old host is stopped, and this terminal or session with it: a process of its own puts the new build"
-  echo "in place and starts Gannet again, in a few seconds. Its log: $REPLACE_LOG"
+  echo "in place and starts Alton again, in a few seconds. Its log: $REPLACE_LOG"
 }
 
 if [[ "$MODE" == replace ]]; then
@@ -107,7 +107,7 @@ fi
 start_log "macos-$MODE"
 
 sign_identity() {
-  local chosen="${GANNET_MAC_SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}" found
+  local chosen="${ALTON_MAC_SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}" found
   if [[ -n "$chosen" || "$MODE" == release ]]; then
     echo "${chosen:--}"
     return
@@ -121,16 +121,16 @@ IDENTITY="$(sign_identity)"
 if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
   xcrun notarytool history --keychain-profile "$NOTARY" >/dev/null 2>&1 ||
     die "no working notarytool keychain profile named '$NOTARY'. Make one with
-'xcrun notarytool store-credentials $NOTARY ...', or name another in GANNET_NOTARY_PROFILE."
+'xcrun notarytool store-credentials $NOTARY ...', or name another in ALTON_NOTARY_PROFILE."
 fi
 
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
 nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/ink.png"
 [[ -d "$APP" ]] || die "nsh package made no $APP"
-echo "Building its host, gannetd"
-quiet cargo build --release -p gannetd --manifest-path "$ROOT/Cargo.toml"
-HOST="$APP/Contents/MacOS/gannetd"
-cp "$ROOT/target/release/gannetd" "$HOST"
+echo "Building its host, altond"
+quiet cargo build --release -p altond --manifest-path "$ROOT/Cargo.toml"
+HOST="$APP/Contents/MacOS/altond"
+cp "$ROOT/target/release/altond" "$HOST"
 
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2
@@ -147,7 +147,7 @@ quiet codesign "${SIGNING[@]}" "$APP"
 quiet codesign --verify --deep --strict "$APP"
 
 if [[ "$MODE" == debug ]]; then
-  if runs_under "$(pids_of "$DEBUG_APP/Contents/MacOS/gannetd")"; then start_replace; else replace_debug_app; fi
+  if runs_under "$(pids_of "$DEBUG_APP/Contents/MacOS/altond")"; then start_replace; else replace_debug_app; fi
   exit 0
 fi
 

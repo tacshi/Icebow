@@ -38,7 +38,7 @@ pub(crate) struct GalleryIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "GannetGalleryDelegate"]
+    #[name = "AltonGalleryDelegate"]
     #[ivars = GalleryIvars]
     pub(crate) struct GalleryDelegate;
 

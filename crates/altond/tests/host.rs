@@ -1,0 +1,339 @@
+mod common;
+
+use std::time::Duration;
+
+use alton_client::{By, Link, Update};
+use alton_proto::{Call, SessionState};
+use altond::Config;
+use common::{Person, connected, device, home, host, sessions_when, until};
+
+#[test]
+fn a_session_runs_from_what_was_said_to_its_last_sentence() {
+    let home = home("run");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.send("Tidy the changelog", &[], None, None));
+    let mine = until(&updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    let started = sessions_when(&updates, |sessions| !sessions.is_empty());
+    assert_eq!(started[0].id, mine);
+    assert_eq!(started[0].title, "Tidy the changelog");
+    assert_eq!(started[0].state, SessionState::Running);
+    let steps = until(&updates, |update| match update {
+        Update::Steps { session, steps } if *session == mine && steps.len() == 3 => Some(steps.clone()),
+        _ => None,
+    });
+    assert_eq!(steps[0].text, "Reading what you asked");
+    let ended = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done);
+    assert!(ended[0].says.contains("Tidy the changelog"), "{}", ended[0].says);
+    assert!(ended[0].says.starts_with("Nothing was done"));
+}
+
+#[test]
+fn a_person_can_stop_a_session_and_a_stopped_session_stays_stopped() {
+    let home = home("stop");
+    let _host = host(&home, 400);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Something long", &[], None, None);
+    let started = sessions_when(&updates, |sessions| !sessions.is_empty());
+    assert!(device.stop(&started[0].id));
+    let stopped = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Stopped);
+    assert_eq!(stopped[0].says, "Stopped by you.");
+    std::thread::sleep(Duration::from_millis(900));
+    while let Ok(update) = updates.try_recv() {
+        if let Update::Sessions(sessions) = update {
+            assert_eq!(sessions[0].state, SessionState::Stopped);
+        }
+    }
+}
+
+#[test]
+fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
+    let home = home("held");
+    let _host = host(&home, 300);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Look around", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    assert!(device.send("Then tidy up", &[], Some(&session), None));
+    assert!(device.send("And sweep", &[], Some(&session), None));
+    let held = sessions_when(&updates, |sessions| sessions[0].held.len() == 2)[0].held.clone();
+    assert_eq!(held.iter().map(|held| held.text.as_str()).collect::<Vec<_>>(), ["Then tidy up", "And sweep"]);
+    assert_eq!(
+        sessions_when(&updates, |sessions| sessions[0].state == SessionState::Running)[0].state,
+        SessionState::Running
+    );
+    assert!(device.does(Call::Withdraw { session: session.clone(), held: held[1].id.clone() }));
+    sessions_when(&updates, |sessions| sessions[0].held.len() == 1);
+    let said = until(&updates, |update| match update {
+        Update::Steps { session: of, steps } if *of == session => {
+            steps.iter().find(|step| step.text == "Then tidy up").map(|step| step.by)
+        }
+        _ => None,
+    });
+    assert_eq!(said, By::Person);
+    let done =
+        sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done && sessions[0].held.is_empty());
+    assert!(done[0].says.contains("Then tidy up"), "{}", done[0].says);
+    device.send("Something long", &[], Some(&session), None);
+    sessions_when(&updates, |sessions| sessions[0].state == SessionState::Running);
+    assert!(device.send("Afterwards", &[], Some(&session), None));
+    sessions_when(&updates, |sessions| sessions[0].held.len() == 1);
+    assert!(device.stop(&session));
+    std::thread::sleep(Duration::from_millis(700));
+    let stopped = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Stopped);
+    assert_eq!(stopped[0].held.len(), 1);
+    assert!(device.does(Call::Release { session: session.clone() }));
+    let done =
+        sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done && sessions[0].held.is_empty());
+    assert!(done[0].says.contains("Afterwards"), "{}", done[0].says);
+    assert!(device.does(Call::Release { session }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.starts_with("Nothing is waiting to be sent there"), "{why}");
+}
+
+#[test]
+fn a_failed_queued_message_keeps_its_text_and_can_be_retried() {
+    let home = home("held-attachment");
+    let first_host = host(&home, 100);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("First turn", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    let attachment = home.join("document.txt");
+    let said = alton_proto::Saying {
+        text: "Read the attachment".into(),
+        session: Some(session.clone()),
+        files: vec![attachment.to_string_lossy().into_owned()],
+        ..Default::default()
+    };
+    assert!(device.does(Call::Send(said)));
+    let held = sessions_when(&updates, |sessions| !sessions[0].held.is_empty())[0].held[0].clone();
+    let failed = sessions_when(&updates, |sessions| sessions[0].held.first().is_some_and(|h| h.error.is_some()));
+    assert_eq!(failed[0].held[0].id, held.id);
+    assert_eq!(failed[0].held[0].text, "Read the attachment");
+    assert!(failed[0].held[0].error.as_deref().unwrap().contains("document.txt"));
+    assert_eq!(failed[0].turns, 1);
+    std::fs::write(&attachment, "ready").unwrap();
+    drop(device);
+    drop(first_host);
+    let outbox = home.join("handed").join(&session.0);
+    std::fs::remove_dir(&outbox).unwrap();
+    std::fs::write(&outbox, "a file where the directory should be").unwrap();
+    let _host = host(&home, 10);
+    let (device, updates) = common::device(&home);
+    connected(&updates);
+    assert!(device.does(Call::Release { session: session.clone() }));
+    let failed =
+        sessions_when(&updates, |sessions| sessions[0].turns == 2 && sessions[0].state == SessionState::Stopped);
+    assert_eq!(failed[0].held[0].id, held.id);
+    assert!(failed[0].held[0].error.is_some());
+    std::fs::remove_file(outbox).unwrap();
+    assert!(device.does(Call::Release { session: session.clone() }));
+    let done = sessions_when(&updates, |sessions| sessions[0].turns == 3 && sessions[0].state == SessionState::Done);
+    assert!(done[0].held.is_empty());
+    assert!(done[0].says.contains("Read the attachment"));
+    assert!(device.ask(Call::Watch { session: session.clone(), cursor: None }));
+    let steps = until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == session
+                && steps.iter().any(|step| step.by == By::Answer && step.text.contains("Read the attachment")) =>
+        {
+            Some(steps.clone())
+        }
+        _ => None,
+    });
+    let said = steps.iter().filter(|step| step.by == By::Person && step.text == "Read the attachment").count();
+    assert_eq!(said, 1, "the turn that failed is not in the conversation: {steps:?}");
+}
+
+#[test]
+fn an_ended_session_is_put_away_brought_back_and_is_back_when_it_goes_on() {
+    let home = home("archive");
+    let _host = host(&home, 300);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Look around", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.starts_with("A session that is going cannot be archived"), "{why}");
+    sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done);
+    assert!(device.does(Call::Settle { session: session.clone() }));
+    sessions_when(&updates, |sessions| sessions[0].settled);
+    assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
+    sessions_when(&updates, |sessions| sessions[0].archived);
+    assert!(device.does(Call::Archive { session: session.clone(), archived: false }));
+    let back = sessions_when(&updates, |sessions| !sessions[0].archived);
+    assert!(!back[0].settled, "brought back, it is done again, not settled");
+    assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
+    sessions_when(&updates, |sessions| sessions[0].archived);
+    assert!(device.send("And again", &[], Some(&session), None));
+    let back = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Running);
+    assert!(!back[0].archived);
+}
+
+#[test]
+fn a_session_is_pinned_unpinned_and_unpinned_when_archived() {
+    let home = home("pin");
+    let _host = host(&home, 300);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Keep on top", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: true }));
+    sessions_when(&updates, |sessions| sessions[0].pinned);
+    sessions_when(&updates, |sessions| sessions[0].state == SessionState::Done);
+    assert!(device.does(Call::Archive { session: session.clone(), archived: true }));
+    let archived = sessions_when(&updates, |sessions| sessions[0].archived);
+    assert!(!archived[0].pinned, "archiving a pinned session unpins it");
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: true }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.starts_with("An archived session cannot be pinned"), "{why}");
+    assert!(device.does(Call::Archive { session: session.clone(), archived: false }));
+    sessions_when(&updates, |sessions| !sessions[0].archived);
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: true }));
+    sessions_when(&updates, |sessions| sessions[0].pinned);
+    assert!(device.does(Call::Pin { session: session.clone(), pinned: false }));
+    sessions_when(&updates, |sessions| !sessions[0].pinned);
+}
+
+#[test]
+fn what_the_host_will_not_do_is_said_in_words() {
+    let home = home("refuse");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Quick", &[], None, None);
+    let ended =
+        sessions_when(&updates, |sessions| sessions.first().is_some_and(|session| session.state == SessionState::Done));
+    assert!(device.stop(&ended[0].id));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert_eq!(why, "That session is not running.");
+}
+
+#[test]
+fn a_second_device_sees_what_happened_before_it_connected() {
+    let home = home("late");
+    let _host = host(&home, 5);
+    let (first, first_updates) = device(&home);
+    connected(&first_updates);
+    first.send("Before the second device", &[], None, None);
+    let done = sessions_when(&first_updates, |sessions| {
+        sessions.first().is_some_and(|session| session.state == SessionState::Done)
+    });
+    let (second, second_updates) = device(&home);
+    let seen = sessions_when(&second_updates, |sessions| !sessions.is_empty());
+    assert_eq!(seen, done);
+    second.watch(&seen[0].id);
+    let steps = until(&second_updates, |update| match update {
+        Update::Steps { steps, .. } => Some(steps.clone()),
+        _ => None,
+    });
+    assert_eq!(steps.len(), 4, "the first publication contains the complete replay");
+    assert_eq!(steps.last().unwrap().by, By::Answer);
+}
+
+#[test]
+fn a_host_that_restarts_keeps_its_sessions_and_marks_the_running_one_interrupted() {
+    let home = home("restart");
+    let first = host(&home, 5_000);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Cut off by a restart", &[], None, None);
+    sessions_when(&updates, |sessions| !sessions.is_empty());
+    drop(first);
+    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
+    let _second = host(&home, 5);
+    connected(&updates);
+    let after = sessions_when(&updates, |sessions| {
+        sessions.first().is_some_and(|session| session.state == SessionState::Stopped)
+    });
+    assert_eq!(after[0].title, "Cut off by a restart");
+    assert!(after[0].says.starts_with("Interrupted"), "{}", after[0].says);
+}
+
+#[test]
+fn only_one_host_serves_a_folder() {
+    let home = home("twice");
+    let _host = host(&home, 5);
+    let second = altond::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    });
+    assert!(second.is_err_and(|why| why.to_string().contains("already running")));
+}
+
+#[test]
+fn a_device_with_no_host_says_so_and_connects_when_one_starts() {
+    let home = home("nohost");
+    std::fs::create_dir_all(&home).unwrap();
+    let (_device, updates) = device(&home);
+    until(&updates, |update| (*update == Update::Link(Link::NoHost)).then_some(()));
+    let _host = host(&home, 5);
+    connected(&updates);
+}
+
+#[test]
+fn a_large_history_arrives_as_one_complete_snapshot_even_after_reconnecting() {
+    let home = home("paged-snapshot");
+    let first = host(&home, 0);
+    let title = "A normal completed task with quotes, a newline and Unicode: 雨 \"\n".repeat(64);
+    let seed = |start: i64, end: i64| {
+        let mut db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+        let tx = db.transaction().unwrap();
+        for id in start..=end {
+            tx.execute(
+                "INSERT INTO sessions (id,title,state,says,updated_ms,archived)
+                        VALUES (?1,?2,'done','Done',?1,1)",
+                rusqlite::params![id, title],
+            )
+            .unwrap();
+        }
+        tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('shell_seq',?1)", [end]).unwrap();
+        tx.commit().unwrap();
+    };
+    seed(1, 320);
+    let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+    db.execute_batch("WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<1000)
+        INSERT INTO items(session_id,seq,body,at_ms) SELECT 1,i,json_object('item','step','text','Reading'),i FROM numbers;
+        UPDATE sessions SET items = 1000 WHERE id = 1;").unwrap();
+    drop(db);
+    let (reader, updates) = device(&home);
+    assert_eq!(sessions_when(&updates, |_| true).len(), 320);
+    reader.watch(&alton_proto::SessionId("w1".into()));
+    let first_publication = until(&updates, |update| match update {
+        Update::Steps { steps, .. } => Some(steps.len()),
+        _ => None,
+    });
+    assert_eq!(first_publication, 1000);
+    drop(first);
+    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
+    seed(321, 321);
+    let _second = host(&home, 0);
+    let snapshot = sessions_when(&updates, |_| true);
+    assert_eq!(snapshot.len(), 321);
+    assert_eq!(snapshot[0].title, title);
+}

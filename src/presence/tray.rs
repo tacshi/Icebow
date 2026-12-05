@@ -1,4 +1,4 @@
-//! Native desktop tray icon (macOS menu bar / Windows system tray) reflecting Gannet's
+//! Native desktop tray icon (macOS menu bar / Windows system tray) reflecting Alton's
 //! Held Moment mark, active/waiting sessions, agent quota glance, and Keep awake mode.
 
 #[cfg(target_os = "macos")]
@@ -11,7 +11,7 @@ use std::{
     sync::{Mutex, OnceLock, PoisonError},
 };
 
-use gannet_proto::{AgentOffer, CiState, HostSettings, KeepAwake, SessionId, SessionState, SessionSummary};
+use alton_proto::{AgentOffer, CiState, HostSettings, KeepAwake, SessionId, SessionState, SessionSummary};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::timeline;
@@ -241,7 +241,7 @@ pub(crate) fn compute_state(
         TrayTone::Idle
     };
 
-    let name = if host_name.trim().is_empty() { "Gannet" } else { host_name.trim() };
+    let name = if host_name.trim().is_empty() { "Alton" } else { host_name.trim() };
     let status = match (connected, waiting_count, running_count) {
         (false, _, _) => "Reconnecting\u{2026}".to_owned(),
         (true, 0, 0) => "Ready".to_owned(),
@@ -265,7 +265,7 @@ pub(crate) fn compute_state(
 
 #[cfg(test)]
 mod tests {
-    use gannet_proto::{AgentQuota, QuotaWindow};
+    use alton_proto::{AgentQuota, QuotaWindow};
 
     use super::*;
 

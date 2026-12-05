@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Gannet Notices</string>
+	<string>Alton Notices</string>
 	<key>CFBundleExecutable</key>
-	<string>GannetNotices</string>
+	<string>AltonNotices</string>
 	<key>CFBundleIdentifier</key>
-	<string>app.capyvibe.gannet.notices</string>
+	<string>app.capyvibe.alton.notices</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>GannetNotices</string>
+	<string>AltonNotices</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
@@ -38,7 +38,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.usernotifications.service</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>GannetNotices.NotificationService</string>
+		<string>AltonNotices.NotificationService</string>
 	</dict>
 </dict>
 </plist>

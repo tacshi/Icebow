@@ -2,7 +2,14 @@ use super::*;
 
 static HISTORY_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn write_claude_session(apps: &std::path::Path, slug: &str, id: &str, cwd: &std::path::Path, title: &str, prompt: &str) {
+fn write_claude_session(
+    apps: &std::path::Path,
+    slug: &str,
+    id: &str,
+    cwd: &std::path::Path,
+    title: &str,
+    prompt: &str,
+) {
     let claude_dir = apps.join(".claude").join("projects").join(slug);
     std::fs::create_dir_all(&claude_dir).unwrap();
     let claude_file = claude_dir.join(format!("{id}.jsonl"));
@@ -41,7 +48,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
         "Fix the flaky tide test",
         "Why does the tide test flake?",
     );
-    unsafe { std::env::set_var("GANNET_AGENT_HISTORY", &apps) };
+    unsafe { std::env::set_var("ALTON_AGENT_HISTORY", &apps) };
     let _host = bench.host(5);
     let mut app = bench.mac(1100.0);
     app.wait_for("Your agents")?;
@@ -54,7 +61,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
     app.wait_for("Take it with you")?;
     app.press("id:welcome-go")?;
     app.wait_for("text:/^Settled$/")?;
-    unsafe { std::env::remove_var("GANNET_AGENT_HISTORY") };
+    unsafe { std::env::remove_var("ALTON_AGENT_HISTORY") };
     let _ = std::fs::remove_dir_all(&apps);
     Ok(())
 }
@@ -71,7 +78,7 @@ fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Re
     std::fs::create_dir_all(&hidden).unwrap();
     write_claude_session(&apps, "-tide", "t1", &project, "Fix the flaky tide test", "Why does the tide test flake?");
     write_claude_session(&apps, "-scratch", "t2", &hidden, "Inspect worktree", "Check generated worktree");
-    unsafe { std::env::set_var("GANNET_AGENT_HISTORY", &apps) };
+    unsafe { std::env::set_var("ALTON_AGENT_HISTORY", &apps) };
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -86,7 +93,7 @@ fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Re
     assert_eq!(app.screen().count("text:/^scratch$/")?, 0, "hidden ~/.xxx folder must not be added as a project");
     app.press("label:Close Settings")?;
     app.wait_for("text:/^Settled$/")?;
-    unsafe { std::env::remove_var("GANNET_AGENT_HISTORY") };
+    unsafe { std::env::remove_var("ALTON_AGENT_HISTORY") };
     let _ = std::fs::remove_dir_all(&apps);
     Ok(())
 }

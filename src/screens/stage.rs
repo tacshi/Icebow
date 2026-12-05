@@ -380,12 +380,9 @@ fn surface_pane(
         let tools = tools;
         let leading_el = match leading {
             Some(el) => view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1().child(el),
-            None => view()
-                .flex_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .items_center()
-                .child(when(show_stage_actions, header_title)),
+            None => {
+                view().flex_row().flex_1().min_w(px(0.0)).items_center().child(when(show_stage_actions, header_title))
+            }
         };
         let unsplit = when(
             move || split_active() && !is_split_bottom.get(),

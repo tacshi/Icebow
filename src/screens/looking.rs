@@ -1,4 +1,4 @@
-use gannet_proto::Key;
+use alton_proto::Key;
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
@@ -54,11 +54,7 @@ pub(crate) fn stop_all(desk: Desk) {
 pub(crate) fn button_name(desk: Desk) -> SharedString {
     let hosts = screen_hosts(desk);
     if hosts.iter().any(|host| host.asking()) {
-        if hosts.len() > 1 {
-            "Screen: a computer is asking".into()
-        } else {
-            "Screen: its system is asking".into()
-        }
+        if hosts.len() > 1 { "Screen: a computer is asking".into() } else { "Screen: its system is asking".into() }
     } else {
         "Screen".into()
     }
@@ -71,11 +67,7 @@ pub(crate) fn host_action_name(host: Host) -> SharedString {
 }
 
 /// Shared host list rendered inside the toolbar popover and the in-viewer host switcher.
-fn host_list(
-    desk: Desk,
-    active: Option<Host>,
-    listed: Signal<bool>,
-) -> impl Fn() -> View + Clone + 'static {
+fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn() -> View + Clone + 'static {
     move || {
         let computers = move || screen_hosts(desk);
         let row = move |host: ReadSignal<Host>, _| {
@@ -85,11 +77,7 @@ fn host_list(
             let asking = move || host.asking();
             let is_current = move || active.is_none() && desk.current() == host;
             let spoken = move || {
-                if asking() {
-                    SharedString::from(format!("{}, its system is asking", name()))
-                } else {
-                    name()
-                }
+                if asking() { SharedString::from(format!("{}, its system is asking", name())) } else { name() }
             };
             nsh_base::button()
                 .flex_row()
@@ -232,13 +220,18 @@ fn host_control(desk: Desk, active: Host) -> impl IntoElement {
                     .flex_shrink(1.0)
                     .number_of_lines(1),
             )
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 13.0)));
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(|| Icon::ChevronDown, 13.0)),
+            );
         let trigger = if is_desktop() { trigger.max_w(px(220.0)) } else { trigger };
         if !is_desktop() {
             let items = move || {
-                let entries = screen_hosts(desk).into_iter().map(|host| {
-                    MenuButtonItem::new(host.key(), host_action_name(host)).checked(host == active)
-                });
+                let entries = screen_hosts(desk)
+                    .into_iter()
+                    .map(|host| MenuButtonItem::new(host.key(), host_action_name(host)).checked(host == active));
                 vec![MenuButtonItem::section("Screen", entries).single_selection(true)]
             };
             let pick_by_key = move |key: &str| {
@@ -247,10 +240,7 @@ fn host_control(desk: Desk, active: Host) -> impl IntoElement {
                 }
             };
             let spoken = move || SharedString::from(format!("Screen computer: {}", active_name()));
-            return system_menu(spoken, items, pick_by_key, trigger)
-                .min_w(px(0.0))
-                .flex_shrink(1.0)
-                .into_element();
+            return system_menu(spoken, items, pick_by_key, trigger).min_w(px(0.0)).flex_shrink(1.0).into_element();
         }
         animate_popover(
             popover()
@@ -330,10 +320,8 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         .child(when(
             move || looking().asked() && sees(),
             move || {
-                let words =
-                    move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
-                button(Variant::Default, Size::Sm, words)
-                    .on_press(move || host.see_whole_screen(!looking().whole()))
+                let words = move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
+                button(Variant::Default, Size::Sm, words).on_press(move || host.see_whole_screen(!looking().whole()))
             },
         ))
         .child(when(
@@ -408,16 +396,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         .child(forget)
         .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
         .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full)));
-    result_frame_with(
-        Icon::Screen,
-        "Screen",
-        "",
-        Some(middle),
-        move || host.stop_looking(),
-        tools,
-        Vec::new(),
-        body,
-    )
+    result_frame_with(Icon::Screen, "Screen", "", Some(middle), move || host.stop_looking(), tools, Vec::new(), body)
 }
 
 /// What is typed on the computer, under the picture of its screen: its password while it is

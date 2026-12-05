@@ -1,12 +1,12 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
-use gannet_client::{Client, Link, Printed, Said, Step, Update};
-use gannet_link::{Given, Invitation};
-use gannet_proto::{
+use alton_client::{Client, Link, Printed, Said, Step, Update};
+use alton_link::{Given, Invitation};
+use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
     Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
     HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Key, Opener, Patched, Permissions, Project, ProjectId,
-    QuestionAnswer, Quote, Request, RoleOffer, RoleSpec, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    QuestionAnswer, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
     ShownFile,
 };
 use nsh_core::{
@@ -31,7 +31,7 @@ pub(crate) enum Place {
 }
 
 pub(crate) fn device_name() -> String {
-    gannet_link::machine_name().unwrap_or_else(|| {
+    alton_link::machine_name().unwrap_or_else(|| {
         let tablet = || idiom() == Idiom::Pad;
         let kind = if cfg!(target_os = "ios") {
             if tablet() { "iPad" } else { "iPhone" }
@@ -69,11 +69,11 @@ impl Place {
         }
     }
 
-    pub(crate) fn host(&self) -> gannet_client::Host {
+    pub(crate) fn host(&self) -> alton_client::Host {
         match self {
-            Place::Here(home) => gannet_client::Host::Here(home.clone()),
+            Place::Here(home) => alton_client::Host::Here(home.clone()),
             Place::Elsewhere { home, code } => {
-                gannet_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
+                alton_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
             }
         }
     }
@@ -137,7 +137,7 @@ pub(crate) enum Saved {
 }
 
 pub(crate) fn downloads() -> PathBuf {
-    if let Some(named) = std::env::var_os("GANNET_DOWNLOADS") {
+    if let Some(named) = std::env::var_os("ALTON_DOWNLOADS") {
         return PathBuf::from(named);
     }
     let phone = cfg!(any(target_os = "ios", target_os = "android"));
@@ -167,9 +167,9 @@ fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
         .collect();
     match brought.as_slice() {
         [] if now.iter().all(|agent| agent.version.is_empty()) => {
-            "Gannet has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
+            "Alton has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
         }
-        [] => "The agents Gannet installed are up to date.".to_owned(),
+        [] => "The agents Alton installed are up to date.".to_owned(),
         brought => format!("Updated {}.", brought.join(" and ")),
     }
 }
@@ -188,7 +188,7 @@ pub(crate) struct Pictures {
 pub(crate) struct Pointed {
     pub home: PathBuf,
     pub session: SessionId,
-    pub host: gannet_client::Host,
+    pub host: alton_client::Host,
     pub on: SharedString,
 }
 
@@ -254,7 +254,7 @@ pub(crate) struct Tunnel {
     pub local: u16,
 }
 
-/// A linked file (such as an Antigravity artifact or workspace file) open to display in Gannet.
+/// A linked file (such as an Antigravity artifact or workspace file) open to display in Alton.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenedFile {
     pub session: SessionId,
@@ -270,8 +270,8 @@ pub(crate) struct Background {
     pub printed: Option<Printed>,
 }
 
-/// Opens the way to the host again when Gannet comes back from the background or a sleep, and tells
-/// the host whenever Gannet comes to the front, so it looks at once for work merged meanwhile.
+/// Opens the way to the host again when Alton comes back from the background or a sleep, and tells
+/// the host whenever Alton comes to the front, so it looks at once for work merged meanwhile.
 fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
     let (away, behind) = (stored(false), stored(false));
     effect(move || {
@@ -306,9 +306,9 @@ pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
     pub detail: Option<GitHubDetail>,
     /// Cached PR/issue details keyed by `(repo_slug_lowercase, kind, number)` for instant switching.
-    pub details: HashMap<(String, gannet_proto::GitHubKind, u64), GitHubDetail>,
+    pub details: HashMap<(String, alton_proto::GitHubKind, u64), GitHubDetail>,
     /// The item currently targeted by the detail pane, used to ignore stale responses.
-    pub detail_target: Option<(String, gannet_proto::GitHubKind, u64)>,
+    pub detail_target: Option<(String, alton_proto::GitHubKind, u64)>,
     /// The list is on its way; what was listed before stays until it comes.
     pub list_loading: bool,
     /// The pull request or issue opened is on its way.
@@ -323,7 +323,7 @@ pub(crate) struct GitHubCache {
     /// The check whose failure log is currently being fetched.
     pub check_log_loading: Option<(String, String, String)>,
     /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number, head_sha)`.
-    pub pull_files: HashMap<(String, u64, String), Vec<gannet_proto::PullFile>>,
+    pub pull_files: HashMap<(String, u64, String), Vec<alton_proto::PullFile>>,
     /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number, head_sha)`.
     pub pull_files_errors: HashMap<(String, u64, String), String>,
     /// The PR whose changed files are currently being fetched.
@@ -331,18 +331,16 @@ pub(crate) struct GitHubCache {
 }
 
 impl GitHubCache {
-    pub(crate) fn detail_key(detail: &GitHubDetail) -> (String, gannet_proto::GitHubKind, u64) {
+    pub(crate) fn detail_key(detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
         match detail {
             GitHubDetail::Pull(p) => {
-                (p.summary.repo.to_lowercase(), gannet_proto::GitHubKind::PullRequest, p.summary.number)
+                (p.summary.repo.to_lowercase(), alton_proto::GitHubKind::PullRequest, p.summary.number)
             }
-            GitHubDetail::Issue(i) => {
-                (i.summary.repo.to_lowercase(), gannet_proto::GitHubKind::Issue, i.summary.number)
-            }
+            GitHubDetail::Issue(i) => (i.summary.repo.to_lowercase(), alton_proto::GitHubKind::Issue, i.summary.number),
         }
     }
 
-    pub(crate) fn target_matches(&self, key: &(String, gannet_proto::GitHubKind, u64)) -> bool {
+    pub(crate) fn target_matches(&self, key: &(String, alton_proto::GitHubKind, u64)) -> bool {
         match &self.detail_target {
             None => true,
             Some((repo, kind, number)) => {
@@ -351,7 +349,7 @@ impl GitHubCache {
         }
     }
 
-    pub(crate) fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, gannet_proto::GitHubKind, u64) {
+    pub(crate) fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
         let key = Self::detail_key(detail);
         if self.details.len() >= 32 && !self.details.contains_key(&key) {
             self.details.clear();
@@ -450,7 +448,7 @@ pub(crate) struct Host {
     shown: Signal<Option<Shown>>,
     /// The plan open to read whole.
     reviewing: Signal<Option<Reviewing>>,
-    /// A linked file open to display in Gannet.
+    /// A linked file open to display in Alton.
     opened_file: Signal<Option<OpenedFile>>,
     files: Signal<Option<Files>>,
     saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
@@ -598,7 +596,7 @@ impl Host {
     }
 
     pub(crate) fn screen(&self) -> Option<DeviceId> {
-        gannet_link::screen_of(self.place().home())
+        alton_link::screen_of(self.place().home())
     }
 
     pub(crate) fn unpair(&self) {
@@ -688,7 +686,7 @@ impl Host {
                 self.link.set(link);
                 if let_go {
                     self.forget();
-                    gannet_link::ask_leave_to_look();
+                    alton_link::ask_leave_to_look();
                 }
                 self.trying.set(false);
                 if known && let Some(code) = self.arrived.get_untracked() {
@@ -894,7 +892,7 @@ impl Host {
                 if devices.len() > self.devices.with_untracked(Vec::len) {
                     self.invited.set(None);
                 }
-                let ids = |devices: &Vec<gannet_proto::Device>| {
+                let ids = |devices: &Vec<alton_proto::Device>| {
                     devices.iter().map(|device| device.id.clone()).collect::<Vec<_>>()
                 };
                 if self.devices.with_untracked(ids) != ids(&devices) {
@@ -975,7 +973,7 @@ impl Host {
                 let matches =
                     self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
                 if matches {
-                    if gannet_proto::shows_kept_pictures(&file.text)
+                    if alton_proto::shows_kept_pictures(&file.text)
                         && self.sent_along.with_untracked(|all| !all.contains_key(&session))
                     {
                         self.look_at_attached(&session);
@@ -1122,7 +1120,7 @@ impl Host {
     }
 
     /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
-    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<gannet_proto::Todo> {
+    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<alton_proto::Todo> {
         self.steps.with(|all| timeline::pinned_todos(all.get(session).map(Vec::as_slice).unwrap_or_default(), turn))
     }
 
@@ -1319,12 +1317,6 @@ impl Host {
         });
     }
 
-    pub(crate) fn save_role(&self, handle: &str, role: Option<RoleSpec>) {
-        self.client.with(|client| {
-            client.ask(Call::SaveRole { handle: handle.to_owned(), role });
-        });
-    }
-
     /// Runs `@handle` in `session`'s sidecar with `ask`, as a role's hook offered.
     pub(crate) fn run_role(&self, session: &SessionId, handle: &str, ask: String) {
         let call = Call::InvokeRole(InvokeRole {
@@ -1342,12 +1334,6 @@ impl Host {
     pub(crate) fn mute_role_hooks(&self, session: &SessionId, muted: bool) {
         self.client.with(|client| {
             client.ask(Call::MuteRoleHooks { session: session.clone(), muted });
-        });
-    }
-
-    pub(crate) fn restore_default_roles(&self) {
-        self.client.with(|client| {
-            client.ask(Call::RestoreDefaultRoles {});
         });
     }
 
@@ -1403,7 +1389,7 @@ impl Host {
         self.sending.set(true);
         let host = *self;
         self.task(async move {
-            let uploaded = off_thread(move || gannet_client::attach(&address, &files)).await;
+            let uploaded = off_thread(move || alton_client::attach(&address, &files)).await;
             host.sending.set(false);
             match uploaded {
                 Some(Ok(files)) => {
@@ -1641,7 +1627,7 @@ impl Host {
         self.saved.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
-            let fetched = off_thread(move || gannet_client::save(&asked, &called, &downloads())).await;
+            let fetched = off_thread(move || alton_client::save(&asked, &called, &downloads())).await;
             let called = name.rsplit('/').next().unwrap_or(&name).to_owned();
             let (now, says) = match fetched {
                 Some(Ok(place)) => {
@@ -1677,7 +1663,7 @@ impl Host {
         }
     }
 
-    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact), to display in Gannet.
+    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact), to display in Alton.
     pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
         let name = SharedString::from(linked_file_name(path));
         self.opened_file.set(Some(OpenedFile { session: session.clone(), path: path.to_owned(), name, loaded: None }));
@@ -1832,7 +1818,7 @@ impl Host {
     }
 
     pub(crate) fn host_id(&self) -> Option<HostId> {
-        gannet_link::host_of(self.place().home())
+        alton_link::host_of(self.place().home())
     }
 
     pub(crate) fn look_computers(&self) {
@@ -1874,9 +1860,9 @@ impl Host {
         self.invited.get()
     }
 
-    pub(crate) fn copy_long(&self, long: &gannet_link::Ticket) {
+    pub(crate) fn copy_long(&self, long: &alton_link::Ticket) {
         drop(set_clipboard(long.to_text()));
-        self.say("Copied. Paste it into Gannet on the other computer. It works once, for five minutes.");
+        self.say("Copied. Paste it into Alton on the other computer. It works once, for five minutes.");
     }
 
     pub(crate) fn name_device(&self, device: &DeviceId, name: String) {
@@ -1982,7 +1968,7 @@ impl Host {
     }
 
     pub(crate) fn computer(&self) -> Option<String> {
-        gannet_link::host_of(self.place().home()).map(|host| host.0)
+        alton_link::host_of(self.place().home()).map(|host| host.0)
     }
 
     pub(crate) fn stop_looking(&self) {
@@ -2205,7 +2191,7 @@ impl Host {
     pub(crate) fn add_project(&self) {
         let host = *self;
         self.task(async move {
-            let dialog = OpenDialog::folders().title("Add a folder to Gannet").button_label("Add");
+            let dialog = OpenDialog::folders().title("Add a folder to Alton").button_label("Add");
             match pick_paths(dialog).await {
                 Ok(Some(folders)) => {
                     for folder in folders {
@@ -2425,7 +2411,7 @@ impl Host {
         let agent = if starts { self.agent.get_untracked() } else { None };
         let (here, there): (Vec<Pointed>, Vec<Pointed>) = pointed.into_iter().partition(|at| at.home == home);
         let mentions: Vec<SessionId> = here.into_iter().map(|at| at.session).collect();
-        let there: Vec<(gannet_client::Host, SessionId, String)> =
+        let there: Vec<(alton_client::Host, SessionId, String)> =
             there.into_iter().map(|at| (at.host, at.session, at.on.to_string())).collect();
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
@@ -2439,7 +2425,6 @@ impl Host {
                 brought,
                 chosen: preferred,
                 agent,
-                worktree: branching.as_ref().is_some_and(|branching| *branching != Branching::Here),
                 branching,
                 ..Saying::default()
             };
@@ -2460,9 +2445,9 @@ impl Host {
         let host = *self;
         self.task(async move {
             let fetched = off_thread(move || {
-                let files = if crosses { gannet_client::attach(&address, &files)? } else { where_they_are(&files) };
-                let told = |(other, session, on): &(gannet_client::Host, SessionId, String)| {
-                    let (title, text) = gannet_client::describe(other, session)?;
+                let files = if crosses { alton_client::attach(&address, &files)? } else { where_they_are(&files) };
+                let told = |(other, session, on): &(alton_client::Host, SessionId, String)| {
+                    let (title, text) = alton_client::describe(other, session)?;
                     Ok(Brought { title, on: on.clone(), text })
                 };
                 let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
@@ -2910,7 +2895,7 @@ fn picture_bytes(src: &str, bg: [u8; 3]) -> Result<(Vec<u8>, &'static str), Stri
         return Ok((bytes, ext_for_mime(mime)));
     }
     let bytes = if src.starts_with("http://") {
-        gannet_client::fetch_bytes(src, MAX_IMAGE_BYTES)?
+        alton_client::fetch_bytes(src, MAX_IMAGE_BYTES)?
     } else if let Some(path) = local_file_path(src) {
         let meta = std::fs::metadata(&path).map_err(|_| "That picture is no longer on this computer.".to_owned())?;
         if meta.len() > MAX_IMAGE_BYTES as u64 {
@@ -2968,26 +2953,26 @@ mod tests {
 
     #[test]
     fn a_path_under_the_hosts_home_is_written_from_a_tilde_and_any_other_as_it_is() {
-        assert_eq!(from_home("/Users/ada/Code/gannet", "/Users/ada"), "~/Code/gannet");
+        assert_eq!(from_home("/Users/ada/Code/alton", "/Users/ada"), "~/Code/alton");
         assert_eq!(from_home("/Users/ada", "/Users/ada/"), "~");
         assert_eq!(from_home("/Users/adam/Code", "/Users/ada"), "/Users/adam/Code");
         assert_eq!(from_home("/opt/work", "/Users/ada"), "/opt/work");
-        assert_eq!(from_home(r"C:\Users\Ada\code\gannet", r"C:\Users\Ada"), r"~\code\gannet");
-        assert_eq!(from_home(r"E:\projects\gannet", r"C:\Users\Ada"), r"E:\projects\gannet");
+        assert_eq!(from_home(r"C:\Users\Ada\code\alton", r"C:\Users\Ada"), r"~\code\alton");
+        assert_eq!(from_home(r"E:\projects\alton", r"C:\Users\Ada"), r"E:\projects\alton");
         assert_eq!(from_home("/srv/x", "/"), "/srv/x");
     }
 
     #[test]
     fn once_the_host_has_updated_its_agents_the_screen_says_what_it_brought_or_what_went_wrong() {
         let before = [agent("Claude", "0.113.0"), agent("Codex", "2.12.1")];
-        assert_eq!(updated(&before, &before), "The agents Gannet installed are up to date.");
+        assert_eq!(updated(&before, &before), "The agents Alton installed are up to date.");
         let now = [agent("Claude", "0.114.0"), agent("Codex", "2.13.0")];
         assert_eq!(updated(&before, &now), "Updated Claude to 0.114.0 and Codex to 2.13.0.");
-        let failed = [AgentOffer { trouble: "Gannet could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
-        assert_eq!(updated(&before, &failed), "Gannet could not download Claude.");
-        assert_eq!(updated(&failed, &failed), "The agents Gannet installed are up to date.");
+        let failed = [AgentOffer { trouble: "Alton could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
+        assert_eq!(updated(&before, &failed), "Alton could not download Claude.");
+        assert_eq!(updated(&failed, &failed), "The agents Alton installed are up to date.");
         let none = [agent("Claude", ""), agent("Codex", "")];
-        assert!(updated(&none, &none).starts_with("Gannet has installed no agents here"));
+        assert!(updated(&none, &none).starts_with("Alton has installed no agents here"));
     }
 
     #[test]
@@ -3007,7 +2992,7 @@ mod tests {
         let expected = nsh_core::platform::clipboard::data_uri("image/png", &png);
         assert_eq!(picture_data_uri(&expected, bg).unwrap(), expected);
 
-        let path = std::env::temp_dir().join(format!("gannet-copy-test-{}.png", std::process::id()));
+        let path = std::env::temp_dir().join(format!("alton-copy-test-{}.png", std::process::id()));
         std::fs::write(&path, png).unwrap();
         let file_uri = nsh_core::platform::clipboard::file_url(&path.to_string_lossy());
         assert_eq!(picture_data_uri(&file_uri, bg).unwrap(), expected);

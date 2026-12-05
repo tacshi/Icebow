@@ -70,7 +70,7 @@ fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<
     app.wait_for("text:/^Nothing was done/")?;
     app.press("id:inbox >> The older one")?;
     say(&mut app, "Once more")?;
-    app.wait_for("text:/Gannet heard: “Once more”/")?;
+    app.wait_for("text:/Alton heard: “Once more”/")?;
     app.press("label:New session")?;
     app.type_text(LINE, "@")?;
     let (newer, older) = ("label:Point at The newer one", "label:Point at The older one");

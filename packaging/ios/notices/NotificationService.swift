@@ -1,5 +1,5 @@
-// Gannet's notice extension. A host seals what a notice it pushes says with the key this device gave
-// it, so that Apple's push service and Gannet's carry only "A session has news."; the extension opens
+// Alton's notice extension. A host seals what a notice it pushes says with the key this device gave
+// it, so that Apple's push service and Alton's carry only "A session has news."; the extension opens
 // it before iOS shows the notice. A notice it cannot open shows as it came.
 
 import CryptoKit
@@ -8,7 +8,7 @@ import UserNotifications
 
 final class NotificationService: UNNotificationServiceExtension {
     /// The group whose folder holds the key, shared with the app (`notices.key`).
-    static let group = "group.app.capyvibe.gannet"
+    static let group = "group.app.capyvibe.alton"
 
     override func didReceive(
         _ request: UNNotificationRequest,

@@ -1,4 +1,4 @@
-use gannet_proto::{GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
+use alton_proto::{GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -273,23 +273,9 @@ fn build_commands(
         }
         if let Some(is_pinned) = open_pinned {
             items.push(if is_pinned {
-                cmd(
-                    "pin",
-                    "Unpin session",
-                    "Remove this session from Pinned",
-                    "",
-                    Icon::Pin,
-                    CommandId::TogglePin,
-                )
+                cmd("pin", "Unpin session", "Remove this session from Pinned", "", Icon::Pin, CommandId::TogglePin)
             } else {
-                cmd(
-                    "pin",
-                    "Pin session",
-                    "Keep this session above Working",
-                    "",
-                    Icon::Pin,
-                    CommandId::TogglePin,
-                )
+                cmd("pin", "Pin session", "Keep this session above Working", "", Icon::Pin, CommandId::TogglePin)
             });
         }
         items.push(if is_muted {
@@ -593,339 +579,332 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         }
     });
     let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, palette_opens, palette_closes);
-    when(
-        on_screen,
-        move || {
-            let query = signal(String::new());
-            let selected = signal(0_usize);
-            let close = move || open.set(None);
+    when(on_screen, move || {
+        let query = signal(String::new());
+        let selected = signal(0_usize);
+        let close = move || open.set(None);
 
-            let mode = move || open.get().unwrap_or_else(|| last_mode.get());
+        let mode = move || open.get().unwrap_or_else(|| last_mode.get());
 
-            let snapshot = computed(move || {
-                let listed = actions.desk.sessions();
-                let recent_projects = actions.desk.recent_projects();
-                let mut hosts: Vec<Host> = Vec::new();
-                let mut host_index = |host: Host| {
-                    hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
-                        hosts.push(host);
-                        hosts.len() - 1
+        let snapshot = computed(move || {
+            let listed = actions.desk.sessions();
+            let recent_projects = actions.desk.recent_projects();
+            let mut hosts: Vec<Host> = Vec::new();
+            let mut host_index = |host: Host| {
+                hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
+                    hosts.push(host);
+                    hosts.len() - 1
+                })
+            };
+            let projects: Vec<ProjectEntry> = recent_projects
+                .into_iter()
+                .map(|(host, project, _)| {
+                    let host_idx = host_index(host);
+                    ProjectEntry {
+                        host_idx,
+                        id: project.id,
+                        name: project.name,
+                        path: host.written(&project.path).to_string(),
+                        computer: host.computer_name().to_string(),
+                    }
+                })
+                .collect();
+            let rows: Vec<SessionRow> = listed
+                .into_iter()
+                .map(|item| SessionRow {
+                    host_idx: host_index(item.host),
+                    muted: actions.desk.is_muted(&item.host, &item.session.id),
+                    computer: item.host.computer_name().to_string(),
+                    folder: item.session.projects.into_iter().next(),
+                    id: item.session.id,
+                    title: item.session.title,
+                    state: item.session.state,
+                    archived: item.session.archived,
+                    pinned: item.session.pinned,
+                    updated_ms: item.session.updated_ms,
+                })
+                .collect();
+            let current = actions.desk.current();
+            let open_session = current.open_session();
+            let has_open = open_session.is_some();
+            let open_pinned = open_session.as_ref().filter(|s| !s.archived && s.role.is_none()).map(|s| s.pinned);
+            let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
+            let github_enabled = current.github_enabled();
+            let github_shown = current.github_shown();
+            let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
+            if !github_enabled {
+                results.pull_request = None;
+            }
+            let entries = build_entries(
+                mode(),
+                &query.get(),
+                &projects,
+                &rows,
+                has_open,
+                open_pinned,
+                open_muted,
+                github_shown,
+                &results,
+            );
+            (entries, hosts)
+        });
+
+        let execute = move |index: usize| {
+            let (entries, hosts) = snapshot.get_untracked();
+            if let Some(entry) = entries.get(index) {
+                close();
+                run_entry(entry, actions, &hosts);
+            }
+        };
+
+        let placeholder = move || -> String {
+            match mode() {
+                Mode::All => "Search commands, sessions, and repos\u{2026}".to_owned(),
+                Mode::Sessions => "Search sessions or repos\u{2026}".to_owned(),
+            }
+        };
+
+        let search_bar = view()
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .px_3p5()
+            .h(px(48.0))
+            .border_b(px(1.0))
+            .border_color(|| theme().border)
+            .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+            .child(
+                input()
+                    .flex_1()
+                    .h(px(30.0))
+                    .value(move || query.get())
+                    .placeholder(placeholder)
+                    .auto_focus(true)
+                    .test_id("palette-input")
+                    .on_change(move |next: &str| {
+                        query.set(next.to_owned());
+                        selected.set(0);
                     })
-                };
-                let projects: Vec<ProjectEntry> = recent_projects
-                    .into_iter()
-                    .map(|(host, project, _)| {
-                        let host_idx = host_index(host);
-                        ProjectEntry {
-                            host_idx,
-                            id: project.id,
-                            name: project.name,
-                            path: host.written(&project.path).to_string(),
-                            computer: host.computer_name().to_string(),
+                    .on_submit(move |_: &str| execute(selected.get_untracked()))
+                    .on_key_press(move |key: &str| match key {
+                        "Escape" => close(),
+                        "ArrowDown" => {
+                            let len = snapshot.with_untracked(|(e, _)| e.len());
+                            if len > 0 {
+                                selected.update(|i| *i = (*i + 1) % len);
+                            }
                         }
-                    })
-                    .collect();
-                let rows: Vec<SessionRow> = listed
-                    .into_iter()
-                    .map(|item| SessionRow {
-                        host_idx: host_index(item.host),
-                        muted: actions.desk.is_muted(&item.host, &item.session.id),
-                        computer: item.host.computer_name().to_string(),
-                        folder: item.session.projects.into_iter().next(),
-                        id: item.session.id,
-                        title: item.session.title,
-                        state: item.session.state,
-                        archived: item.session.archived,
-                        pinned: item.session.pinned,
-                        updated_ms: item.session.updated_ms,
-                    })
-                    .collect();
-                let current = actions.desk.current();
-                let open_session = current.open_session();
-                let has_open = open_session.is_some();
-                let open_pinned = open_session
-                    .as_ref()
-                    .filter(|s| !s.archived && s.role.is_none())
-                    .map(|s| s.pinned);
-                let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
-                let github_enabled = current.github_enabled();
-                let github_shown = current.github_shown();
-                let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
-                if !github_enabled {
-                    results.pull_request = None;
-                }
-                let entries = build_entries(
-                    mode(),
-                    &query.get(),
-                    &projects,
-                    &rows,
-                    has_open,
-                    open_pinned,
-                    open_muted,
-                    github_shown,
-                    &results,
-                );
-                (entries, hosts)
-            });
-
-            let execute = move |index: usize| {
-                let (entries, hosts) = snapshot.get_untracked();
-                if let Some(entry) = entries.get(index) {
-                    close();
-                    run_entry(entry, actions, &hosts);
-                }
-            };
-
-            let placeholder = move || -> String {
-                match mode() {
-                    Mode::All => "Search commands, sessions, and repos\u{2026}".to_owned(),
-                    Mode::Sessions => "Search sessions or repos\u{2026}".to_owned(),
-                }
-            };
-
-            let search_bar = view()
-                .flex_row()
-                .items_center()
-                .gap_2p5()
-                .px_3p5()
-                .h(px(48.0))
-                .border_b(px(1.0))
-                .border_color(|| theme().border)
-                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
-                .child(
-                    input()
-                        .flex_1()
-                        .h(px(30.0))
-                        .value(move || query.get())
-                        .placeholder(placeholder)
-                        .auto_focus(true)
-                        .test_id("palette-input")
-                        .on_change(move |next: &str| {
-                            query.set(next.to_owned());
-                            selected.set(0);
-                        })
-                        .on_submit(move |_: &str| execute(selected.get_untracked()))
-                        .on_key_press(move |key: &str| match key {
-                            "Escape" => close(),
-                            "ArrowDown" => {
-                                let len = snapshot.with_untracked(|(e, _)| e.len());
-                                if len > 0 {
-                                    selected.update(|i| *i = (*i + 1) % len);
-                                }
+                        "ArrowUp" => {
+                            let len = snapshot.with_untracked(|(e, _)| e.len());
+                            if len > 0 {
+                                selected.update(|i| *i = if *i == 0 { len - 1 } else { *i - 1 });
                             }
-                            "ArrowUp" => {
-                                let len = snapshot.with_untracked(|(e, _)| e.len());
-                                if len > 0 {
-                                    selected.update(|i| *i = if *i == 0 { len - 1 } else { *i - 1 });
-                                }
+                        }
+                        _ => {}
+                    }),
+            )
+            .child(
+                nsh_base::button()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .h(px(24.0))
+                    .px_2p5()
+                    .rounded(|| corner(Corner::Small))
+                    .bg(|| theme().muted)
+                    .text_color(|| theme().muted_foreground)
+                    .hover(|s| s.text_color(|| theme().foreground))
+                    .on_press(move || {
+                        let next = match untracked(mode) {
+                            Mode::All => Mode::Sessions,
+                            Mode::Sessions => Mode::All,
+                        };
+                        open.set(Some(next));
+                        selected.set(0);
+                    })
+                    .child(label(
+                        move || -> SharedString {
+                            match mode() {
+                                Mode::All => "All".into(),
+                                Mode::Sessions => "Sessions".into(),
                             }
-                            _ => {}
-                        }),
-                )
-                .child(
-                    nsh_base::button()
-                        .flex_row()
+                        },
+                        Type::Micro,
+                    )),
+            );
+
+        let list = scroll().max_h(px(360.0)).child(dynamic(move || {
+            let (entries, _) = snapshot.get();
+            if entries.is_empty() {
+                let empty_copy = match mode() {
+                    Mode::All => "No matching commands, sessions, or repos.",
+                    Mode::Sessions => "No matching sessions or repos.",
+                };
+                return view()
+                    .py_8()
+                    .px_4()
+                    .items_center()
+                    .child(label(empty_copy, Type::Meta).text_color(|| theme().muted_foreground))
+                    .into_element();
+            }
+            let mut rows = Vec::with_capacity(entries.len() + 3);
+            let mut last_section: Option<Section> = None;
+            for (index, entry) in entries.into_iter().enumerate() {
+                let section = entry.kind.section();
+                if let Some(section) = section
+                    && last_section != Some(section)
+                {
+                    let first = index == 0;
+                    rows.push(
+                        view()
+                            .px_2p5()
+                            .pt(px(if first { 4.0 } else { 10.0 }))
+                            .pb_1()
+                            .child(
+                                label(section.title(), Type::Micro)
+                                    .font_weight(STRONG)
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .into_element(),
+                    );
+                    last_section = Some(section);
+                } else if section.is_none() && index > 0 {
+                    rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border).into_element());
+                }
+                let active = move || selected.get() == index;
+                let dot = match entry.kind {
+                    EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
+                    EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
+                    _ => None,
+                };
+                let leading = match dot {
+                    Some(color) => view()
+                        .w(px(16.0))
                         .items_center()
                         .justify_center()
-                        .h(px(24.0))
-                        .px_2p5()
-                        .rounded(|| corner(Corner::Small))
-                        .bg(|| theme().muted)
-                        .text_color(|| theme().muted_foreground)
-                        .hover(|s| s.text_color(|| theme().foreground))
-                        .on_press(move || {
-                            let next = match untracked(mode) {
-                                Mode::All => Mode::Sessions,
-                                Mode::Sessions => Mode::All,
-                            };
-                            open.set(Some(next));
-                            selected.set(0);
-                        })
-                        .child(label(
-                            move || -> SharedString {
-                                match mode() {
-                                    Mode::All => "All".into(),
-                                    Mode::Sessions => "Sessions".into(),
-                                }
-                            },
-                            Type::Micro,
-                        )),
-                );
-
-            let list = scroll().max_h(px(360.0)).child(dynamic(move || {
-                let (entries, _) = snapshot.get();
-                if entries.is_empty() {
-                    let empty_copy = match mode() {
-                        Mode::All => "No matching commands, sessions, or repos.",
-                        Mode::Sessions => "No matching sessions or repos.",
-                    };
-                    return view()
-                        .py_8()
-                        .px_4()
+                        .child(view().size(px(7.0)).rounded_full().bg(color))
+                        .into_element(),
+                    None => view()
+                        .w(px(16.0))
                         .items_center()
-                        .child(label(empty_copy, Type::Meta).text_color(|| theme().muted_foreground))
-                        .into_element();
-                }
-                let mut rows = Vec::with_capacity(entries.len() + 3);
-                let mut last_section: Option<Section> = None;
-                for (index, entry) in entries.into_iter().enumerate() {
-                    let section = entry.kind.section();
-                    if let Some(section) = section
-                        && last_section != Some(section)
-                    {
-                        let first = index == 0;
-                        rows.push(
-                            view()
-                                .px_2p5()
-                                .pt(px(if first { 4.0 } else { 10.0 }))
-                                .pb_1()
-                                .child(
-                                    label(section.title(), Type::Micro)
-                                        .font_weight(STRONG)
-                                        .text_color(|| theme().muted_foreground),
-                                )
-                                .into_element(),
-                        );
-                        last_section = Some(section);
-                    } else if section.is_none() && index > 0 {
-                        rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border).into_element());
-                    }
-                    let active = move || selected.get() == index;
-                    let dot = match entry.kind {
-                        EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
-                        EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
-                        _ => None,
-                    };
-                    let leading = match dot {
-                        Some(color) => view()
-                            .w(px(16.0))
-                            .items_center()
-                            .justify_center()
-                            .child(view().size(px(7.0)).rounded_full().bg(color))
-                            .into_element(),
-                        None => view()
-                            .w(px(16.0))
-                            .items_center()
-                            .justify_center()
-                            .text_color(|| theme().muted_foreground)
-                            .child(icon(entry.glyph, 14.0))
-                            .into_element(),
-                    };
-                    let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
-                    let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
-                    let shortcut = entry.shortcut;
-                    let title = entry.title.clone();
-                    let subtitle = entry.subtitle.clone();
-                    let row =
-                        nsh_base::button()
+                        .justify_center()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon(entry.glyph, 14.0))
+                        .into_element(),
+                };
+                let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
+                let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
+                let shortcut = entry.shortcut;
+                let title = entry.title.clone();
+                let subtitle = entry.subtitle.clone();
+                let row = nsh_base::button()
+                    .flex_row()
+                    .items_center()
+                    .gap_2p5()
+                    .px_2p5()
+                    .py_2()
+                    .rounded(|| corner(Corner::Medium))
+                    .style_when(active, |s| s.bg(|| theme().muted))
+                    .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+                    .on_press(move || execute(index))
+                    .child(leading)
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap_0p5()
+                            .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
+                            .child(
+                                label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        pinned_flag
+                            .then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))),
+                    )
+                    .child(
+                        muted_flag
+                            .then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))),
+                    )
+                    .child((!shortcut.is_empty()).then(|| {
+                        view()
                             .flex_row()
                             .items_center()
-                            .gap_2p5()
-                            .px_2p5()
-                            .py_2()
-                            .rounded(|| corner(Corner::Medium))
-                            .style_when(active, |s| s.bg(|| theme().muted))
-                            .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
-                            .on_press(move || execute(index))
-                            .child(leading)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .gap_0p5()
-                                    .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                                    .child(
-                                        label(subtitle, Type::Micro)
-                                            .number_of_lines(1)
-                                            .text_color(|| theme().muted_foreground),
-                                    ),
-                            )
-                            .child(pinned_flag.then(|| {
-                                view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))
-                            }))
-                            .child(muted_flag.then(|| {
-                                view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))
-                            }))
-                            .child((!shortcut.is_empty()).then(|| {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .min_w(px(22.0))
-                                    .h(px(22.0))
-                                    .px_1p5()
-                                    .rounded(|| corner(Corner::Small))
-                                    .border_1()
-                                    .border_color(|| theme().border)
-                                    .bg(|| theme().background)
-                                    .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
-                            }));
-                    rows.push(row.into_element());
-                }
-                view().p_2().gap_0p5().child(rows).into_element()
-            }));
+                            .justify_center()
+                            .min_w(px(22.0))
+                            .h(px(22.0))
+                            .px_1p5()
+                            .rounded(|| corner(Corner::Small))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().background)
+                            .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
+                    }));
+                rows.push(row.into_element());
+            }
+            view().p_2().gap_0p5().child(rows).into_element()
+        }));
 
-            let footer = view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .px_3p5()
-                .py_2()
-                .border_t(px(1.0))
-                .border_color(|| theme().border)
-                .bg(|| theme().muted.opacity(0.35))
-                .child(
-                    label("\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Run \u{00b7} Esc Close", Type::Micro)
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(
-                    label("\u{21e7}\u{2318}P Commands \u{00b7} \u{2318}K Sessions", Type::Micro)
-                        .text_color(|| theme().muted_foreground),
-                );
+        let footer = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_3p5()
+            .py_2()
+            .border_t(px(1.0))
+            .border_color(|| theme().border)
+            .bg(|| theme().muted.opacity(0.35))
+            .child(
+                label("\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Run \u{00b7} Esc Close", Type::Micro)
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(
+                label("\u{21e7}\u{2318}P Commands \u{00b7} \u{2318}K Sessions", Type::Micro)
+                    .text_color(|| theme().muted_foreground),
+            );
 
-            let card = view()
-                .w_full()
-                .max_w(px(540.0))
-                .overflow_hidden()
-                .rounded(|| corner(Corner::Largest))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .shadow_2xl()
-                .origin_top()
-                .bind_motion(&card_motion)
-                .test_id("command-palette")
-                .child(search_bar)
-                .child(list)
-                .child(footer);
+        let card = view()
+            .w_full()
+            .max_w(px(540.0))
+            .overflow_hidden()
+            .rounded(|| corner(Corner::Largest))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_2xl()
+            .origin_top()
+            .bind_motion(&card_motion)
+            .test_id("command-palette")
+            .child(search_bar)
+            .child(list)
+            .child(footer);
 
-            let backdrop = view()
-                .absolute()
-                .inset_0()
-                .focusable(false)
-                .bg(|| ink(Ink::Scrim).opacity(0.24))
-                .bind_motion(&backdrop_motion)
-                .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
-                .on_press(close);
+        let backdrop = view()
+            .absolute()
+            .inset_0()
+            .focusable(false)
+            .bg(|| ink(Ink::Scrim).opacity(0.24))
+            .bind_motion(&backdrop_motion)
+            .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+            .on_press(close);
 
-            let room = view()
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_start()
-                .pt(px(72.0))
-                .px_4()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(card);
+        let room = view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_start()
+            .pt(px(72.0))
+            .px_4()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(card);
 
-            view()
-                .absolute()
-                .inset_0()
-                .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
-                .child(backdrop)
-                .child(room)
-        },
-    )
+        view()
+            .absolute()
+            .inset_0()
+            .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+            .child(backdrop)
+            .child(room)
+    })
 }
 
 #[cfg(test)]
@@ -958,15 +937,15 @@ mod tests {
             ProjectEntry {
                 host_idx: 0,
                 id: ProjectId("p1".into()),
-                name: "Gannet".into(),
-                path: "~/code/Gannet".into(),
+                name: "Alton".into(),
+                path: "~/code/Alton".into(),
                 computer: "This Mac".into(),
             },
             ProjectEntry {
                 host_idx: 1,
                 id: ProjectId("p2".into()),
-                name: "Gannet".into(),
-                path: r"C:\dev\Gannet".into(),
+                name: "Alton".into(),
+                path: r"C:\dev\Alton".into(),
                 computer: "ROCKYPC".into(),
             },
             ProjectEntry {
@@ -981,7 +960,7 @@ mod tests {
             host_idx: 0,
             id: SessionId("w1".into()),
             title: "Bump nsh".into(),
-            folder: Some("Gannet".into()),
+            folder: Some("Alton".into()),
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
@@ -995,8 +974,8 @@ mod tests {
         let last_session = empty_all.iter().rposition(|e| matches!(e.kind, EntryKind::Session { .. })).unwrap();
         let first_repo = empty_all.iter().position(|e| matches!(e.kind, EntryKind::Project { .. })).unwrap();
         assert!(last_session < first_repo);
-        assert_eq!(empty_all[first_repo].title, "New session in Gannet");
-        assert_eq!(empty_all[first_repo].subtitle, "This Mac · ~/code/Gannet");
+        assert_eq!(empty_all[first_repo].title, "New session in Alton");
+        assert_eq!(empty_all[first_repo].subtitle, "This Mac · ~/code/Alton");
 
         // Listed after sessions when query is empty in Sessions mode, keeping ⌘1 on the first session
         let empty_sessions = build_entries(Mode::Sessions, "", &projects, &sessions, false, None, false, true, &none);
@@ -1005,18 +984,18 @@ mod tests {
         assert!(matches!(&empty_sessions[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
 
         // Matches repo name and appears first with computer + path subtitle
-        let by_name = build_entries(Mode::All, "gannet", &projects, &[], false, None, false, true, &none);
-        assert_eq!(by_name[0].title, "New session in Gannet");
-        assert_eq!(by_name[0].subtitle, "This Mac · ~/code/Gannet");
-        assert_eq!(by_name[1].title, "New session in Gannet");
-        assert_eq!(by_name[1].subtitle, r"ROCKYPC · C:\dev\Gannet");
+        let by_name = build_entries(Mode::All, "alton", &projects, &[], false, None, false, true, &none);
+        assert_eq!(by_name[0].title, "New session in Alton");
+        assert_eq!(by_name[0].subtitle, "This Mac · ~/code/Alton");
+        assert_eq!(by_name[1].title, "New session in Alton");
+        assert_eq!(by_name[1].subtitle, r"ROCKYPC · C:\dev\Alton");
 
         // A path alone does not find a repo
         let by_path = build_entries(Mode::All, "code", &projects, &[], false, None, false, true, &none);
         assert!(!by_path.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
 
         // Matches repo + computer in Sessions mode too
-        let by_host = build_entries(Mode::Sessions, "gannet rockypc", &projects, &[], false, None, false, true, &none);
+        let by_host = build_entries(Mode::Sessions, "alton rockypc", &projects, &[], false, None, false, true, &none);
         assert!(matches!(&by_host[0].kind, EntryKind::Project { host_idx: 1, id } if id.0 == "p2"));
 
         // Empty path falls back to computer name only
@@ -1030,15 +1009,15 @@ mod tests {
         let projects = vec![ProjectEntry {
             host_idx: 0,
             id: ProjectId("p1".into()),
-            name: "Gannet".into(),
-            path: "~/code/Gannet".into(),
+            name: "Alton".into(),
+            path: "~/code/Alton".into(),
             computer: "This Mac".into(),
         }];
         let session = |id: &str, title: &str| SessionRow {
             host_idx: 0,
             id: SessionId(id.into()),
             title: title.into(),
-            folder: Some("Gannet".into()),
+            folder: Some("Alton".into()),
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
@@ -1046,16 +1025,16 @@ mod tests {
             updated_ms: 1,
             muted: false,
         };
-        let sessions = vec![session("w1", "Bump nsh"), session("w2", "Gannet icon refresh")];
+        let sessions = vec![session("w1", "Bump nsh"), session("w2", "Alton icon refresh")];
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
         // Only the folder names the repo: the repo comes first, then sessions in it
-        let by_folder = build_entries(Mode::All, "gannet", &projects, &sessions[..1], false, None, false, true, &none);
+        let by_folder = build_entries(Mode::All, "alton", &projects, &sessions[..1], false, None, false, true, &none);
         assert!(is_repo(&by_folder[0]));
         assert!(matches!(&by_folder[1].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
 
         // A session's title matches too: the session comes first, the repo after the sessions
-        let by_title = build_entries(Mode::All, "gannet", &projects, &sessions, false, None, false, true, &none);
+        let by_title = build_entries(Mode::All, "alton", &projects, &sessions, false, None, false, true, &none);
         assert!(!is_repo(&by_title[0]));
         let repo_at = by_title.iter().position(is_repo).unwrap();
         assert_eq!(repo_at, 2);
@@ -1093,7 +1072,7 @@ mod tests {
             host_idx: 0,
             id: SessionId(id.into()),
             title: format!("Session {id}"),
-            folder: Some("Gannet".into()),
+            folder: Some("Alton".into()),
             computer: "ROCKYPC".into(),
             state,
             archived: false,
@@ -1126,7 +1105,7 @@ mod tests {
                 host_idx: 0,
                 id: SessionId("w73".into()),
                 title: "Session reset flicker on new session".into(),
-                folder: Some("Gannet".into()),
+                folder: Some("Alton".into()),
                 computer: "ROCKYPC".into(),
                 state: SessionState::Waiting,
                 archived: false,
@@ -1138,7 +1117,7 @@ mod tests {
                 host_idx: 0,
                 id: SessionId("w42".into()),
                 title: "New Session Experience Redesign".into(),
-                folder: Some("Gannet".into()),
+                folder: Some("Alton".into()),
                 computer: "ROCKYPC".into(),
                 state: SessionState::Done,
                 archived: false,
@@ -1173,7 +1152,8 @@ mod tests {
         assert!(matches!(dark[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
         // Sessions mode still omits commands
-        let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, None, false, true, &none);
+        let sessions_only =
+            build_entries(Mode::Sessions, "New session", &[], &sessions, false, None, false, true, &none);
         assert!(!sessions_only.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&sessions_only[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }

@@ -135,7 +135,7 @@ fn sizes(screen: &nsh_testing::Screen) -> Vec<String> {
 fn on_a_computer_a_shell_starts_at_the_size_its_pane_shows_it_at() -> Result<(), String> {
     use std::sync::{Arc, Mutex};
 
-    use gannet_client::{Client, Host, Link, Update};
+    use alton_client::{Client, Host, Link, Update};
 
     let bench = Bench::new("sized");
     let _host = bench.host(5);

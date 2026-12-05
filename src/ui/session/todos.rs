@@ -1,4 +1,4 @@
-use gannet_proto::{Todo, TodoState};
+use alton_proto::{Todo, TodoState};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
 

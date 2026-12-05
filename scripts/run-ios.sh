@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Gannet signed for development, with its alternate icons (scripts/ios-icons.sh) and its
+Builds Alton signed for development, with its alternate icons (scripts/ios-icons.sh) and its
 notice extension (scripts/ios-notices.sh), installs it on iPhones and iPads and opens it.
 
   scripts/run-ios.sh                    lists the paired devices and asks which
@@ -17,8 +17,8 @@ Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or En
 those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
 they can still be picked.
 
-Signing: GANNET_IOS_SIGN_IDENTITY (an "Apple Development: …" identity), GANNET_IOS_PROFILE (a
-development .mobileprovision) and GANNET_IOS_NOTICES_PROFILE (the notice extension's). Without
+Signing: ALTON_IOS_SIGN_IDENTITY (an "Apple Development: …" identity), ALTON_IOS_PROFILE (a
+development .mobileprovision) and ALTON_IOS_NOTICES_PROFILE (the notice extension's). Without
 them, the newest development profiles on this Mac that cover the app and the extension, and the
 identity of the app's team, are used. With none for the extension, it is left out, and notices
 pushed to the build show only that a session has news.
@@ -191,13 +191,13 @@ development_identities() {
 }
 
 resolve_signing() {
-  PROFILE="${GANNET_IOS_PROFILE:-}"
-  IDENTITY="${GANNET_IOS_SIGN_IDENTITY:-}"
+  PROFILE="${ALTON_IOS_PROFILE:-}"
+  IDENTITY="${ALTON_IOS_SIGN_IDENTITY:-}"
   local team="" found
   if [[ -z "$PROFILE" ]]; then
     found="$(find_profile "$APP_ID")"
     [[ -n "$found" ]] || die "no development provisioning profile for $APP_ID is on this Mac.
-Name one in GANNET_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
+Name one in ALTON_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
 and a device chosen)."
     PROFILE="${found%%$'\t'*}"
     team="${found##*$'\t'}"
@@ -207,14 +207,14 @@ and a device chosen)."
     IDENTITY="$(development_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
     [[ -n "$IDENTITY" ]] || IDENTITY="$(development_identities | head -n 1)"
     [[ -n "$IDENTITY" ]] || die "no \"Apple Development\" signing identity is in the keychain.
-Name one in GANNET_IOS_SIGN_IDENTITY."
+Name one in ALTON_IOS_SIGN_IDENTITY."
   fi
-  NOTICES_PROFILE="${GANNET_IOS_NOTICES_PROFILE:-}"
+  NOTICES_PROFILE="${ALTON_IOS_NOTICES_PROFILE:-}"
   if [[ -z "$NOTICES_PROFILE" ]]; then
     found="$(find_profile "$APP_ID.notices")"
     NOTICES_PROFILE="${found%%$'\t'*}"
   fi
-  WIDGETS_PROFILE="${GANNET_IOS_WIDGETS_PROFILE:-}"
+  WIDGETS_PROFILE="${ALTON_IOS_WIDGETS_PROFILE:-}"
   if [[ -z "$WIDGETS_PROFILE" ]]; then
     found="$(find_profile "$APP_ID.widgets")"
     WIDGETS_PROFILE="${found%%$'\t'*}"

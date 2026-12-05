@@ -1,4 +1,4 @@
-use gannet_proto::Instruction;
+use alton_proto::Instruction;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, switch, tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
@@ -464,7 +464,7 @@ pub fn note(says: impl IntoReactive<SharedString>) -> Text {
     label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground)
 }
 
-/// An inline toggle switch styled with Gannet's semantic tokens.
+/// An inline toggle switch styled with Alton's semantic tokens.
 pub fn toggle(
     name: impl Into<SharedString>,
     checked: impl Fn() -> bool + Copy + 'static,
@@ -1038,22 +1038,22 @@ pub fn kept_field(
 const WORDS: (f32, f32) = (88.0, 280.0);
 
 /// Words the person may change, in a field of several lines called `name`: Save keeps what they
-/// typed and Cancel lets it go; once their words differ from `gannets`, Gannet's own (none for
-/// words wholly theirs), a button puts Gannet's back.
+/// typed and Cancel lets it go; once their words differ from `altons`, Alton's own (none for
+/// words wholly theirs), a button puts Alton's back.
 pub fn kept_words(
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
-    gannets: impl Fn() -> SharedString + Copy + 'static,
+    altons: impl Fn() -> SharedString + Copy + 'static,
     invites: &'static str,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
-    kept_words_with(name, kept, gannets, invites, on_keep, None::<View>)
+    kept_words_with(name, kept, altons, invites, on_keep, None::<View>)
 }
 
 fn kept_words_with<E>(
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
-    gannets: impl Fn() -> SharedString + Copy + 'static,
+    altons: impl Fn() -> SharedString + Copy + 'static,
     invites: &'static str,
     on_keep: impl Fn(String) + Copy + 'static,
     leading: impl IntoChild<E>,
@@ -1076,10 +1076,10 @@ fn kept_words_with<E>(
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().background);
-    let theirs = move || !gannets().is_empty() && kept().trim() != gannets().trim();
+    let theirs = move || !altons().is_empty() && kept().trim() != altons().trim();
     let back = when(
         move || theirs() && !typing.differs(),
-        move || row_button("Use Gannet\u{2019}s words").on_press(move || on_keep(gannets().to_string())),
+        move || row_button("Use Alton\u{2019}s words").on_press(move || on_keep(altons().to_string())),
     );
     let cancel = when(move || typing.differs(), move || row_button("Cancel").on_press(move || typing.let_go()));
     let save =
@@ -1099,7 +1099,7 @@ fn kept_words_with<E>(
 
 /// Scope and word count shown on the compact second line of an instruction row.
 fn piece_meta(piece: &Instruction) -> SharedString {
-    let words = piece.yours.as_deref().unwrap_or(&piece.gannets).split_whitespace().count();
+    let words = piece.yours.as_deref().unwrap_or(&piece.altons).split_whitespace().count();
     let count = if words == 1 { "1 word".to_owned() } else { format!("{words} words") };
     if piece.goes_to.is_empty() {
         SharedString::from(count)
@@ -1108,7 +1108,7 @@ fn piece_meta(piece: &Instruction) -> SharedString {
     }
 }
 
-/// The pieces of what Gannet tells agents that the person may change, as a compact foldable list:
+/// The pieces of what Alton tells agents that the person may change, as a compact foldable list:
 /// each row toggles with a switch (matching Agents) and unfolds to edit or remove the template.
 /// Removed templates can be restored from a menu below the list.
 pub fn habits(
@@ -1209,7 +1209,7 @@ fn habit(
         .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
         .child(fold)
         .child(switch);
-    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.gannets.clone()));
+    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.altons.clone()));
     let details = when(
         move || opened.get(),
         move || {
@@ -1223,11 +1223,11 @@ fn habit(
                         .rounded(|| tokens::corner(Corner::Medium))
                         .bg(|| tokens::ink(Ink::AttentionWash))
                         .child(label(
-                            "Gannet\u{2019}s own words for this changed since you put yours in their place. They now say:",
+                            "Alton\u{2019}s own words for this changed since you put yours in their place. They now say:",
                             Type::Step,
                         ))
                         .child(
-                            label(text(|piece| piece.gannets.clone()), Type::Step)
+                            label(text(|piece| piece.altons.clone()), Type::Step)
                                 .text_pretty()
                                 .text_color(|| theme().muted_foreground),
                         )
@@ -1236,7 +1236,7 @@ fn habit(
                         )
                 },
             );
-            let gannets = text(|piece| piece.gannets.clone());
+            let altons = text(|piece| piece.altons.clone());
             let delete = danger_row_button("Delete").on_press(move || {
                 open.set(None);
                 on_delete(&id.get());
@@ -1244,7 +1244,7 @@ fn habit(
             let words = kept_words_with(
                 name.clone(),
                 kept,
-                gannets,
+                altons,
                 "Empty turns it off.",
                 move |words| on_keep(&id.get(), words),
                 delete,
@@ -1388,7 +1388,7 @@ fn restore_templates(
     .into_element()
 }
 
-/// The pieces of what Gannet tells agents that say how Gannet works, in Gannet's words, folded
+/// The pieces of what Alton tells agents that say how Alton works, in Alton's words, folded
 /// until opened.
 pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
     let open: Signal<Option<String>> = signal(None);
@@ -1433,7 +1433,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
             move || opened.get(),
             move || {
                 view().pl(px(24.0)).pb_3().pt_0p5().child(
-                    label(move || SharedString::from(piece.with(|piece| piece.gannets.clone())), Type::Step)
+                    label(move || SharedString::from(piece.with(|piece| piece.altons.clone())), Type::Step)
                         .text_pretty()
                         .text_color(|| theme().muted_foreground),
                 )
@@ -1778,9 +1778,9 @@ pub struct FolderBrowser<Said, Open, Take> {
     pub on_take: Take,
 }
 
-impl From<gannet_proto::FolderListing> for Listing {
-    fn from(said: gannet_proto::FolderListing) -> Self {
-        let folder = |entry: gannet_proto::FolderEntry| Folder {
+impl From<alton_proto::FolderListing> for Listing {
+    fn from(said: alton_proto::FolderListing) -> Self {
+        let folder = |entry: alton_proto::FolderEntry| Folder {
             name: entry.name.into(),
             path: entry.path.into(),
             repository: entry.repository,

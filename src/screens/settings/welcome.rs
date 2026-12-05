@@ -1,4 +1,4 @@
-//! Setting Gannet up, a step at a time, the first time it opens: where the person's agents work,
+//! Setting Alton up, a step at a time, the first time it opens: where the person's agents work,
 //! the agents themselves, the sessions they had in the agents' own apps, what agents may do on
 //! this computer, and a phone. Each step is a part of Settings shown in its turn: any can be
 //! passed by, and none is asked twice. A phone, or a computer that only looks in, sets up a new
@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use gannet_proto::{DeviceId, KeptFolder};
+use alton_proto::{DeviceId, KeptFolder};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -116,7 +116,7 @@ fn import_body(host: Host) -> impl IntoElement {
                 None => "No unimported sessions from Claude Code or Codex in that time.".to_owned(),
             },
             Some(all) => format!(
-                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Gannet keeps a \
+                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Alton keeps a \
                  copy, and the same agent picks each up again when you write in it.",
                 all.iter().map(KeptFolder::sessions).sum::<u32>(),
                 all.len()
@@ -203,7 +203,7 @@ fn import_body(host: Host) -> impl IntoElement {
         .child(folder_group(host, kept, passed))
 }
 
-/// The first question on a computer Gannet has never run on: whether the agents work here or on
+/// The first question on a computer Alton has never run on: whether the agents work here or on
 /// another computer this one only looks in on.
 pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let here = role_card(
@@ -504,7 +504,7 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
                 "No sessions from Claude Code or Codex in that time. New ones can still come in.".to_owned()
             }
             Some(all) => format!(
-                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Gannet keeps a \
+                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Alton keeps a \
                  copy, and the same agent picks each up again when you write in it.",
                 all.iter().map(KeptFolder::sessions).sum::<u32>(),
                 all.len()
@@ -561,7 +561,7 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
 fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     let devices = Devices {
         devices: move || {
-            let paired = |device: gannet_proto::Device| Paired {
+            let paired = |device: alton_proto::Device| Paired {
                 key: device.id.0.into(),
                 name: device.name.into(),
                 here: device.here,
@@ -572,12 +572,12 @@ fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'st
         on_invite: move || host.invite(),
         on_remove: move |device: &SharedString| host.remove_device(&DeviceId(device.to_string())),
         on_name: move |device: &SharedString, name: String| host.name_device(&DeviceId(device.to_string()), name),
-        on_copy: move |long: &gannet_link::Ticket| host.copy_long(long),
+        on_copy: move |long: &alton_link::Ticket| host.copy_long(long),
     };
     page(
         counted,
         "Take it with you",
-        "Open Gannet on your phone and pair it with this computer: it sees your sessions from anywhere, and tells \
+        "Open Alton on your phone and pair it with this computer: it sees your sessions from anywhere, and tells \
          you when one needs you.",
         group_of("Phones and other devices", spaced(view().mx(px(-6.0)).child(devices.rows()))),
         foot("Done", done, None),

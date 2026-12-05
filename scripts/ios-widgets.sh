@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Gannet's iOS Quota Widget extension (packaging/ios/widgets), which reads `quota.json`
-# from `group.app.capyvibe.gannet`, and the small framework the app calls to redraw it, and puts
+# Builds Alton's iOS Quota Widget extension (packaging/ios/widgets), which reads `quota.json`
+# from `group.app.capyvibe.alton`, and the small framework the app calls to redraw it, and puts
 # both in an iOS app `nsh package` built:
 #   scripts/ios-widgets.sh <app> -                       for the simulator, signed ad hoc
 #   scripts/ios-widgets.sh <app> <identity> <profile>    for devices, with the extension's profile
@@ -10,7 +10,7 @@ app="$1"
 identity="$2"
 profile="${3:-}"
 widgets="$ROOT/packaging/ios/widgets"
-name=GannetWidgets
+name=AltonWidgets
 appex="$app/PlugIns/$name.appex"
 
 if [[ "$identity" == - ]]; then
@@ -27,12 +27,12 @@ rm -rf "$appex"
 mkdir -p "$appex"
 xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
   -framework WidgetKit -framework SwiftUI -Xlinker -e -Xlinker _NSExtensionMain \
-  ${linked[@]+"${linked[@]}"} -o "$appex/$name" "$widgets/GannetQuotaWidget.swift"
+  ${linked[@]+"${linked[@]}"} -o "$appex/$name" "$widgets/AltonQuotaWidget.swift"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$(nsh_json build)/" -e "s/__PLATFORM__/$platform/" \
   -e "s/__SDK__/$sdk/" "$widgets/Info.plist" >"$appex/Info.plist"
 
 # WidgetKit's reload is Swift only: the app loads this framework by name to call it.
-reload=GannetWidgetReload
+reload=AltonWidgetReload
 framework="$app/Frameworks/$reload.framework"
 rm -rf "$framework"
 mkdir -p "$framework"

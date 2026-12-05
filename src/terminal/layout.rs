@@ -1,4 +1,4 @@
-use gannet_proto::{SessionId, Shell, TerminalId};
+use alton_proto::{SessionId, Shell, TerminalId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PaneId(pub u64);

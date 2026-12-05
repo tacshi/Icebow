@@ -5,18 +5,14 @@
 //! green dotted underlines for grammar issues, and supplies suggestions + Ignore/Learn actions
 //! for the right-click menu.
 
-use std::{
-    collections::BTreeMap,
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use nsh_base::rich_editor::{
     formats::MarkdownNames,
     model::{Fragment, Node},
     state::{
-        Decoration, DecorationSet, EditorState, EditorStateConfig, Plugin, PluginKey, PluginSpec,
-        PluginState, TextSelection, Transaction,
+        Decoration, DecorationSet, EditorState, EditorStateConfig, Plugin, PluginKey, PluginSpec, PluginState,
+        TextSelection, Transaction,
     },
     view::EditorSession,
 };
@@ -25,10 +21,8 @@ use serde_json::Value;
 const SPELL_PLUGIN_KEY: &str = "composer-spellcheck";
 const SPELL_META_KEY: &str = "composer-spellcheck-issues";
 
-const SPELLING_CLASS: &str =
-    "underline decoration-dotted decoration-destructive decoration-2 underline-offset-2";
-const GRAMMAR_CLASS: &str =
-    "underline decoration-dotted decoration-success decoration-2 underline-offset-2";
+const SPELLING_CLASS: &str = "underline decoration-dotted decoration-destructive decoration-2 underline-offset-2";
+const GRAMMAR_CLASS: &str = "underline decoration-dotted decoration-success decoration-2 underline-offset-2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IssueKind {
@@ -110,13 +104,7 @@ impl PluginSpec for SpellCheckPlugin {
         Some(Arc::new(SpellState::default()))
     }
 
-    fn apply_state(
-        &self,
-        tr: &Transaction,
-        value: &PluginState,
-        _old: &EditorState,
-        new: &EditorState,
-    ) -> PluginState {
+    fn apply_state(&self, tr: &Transaction, value: &PluginState, _old: &EditorState, new: &EditorState) -> PluginState {
         if let Some(fresh) = tr.get_meta_any::<Vec<Issue>>(SPELL_META_KEY) {
             return Arc::new(SpellState { issues: (*fresh).clone() });
         }
@@ -183,11 +171,7 @@ impl PluginSpec for SpellCheckPlugin {
 /// Returns the spell/grammar issue covering document position `pos`, if any.
 pub(super) fn issue_at(state: &EditorState, pos: usize) -> Option<Issue> {
     let spell = PluginKey::new(SPELL_PLUGIN_KEY).get_state::<SpellState>(state)?;
-    spell
-        .issues
-        .iter()
-        .find(|issue| pos >= issue.from && pos <= issue.to)
-        .cloned()
+    spell.issues.iter().find(|issue| pos >= issue.from && pos <= issue.to).cloned()
 }
 
 /// Applies fresh `issues` to `session` without adding an entry to the undo history.
@@ -211,9 +195,7 @@ pub(super) fn apply_spelling_issues(session: &EditorSession, spelling: Vec<Issue
     let state = session.state();
     let mut merged: Vec<Issue> = PluginKey::new(SPELL_PLUGIN_KEY)
         .get_state::<SpellState>(&state)
-        .map(|current| {
-            current.issues.iter().filter(|i| i.kind == IssueKind::Grammar).cloned().collect()
-        })
+        .map(|current| current.issues.iter().filter(|i| i.kind == IssueKind::Grammar).cloned().collect())
         .unwrap_or_default();
     merged.extend(spelling);
     merged.sort_by_key(|i| (i.from, i.to));
@@ -314,17 +296,12 @@ pub(super) fn replace_issue(session: &EditorSession, issue: &Issue, replacement:
         .ok()
         .map(|rp| {
             // Prefer marks of the text node right after `from` so bold/italic styling is kept.
-            rp.node_after()
-                .map(|node| node.marks().to_vec())
-                .unwrap_or_else(|| rp.marks().to_vec())
+            rp.node_after().map(|node| node.marks().to_vec()).unwrap_or_else(|| rp.marks().to_vec())
         })
         .unwrap_or_default();
     let schema = state.schema();
-    let nodes = if replacement.is_empty() {
-        Fragment::empty()
-    } else {
-        Fragment::from(vec![schema.text(replacement, marks)])
-    };
+    let nodes =
+        if replacement.is_empty() { Fragment::empty() } else { Fragment::from(vec![schema.text(replacement, marks)]) };
     let mut tr = state.tr();
     if tr.replace_with(issue.from, issue.to, nodes).is_err() {
         return false;
@@ -508,8 +485,8 @@ mod platform {
     use objc2::rc::Retained;
     use objc2_app_kit::NSSpellChecker;
     use objc2_foundation::{
-        NSArray, NSGrammarCorrections, NSGrammarRange, NSGrammarUserDescription, NSInteger,
-        NSRange, NSString, NSTextCheckingType, NSValue,
+        NSArray, NSGrammarCorrections, NSGrammarRange, NSGrammarUserDescription, NSInteger, NSRange, NSString,
+        NSTextCheckingType, NSValue,
     };
 
     use super::{CheckMode, IssueKind, RawIssue};
@@ -538,13 +515,9 @@ mod platform {
             }
             let checker = NSSpellChecker::sharedSpellChecker();
             let types = match mode {
-                CheckMode::SpellingOnly => {
-                    NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0
-                }
+                CheckMode::SpellingOnly => NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0,
                 CheckMode::Full => {
-                    NSTextCheckingType::Orthography.0
-                        | NSTextCheckingType::Spelling.0
-                        | NSTextCheckingType::Grammar.0
+                    NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0 | NSTextCheckingType::Grammar.0
                 }
             };
             let results = unsafe {
@@ -615,13 +588,7 @@ mod platform {
                                     })
                                     .unwrap_or_default()
                             };
-                            out.push(RawIssue {
-                                start,
-                                end,
-                                kind: IssueKind::Grammar,
-                                detail,
-                                suggestions,
-                            });
+                            out.push(RawIssue { start, end, kind: IssueKind::Grammar, detail, suggestions });
                             pushed_detail = true;
                         }
                     }
@@ -728,18 +695,12 @@ mod tests {
 
     fn test_schema() -> nsh_base::rich_editor::model::Schema {
         let kit = kit::starter_kit_extensions().into_iter().filter(|(name, _)| *name != "typography");
-        ExtensionManager::with_core(kit.map(|(_, ext)| ext).collect())
-            .expect("starter kit")
-            .schema()
-            .clone()
+        ExtensionManager::with_core(kit.map(|(_, ext)| ext).collect()).expect("starter kit").schema().clone()
     }
 
     fn doc_with_paragraph(schema: &nsh_base::rich_editor::model::Schema, text: &str) -> Node {
-        let content = if text.is_empty() {
-            Fragment::empty()
-        } else {
-            Fragment::from(vec![schema.text(text, Vec::new())])
-        };
+        let content =
+            if text.is_empty() { Fragment::empty() } else { Fragment::from(vec![schema.text(text, Vec::new())]) };
         let p = schema.node("paragraph", None, content, Vec::new()).unwrap();
         schema.node("doc", None, Fragment::from(vec![p]), Vec::new()).unwrap()
     }
@@ -753,22 +714,15 @@ mod tests {
             &mut ex,
         );
         let text = "Check @granualarity and https://exampel.com/foo and src/ui/line/composer.rs please";
-        let excluded_tokens: Vec<&str> =
-            ex.iter().map(|r| slice_utf16(text, r.start, r.end).unwrap()).collect();
-        assert_eq!(
-            excluded_tokens,
-            vec!["@granualarity", "https://exampel.com/foo", "src/ui/line/composer.rs"]
-        );
+        let excluded_tokens: Vec<&str> = ex.iter().map(|r| slice_utf16(text, r.start, r.end).unwrap()).collect();
+        assert_eq!(excluded_tokens, vec!["@granualarity", "https://exampel.com/foo", "src/ui/line/composer.rs"]);
     }
 
     #[test]
     fn suppresses_active_word_at_caret_and_shows_when_caret_moves() {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "small time granualarity.");
-        let state = EditorState::create(
-            EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()]),
-        )
-        .unwrap();
+        let state = EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()])).unwrap();
         let session = EditorSession::new(state, Default::default());
 
         // "granualarity" starts at UTF-16 offset 11 inside the paragraph (doc pos 12..24).
@@ -808,10 +762,7 @@ mod tests {
     fn suppresses_active_token_across_mid_word_punctuation() {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "don'");
-        let state = EditorState::create(
-            EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()]),
-        )
-        .unwrap();
+        let state = EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()])).unwrap();
         let session = EditorSession::new(state, Default::default());
 
         // "don" is doc pos 1..4; caret is at pos 5 right after the apostrophe.
@@ -853,19 +804,13 @@ mod tests {
         ] {
             let doc = doc_with_paragraph(&schema, text);
             let end_pos = 1 + utf16_len(text);
-            let mut state = EditorState::create(
-                EditorStateConfig::new(schema.clone()).doc(doc).plugins(vec![plugin()]),
-            )
-            .unwrap();
+            let mut state =
+                EditorState::create(EditorStateConfig::new(schema.clone()).doc(doc).plugins(vec![plugin()])).unwrap();
             let mut tr = state.tr();
             let sel = TextSelection::create(tr.doc(), end_pos, None);
             tr.set_selection(sel);
             state = state.apply(tr).unwrap();
-            assert_eq!(
-                caret_after_boundary(&state),
-                expected,
-                "unexpected caret_after_boundary for {text:?}"
-            );
+            assert_eq!(caret_after_boundary(&state), expected, "unexpected caret_after_boundary for {text:?}");
         }
     }
 
@@ -873,10 +818,7 @@ mod tests {
     fn apply_spelling_issues_preserves_existing_grammar_issues() {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "This is an test granualarity ");
-        let state = EditorState::create(
-            EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()]),
-        )
-        .unwrap();
+        let state = EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()])).unwrap();
         let session = EditorSession::new(state, Default::default());
 
         let grammar = Issue {
@@ -914,10 +856,7 @@ mod tests {
     fn replace_issue_updates_document_and_places_caret() {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "small time granualarity.");
-        let state = EditorState::create(
-            EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()]),
-        )
-        .unwrap();
+        let state = EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins(vec![plugin()])).unwrap();
         let session = EditorSession::new(state, Default::default());
         let issue = Issue {
             from: 12,
@@ -947,28 +886,19 @@ mod tests {
             .find(|issue| issue.word == "granualarity" && issue.kind == IssueKind::Spelling)
             .expect("macOS NSSpellChecker should flag 'granualarity'");
         let guesses = checker.guesses(&found.block_text, found.block_start, found.block_len);
-        assert!(
-            guesses.iter().any(|g| g == "granularity"),
-            "expected 'granularity' in guesses: {guesses:?}"
-        );
+        assert!(guesses.iter().any(|g| g == "granularity"), "expected 'granularity' in guesses: {guesses:?}");
 
         // Ignoring the word removes it from subsequent checks for this tag.
         checker.ignore_word("granualarity");
         let after = check_doc(&doc, &checker, CheckMode::Full);
-        assert!(
-            after.iter().all(|issue| issue.word != "granualarity"),
-            "ignored word should no longer be flagged"
-        );
+        assert!(after.iter().all(|issue| issue.word != "granualarity"), "ignored word should no longer be flagged");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_grammar_checker_flags_grammar_issue() {
         let schema = test_schema();
-        let doc = doc_with_paragraph(
-            &schema,
-            "This is an test. He went to the the store. I has a apple.",
-        );
+        let doc = doc_with_paragraph(&schema, "This is an test. He went to the the store. I has a apple.");
         let checker = Checker::new();
         let spelling_only = check_doc(&doc, &checker, CheckMode::SpellingOnly);
         assert!(
@@ -985,9 +915,6 @@ mod tests {
             grammar.iter().any(|g| g.word == "an" && g.suggestions.iter().any(|s| s == "a")),
             "expected grammar suggestion 'a' for 'an', got: {grammar:?}"
         );
-        assert!(
-            grammar.iter().any(|g| g.detail.is_some()),
-            "expected macOS grammar description, got: {grammar:?}"
-        );
+        assert!(grammar.iter().any(|g| g.detail.is_some()), "expected macOS grammar description, got: {grammar:?}");
     }
 }

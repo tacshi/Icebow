@@ -25,8 +25,8 @@ use nsh_base::{
             TextSelection, Transaction,
         },
         view::{
-            EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi,
-            RichEditorClasses, RichEditorPastedFiles, SessionEventKind, rich_editor,
+            EditorSession, NodeView, NodeViewCx, NodeViews, RichEditor, RichEditorApi, RichEditorClasses,
+            RichEditorPastedFiles, SessionEventKind, rich_editor,
         },
     },
     theme,
@@ -946,9 +946,7 @@ impl Composer {
                 return;
             };
             let suggestions = match issue.kind {
-                IssueKind::Spelling => {
-                    menu_checker.guesses(&issue.block_text, issue.block_start, issue.block_len)
-                }
+                IssueKind::Spelling => menu_checker.guesses(&issue.block_text, issue.block_start, issue.block_len),
                 IssueKind::Grammar => issue.suggestions.clone(),
             };
             spell_menu.set(Some(SpellMenu { at: event.page_position, issue, suggestions }));
@@ -1286,7 +1284,7 @@ mod tests {
             known.then(|| crate::ui::Named {
                 title: "Stable project sort order".into(),
                 folders: Vec::new(),
-                state: gannet_proto::SessionState::Done,
+                state: alton_proto::SessionState::Done,
             })
         }
 
@@ -1339,7 +1337,7 @@ mod tests {
 
     #[test]
     fn an_unknown_id_code_and_a_link_to_a_page_stay_words() {
-        for text in ["w9 is gone", "Merged `gannet/w12` and `w12`", "See [@docs](https://example.com)", "gannet/w12"] {
+        for text in ["w9 is gone", "Merged `alton/w12` and `w12`", "See [@docs](https://example.com)", "alton/w12"] {
             let (chips, written) = put_in(text);
             assert!(chips.is_empty(), "{text}: {chips:?}");
             assert_eq!(written, text);

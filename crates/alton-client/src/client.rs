@@ -1,0 +1,923 @@
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use alton_link::{Code, DialError, Doors, Given, Invitation, Line};
+use alton_proto::{Answer, Call, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode};
+
+use crate::{
+    link::{By, CanvasRef, Link, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update},
+    pair,
+    sessions::{Heard, Sessions},
+};
+
+const RETRY: Duration = Duration::from_millis(1000);
+const ANSWERS: Duration = Duration::from_secs(3);
+
+pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Alton. Update the older one.";
+const UNANSWERED: &str = "The connection to the host was lost before it answered.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Host {
+    Here(PathBuf),
+    Linked { home: PathBuf, code: Option<String>, name: String },
+}
+
+struct Out {
+    send: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    hang_up: Arc<dyn Fn() + Send + Sync>,
+}
+
+struct Shared {
+    out: Mutex<Option<Out>>,
+    code: Mutex<Option<String>>,
+    next_id: AtomicU64,
+    watched: Mutex<Vec<SessionId>>,
+    following: Mutex<Vec<TerminalId>>,
+    /// The push token this device gave (`Call::Push`), or that it took back (`Call::Unpush`),
+    /// said again on each connection.
+    pushed: Mutex<Option<Call>>,
+    asked: Mutex<Vec<Asked>>,
+    closed: AtomicBool,
+    doors: Doors,
+    heard: AtomicU64,
+    again: AtomicBool,
+}
+
+/// A call the host is to answer on this connection, and what it is.
+struct Asked {
+    id: u64,
+    asking: Asking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    /// It carries what the person said.
+    Said,
+    /// It gives (or takes back) the push token of this device, which a host that does not push
+    /// refuses.
+    Push,
+    Other,
+}
+
+impl Shared {
+    fn ask_with_id(&self, id: u64, call: Call) -> bool {
+        let Ok(value) = serde_json::to_value(Frame::Req { id, call }) else { return false };
+        let bytes = encode(&value);
+        let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(out) = out.as_ref() else { return false };
+        let Some(send) = &out.send else { return false };
+        match send.try_send(bytes) {
+            Ok(()) => true,
+            Err(_) => {
+                (out.hang_up)();
+                false
+            }
+        }
+    }
+
+    fn ask(&self, call: Call) -> bool {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.ask_with_id(id, call)
+    }
+
+    fn act(&self, call: Call) -> bool {
+        let asking = if matches!(call, Call::Push { .. } | Call::Unpush {}) { Asking::Push } else { Asking::Other };
+        self.awaited(call, asking).is_some()
+    }
+
+    /// Asks `call` and keeps its id until the host answers it or the connection goes; none when
+    /// there is no connection to ask it on.
+    fn awaited(&self, call: Call, asking: Asking) -> Option<u64> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut pending = self.asked();
+        if !self.ask_with_id(id, call) {
+            return None;
+        }
+        pending.push(Asked { id, asking });
+        Some(id)
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Vec<Asked>> {
+        self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The call `id` the host has answered, if it was asked on this connection.
+    fn answered(&self, id: u64) -> Option<Asked> {
+        let mut asked = self.asked();
+        let at = asked.iter().position(|kept| kept.id == id)?;
+        Some(asked.swap_remove(at))
+    }
+
+    /// What the person said that the host had not answered when the connection went: it never will.
+    fn unanswered(&self) -> Vec<Said> {
+        self.asked().drain(..).filter(|asked| asked.asking == Asking::Said).map(|asked| Said(asked.id)).collect()
+    }
+
+    fn follow(&self, terminal: &TerminalId, following: bool) {
+        let mut all = self.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        all.retain(|kept| kept != terminal);
+        if following {
+            all.push(terminal.clone());
+        }
+    }
+
+    fn watch(&self, session: &SessionId) {
+        let mut watched = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !watched.contains(session) {
+            watched.push(session.clone());
+            drop(watched);
+            self.ask(Call::Watch { session: session.clone(), cursor: None });
+        }
+    }
+
+    fn hang_up(&self, again: bool) {
+        let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(out) = out {
+            self.again.store(again, Ordering::Relaxed);
+            (out.hang_up)();
+        }
+    }
+
+    fn look_again(&self) {
+        let heard = self.heard.load(Ordering::Relaxed);
+        if !self.ask(Call::Devices {}) {
+            return;
+        }
+        let asked = Instant::now();
+        while asked.elapsed() < ANSWERS {
+            if self.heard.load(Ordering::Relaxed) != heard {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.hang_up(true);
+    }
+}
+
+pub struct Client {
+    host: Host,
+    shared: Arc<Shared>,
+}
+
+impl Client {
+    pub fn connect(host: Host, hear: impl FnMut(Update) + Send + 'static) -> Self {
+        let code = match &host {
+            Host::Linked { code, .. } => code.clone(),
+            Host::Here(_) => None,
+        };
+        let shared = Arc::new(Shared {
+            out: Mutex::new(None),
+            code: Mutex::new(code),
+            next_id: AtomicU64::new(1),
+            watched: Mutex::new(Vec::new()),
+            following: Mutex::new(Vec::new()),
+            pushed: Mutex::new(None),
+            asked: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            doors: Doors::default(),
+            heard: AtomicU64::new(0),
+            again: AtomicBool::new(false),
+        });
+        let keeper = Keeper {
+            host: host.clone(),
+            shared: shared.clone(),
+            hear: Box::new(hear),
+            sessions: Sessions::default(),
+            timelines: HashMap::new(),
+            dialed: None,
+        };
+        std::thread::spawn(move || keeper.keep());
+        Self { host, shared }
+    }
+
+    pub fn pair(&self, code: &str) {
+        *self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(code.trim().to_owned());
+    }
+
+    pub fn ask(&self, call: Call) -> bool {
+        match call {
+            Call::Subscribe { .. } => false,
+            Call::Watch { session, .. } => {
+                self.shared.watch(&session);
+                true
+            }
+            Call::Settle { .. } | Call::SettleHelper { .. } | Call::InFront {} => self.shared.ask(call),
+            Call::AttachTerminal { ref terminal } => {
+                self.shared.follow(terminal, true);
+                self.shared.act(call)
+            }
+            Call::DetachTerminal { ref terminal } | Call::CloseTerminal { ref terminal } => {
+                self.shared.follow(terminal, false);
+                self.shared.act(call)
+            }
+            Call::Push { .. } | Call::Unpush {} => {
+                *self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(call.clone());
+                self.shared.act(call)
+            }
+            call => self.shared.act(call),
+        }
+    }
+
+    /// Gives the host what the person said, as a `Call::Send` or a `Call::Rewind` that goes on
+    /// with it. What becomes of it is heard as `Update::Taken` or `Update::Unsent` with what this
+    /// gives back, or it is none when there is no connection to give it on.
+    pub fn say(&self, call: Call) -> Option<Said> {
+        self.shared.awaited(call, Asking::Said).map(Said)
+    }
+}
+
+impl Client {
+    pub fn close(&self) {
+        self.shared.closed.store(true, Ordering::Relaxed);
+        self.shared.hang_up(false);
+    }
+
+    pub fn forget(&self) {
+        if let Host::Linked { home, .. } = &self.host {
+            alton_link::unpair(home);
+            self.shared.hang_up(false);
+        }
+    }
+
+    pub fn awake(&self) {
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            shared.doors.reopen();
+            shared.look_again();
+        });
+    }
+
+    /// Opens a local loopback port forwarding to `remote_port` on this host, returning the local port.
+    pub fn forward(&self, remote_port: u16) -> Result<u16, String> {
+        match &self.host {
+            Host::Here(_) => Ok(remote_port),
+            Host::Linked { .. } => self
+                .shared
+                .doors
+                .forward(remote_port)
+                .map_err(|why| format!("Could not forward port {remote_port}: {why}")),
+        }
+    }
+
+    /// Stops forwarding `remote_port` on this host.
+    pub fn stop_forward(&self, remote_port: u16) {
+        self.shared.doors.close(remote_port);
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[derive(Default)]
+struct Timeline {
+    replaying: bool,
+    cursor: Option<Seq>,
+    steps: Vec<Step>,
+}
+
+struct Keeper {
+    host: Host,
+    shared: Arc<Shared>,
+    hear: Box<dyn FnMut(Update) + Send>,
+    sessions: Sessions,
+    timelines: HashMap<SessionId, Timeline>,
+    dialed: Option<HostId>,
+}
+
+impl Keeper {
+    fn closed(&self) -> bool {
+        self.shared.closed.load(Ordering::Relaxed)
+    }
+
+    fn kept(&self) -> Option<&PathBuf> {
+        match &self.host {
+            Host::Linked { home, .. } => Some(home),
+            Host::Here(_) => None,
+        }
+    }
+
+    fn named(&mut self, name: Option<String>) {
+        let Some(name) = name.filter(|name| !name.trim().is_empty()) else { return };
+        if let Some(home) = self.kept() {
+            alton_link::keep_host_name(home, &name);
+        }
+        (self.hear)(Update::Host(name));
+    }
+
+    fn moved(&self, reach: &[String]) {
+        if let (Some(home), Some(host)) = (self.kept(), &self.dialed) {
+            alton_link::keep_reach(home, host, reach);
+        }
+    }
+
+    fn keep(mut self) {
+        if let Some(name) = self.kept().and_then(|home| alton_link::host_name(home)) {
+            (self.hear)(Update::Host(name));
+        }
+        (self.hear)(Update::Link(Link::Connecting));
+        let mut last = None;
+        while !self.closed() {
+            let link = self.connection().unwrap_or_else(Link::Lost);
+            for (session, timeline) in &mut self.timelines {
+                if std::mem::take(&mut timeline.replaying) {
+                    (self.hear)(Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
+                }
+            }
+            if let Some(out) = self.shared.out.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                (out.hang_up)();
+            }
+            for said in self.shared.unanswered() {
+                (self.hear)(Update::Unsent { said, why: UNANSWERED.to_owned() });
+            }
+            if self.closed() {
+                return;
+            }
+            let again = self.shared.again.swap(false, Ordering::Relaxed);
+            let link = if again { Link::Connecting } else { link };
+            if last.as_ref() != Some(&link) {
+                (self.hear)(Update::Link(link.clone()));
+                last = Some(link);
+            }
+            if !again {
+                std::thread::sleep(RETRY);
+            }
+        }
+    }
+
+    fn reach(&mut self) -> Result<Line, Link> {
+        match &self.host {
+            Host::Here(home) => alton_link::reach_locally(home).map_err(|_| Link::NoHost),
+            Host::Linked { home, name, .. } => {
+                let code = self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+                if let Some(code) = code {
+                    let paired = pair::given(&code).and_then(|given| pair::pair(&given, name, |_| Ok(home.clone())));
+                    if let Err(why) = paired {
+                        (self.hear)(Update::Refused(why));
+                    }
+                }
+                self.dialed = alton_link::host_of(home);
+                match alton_link::dial(home) {
+                    Ok(line) => Ok(line),
+                    Err(DialError::Unpaired) => {
+                        self.sessions = Sessions::default();
+                        self.timelines.clear();
+                        Err(Link::Unpaired)
+                    }
+                    Err(DialError::Unreachable) => Err(Link::Unreachable),
+                    Err(DialError::Device(why)) => Err(Link::Lost(format!("This device could not start: {why}."))),
+                }
+            }
+        }
+    }
+
+    fn connection(&mut self) -> Result<Link, String> {
+        let Line { read: mut stream, write, hang_up, way } = match self.reach() {
+            Ok(line) => line,
+            Err(link) => return Ok(link),
+        };
+        let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
+        let mut write = write;
+        let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(128);
+        let stop = hang_up.clone();
+        {
+            let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
+            if self.closed() {
+                hang_up();
+                return Err(UNANSWERED.into());
+            }
+            // Publish the shutdown handle before waiting for the handshake.
+            *out = Some(Out { send: None, hang_up: hang_up.clone() });
+        }
+        let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
+        let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
+        if write.write_all(&encode(&hello)).is_err() {
+            hang_up();
+            return Err("The connection to the host was lost.".to_owned());
+        }
+        let mut reader = Reader::default();
+        match next(&mut stream, &mut reader) {
+            Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
+                if let Some(way) = way {
+                    self.shared.doors.go(way);
+                }
+                (self.hear)(Update::ShowsScreen(theirs.shows_screen()));
+                (self.hear)(Update::ChoosesBranches(theirs.chooses_branches()));
+                (self.hear)(Update::RunsJobs(theirs.runs_jobs()));
+                self.named(theirs.name);
+                if let Some(home) = theirs.home {
+                    (self.hear)(Update::Home(home));
+                }
+            }
+            Ok(Frame::Bye { reason }) => {
+                hang_up();
+                return Err(reason);
+            }
+            Ok(_) => {
+                hang_up();
+                return Err(VERSIONS.into());
+            }
+            Err(why) => {
+                hang_up();
+                return Err(why);
+            }
+        }
+        std::thread::Builder::new()
+            .name("alton writer".into())
+            .spawn(move || {
+                for bytes in queued {
+                    if write.write_all(&bytes).is_err() {
+                        stop();
+                        break;
+                    }
+                }
+            })
+            .map_err(|why| why.to_string())?;
+        {
+            let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(out) = out.as_mut() else { return Err(UNANSWERED.into()) };
+            out.send = Some(send);
+        }
+        self.shared.heard.fetch_add(1, Ordering::Relaxed);
+        (self.hear)(Update::Link(Link::Connected));
+        self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
+        self.shared.act(Call::Devices {});
+        self.shared.act(Call::Terminals {});
+        let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        for terminal in following {
+            self.shared.act(Call::AttachTerminal { terminal });
+        }
+        let pushed = self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        if let Some(pushed) = pushed {
+            self.shared.act(pushed);
+        }
+        let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        for session in watched {
+            let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
+            self.shared.ask(Call::Watch { session, cursor });
+        }
+        loop {
+            let frame = next(&mut stream, &mut reader)?;
+            self.shared.heard.fetch_add(1, Ordering::Relaxed);
+            match frame {
+                Frame::Event(event) => match self.sessions.hear(event) {
+                    Heard::Sessions => (self.hear)(Update::Sessions(self.sessions.list().to_vec())),
+                    Heard::Projects => (self.hear)(Update::Projects(self.sessions.projects().to_vec())),
+                    Heard::Devices(devices) => (self.hear)(Update::Devices(devices)),
+                    Heard::Everything => {
+                        (self.hear)(Update::Projects(self.sessions.projects().to_vec()));
+                        (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
+                    }
+                    Heard::Stale => {}
+                    Heard::Gap => {
+                        self.shared.ask(Call::Subscribe { cursor: None });
+                    }
+                },
+                Frame::ResponsePart { .. } | Frame::EventPart { .. } => {
+                    return Err("Incomplete event from the host.".into());
+                }
+                Frame::Replay { session, finished } => {
+                    let timeline = self.timelines.entry(session.clone()).or_default();
+                    timeline.replaying = !finished;
+                    if finished {
+                        (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                    }
+                }
+                Frame::Item { session, seq, at, item } => {
+                    let timeline = self.timelines.entry(session.clone()).or_default();
+                    if timeline.cursor.is_none_or(|heard| seq > heard) {
+                        timeline.cursor = Some(seq);
+                        let step = |text: String, by: By| Step {
+                            text,
+                            by,
+                            about: Vec::new(),
+                            from: None,
+                            drawn: None,
+                            canvas: None,
+                            role: None,
+                            spawned: None,
+                            offer: None,
+                            files: Vec::new(),
+                            mentions: Vec::new(),
+                            todos: Vec::new(),
+                            at,
+                            seq: seq.0,
+                            point: None,
+                        };
+                        match item {
+                            Item::Step { text, moment } => {
+                                timeline.steps.push(step(text, if moment { By::Moment } else { By::Agent }));
+                            }
+                            Item::Withdrawn { held } => {
+                                (self.hear)(Update::Delivery { session, held, turn: None });
+                                continue;
+                            }
+                            Item::Said { delivery, text, about, from, files } => {
+                                if let Some(delivery) = delivery {
+                                    (self.hear)(Update::Delivery {
+                                        session: session.clone(),
+                                        held: delivery.held,
+                                        turn: Some(delivery.turn),
+                                    });
+                                }
+                                timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
+                            }
+                            Item::Mentions { sessions } => {
+                                timeline.steps.push(Step { mentions: sessions, ..step(String::new(), By::Mentions) });
+                            }
+                            Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
+                            Item::Visual { title, svg } => {
+                                timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
+                            }
+                            Item::Canvas { producer, id, title, rev } => {
+                                timeline.steps.push(Step {
+                                    canvas: Some(CanvasRef { producer, id, rev }),
+                                    ..step(title, By::Canvas)
+                                });
+                            }
+                            Item::Role { handle, label, agent, child, asked } => {
+                                timeline.steps.push(Step {
+                                    role: Some(RoleRef { handle, label, agent, child }),
+                                    ..step(asked, By::Role)
+                                });
+                            }
+                            Item::Spawned { child, computer, here, agent, model, effort, swapped_from, asked } => {
+                                timeline.steps.push(Step {
+                                    spawned: Some(SpawnedRef {
+                                        child,
+                                        computer,
+                                        here,
+                                        agent,
+                                        model,
+                                        effort,
+                                        swapped_from,
+                                    }),
+                                    ..step(asked, By::Spawned)
+                                });
+                            }
+                            Item::RoleOffer { handle, label, event, why, ask } => {
+                                timeline.steps.push(Step {
+                                    offer: Some(RoleOfferRef { handle, label, event, why }),
+                                    ..step(ask, By::RoleOffer)
+                                });
+                            }
+                            Item::Todos { items } => {
+                                timeline.steps.push(Step { todos: items, ..step(String::new(), By::Todos) });
+                            }
+                            Item::Proposal { text } => timeline.steps.push(step(text, By::Proposal)),
+                            Item::Picture { file } => {
+                                timeline.steps.push(Step { files: vec![file.clone()], ..step(file.name, By::Picture) });
+                            }
+                            Item::Message { text, turn } => {
+                                timeline.steps.push(step(text.clone(), By::Answer));
+                                (self.hear)(Update::Message { session: session.clone(), text, turn });
+                            }
+                            Item::Point { of, point } => {
+                                let said =
+                                    timeline.steps.iter_mut().find(|step| step.seq == of && step.by == By::Person);
+                                let Some(said) = said else { continue };
+                                said.point = Some(point);
+                            }
+                            Item::Rewound { to } => timeline.steps.retain(|step| step.seq < to),
+                            Item::Unknown => continue,
+                        }
+                        if !timeline.replaying {
+                            (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                        }
+                    }
+                }
+                Frame::Saying { session, text } => (self.hear)(Update::Saying { session, text }),
+                Frame::Busy { session, text } => (self.hear)(Update::Busy { session, text }),
+                Frame::Res { id, answer } => self.answered(id, answer),
+                Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
+                Frame::Reach { reach } => self.moved(&reach),
+                Frame::Asking { asking } => (self.hear)(Update::Asking(asking)),
+                Frame::Activity(activity) => (self.hear)(Update::Activity(activity)),
+                Frame::Output { terminal, data, fresh } => {
+                    (self.hear)(Update::Output { terminal, data: data.0, fresh })
+                }
+                Frame::Copied { terminal, text } => (self.hear)(Update::Copied { terminal, text }),
+                Frame::Terminals { terminals } => (self.hear)(Update::Terminals(terminals)),
+                Frame::Simulators { simulators } => (self.hear)(Update::Simulators(simulators)),
+                Frame::Canvas { canvas } => (self.hear)(Update::Canvas(canvas)),
+                Frame::CanvasRemoved { scope, producer, id } => {
+                    (self.hear)(Update::CanvasRemoved { scope, producer, id })
+                }
+                Frame::Bye { reason } => return Err(reason),
+                Frame::Hello(_) | Frame::Req { .. } => {}
+            }
+        }
+    }
+
+    fn result_address(&mut self, address: &str) -> Option<String> {
+        let resolve = || {
+            let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+            if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+                return None;
+            }
+            let port = port.parse().ok()?;
+            let port = match &self.host {
+                Host::Here(_) => port,
+                Host::Linked { .. } => self.shared.doors.to(port).ok()?,
+            };
+            Some(format!("http://127.0.0.1:{port}/{path}"))
+        };
+        let reached = resolve();
+        if reached.is_none() {
+            (self.hear)(Update::Refused("Could not open a connection to this result. Try opening it again.".into()));
+        }
+        reached
+    }
+
+    fn answered(&mut self, id: u64, answer: Answer) {
+        let Some(asked) = self.shared.answered(id) else { return };
+        match answer {
+            Answer::Ok(value) => {
+                if asked.asking == Asking::Said {
+                    (self.hear)(Update::Taken(Said(id)));
+                }
+                if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
+                    let session = SessionId(session.to_owned());
+                    self.shared.watch(&session);
+                    (self.hear)(Update::Started(session.clone()));
+                    let (turn, held) = (value["turn"].as_u64(), value["held"].as_str().map(str::to_owned));
+                    if turn.is_some() || held.is_some() {
+                        (self.hear)(Update::Sent {
+                            session,
+                            turn,
+                            held,
+                            tracks_delivery: value["tracks_delivery"] == true,
+                        });
+                    }
+                }
+                if let Some(of) = value["of"].as_str()
+                    && value.get("openers").is_some()
+                {
+                    let openers = serde_json::from_value(value["openers"].clone()).unwrap_or_default();
+                    let opener = value["opener"].as_str().map(str::to_owned);
+                    (self.hear)(Update::Opened { session: SessionId(of.to_owned()), openers, opener });
+                }
+                if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
+                    self.shared.follow(&shell.id, true);
+                    let tag = value["tag"].as_str().map(str::to_owned);
+                    (self.hear)(Update::TerminalOpened { shell, tag });
+                }
+                if let Ok(terminals) = serde_json::from_value(value["terminals"].clone()) {
+                    (self.hear)(Update::Terminals(terminals));
+                }
+                if let Ok(devices) = serde_json::from_value(value["devices"].clone()) {
+                    (self.hear)(Update::Devices(devices));
+                }
+                let code = value["code"].as_str().and_then(Code::parse);
+                let long = value["long"].as_str().and_then(|long| Given::parse(long).ok());
+                if let (Some(code), Some(Given::Far(long))) = (code, long) {
+                    (self.hear)(Update::Invited(Invitation { code, long }));
+                }
+                if let Some(pushes) = value["pushes"].as_bool() {
+                    (self.hear)(Update::Pushes(pushes));
+                }
+                if let Some(relays) = value["relays"].as_str() {
+                    (self.hear)(Update::Relays(relays.to_owned()));
+                }
+                if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
+                    (self.hear)(Update::Settings(Box::new(settings)));
+                }
+                if let Ok(permissions) = serde_json::from_value(value["permissions"].clone()) {
+                    (self.hear)(Update::Permissions(permissions));
+                }
+                if let (Ok(host), Ok(reach)) =
+                    (serde_json::from_value(value["host"].clone()), serde_json::from_value(value["reach"].clone()))
+                {
+                    (self.hear)(Update::Reach { host, reach, name: value["name"].as_str().map(str::to_owned) });
+                }
+                if let Ok(screen) = serde_json::from_value(value["screen"].clone()) {
+                    (self.hear)(Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
+                }
+                if let (Some(by), Some(from), Ok(files)) =
+                    (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["attached"].clone()))
+                    && let Some(from) = self.result_address(from)
+                {
+                    (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from, files });
+                }
+                if let Some(patched) = value.get("patched")
+                    && let Ok(patched) = serde_json::from_value(patched.clone())
+                {
+                    (self.hear)(Update::Patched(Box::new(patched)));
+                }
+                if let Some(found) = value.get("found")
+                    && let Ok(found) = serde_json::from_value(found.clone())
+                {
+                    (self.hear)(Update::Found(found));
+                }
+                if let Some(listing) = value.get("listing")
+                    && let Ok(listing) = serde_json::from_value(listing.clone())
+                {
+                    (self.hear)(Update::Folders(listing));
+                }
+                if let Some(kept) = value.get("kept")
+                    && let Ok(kept) = serde_json::from_value(kept.clone())
+                {
+                    (self.hear)(Update::Kept(kept));
+                }
+                if let Some(branches) = value.get("branches")
+                    && let Ok(branches) = serde_json::from_value(branches.clone())
+                {
+                    (self.hear)(Update::Branches(branches));
+                }
+                if let Some(list) = value.get("list")
+                    && let Ok(list) = serde_json::from_value(list.clone())
+                {
+                    (self.hear)(Update::GitHubList(Box::new(list)));
+                }
+                if let Some(detail) = value.get("detail")
+                    && let Ok(detail) = serde_json::from_value(detail.clone())
+                {
+                    (self.hear)(Update::GitHubDetail(Box::new(detail)));
+                }
+                if let Some(acted) = value.get("acted")
+                    && let Ok(acted) = serde_json::from_value(acted.clone())
+                {
+                    (self.hear)(Update::GitHubActed(Box::new(acted)));
+                }
+                let check_log = &value["check_log"];
+                if let (Some(commit), Some(check), Some(log)) =
+                    (check_log["commit"].as_str(), check_log["check"].as_str(), check_log["log"].as_str())
+                {
+                    if check_log["url"].is_null() {
+                        (self.hear)(Update::Refused("Update the host to load logs for this check.".into()));
+                        return;
+                    }
+                    (self.hear)(Update::GitHubCheckLog {
+                        commit: commit.to_owned(),
+                        check: check.to_owned(),
+                        url: check_log["url"].as_str().unwrap_or_default().to_owned(),
+                        log: log.to_owned(),
+                    });
+                }
+                let pull_files = &value["pull_files"];
+                if let (Some(repo), Some(number), Ok(files)) = (
+                    pull_files["repo"].as_str(),
+                    pull_files["number"].as_u64(),
+                    serde_json::from_value(pull_files["files"].clone()),
+                ) {
+                    if pull_files["head"].is_null() {
+                        (self.hear)(Update::Refused("Update the host to load files for this revision.".into()));
+                        return;
+                    }
+                    (self.hear)(Update::GitHubPullFiles {
+                        repo: repo.to_owned(),
+                        number,
+                        head: pull_files["head"].as_str().unwrap_or_default().to_owned(),
+                        files,
+                    });
+                }
+                if let Some(invoked) = value.get("role_invoked")
+                    && let (Some(parent), Some(child), Some(role)) =
+                        (invoked["parent"].as_str(), invoked["child"].as_str(), invoked["role"].as_str())
+                {
+                    (self.hear)(Update::RoleInvoked {
+                        parent: SessionId(parent.to_owned()),
+                        child: SessionId(child.to_owned()),
+                        role: role.to_owned(),
+                    });
+                }
+                if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
+                    (self.hear)(Update::Computers(computers));
+                }
+                if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
+                    (self.hear)(Update::Picture(Box::new(picture)));
+                }
+                if let Ok(picture) = serde_json::from_value(value["simulator_picture"].clone()) {
+                    (self.hear)(Update::SimulatorPicture(Box::new(picture)));
+                }
+                let printed = &value["printed"];
+                if let (Some(session), Some(task), Some(text)) =
+                    (printed["session"].as_str(), printed["task"].as_str(), printed["text"].as_str())
+                {
+                    let (session, task, text) = (SessionId(session.to_owned()), task.to_owned(), text.to_owned());
+                    let (cut, unseen) = (printed["cut"] == true, printed["unseen"] == true);
+                    (self.hear)(Update::Printed(Printed { session, task, text, cut, unseen }));
+                }
+                if let (Some(by), Some(from), Ok(files)) =
+                    (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
+                    && let Some(from) = self.result_address(from)
+                {
+                    (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
+                }
+                if let (Some(job), Some(from), Ok(files)) =
+                    (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
+                    && let Some(from) = self.result_address(from)
+                {
+                    (self.hear)(Update::JobFiles { job: alton_proto::JobId(job.to_owned()), from, files });
+                } else if let Some(job) = value["job"].as_str() {
+                    (self.hear)(Update::JobStarted(alton_proto::JobId(job.to_owned())));
+                }
+                if let Some(status) = value.get("status")
+                    && let Ok(status) = serde_json::from_value::<alton_proto::JobStatus>(status.clone())
+                {
+                    (self.hear)(Update::JobStatus(Box::new(status)));
+                }
+                if let (Some(of), Some(file)) = (value["of"].as_str(), value.get("file"))
+                    && let Ok(file) = serde_json::from_value(file.clone())
+                {
+                    (self.hear)(Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file) });
+                }
+            }
+            Answer::Error(why) if asked.asking == Asking::Said => (self.hear)(Update::Unsent { said: Said(id), why }),
+            Answer::Error(_) if asked.asking == Asking::Push => (self.hear)(Update::Pushes(false)),
+            Answer::Error(why) => (self.hear)(Update::Refused(why)),
+        }
+    }
+}
+
+const MAX_EVENT: usize = 64 * 1024 * 1024;
+
+pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
+    let mut response = String::new();
+    let mut event = String::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(value) = reader.next_frame().map_err(|e| e.to_string())? {
+            match serde_json::from_value(value) {
+                Ok(Frame::ResponsePart { text, last }) if event.is_empty() => {
+                    if response.len().saturating_add(text.len()) > MAX_EVENT {
+                        return Err("A paged response from the host is too large.".into());
+                    }
+                    response.push_str(&text);
+                    if last {
+                        return match serde_json::from_str(&response) {
+                            Ok(frame @ Frame::Res { .. }) => Ok(frame),
+                            _ => Err("Invalid paged response from the host.".into()),
+                        };
+                    }
+                }
+                _ if !response.is_empty() => return Err("The host interrupted a paged response.".into()),
+                Ok(Frame::EventPart { text, last }) => {
+                    if event.len().saturating_add(text.len()) > MAX_EVENT {
+                        return Err("A paged event from the host is too large.".into());
+                    }
+                    event.push_str(&text);
+                    if last {
+                        return serde_json::from_str(&event).map(Frame::Event).map_err(|e| e.to_string());
+                    }
+                }
+                _ if !event.is_empty() => return Err("The host interrupted a paged event.".into()),
+                Ok(frame) => return Ok(frame),
+                Err(_) => {}
+            }
+            continue;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return Err("The connection to the host was lost.".into()),
+            Ok(n) => reader.feed(&chunk[..n]),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{os::unix::net::UnixListener, sync::mpsc};
+
+    #[test]
+    fn a_local_peer_that_stops_reading_cannot_block_send_or_close() {
+        let home = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(home.path().join("altond.sock")).unwrap();
+        let (ready, connected) = mpsc::channel();
+        let client = Client::connect(Host::Here(home.path().to_owned()), move |event| {
+            if matches!(event, Update::Link(Link::Connected)) {
+                let _ = ready.send(());
+            }
+        });
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = Reader::default();
+        assert!(matches!(next(&mut peer, &mut reader), Ok(Frame::Hello(_))));
+        let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+        peer.write_all(&encode(&hello)).unwrap();
+        connected.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (done, closed) = mpsc::channel();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..16 {
+                assert!(client.ask(Call::Input {
+                    terminal: TerminalId("t1".into()),
+                    data: alton_proto::Bytes(vec![0; 128 * 1024])
+                }));
+            }
+            client.close();
+            done.send(()).unwrap();
+        });
+        closed.recv_timeout(Duration::from_secs(4)).expect("backpressure blocked the caller");
+        sender.join().unwrap();
+    }
+}

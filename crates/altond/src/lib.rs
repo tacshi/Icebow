@@ -1,0 +1,240 @@
+mod agent;
+mod attached;
+mod errand;
+mod files;
+mod host;
+mod link;
+mod machine;
+mod permit;
+mod projects;
+mod router;
+mod server;
+mod store;
+mod vouch;
+
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// Writes a timestamped host diagnostic line to stderr (captured in `host.log`).
+pub fn log_line(message: fmt::Arguments<'_>) {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    eprintln!("{} altond: {message}", utc_timestamp(secs));
+}
+
+#[macro_export]
+macro_rules! host_log {
+    ($($arg:tt)*) => {
+        $crate::log_line(format_args!($($arg)*))
+    };
+}
+
+fn utc_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil_from_days algorithm (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+use anyhow::Result;
+
+pub use agent::{KnownAgent, Listing, profiles, serve_tools};
+pub use host::setup::roles;
+use machine::terminals::Terminals;
+pub use machine::{
+    editors::Editor,
+    permissions::here as permissions,
+    program::{Program, keep_own_bundle},
+    service::{start as keep_running, stop as stop_running},
+};
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub home: PathBuf,
+    pub pace: Duration,
+    pub agent: Option<Vec<String>>,
+    pub agents: Vec<KnownAgent>,
+    pub editors: Vec<Editor>,
+    /// The altond the host starts for an agent's Alton tools and to find what the system allows.
+    /// With none, agents have no Alton tools and the host finds what is allowed by itself.
+    pub tool: Option<Program>,
+    pub link: bool,
+    pub relays: Option<alton_link::Relays>,
+}
+
+fn relays_of(named: Option<alton_link::Relays>, host: &host::Host) -> alton_link::Relays {
+    let chosen = || host.relays().and_then(|chosen| alton_link::Relays::named(&chosen).ok());
+    named.or_else(chosen).unwrap_or(alton_link::Relays::Public)
+}
+
+fn agent_of_this_run() -> Option<Vec<String>> {
+    agent::command_line(&std::env::var("ALTON_AGENT").ok()?)
+}
+
+impl Config {
+    pub fn of_this_user() -> Self {
+        Self {
+            home: alton_link::home(),
+            pace: Duration::from_millis(900),
+            agent: agent_of_this_run(),
+            agents: KnownAgent::known(),
+            editors: Editor::found(),
+            tool: Some(Program::Own),
+            link: true,
+            relays: std::env::var("ALTON_RELAY").ok().and_then(|named| alton_link::Relays::named(&named).ok()),
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn asked_to_stop() -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (mut interrupted, mut ended) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    tokio::select! {
+        _ = interrupted.recv() => {}
+        _ = ended.recv() => {}
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn asked_to_stop() -> Result<()> {
+    Ok(tokio::signal::ctrl_c().await?)
+}
+
+pub async fn serve(config: Config) -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    machine::service::raise_open_file_limit();
+    let door = alton_link::open_locally(&config.home, alton_link::Local::of_this_machine())?;
+    machine::service::write_pid(&config.home);
+    let terminals = Arc::new(Terminals::default());
+    let host = host::Host::open(
+        &config.home,
+        config.pace,
+        config.agent,
+        config.agents,
+        config.editors,
+        config.tool,
+        terminals.clone(),
+    )?;
+    host.begin();
+    let relays = relays_of(config.relays, &host);
+    let link = if config.link { Some(link::listen(host.clone(), terminals.clone(), &relays).await?) } else { None };
+    let served = tokio::select! {
+        served = server::accept(door, host, terminals) => served,
+        stopped = asked_to_stop() => stopped,
+    };
+    if let Some(link) = link {
+        link.close().await;
+    }
+    machine::service::remove_pid(&config.home);
+    served
+}
+
+pub struct Running {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+pub fn start(config: Config) -> Result<Running> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let door = alton_link::open_locally(&config.home, alton_link::Local::of_this_machine())?;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (ready, is_ready) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut runtime = if config.link {
+            let mut several = tokio::runtime::Builder::new_multi_thread();
+            several.worker_threads(2);
+            several
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+        };
+        let runtime = runtime.enable_all().build().expect("a runtime");
+        runtime.block_on(async move {
+            let (agents, editors) = (config.agents, config.editors);
+            let terminals = Arc::new(Terminals::default());
+            let (home, tool) = (&config.home, config.tool);
+            let opened = host::Host::open(home, config.pace, config.agent, agents, editors, tool, terminals.clone());
+            let host = match opened {
+                Ok(host) => host,
+                Err(why) => {
+                    let _ = ready.send(Err(why));
+                    return;
+                }
+            };
+            host.begin();
+            let link = if config.link {
+                match link::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await {
+                    Ok(listening) => Some(listening),
+                    Err(why) => {
+                        host_log!("link could not listen: {why:#}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let _ = ready.send(Ok(()));
+            tokio::select! {
+                _ = server::accept(door, host, terminals) => {}
+                _ = stopped => {}
+            }
+            if let Some(link) = link {
+                link.close().await;
+            }
+        });
+    });
+    match is_ready.recv() {
+        Ok(Ok(())) => Ok(Running { stop: Some(stop), thread: Some(thread) }),
+        Ok(Err(why)) => {
+            let _ = thread.join();
+            Err(why)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            anyhow::bail!("The host stopped before it could start.")
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc_timestamp;
+
+    #[test]
+    fn utc_timestamp_formats_known_instants() {
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_timestamp(1_709_251_199), "2024-02-29T23:59:59Z");
+        assert_eq!(utc_timestamp(1_709_251_200), "2024-03-01T00:00:00Z");
+        assert_eq!(utc_timestamp(1_796_329_978), "2026-12-03T20:32:58Z");
+    }
+}

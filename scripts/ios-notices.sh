@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Gannet's notice extension (packaging/ios/notices), which opens what a host sealed in a
+# Builds Alton's notice extension (packaging/ios/notices), which opens what a host sealed in a
 # notice it pushed, and puts it in an iOS app `nsh package` built:
 #   scripts/ios-notices.sh <app> -                       for the simulator, signed ad hoc
 #   scripts/ios-notices.sh <app> <identity> <profile>    for devices, with the extension's profile
@@ -9,7 +9,7 @@ app="$1"
 identity="$2"
 profile="${3:-}"
 notices="$ROOT/packaging/ios/notices"
-name=GannetNotices
+name=AltonNotices
 appex="$app/PlugIns/$name.appex"
 
 if [[ "$identity" == - ]]; then

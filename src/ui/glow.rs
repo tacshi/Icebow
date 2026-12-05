@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gannet_proto::{HostActivity, SessionId};
+use alton_proto::{HostActivity, SessionId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -174,22 +174,17 @@ pub(crate) fn border_glow(
             };
 
             let top_inset = if is_desktop() { BAR + 6.0 } else { 8.0 };
-            view()
-                .bind_motion(&frame_motion)
-                .absolute()
-                .inset_0()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(
-                    view()
-                        .absolute()
-                        .top(px(top_inset))
-                        .left_0()
-                        .right_0()
-                        .pt_safe_area()
-                        .items_center()
-                        .pointer_events(PointerEvents::BoxNone)
-                        .child(pill()),
-                )
+            view().bind_motion(&frame_motion).absolute().inset_0().pointer_events(PointerEvents::BoxNone).child(
+                view()
+                    .absolute()
+                    .top(px(top_inset))
+                    .left_0()
+                    .right_0()
+                    .pt_safe_area()
+                    .items_center()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(pill()),
+            )
         },
     )
 }

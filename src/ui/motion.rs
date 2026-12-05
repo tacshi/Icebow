@@ -81,11 +81,7 @@ pub fn palette_closes() -> MotionSpec {
 
 /// Applies enter and exit transitions to a [`nsh_base::PopoverElement`], anchored to the
 /// side of its trigger so it grows and settles smoothly instead of snapping in a single frame.
-pub fn animate_popover(
-    pop: nsh_base::PopoverElement,
-    placement: Placement,
-    align: Align,
-) -> nsh_base::PopoverElement {
+pub fn animate_popover(pop: nsh_base::PopoverElement, placement: Placement, align: Align) -> nsh_base::PopoverElement {
     let (enter_dy, exit_dy) = match placement {
         Placement::Top => (6.0, 4.0),
         Placement::Bottom => (-6.0, -4.0),
@@ -108,13 +104,11 @@ pub fn animate_popover(
             s.transition_all().duration(BASE).ease_out()
         }
     })
-    .popup_starting_style(move |s| {
-        if reduce_motion() {
-            s
-        } else {
-            s.opacity(0.0).scale(0.96).translate_y(px(enter_dy))
-        }
-    })
+    .popup_starting_style(
+        move |s| {
+            if reduce_motion() { s } else { s.opacity(0.0).scale(0.96).translate_y(px(enter_dy)) }
+        },
+    )
     .popup_ending_style(move |s| {
         if reduce_motion() {
             s
@@ -483,14 +477,7 @@ mod tests {
     }
 
     fn track_values(spec: &MotionSpec, channel: MotionChannel) -> Vec<f32> {
-        spec.tracks
-            .iter()
-            .find(|(ch, _)| *ch == channel)
-            .expect("channel present")
-            .1
-            .iter()
-            .map(|k| k.value)
-            .collect()
+        spec.tracks.iter().find(|(ch, _)| *ch == channel).expect("channel present").1.iter().map(|k| k.value).collect()
     }
 
     #[test]

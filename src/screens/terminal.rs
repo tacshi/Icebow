@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc};
 
-use gannet_proto::{Cells, Quote, SessionId, Shell, TerminalId};
+use alton_proto::{Cells, Quote, SessionId, Shell, TerminalId};
 use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, theme};
 use nsh_core::{element::desktop::MenuItem, keymap::When, platform::Os, prelude::*, time::unix_ms};
 
@@ -63,7 +63,7 @@ fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
 }
 
 /// Computes distinct titles for all tabs: custom labels stay as given, while multiple tabs
-/// sharing the same automatic base name are numbered (`Gannet 1`, `Gannet 2`, ...).
+/// sharing the same automatic base name are numbered (`Alton 1`, `Alton 2`, ...).
 fn disambiguate_titles(entries: &[(Option<SharedString>, String, usize, bool)]) -> Vec<SharedString> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for (custom, base, ..) in entries {
@@ -990,12 +990,12 @@ mod tests {
     #[test]
     fn multiple_tabs_in_the_same_folder_get_distinct_labels_while_custom_labels_stick() {
         let entries = vec![
-            (None, "Gannet".into(), 1, false),
-            (None, "Gannet".into(), 2, false),
-            (Some("Server".into()), "Gannet".into(), 1, false),
+            (None, "Alton".into(), 1, false),
+            (None, "Alton".into(), 2, false),
+            (Some("Server".into()), "Alton".into(), 1, false),
             (None, "Leaflet".into(), 1, true),
         ];
-        assert_eq!(disambiguate_titles(&entries), vec!["Gannet 1", "Gannet 2 +1", "Server", "Leaflet (ended)"]);
+        assert_eq!(disambiguate_titles(&entries), vec!["Alton 1", "Alton 2 +1", "Server", "Leaflet (ended)"]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gannet_proto::Key;
+use alton_proto::Key;
 use nsh_base::{input, theme};
 use nsh_core::{AutoFill, KeyCapture, KeyEvent, ObjectPosition, element::ImageSrc, prelude::*};
 

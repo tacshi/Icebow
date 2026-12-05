@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gannet_proto::{RequestDetail, SessionState};
+use alton_proto::{RequestDetail, SessionState};
 
 use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
@@ -20,8 +20,8 @@ mod words;
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
 pub use errand::{ErrandSelection, errand_request_body};
 pub use glance::{Spot, glance, steps_aside};
-pub use tile::{Glanced, glanced};
 pub use notice::{RoleCardStatus, RoleCards};
+pub use tile::{Glanced, glanced};
 
 use super::{
     button::{focus_ring, small_icon_button},
@@ -247,7 +247,9 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let can_swipe = move || leading_enabled().is_some() || !trailing_enabled().is_empty();
         let tray_visible = move || dragging.get() || is_swiped();
 
-        let clamped_x = drag_x.node().interpolate(&[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX], &[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX]);
+        let clamped_x = drag_x
+            .node()
+            .interpolate(&[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX], &[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX]);
 
         let leading_tray = when(
             move || dragging.get() && leading_for_cond().is_some(),
@@ -456,7 +458,13 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             })
             .child(row);
 
-        view().relative().overflow_hidden().rounded(|| tokens::corner(Corner::Medium)).child(leading_tray).child(trailing_tray).child(foreground)
+        view()
+            .relative()
+            .overflow_hidden()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .child(leading_tray)
+            .child(trailing_tray)
+            .child(foreground)
     }
 }
 
@@ -800,11 +808,10 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                         .gap_1p5()
                         .min_w_0()
                         .flex_1()
-                        .child(
-                            view()
-                                .text_color(|| theme().muted_foreground)
-                                .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
-                        )
+                        .child(view().text_color(|| theme().muted_foreground).child(icon_of(
+                            move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight },
+                            13.0,
+                        )))
                         .child(label(move || title.get(), Type::Meta).font_weight(STRONG)),
                 )
                 .child(
@@ -846,7 +853,7 @@ pub fn asking_card<W, M>(
     card(label(title, Type::Body).font_weight(STRONG), what, place, choices, means)
 }
 
-/// What Gannet itself offers, like watching the CI of a push: a request card with a cross in its
+/// What Alton itself offers, like watching the CI of a push: a request card with a cross in its
 /// corner, so the person can ignore it and leave things as they are.
 pub fn offer_card<M>(
     title: impl IntoReactive<SharedString>,
@@ -906,8 +913,8 @@ mod tests {
     #[test]
     fn project_line_says_chat_when_empty_and_names_folders_otherwise() {
         assert_eq!(project_line(&[]), "Chat");
-        assert_eq!(project_line(&names(&["Gannet"])), "Gannet");
-        assert_eq!(project_line(&names(&["Gannet", "aSnap"])), "Gannet +1");
+        assert_eq!(project_line(&names(&["Alton"])), "Alton");
+        assert_eq!(project_line(&names(&["Alton", "aSnap"])), "Alton +1");
     }
 
     #[test]
@@ -942,7 +949,7 @@ mod tests {
 
         let face = |id: &'static str, title: &'static str, from: Option<Origin>| Face {
             state: SessionState::Running,
-            folders: vec!["Gannet".into()],
+            folders: vec!["Alton".into()],
             id: id.into(),
             from,
             title: title.into(),
@@ -963,8 +970,8 @@ mod tests {
             Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
         );
         let direct = face("w114", "Onboarding experience design", None);
-        assert_eq!(row_name(&spawned), "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running");
-        assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
+        assert_eq!(row_name(&spawned), "Composer caret fix verification, Alton w115, from w65 on ROCKYPC, Running");
+        assert_eq!(row_name(&direct), "Onboarding experience design, Alton w114, Running");
         let mut chat_row = direct.clone();
         chat_row.folders.clear();
         assert_eq!(row_name(&chat_row), "Onboarding experience design, Chat w114, Running");
@@ -972,17 +979,17 @@ mod tests {
         beside_row.beside = true;
         assert_eq!(
             row_name(&beside_row),
-            "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running, open beside"
+            "Composer caret fix verification, Alton w115, from w65 on ROCKYPC, Running, open beside"
         );
         let mut pinned_row = direct.clone();
         pinned_row.pinned = true;
-        assert_eq!(row_name(&pinned_row), "Onboarding experience design, Gannet w114, Running, pinned");
+        assert_eq!(row_name(&pinned_row), "Onboarding experience design, Alton w114, Running, pinned");
 
         #[component]
         fn RowHarness() -> impl IntoElement {
             let spawned_face = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Gannet".into()],
+                folders: vec!["Alton".into()],
                 id: "w115".into(),
                 from: Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
                 title: "Composer caret fix verification".into(),
@@ -998,7 +1005,7 @@ mod tests {
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Gannet".into()],
+                folders: vec!["Alton".into()],
                 id: "w114".into(),
                 from: None,
                 title: "Onboarding experience design".into(),

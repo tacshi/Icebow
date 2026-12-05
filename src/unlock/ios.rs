@@ -53,7 +53,7 @@ const FOUND: i32 = 0;
 const NOT_FOUND: i32 = -25300;
 const NOT_THEM: [i32; 2] = [-128, -25293];
 
-const SERVICE: &str = "app.capyvibe.gannet.unlock";
+const SERVICE: &str = "app.capyvibe.alton.unlock";
 
 struct Owned(Ref);
 

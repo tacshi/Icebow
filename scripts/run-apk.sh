@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Gannet as an APK signed with the debug key, installs it on the Android devices connected
+Builds Alton as an APK signed with the debug key, installs it on the Android devices connected
 over USB or wireless debugging, and opens it.
 
   scripts/run-apk.sh                    lists the connected devices and asks which

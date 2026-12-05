@@ -1,7 +1,7 @@
 //! What a session's agent asks the person, as cards in the session: leave to do something, a plan
 //! to read and approve, or questions to answer; and which answer each offers first.
 
-use gannet_proto::{Choice, ChoiceKind, ErrandOffer, Request, SessionId};
+use alton_proto::{Choice, ChoiceKind, ErrandOffer, Request, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -141,9 +141,7 @@ fn errand_allows(
                 button(variant, Size::Sm, name)
             };
             btn.on_press(move || {
-                if is_allow
-                    && let Some((override_agent, override_chosen)) = selection.override_payload()
-                {
+                if is_allow && let Some((override_agent, override_chosen)) = selection.override_payload() {
                     host.choose_with_overrides(&session, &asked, &chosen, override_agent, override_chosen);
                 } else {
                     host.choose(&session, &asked, &chosen);
@@ -151,11 +149,7 @@ fn errand_allows(
             })
         })
         .collect();
-    let body = errand_request_body(
-        selection,
-        SharedString::from(request.what.unwrap_or_default()),
-        request.details,
-    );
+    let body = errand_request_body(selection, SharedString::from(request.what.unwrap_or_default()), request.details);
     asking_card(title, body, place, choices, means)
 }
 

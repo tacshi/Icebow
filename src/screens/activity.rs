@@ -1,4 +1,4 @@
-use gannet_proto::{SessionId, SessionState};
+use alton_proto::{SessionId, SessionState};
 use nsh_base::{PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 

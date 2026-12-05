@@ -36,7 +36,7 @@ test("a notice goes to the APNs server of its token's environment, signed with t
   const [{ url, init }] = sent;
   assert.equal(url, `https://api.sandbox.push.apple.com/3/device/${token}`);
   assert.deepEqual(JSON.parse(init.body), payload);
-  assert.equal(init.headers["apns-topic"], "app.capyvibe.gannet");
+  assert.equal(init.headers["apns-topic"], "app.capyvibe.alton");
   assert.equal(init.headers["apns-push-type"], "alert");
   assert.equal(init.headers["apns-collapse-id"], "w1@h1");
   const [head, claims, signature] = init.headers.authorization.replace(/^bearer /, "").split(".");
