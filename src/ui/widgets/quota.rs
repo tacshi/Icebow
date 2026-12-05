@@ -12,7 +12,7 @@ use nsh_core::{color::rgb, prelude::*};
 
 use crate::timeline;
 use crate::ui::{
-    button::{Size, Variant, button, focus_ring, small_icon_button},
+    button::{Size, Variant, button, focus_ring, pressable, small_icon_button},
     icons::{Icon, icon, icon_of},
     layout::dialog_frame_with,
     motion,
@@ -317,14 +317,54 @@ pub struct UseTicketAction {
     pub on_use: Rc<dyn Fn(Option<String>)>,
 }
 
-fn ticket_use_control(
-    action: &UseTicketAction,
+struct TicketStubAction {
+    action: UseTicketAction,
     confirm_key: String,
     ticket_id: Option<String>,
     spoken_target: String,
-) -> impl IntoElement {
-    let confirming = action.confirming;
-    let on_use = action.on_use.clone();
+}
+
+fn ticket_strip_height() -> f32 {
+    if !is_desktop() {
+        tokens::touch_target()
+    } else if tokens::fingers() {
+        36.0
+    } else {
+        34.0
+    }
+}
+
+/// Decorative vertical dashed perforation separating a ticket's body from its tear-off `Use` stub.
+fn ticket_perforation(active: bool) -> View {
+    let dashes: Vec<View> = (0..5)
+        .map(|_| {
+            view()
+                .w(px(1.0))
+                .h(px(3.0))
+                .rounded_full()
+                .bg(move || if active { tokens::ink(Ink::Live).opacity(0.36) } else { theme().border })
+        })
+        .collect();
+    view()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(2.5))
+        .py_1()
+        .self_stretch()
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true)
+        .child(dashes)
+}
+
+/// Full-height tear-off stub button on the trailing edge of a reset ticket strip, or inline
+/// `Cancel` / `Confirm` controls at matching height while confirming.
+fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElement {
+    let confirming = stub.action.confirming;
+    let on_use = stub.action.on_use;
+    let confirm_key = stub.confirm_key;
+    let ticket_id = stub.ticket_id;
+    let spoken_target = stub.spoken_target;
     dynamic(move || {
         let is_confirming = confirming.get().as_deref() == Some(confirm_key.as_str());
         if is_confirming {
@@ -334,10 +374,11 @@ fn ticket_use_control(
             return view()
                 .flex_row()
                 .items_center()
-                .gap_1p5()
+                .gap_1()
+                .pr_1p5()
                 .flex_shrink_0()
-                .child(button(Variant::Default, Size::Sm, "Cancel").on_press(move || confirming.set(None)))
-                .child(button(Variant::Primary, Size::Sm, "Confirm").accessibility_label(confirm_label).on_press(
+                .child(button(Variant::Ghost, Size::Xs, "Cancel").on_press(move || confirming.set(None)))
+                .child(button(Variant::Primary, Size::Xs, "Confirm").accessibility_label(confirm_label).on_press(
                     move || {
                         confirming.set(None);
                         (on_use)(ticket_id.clone());
@@ -347,14 +388,105 @@ fn ticket_use_control(
         }
         let confirm_key = confirm_key.clone();
         let use_label = SharedString::from(format!("Use {spoken_target}"));
-        button(Variant::Default, Size::Sm, "Use")
+        let tear_off = pressable()
+            .self_stretch()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .min_w(px(56.0))
+            .px_3()
+            .rounded_tr(|| tokens::corner(Corner::Small))
+            .rounded_br(|| tokens::corner(Corner::Small))
+            .text_color(|| tokens::ink(Ink::Live))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| tokens::ink(Ink::Live).opacity(0.12)))
+            .active(|s| s.bg(|| tokens::ink(Ink::Live).opacity(0.22)))
             .accessibility_label(use_label)
             .on_press(move || confirming.set(Some(confirm_key.clone())))
+            .child(label("Use", Type::Micro).font_weight(STRONG).number_of_lines(1));
+        view()
+            .flex_row()
+            .items_center()
+            .self_stretch()
+            .flex_shrink_0()
+            .child(ticket_perforation(active))
+            .child(tear_off)
             .into_element()
     })
 }
 
-/// Reset tickets pill/row shown in the expanded state whenever the provider reports reset tickets.
+/// One tactile reset-ticket strip: leading info, expiry (hidden while confirming so the label
+/// keeps room), and an optional perforated tear-off `Use` stub on the trailing edge.
+fn ticket_strip(
+    lead: impl IntoElement,
+    expiry: Option<SharedString>,
+    active: bool,
+    stub: Option<TicketStubAction>,
+) -> View {
+    let strip_h = ticket_strip_height();
+    let confirm_state = stub.as_ref().map(|s| (s.action.confirming, s.confirm_key.clone()));
+    let is_confirming_bg = confirm_state.clone();
+    let is_confirming_border = confirm_state.clone();
+    let exp_node = expiry.map(|says| {
+        let confirm_state = confirm_state.clone();
+        when(
+            move || confirm_state.as_ref().is_none_or(|(sig, key)| sig.get().as_deref() != Some(key.as_str())),
+            move || {
+                label(says.clone(), Type::Micro)
+                    .flex_shrink_0()
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_color(|| theme().muted_foreground)
+            },
+        )
+    });
+    let has_stub = stub.is_some();
+    let body = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .pl_2p5()
+        .when(has_stub, |v| v.pr_2())
+        .when(!has_stub, |v| v.pr_2p5())
+        .child(lead)
+        .child(exp_node);
+    let trailing = stub.map(|s| ticket_stub_trailing(s, active));
+    view()
+        .flex_row()
+        .items_center()
+        .min_h(px(strip_h))
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .bg(move || {
+            if !active {
+                return theme().muted.opacity(0.5);
+            }
+            let confirming =
+                is_confirming_bg.as_ref().is_some_and(|(sig, key)| sig.get().as_deref() == Some(key.as_str()));
+            if confirming { tokens::ink(Ink::LiveWash).opacity(0.9) } else { tokens::ink(Ink::LiveWash).opacity(0.55) }
+        })
+        .border_color(move || {
+            if !active {
+                return theme().border;
+            }
+            let confirming =
+                is_confirming_border.as_ref().is_some_and(|(sig, key)| sig.get().as_deref() == Some(key.as_str()));
+            if confirming { tokens::ink(Ink::Live).opacity(0.45) } else { tokens::ink(Ink::Live).opacity(0.22) }
+        })
+        .child(body)
+        .child(trailing)
+}
+
+/// Reset tickets section shown in expanded quota views: quiet micro count header + tactile ticket
+/// stub strips when individual items are present, or a single summary strip otherwise.
 fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: Option<&UseTicketAction>) -> View {
     let has_any = tickets.available > 0;
     let count = SharedString::from(tickets_label(tickets.available));
@@ -364,19 +496,59 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
     });
     let show_item_rows = detailed
         && tickets.items.iter().any(|item| !item.title.is_empty() || item.expires_at_ms > 0 || !item.id.is_empty());
-    let summary_use = (has_any && !show_item_rows)
-        .then(|| {
-            use_ticket.map(|action| ticket_use_control(action, "next".to_owned(), None, "reset ticket".to_owned()))
-        })
-        .flatten();
-    let badge = view()
+
+    if !show_item_rows {
+        let summary_lead = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(
+                view()
+                    .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
+                    .child(icon(Icon::Ticket, 13.0)),
+            )
+            .child(
+                label(count, Type::Micro)
+                    .font_weight(STRONG)
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground }),
+            );
+        if let Some(action) = use_ticket.filter(|_| has_any) {
+            return ticket_strip(
+                summary_lead,
+                expiry,
+                has_any,
+                Some(TicketStubAction {
+                    action: action.clone(),
+                    confirm_key: "next".to_owned(),
+                    ticket_id: None,
+                    spoken_target: "reset ticket".to_owned(),
+                }),
+            );
+        }
+        return view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .py_1()
+            .rounded(|| tokens::corner(Corner::Small))
+            .bg(move || if has_any { tokens::ink(Ink::LiveWash) } else { theme().muted.opacity(0.6) })
+            .child(summary_lead)
+            .child(expiry.map(|says| {
+                label(says, Type::Micro).tabular_nums().number_of_lines(1).text_color(|| theme().muted_foreground)
+            }));
+    }
+
+    let any_item_expiry = tickets.items.iter().take(4).any(|item| item.expires_at_ms > 0);
+    let header_expiry = (!any_item_expiry).then_some(expiry).flatten();
+    let header = view()
         .flex_row()
         .items_center()
         .gap_1p5()
-        .px_2()
-        .py_1()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(move || if has_any { tokens::ink(Ink::LiveWash) } else { theme().muted.opacity(0.6) })
         .child(
             view()
                 .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
@@ -390,13 +562,10 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                 .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground }),
         )
         .child(view().flex_1())
-        .child(expiry.map(|says| {
+        .child(header_expiry.map(|says| {
             label(says, Type::Micro).tabular_nums().number_of_lines(1).text_color(|| theme().muted_foreground)
-        }))
-        .child(summary_use);
-    if !show_item_rows {
-        return badge;
-    }
+        }));
+
     let named_items: Vec<View> = tickets
         .items
         .iter()
@@ -409,36 +578,30 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                 let left = timeline::resets_in(now_ms, item.expires_at_ms);
                 SharedString::from(if left == "now" { "Expiring".to_owned() } else { format!("Exp. {left}") })
             });
-            let action_btn = has_any
+            let stub = has_any
                 .then(|| {
                     use_ticket.map(|action| {
                         let key = if item.id.is_empty() { format!("idx:{idx}") } else { item.id.clone() };
                         let ticket_id = (!item.id.is_empty()).then(|| item.id.clone());
-                        ticket_use_control(action, key, ticket_id, format!("reset ticket: {title}"))
+                        TicketStubAction {
+                            action: action.clone(),
+                            confirm_key: key,
+                            ticket_id,
+                            spoken_target: format!("reset ticket: {title}"),
+                        }
                     })
                 })
                 .flatten();
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .child(
-                    label(SharedString::from(title), Type::Micro)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .number_of_lines(1)
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(exp.map(|e| label(e, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)))
-                .child(action_btn)
+            let title_node = label(SharedString::from(title), Type::Micro)
+                .font_weight(FontWeight::MEDIUM)
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .text_color(move || if has_any { theme().foreground } else { theme().muted_foreground });
+            ticket_strip(title_node, exp, has_any, stub)
         })
         .collect();
-    if named_items.is_empty() {
-        return badge;
-    }
-    view().gap_1().child(badge).child(view().gap_0p5().child(named_items))
+    view().gap_1p5().child(header).child(view().gap_1p5().child(named_items))
 }
 
 fn credits_row(credits: &QuotaCredits) -> View {
@@ -1310,15 +1473,80 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
 
         app.wait_for("Full reset (Weekly + 5 hr)").unwrap();
+        app.wait_for("Exp. 1h 56m").unwrap();
+        let before_h = app
+            .screen()
+            .layout("label:Use reset ticket: Full reset (Weekly + 5 hr)")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .height
+            .0;
+        assert!(before_h >= 30.0 && before_h <= 36.0, "expected sleek desktop ticket stub height, got {before_h}");
+
         app.press("Use").unwrap();
         assert!(used.lock().unwrap().is_empty(), "first tap should only reveal confirmation");
         app.wait_for("Confirm").unwrap();
+        app.wait_for_gone("Exp. 1h 56m", std::time::Duration::from_secs(2)).unwrap();
         app.press("Cancel").unwrap();
         assert!(used.lock().unwrap().is_empty(), "cancel must not redeem the ticket");
+        app.wait_for("Exp. 1h 56m").unwrap();
 
         app.press("Use").unwrap();
         app.wait_for("Confirm").unwrap();
         app.press("Confirm").unwrap();
         assert_eq!(*used.lock().unwrap(), vec![Some("credit-1".to_owned())]);
+    }
+
+    #[test]
+    fn reset_ticket_summary_strip_fallback_and_mobile_touch_target() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+        use std::sync::{Arc, Mutex};
+
+        static SUMMARY_USED: std::sync::OnceLock<Arc<Mutex<Vec<Option<String>>>>> = std::sync::OnceLock::new();
+        let used = SUMMARY_USED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        used.lock().unwrap().clear();
+
+        #[component]
+        fn SummaryTicketHarness() -> impl IntoElement {
+            let confirming: Signal<Option<String>> = signal(None);
+            let used = SUMMARY_USED.get().unwrap().clone();
+            let quota = AgentQuota {
+                checked_ms: 1_000_000,
+                windows: vec![QuotaWindow {
+                    id: "codex:primary".into(),
+                    label: "5-hour".into(),
+                    remaining_pct: 40,
+                    window_mins: 300,
+                    resets_at_ms: 2_000_000,
+                    ..Default::default()
+                }],
+                reset_tickets: Some(ResetTickets { available: 2, next_expires_ms: 8_000_000, items: Vec::new() }),
+                ..Default::default()
+            };
+            let action = UseTicketAction { confirming, on_use: Rc::new(move |id| used.lock().unwrap().push(id)) };
+            view().flex_1().w(px(360.0)).p_3().child(quota_details_with(&quota, 1_000_000.0, Some(action)))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SummaryTicketHarness>());
+        config.environment.os = Os::Ios;
+        config.viewport = ViewportSize::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("2 reset tickets").unwrap();
+        app.wait_for("Expires in 1h 56m").unwrap();
+        let stub_size = app.screen().layout("label:Use reset ticket").unwrap().unwrap().bounds.size;
+        assert!(
+            stub_size.width.0 >= 44.0 && stub_size.height.0 >= 42.0,
+            "mobile ticket stub touch target too small: {stub_size:?}"
+        );
+
+        app.press("label:Use reset ticket").unwrap();
+        app.wait_for("Confirm").unwrap();
+        app.press("Confirm").unwrap();
+        assert_eq!(*used.lock().unwrap(), vec![None]);
     }
 }
