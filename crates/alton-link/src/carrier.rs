@@ -96,6 +96,10 @@ pub(crate) const ALPN: &[u8] = b"alton/link/1";
 
 const HEADER: usize = 4096;
 
+pub(crate) const PROBE_CLOSED: u8 = 0;
+pub(crate) const PROBE_OPEN: u8 = 1;
+pub(crate) const PROBE_DENIED: u8 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "open", rename_all = "snake_case")]
 pub(crate) enum Open {
@@ -106,6 +110,9 @@ pub(crate) enum Open {
         far: bool,
     },
     Tcp {
+        port: u16,
+    },
+    Probe {
         port: u16,
     },
 }

@@ -9,9 +9,39 @@ use std::{
 use iroh::endpoint::Connection;
 use tokio::{net::TcpStream, sync::watch, task::JoinHandle};
 
-use crate::carrier::{Open, runtime, send_open};
+use crate::{
+    carrier::{Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, runtime, send_open},
+    listen::connect_loopback,
+};
 
 const WAITS: Duration = Duration::from_secs(30);
+const LOCAL_PROBE_WAIT: Duration = Duration::from_millis(250);
+const REMOTE_PROBE_WAIT: Duration = Duration::from_secs(3);
+
+/// Result of checking whether a loopback TCP port is listening on a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortProbe {
+    /// A server accepted a loopback TCP connection on the port.
+    Open,
+    /// Nothing answered on loopback for the port.
+    Closed,
+    /// The paired host refuses tunneling to the port (e.g. "Allow localhost previews" is off).
+    Denied,
+    /// The paired host is disconnected, timed out, or runs an older daemon without `Open::Probe`.
+    Unavailable,
+}
+
+/// Checks whether a server is listening on loopback (`127.0.0.1` or `::1`) on this computer.
+pub fn probe_local(port: u16) -> PortProbe {
+    runtime().block_on(probe_local_async(port))
+}
+
+pub async fn probe_local_async(port: u16) -> PortProbe {
+    match tokio::time::timeout(LOCAL_PROBE_WAIT, connect_loopback(port)).await {
+        Ok(Ok(_)) => PortProbe::Open,
+        _ => PortProbe::Closed,
+    }
+}
 
 pub struct Way(pub(crate) Connection);
 
@@ -47,6 +77,41 @@ impl Doors {
     /// HTTP/1.1 keep-alive, etc.) without applying result-server HTTP header rewriting.
     pub fn forward(&self, remote: u16) -> io::Result<u16> {
         self.open_door(remote, false)
+    }
+
+    /// Checks whether a server is listening on loopback `remote` on the paired host.
+    pub fn probe(&self, remote: u16) -> PortProbe {
+        runtime().block_on(self.probe_async(remote))
+    }
+
+    /// Async variant of [`Self::probe`].
+    pub async fn probe_async(&self, remote: u16) -> PortProbe {
+        let Some(connection) = self.way.borrow().clone() else {
+            return PortProbe::Unavailable;
+        };
+        if connection.close_reason().is_some() {
+            return PortProbe::Unavailable;
+        }
+        let check = async {
+            let Ok((mut send, mut recv)) = connection.open_bi().await else {
+                return PortProbe::Unavailable;
+            };
+            if send_open(&mut send, &Open::Probe { port: remote }).await.is_err() {
+                return PortProbe::Unavailable;
+            }
+            let _ = send.finish();
+            let mut status = [0u8; 1];
+            match recv.read_exact(&mut status).await {
+                Ok(()) => match status[0] {
+                    PROBE_OPEN => PortProbe::Open,
+                    PROBE_CLOSED => PortProbe::Closed,
+                    PROBE_DENIED => PortProbe::Denied,
+                    _ => PortProbe::Unavailable,
+                },
+                Err(_) => PortProbe::Unavailable,
+            }
+        };
+        tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
     }
 
     fn open_door(&self, remote: u16, remap: bool) -> io::Result<u16> {
@@ -171,4 +236,99 @@ async fn carry(
     }
     let mut there = tokio::io::join(recv, send);
     let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    use alton_proto::DeviceId;
+
+    use super::*;
+    use crate::{Gate, Hears, Relays, Says, dial, listen, pair_with};
+
+    struct TestGate {
+        device: DeviceId,
+        allow_tunnels: AtomicBool,
+    }
+
+    impl Gate for TestGate {
+        fn trusts(&self, device: &DeviceId) -> bool {
+            *device == self.device
+        }
+
+        fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+            false
+        }
+
+        fn speak(&self, _device: DeviceId, mut hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async move {
+                use tokio::io::AsyncReadExt;
+                let _keep = says;
+                let mut buf = [0u8; 64];
+                while let Ok(n) = hears.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            })
+        }
+
+        fn opens(&self, device: &DeviceId, port: u16) -> bool {
+            self.trusts(device) && port >= 1024 && self.allow_tunnels.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn probe_local_detects_open_and_closed_loopback_ports() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let open_port = listener.local_addr().unwrap().port();
+        assert_eq!(probe_local(open_port), PortProbe::Open);
+
+        drop(listener);
+        assert_eq!(probe_local(open_port), PortProbe::Closed);
+    }
+
+    #[test]
+    fn probe_over_link_reports_open_closed_and_denied() {
+        let dir = std::env::temp_dir().join(format!("alton-link-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host_dir = dir.join("host");
+        let client_dir = dir.join("client");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::create_dir_all(&client_dir).unwrap();
+
+        let device = crate::device_of(&client_dir).unwrap();
+        let gate = Arc::new(TestGate { device, allow_tunnels: AtomicBool::new(true) });
+        let listening = runtime().block_on(listen(&host_dir.join("host.key"), gate.clone(), &Relays::Off)).unwrap();
+        let linked = listening.linked();
+        let reach = runtime().block_on(linked.reach());
+        pair_with(&client_dir, &linked.host, &reach, "TestPC").unwrap();
+
+        let line = dial(&client_dir).unwrap();
+        let doors = Doors::default();
+        doors.go(line.way.unwrap());
+
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        assert_eq!(doors.probe(port), PortProbe::Open);
+
+        gate.allow_tunnels.store(false, Ordering::Relaxed);
+        assert_eq!(doors.probe(port), PortProbe::Denied);
+
+        gate.allow_tunnels.store(true, Ordering::Relaxed);
+        drop(server);
+        assert_eq!(doors.probe(port), PortProbe::Closed);
+
+        (line.hang_up)();
+        runtime().block_on(listening.close());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1138,11 +1138,15 @@ impl Setup {
                 self.store().set(AGENT, value)
             }
             COMMAND => self.store().set(COMMAND, value),
-            ALLOW_TUNNELS => match value {
-                "true" | "1" | "on" => self.store().set(ALLOW_TUNNELS, "true"),
-                "false" | "0" | "off" | "" => self.store().unset(ALLOW_TUNNELS),
-                other => bail!("Allow tunnels must be on or off, not {other}."),
-            },
+            ALLOW_TUNNELS => {
+                match value {
+                    "true" | "1" | "on" => self.store().set(ALLOW_TUNNELS, "true")?,
+                    "false" | "0" | "off" | "" => self.store().unset(ALLOW_TUNNELS)?,
+                    other => bail!("Allow tunnels must be on or off, not {other}."),
+                }
+                self.tell(Change::Settings);
+                Ok(())
+            }
             RELAYS => self.set_relays(value),
             ERRAND_DEFAULTS_ONLY => {
                 match value {
@@ -1216,6 +1220,31 @@ mod tests {
         assert!(!setup.settings().github_disabled);
 
         assert!(setup.set(GITHUB, "maybe", Screen::Own).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn allow_tunnels_broadcasts_settings_change() {
+        let home = std::env::temp_dir().join(format!("mf-setup-tunnels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let mut updates = shared.listen();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        assert!(!setup.allow_tunnels());
+        setup.set(ALLOW_TUNNELS, "true", Screen::Own).unwrap();
+        assert!(setup.allow_tunnels());
+        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+        setup.set(ALLOW_TUNNELS, "false", Screen::Own).unwrap();
+        assert!(!setup.allow_tunnels());
+        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+        assert!(setup.set(ALLOW_TUNNELS, "true", Screen::Elsewhere).is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

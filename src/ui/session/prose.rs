@@ -196,7 +196,7 @@ pub(super) fn kept_lines(words: &str) -> String {
     kept
 }
 
-pub type LinkHandler = Rc<dyn Fn(&str, Modifiers) -> bool>;
+pub type LinkHandler = Rc<dyn Fn(&str, Option<&str>, Modifiers) -> bool>;
 
 #[derive(Clone)]
 pub struct OpenLink(pub LinkHandler);
@@ -314,7 +314,11 @@ impl Replying {
 #[derive(Clone, Copy)]
 pub(super) struct Held(pub Signal<bool>);
 
-pub(super) fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
+pub(super) fn quotable(
+    shown: TextViewElement,
+    context: impl Fn() -> SharedString + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
+) -> View {
     let held = use_context::<Held>().map(|held| held.0);
     let held = move || held.is_some_and(|held| held.get());
     let marked = signal(None::<Marked>);
@@ -369,7 +373,9 @@ pub(super) fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + '
             if event.url.starts_with('#') {
                 return;
             }
-            let handled = open_link.as_ref().is_some_and(|open| (open.0)(&event.url, event.modifiers));
+            let words = untracked(&context);
+            let context = (!words.is_empty()).then_some(words.as_str());
+            let handled = open_link.as_ref().is_some_and(|open| (open.0)(&event.url, context, event.modifiers));
             if !handled {
                 drop(open_url(event.url.to_string()));
             }

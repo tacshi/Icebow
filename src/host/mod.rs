@@ -1322,6 +1322,10 @@ impl Host {
         self.tunnels.update(|all| all.retain(|t| t.remote != remote));
     }
 
+    pub(crate) fn port_prober(&self) -> alton_client::PortProber {
+        self.client.with(|client| client.port_prober())
+    }
+
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
     }

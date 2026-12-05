@@ -15,7 +15,7 @@ pub use dial::{
     DialError, Line, device_of, dial, host_name, host_of, keep_host_name, keep_reach, keep_screen, own_host, pair_with,
     paired, reach_of, screen_of, unpair,
 };
-pub use doors::{Doors, Way};
+pub use doors::{Doors, PortProbe, Way, probe_local, probe_local_async};
 pub use listen::{Gate, Hears, Invitation, Linked, Listening, Reached, Says, listen};
 pub use local::{Local, LocalDoor, home, machine_name, open_locally, other, others, own_program, reach_locally};
 pub use nearby::ask_leave_to_look;

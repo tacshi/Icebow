@@ -511,6 +511,7 @@ pub(super) fn automated_card(
                         .text_size(px(tokens::prose() - 1.0))
                         .line_height(px(tokens::prose_line() - 1.0))
                         .text_color(|| theme().foreground),
+                        prompt,
                         on_ask,
                     )),
             )
