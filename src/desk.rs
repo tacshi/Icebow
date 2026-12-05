@@ -9,7 +9,9 @@ use std::{
 
 use gannet_client::Link;
 use gannet_proto::{
-    AgentCommand, Computer, FoundFile, HostId, Project, ProjectId, Quote, RoleOffer, SessionId, SessionSummary,
+    AgentCommand, AgentOffer, Computer, FoundFile, HostId, Instruction, Project, ProjectId, Quote, RoleOffer, RoleSpec,
+    RoleSyncEntry, SessionId, SessionSummary, SharedConfig, SyncedPiece, SyncedText, built_in_role_templates,
+    valid_role_handle,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -26,8 +28,50 @@ use crate::{
 const OFFERED: usize = 6;
 const PASTED: &str = "pasted";
 const PASTED_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
+const SHARED_CONFIG_FILE: &str = "shared_config.json";
 /// The link the quota widgets open (packaging/ios/widgets): Gannet shows the Quota sheet.
 const QUOTA_LINK: &str = "gannet1://quota";
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(1, |since| (since.as_millis() as u64).max(1))
+}
+
+fn bump_ms(prev: u64) -> u64 {
+    now_ms().max(prev.saturating_add(1))
+}
+
+fn load_shared_config(home: &Path) -> SharedConfig {
+    std::fs::read_to_string(home.join(SHARED_CONFIG_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<SharedConfig>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_shared_config(home: &Path, config: &SharedConfig) {
+    let _ = std::fs::create_dir_all(home);
+    if let Ok(body) = serde_json::to_string_pretty(config) {
+        let tmp = home.join(format!("{SHARED_CONFIG_FILE}.tmp"));
+        if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
+            let _ = std::fs::rename(&tmp, home.join(SHARED_CONFIG_FILE));
+        }
+    }
+}
+
+fn normalize_role_spec(handle: &str, mut spec: RoleSpec) -> RoleSpec {
+    if spec.label.trim().is_empty() {
+        let mut chars = handle.chars();
+        spec.label = match chars.next() {
+            Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+            None => handle.to_owned(),
+        };
+    } else {
+        spec.label = spec.label.trim().to_owned();
+    }
+    spec.agent = spec.agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    spec
+}
 
 fn numbered(name: String, taken: &[String]) -> String {
     let (stem, ending) = match name.rsplit_once('.') {
@@ -416,6 +460,8 @@ pub(crate) struct Desk {
     offered: Signal<usize>,
     open_settings: Signal<Option<Option<&'static str>>>,
     open_quota: Signal<bool>,
+    shared_config: Signal<SharedConfig>,
+    last_pushed_config: Stored<HashMap<PathBuf, SharedConfig>>,
     owner: Owner,
 }
 
@@ -445,6 +491,7 @@ impl Desk {
         };
         let shown = initial_hosts[0].place().home().clone();
         let stage = Stage::new(prefs);
+        let initial_shared_config = load_shared_config(&home);
         let desk = Self {
             hosts: signal(initial_hosts),
             shown: signal(shown),
@@ -467,6 +514,8 @@ impl Desk {
             offered: signal(0),
             open_settings: signal(None),
             open_quota: signal(false),
+            shared_config: signal(initial_shared_config),
+            last_pushed_config: stored(HashMap::new()),
             owner: Owner::current(),
         };
         effect(move || {
@@ -508,6 +557,57 @@ impl Desk {
         });
         let pasted = home.join(PASTED);
         drop(spawn(async move { off_thread(move || clear_pasted(&pasted)).await }));
+        // Cross-device LWW reconciliation for portable user config (roles + instructions).
+        effect(move || {
+            let hosts = desk.hosts();
+            let snapshots: Vec<(Host, PathBuf, bool, Option<SharedConfig>)> = hosts
+                .into_iter()
+                .map(|h| (h, h.place().home().clone(), h.connected(), h.shared_config()))
+                .collect();
+            let local_now = desk.shared_config.get();
+            untracked(|| {
+                let mut merged = local_now.clone();
+                let mut changed = false;
+                for (_, _, connected, cfg) in &snapshots {
+                    if *connected
+                        && let Some(cfg) = cfg
+                        && merged.merge(cfg)
+                    {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    desk.shared_config.set(merged.clone());
+                    desk.persist_shared_config(merged.clone());
+                }
+                for (host, home, connected, cfg) in snapshots {
+                    if !connected {
+                        desk.last_pushed_config.with(|map| {
+                            map.remove(&home);
+                        });
+                        continue;
+                    }
+                    let Some(mut host_cfg) = cfg else { continue };
+                    if host_cfg.merge(&merged) {
+                        let should_push = desk.last_pushed_config.with(|map| {
+                            if map.get(&home) == Some(&merged) {
+                                false
+                            } else {
+                                map.insert(home.clone(), merged.clone());
+                                true
+                            }
+                        });
+                        if should_push {
+                            host.sync_config(merged.clone());
+                        }
+                    } else {
+                        desk.last_pushed_config.with(|map| {
+                            map.remove(&home);
+                        });
+                    }
+                }
+            });
+        });
         effect(move || {
             let Some(own) = desk.own() else { return };
             match own.link() {
@@ -817,6 +917,276 @@ impl Desk {
         let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
         let handle = naming::leading_role(&draft, &handles)?.0.to_owned();
         roles.into_iter().find(|r| r.handle == handle)
+    }
+
+    fn persist_shared_config(&self, config: SharedConfig) {
+        let home = self.home.with(|home| home.clone());
+        self.owner.run(|| drop(spawn(async move { off_thread(move || save_shared_config(&home, &config)).await })));
+    }
+
+    fn mutate_shared_config(&self, edit: impl FnOnce(&mut SharedConfig)) {
+        let mut next = self.shared_config.get_untracked();
+        edit(&mut next);
+        self.shared_config.set(next.clone());
+        self.persist_shared_config(next);
+    }
+
+    /// Hosts that are connected and running an older daemon without `shared_config` LWW support.
+    fn legacy_hosts(&self) -> Vec<Host> {
+        self.hosts
+            .get_untracked()
+            .into_iter()
+            .filter(|h| h.connected() && h.settings().is_some() && h.shared_config().is_none())
+            .collect()
+    }
+
+    /// Asks every known host for its latest settings so cross-device config can reconcile.
+    pub(crate) fn look_all_settings(&self) {
+        for host in self.hosts.get_untracked() {
+            host.look_settings();
+        }
+    }
+
+    /// Names of paired remote computers that are currently offline (will catch up on reconnect).
+    pub(crate) fn offline_computers(&self) -> Vec<SharedString> {
+        self.hosts()
+            .into_iter()
+            .filter(|host| host.elsewhere() && host.has_host() && !host.connected())
+            .map(|host| host.computer_name())
+            .collect()
+    }
+
+    /// Union of installed, enabled agents across all connected computers, paired with the names of
+    /// computers that have each agent available and total connected computers.
+    pub(crate) fn synced_agents(&self) -> (Vec<(AgentOffer, Vec<SharedString>)>, usize) {
+        let connected: Vec<Host> = self.hosts().into_iter().filter(Host::connected).collect();
+        let total = connected.len();
+        let mut by_id: Vec<(AgentOffer, Vec<SharedString>)> = Vec::new();
+        for host in connected {
+            let computer = host.computer_name();
+            for offer in host.agents().into_iter().filter(|a| a.found && !a.disabled) {
+                if let Some((_, where_at)) = by_id.iter_mut().find(|(existing, _)| existing.id == offer.id) {
+                    if !where_at.contains(&computer) {
+                        where_at.push(computer.clone());
+                    }
+                } else {
+                    by_id.push((offer, vec![computer.clone()]));
+                }
+            }
+        }
+        (by_id, total)
+    }
+
+    /// Unified `@role` list across paired computers, resolved against available agents.
+    pub(crate) fn synced_roles(&self) -> Vec<RoleOffer> {
+        let cfg = self.shared_config.get();
+        let has_synced = !cfg.roles.is_empty() || self.hosts().iter().any(|h| h.shared_config().is_some());
+        if !has_synced {
+            return self.current().roles();
+        }
+        let (agents, _) = self.synced_agents();
+        cfg.roles
+            .into_iter()
+            .filter_map(|(handle, entry)| {
+                let spec = entry.spec?;
+                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                    Some(choice) => {
+                        match agents
+                            .iter()
+                            .find(|(offer, _)| offer.id == choice || offer.name.eq_ignore_ascii_case(choice))
+                        {
+                            Some((offer, _)) => (offer.name.clone(), true),
+                            None => (choice.to_owned(), false),
+                        }
+                    }
+                    None => (String::new(), false),
+                };
+                Some(RoleOffer {
+                    handle,
+                    label: spec.label,
+                    agent: spec.agent,
+                    agent_name,
+                    ready,
+                    access: spec.access,
+                    context_mode: spec.context_mode,
+                    system_prompt: spec.system_prompt,
+                    default_ask: spec.default_ask,
+                    disabled_tools: spec.disabled_tools,
+                    hooks: spec.hooks,
+                })
+            })
+            .collect()
+    }
+
+    /// Saves or deletes (`spec: None`) a `@role` across all paired computers via LWW sync.
+    pub(crate) fn save_synced_role(&self, handle: &str, spec: Option<RoleSpec>) {
+        let handle = handle.trim().to_ascii_lowercase();
+        if !valid_role_handle(&handle) {
+            return;
+        }
+        let normalized = spec.map(|s| normalize_role_spec(&handle, s));
+        self.mutate_shared_config(|cfg| {
+            let prev = cfg.roles.get(&handle).map_or(0, |e| e.updated_ms);
+            cfg.roles.insert(handle.clone(), RoleSyncEntry { updated_ms: bump_ms(prev), spec: normalized.clone() });
+        });
+        for host in self.legacy_hosts() {
+            host.save_role(&handle, normalized.clone());
+        }
+    }
+
+    /// Restores built-in role templates across all paired computers via LWW sync.
+    pub(crate) fn restore_default_synced_roles(&self) {
+        self.mutate_shared_config(|cfg| {
+            for (handle, mut template) in built_in_role_templates() {
+                if let Some(existing) = cfg.roles.get(&handle).and_then(|e| e.spec.as_ref())
+                    && existing.agent.is_some()
+                {
+                    template.agent = existing.agent.clone();
+                }
+                let prev = cfg.roles.get(&handle).map_or(0, |e| e.updated_ms);
+                cfg.roles.insert(handle, RoleSyncEntry { updated_ms: bump_ms(prev), spec: Some(template) });
+            }
+        });
+        for host in self.legacy_hosts() {
+            host.restore_default_roles();
+        }
+    }
+
+    /// Unified Gannet instructions list across paired computers (changeable pieces overlaid with
+    /// LWW synced state; fixed "How Gannet works" pieces taken from the reference host).
+    pub(crate) fn synced_instructions(&self) -> Vec<Instruction> {
+        let base = self
+            .current()
+            .settings()
+            .map(|s| s.instructions)
+            .filter(|list| !list.is_empty())
+            .or_else(|| {
+                self.hosts()
+                    .into_iter()
+                    .find_map(|h| h.settings().map(|s| s.instructions).filter(|list| !list.is_empty()))
+            })
+            .unwrap_or_default();
+        if base.is_empty() {
+            return base;
+        }
+        let cfg = self.shared_config.get();
+        base.into_iter()
+            .map(|mut piece| {
+                if piece.changeable
+                    && let Some(synced) = cfg.instructions.get(&piece.id)
+                {
+                    piece.yours = synced.yours.clone();
+                    piece.moved =
+                        synced.yours.is_some() && !synced.from.is_empty() && synced.from != piece.gannets;
+                    piece.off = synced.off;
+                    piece.deleted = synced.deleted;
+                }
+                piece
+            })
+            .collect()
+    }
+
+    /// Unified "Your own words" across paired computers.
+    pub(crate) fn synced_own_words(&self) -> String {
+        let cfg = self.shared_config.get();
+        let has_synced = cfg.own_words.updated_ms > 0
+            || !cfg.own_words.text.is_empty()
+            || self.hosts().iter().any(|h| h.shared_config().is_some());
+        if has_synced {
+            return cfg.own_words.text;
+        }
+        self.current().settings().map(|s| s.own_words).unwrap_or_default()
+    }
+
+    /// Saves replacement words (or resets to Gannet's words / off) for an instruction piece across computers.
+    pub(crate) fn set_synced_instruction_words(&self, id: &str, words: String) {
+        let gannets = untracked(|| {
+            self.synced_instructions()
+                .into_iter()
+                .find(|piece| piece.id == id)
+                .map(|piece| piece.gannets)
+                .unwrap_or_default()
+        });
+        let trimmed = words.trim();
+        self.mutate_shared_config(|cfg| {
+            let prev = cfg.instructions.get(id).map_or(0, |p| p.updated_ms);
+            let next = if trimmed.is_empty() {
+                SyncedPiece { updated_ms: bump_ms(prev), yours: None, from: String::new(), off: true, deleted: false }
+            } else if trimmed == gannets {
+                SyncedPiece { updated_ms: bump_ms(prev), yours: None, from: String::new(), off: false, deleted: false }
+            } else {
+                SyncedPiece {
+                    updated_ms: bump_ms(prev),
+                    yours: Some(words.clone()),
+                    from: gannets.clone(),
+                    off: false,
+                    deleted: false,
+                }
+            };
+            cfg.instructions.insert(id.to_owned(), next);
+        });
+        let key = format!("instruction:{id}");
+        for host in self.legacy_hosts() {
+            host.set(&key, &words);
+        }
+    }
+
+    /// Turns an instruction piece on or off across computers.
+    pub(crate) fn set_synced_instruction_off(&self, id: &str, off: bool) {
+        self.mutate_shared_config(|cfg| {
+            let entry = cfg.instructions.entry(id.to_owned()).or_default();
+            entry.off = off;
+            entry.updated_ms = bump_ms(entry.updated_ms);
+        });
+        let key = format!("instruction-off:{id}");
+        let val = if off { "true" } else { "" };
+        for host in self.legacy_hosts() {
+            host.set(&key, val);
+        }
+    }
+
+    /// Removes or restores an instruction template (`"*"` restores all removed templates) across computers.
+    pub(crate) fn set_synced_instruction_deleted(&self, id: &str, deleted: bool) {
+        self.mutate_shared_config(|cfg| {
+            if !deleted && id == "*" {
+                for entry in cfg.instructions.values_mut() {
+                    if entry.deleted {
+                        entry.deleted = false;
+                        entry.off = false;
+                        entry.yours = None;
+                        entry.from.clear();
+                        entry.updated_ms = bump_ms(entry.updated_ms);
+                    }
+                }
+                return;
+            }
+            let entry = cfg.instructions.entry(id.to_owned()).or_default();
+            if deleted {
+                entry.deleted = true;
+            } else {
+                entry.deleted = false;
+                entry.off = false;
+                entry.yours = None;
+                entry.from.clear();
+            }
+            entry.updated_ms = bump_ms(entry.updated_ms);
+        });
+        let key = format!("instruction-deleted:{id}");
+        let val = if deleted { "true" } else { "" };
+        for host in self.legacy_hosts() {
+            host.set(&key, val);
+        }
+    }
+
+    /// Saves "Your own words" across computers.
+    pub(crate) fn set_synced_own_words(&self, words: String) {
+        self.mutate_shared_config(|cfg| {
+            let prev = cfg.own_words.updated_ms;
+            cfg.own_words = SyncedText { updated_ms: bump_ms(prev), text: words.clone() };
+        });
+        for host in self.legacy_hosts() {
+            host.set("own-words", &words);
+        }
     }
 
     pub(crate) fn several(&self) -> bool {

@@ -252,20 +252,28 @@ impl Sessions {
         let Some((handle, spec)) = self.setup.role(&handle)? else {
             bail!("No role called `@{handle}` is configured on this computer.");
         };
-        let asked_agent = req
-            .agent
-            .as_deref()
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-            .or_else(|| spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()))
-            .map(str::to_owned)
-            .or_else(|| self.auto_pick_role_agent(req));
-        let Some(asked_agent) = asked_agent else {
-            bail!("No installed agent is available for `@{handle}` on this computer.");
-        };
-        let choice = self.setup.pin(Some(&asked_agent))?;
-        let Some((agent_name, _)) = self.setup.taking_by(&choice) else {
-            bail!("The agent configured for `@{handle}` is not available on this computer.");
+        let explicit_agent = req.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
+        let preferred_agent = spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
+        let (choice, agent_name) = if let Some(explicit) = explicit_agent {
+            let choice = self.setup.pin(Some(explicit))?;
+            let Some((agent_name, _)) = self.setup.taking_by(&choice) else {
+                bail!("The agent requested for `@{handle}` is not available on this computer.");
+            };
+            (choice, agent_name)
+        } else if let Some(preferred) = preferred_agent
+            && let Ok(choice) = self.setup.pin(Some(preferred))
+            && let Some((agent_name, _)) = self.setup.taking_by(&choice)
+        {
+            (choice, agent_name)
+        } else {
+            let Some(auto_id) = self.auto_pick_role_agent(req) else {
+                bail!("No installed agent is available for `@{handle}` on this computer.");
+            };
+            let choice = self.setup.pin(Some(&auto_id))?;
+            let Some((agent_name, _)) = self.setup.taking_by(&choice) else {
+                bail!("No installed agent is available for `@{handle}` on this computer.");
+            };
+            (choice, agent_name)
         };
 
         let user_text = req.text.trim();

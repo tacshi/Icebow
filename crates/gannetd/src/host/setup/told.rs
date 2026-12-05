@@ -304,6 +304,26 @@ pub(super) fn changeable_ids() -> impl Iterator<Item = &'static str> {
     PIECES.iter().filter(|piece| piece.changeable).map(|piece| piece.id)
 }
 
+/// Decodes a stored `instruction:<id>` JSON blob into `(yours, from)`.
+pub(super) fn decode_changed(raw: &str) -> Option<(String, String)> {
+    let changed = serde_json::from_str::<Changed>(raw).ok()?;
+    (!changed.words.trim().is_empty()).then_some((changed.words, changed.from))
+}
+
+/// Encodes `(yours, from)` for storage under `instruction:<id>`, enforcing length limits.
+pub(super) fn encode_changed(id: &str, words: &str, from: &str) -> Result<Option<String>> {
+    let piece = changeable(id)?;
+    if words.chars().count() > PIECE_WORDS {
+        bail!("That is too long: words in place of Gannet\u{2019}s are {PIECE_WORDS} characters at most.")
+    }
+    let trimmed = words.trim();
+    if trimmed.is_empty() || trimmed == piece.words {
+        return Ok(None);
+    }
+    let origin = if from.is_empty() { piece.words } else { from };
+    Ok(Some(serde_json::to_string(&Changed { words: words.to_owned(), from: origin.to_owned() })?))
+}
+
 /// The person's own words, as the host keeps them.
 pub(super) fn own(words: &str) -> Result<&str> {
     if words.chars().count() > OWN_WORDS {

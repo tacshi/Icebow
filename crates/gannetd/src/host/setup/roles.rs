@@ -8,18 +8,52 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
-use gannet_proto::{RoleSpec, built_in_role_templates, valid_role_handle};
+use gannet_proto::{RoleSpec, RoleSyncEntry, SharedConfig, built_in_role_templates, valid_role_handle};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "roles.json";
+
+/// Per-handle LWW sync metadata stored alongside `roles` in `roles.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoleSyncMeta {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolesFile {
     #[serde(default)]
     pub roles: BTreeMap<String, RoleSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sync: BTreeMap<String, RoleSyncMeta>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |since| (since.as_millis() as u64).max(1))
+}
+
+fn bump_ms(prev: u64) -> u64 {
+    now_ms().max(prev.saturating_add(1))
+}
+
+fn normalize_spec(handle: &str, mut spec: RoleSpec) -> RoleSpec {
+    if spec.label.trim().is_empty() {
+        let mut chars = handle.chars();
+        spec.label = match chars.next() {
+            Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+            None => handle.to_owned(),
+        };
+    } else {
+        spec.label = spec.label.trim().to_owned();
+    }
+    spec.agent = spec.agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    spec
 }
 
 pub fn path(home: &Path) -> PathBuf {
@@ -27,7 +61,7 @@ pub fn path(home: &Path) -> PathBuf {
 }
 
 fn seeded() -> RolesFile {
-    RolesFile { roles: built_in_role_templates().into_iter().collect() }
+    RolesFile { roles: built_in_role_templates().into_iter().collect(), sync: BTreeMap::new() }
 }
 
 /// Loads `<GANNET_HOME>/roles.json`, seeding it once with built-in templates when absent.
@@ -50,7 +84,7 @@ pub fn save(home: &Path, file: &RolesFile) -> Result<()> {
     std::fs::write(&at, format!("{body}\n")).with_context(|| format!("could not write {}", at.display()))
 }
 
-pub fn upsert(home: &Path, handle: &str, mut spec: RoleSpec) -> Result<RolesFile> {
+pub fn upsert(home: &Path, handle: &str, spec: RoleSpec) -> Result<RolesFile> {
     let handle = handle.trim().to_ascii_lowercase();
     if !valid_role_handle(&handle) {
         bail!(
@@ -58,18 +92,11 @@ pub fn upsert(home: &Path, handle: &str, mut spec: RoleSpec) -> Result<RolesFile
              letter, and not a session id like w12)."
         );
     }
-    if spec.label.trim().is_empty() {
-        let mut chars = handle.chars();
-        spec.label = match chars.next() {
-            Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-            None => handle.clone(),
-        };
-    } else {
-        spec.label = spec.label.trim().to_owned();
-    }
-    spec.agent = spec.agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    let spec = normalize_spec(&handle, spec);
     let mut file = load(home)?;
-    file.roles.insert(handle, spec);
+    let prev = file.sync.get(&handle).map_or(0, |meta| meta.updated_ms);
+    file.roles.insert(handle.clone(), spec);
+    file.sync.insert(handle, RoleSyncMeta { updated_ms: bump_ms(prev), deleted: false });
     save(home, &file)?;
     Ok(file)
 }
@@ -80,6 +107,8 @@ pub fn remove(home: &Path, handle: &str) -> Result<RolesFile> {
     if file.roles.remove(&handle).is_none() {
         bail!("No role called `@{handle}`.");
     }
+    let prev = file.sync.get(&handle).map_or(0, |meta| meta.updated_ms);
+    file.sync.insert(handle, RoleSyncMeta { updated_ms: bump_ms(prev), deleted: true });
     save(home, &file)?;
     Ok(file)
 }
@@ -94,10 +123,89 @@ pub fn restore_defaults(home: &Path) -> Result<RolesFile> {
         {
             template.agent = existing.agent.clone();
         }
-        file.roles.insert(handle, template);
+        let prev = file.sync.get(&handle).map_or(0, |meta| meta.updated_ms);
+        file.roles.insert(handle.clone(), template);
+        file.sync.insert(handle, RoleSyncMeta { updated_ms: bump_ms(prev), deleted: false });
     }
     save(home, &file)?;
     Ok(file)
+}
+
+/// Builds the LWW sync map for all roles (active + tombstones) stored in `<GANNET_HOME>/roles.json`.
+pub fn to_sync_entries(home: &Path) -> Result<BTreeMap<String, RoleSyncEntry>> {
+    let file = load(home)?;
+    Ok(sync_entries_of(&file))
+}
+
+fn sync_entries_of(file: &RolesFile) -> BTreeMap<String, RoleSyncEntry> {
+    let defaults: BTreeMap<String, RoleSpec> = built_in_role_templates().into_iter().collect();
+    let mut out = BTreeMap::new();
+
+    for (handle, spec) in &file.roles {
+        let updated_ms = match file.sync.get(handle) {
+            Some(meta) if !meta.deleted => meta.updated_ms,
+            // Hand-edited back into `roles` over an old tombstone.
+            Some(meta) => meta.updated_ms.saturating_add(1),
+            None => {
+                if defaults.get(handle) == Some(spec) {
+                    0
+                } else {
+                    1
+                }
+            }
+        };
+        out.insert(handle.clone(), RoleSyncEntry { updated_ms, spec: Some(spec.clone()) });
+    }
+
+    for (handle, meta) in &file.sync {
+        if meta.deleted && !file.roles.contains_key(handle) {
+            out.insert(handle.clone(), RoleSyncEntry { updated_ms: meta.updated_ms.max(1), spec: None });
+        }
+    }
+
+    // If a pre-sync `roles.json` omitted a built-in template (deleted before sync existed),
+    // expose a low-priority tombstone (ts=1) so it beats untouched seeds (ts=0) on other hosts
+    // while still losing to any newer real edit/restore.
+    for handle in defaults.keys() {
+        if !out.contains_key(handle) {
+            out.insert(handle.clone(), RoleSyncEntry { updated_ms: 1, spec: None });
+        }
+    }
+
+    out
+}
+
+/// Merges incoming LWW role entries into `<GANNET_HOME>/roles.json`.
+/// Returns `true` if `roles.json` changed on disk.
+pub fn merge_sync(home: &Path, incoming: &BTreeMap<String, RoleSyncEntry>) -> Result<bool> {
+    let mut file = load(home)?;
+    let mut current = SharedConfig { roles: sync_entries_of(&file), ..SharedConfig::default() };
+    let incoming_cfg = SharedConfig { roles: incoming.clone(), ..SharedConfig::default() };
+    if !current.merge(&incoming_cfg) {
+        return Ok(false);
+    }
+
+    let mut next_roles = BTreeMap::new();
+    let mut next_sync = BTreeMap::new();
+    for (handle, entry) in current.roles {
+        match entry.spec {
+            Some(spec) => {
+                let spec = normalize_spec(&handle, spec);
+                next_roles.insert(handle.clone(), spec);
+                if entry.updated_ms > 0 {
+                    next_sync.insert(handle, RoleSyncMeta { updated_ms: entry.updated_ms, deleted: false });
+                }
+            }
+            None => {
+                next_sync.insert(handle, RoleSyncMeta { updated_ms: entry.updated_ms.max(1), deleted: true });
+            }
+        }
+    }
+
+    file.roles = next_roles;
+    file.sync = next_sync;
+    save(home, &file)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -160,5 +268,46 @@ mod tests {
         assert!(upsert(&home, "main", RoleSpec::default()).is_err());
         assert!(upsert(&home, "Bad Name", RoleSpec::default()).is_err());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn lww_sync_propagates_edits_and_deletions_over_seeded_defaults() {
+        let mac = temp_home("sync-mac");
+        let pc = temp_home("sync-pc");
+
+        // Both start freshly seeded with updated_ms = 0.
+        let pc_seed = to_sync_entries(&pc).unwrap();
+        assert_eq!(pc_seed["reviewer"].updated_ms, 0);
+        assert_eq!(pc_seed["brainstormer"].updated_ms, 0);
+
+        // Mac edits reviewer, deletes brainstormer, and adds @security.
+        let mut rev = load(&mac).unwrap().roles["reviewer"].clone();
+        rev.label = "Strict Reviewer".into();
+        upsert(&mac, "reviewer", rev).unwrap();
+        remove(&mac, "brainstormer").unwrap();
+        upsert(&mac, "security", RoleSpec { label: "Security".into(), ..RoleSpec::default() }).unwrap();
+
+        let mac_entries = to_sync_entries(&mac).unwrap();
+        assert!(mac_entries["reviewer"].updated_ms > 0);
+        assert!(mac_entries["brainstormer"].spec.is_none());
+        assert!(mac_entries["security"].spec.is_some());
+
+        // Merging Mac's entries into PC updates reviewer, removes brainstormer, adds security.
+        assert!(merge_sync(&pc, &mac_entries).unwrap());
+        assert!(!merge_sync(&pc, &mac_entries).unwrap(), "second merge must be a no-op");
+
+        let pc_file = load(&pc).unwrap();
+        assert_eq!(pc_file.roles["reviewer"].label, "Strict Reviewer");
+        assert!(!pc_file.roles.contains_key("brainstormer"));
+        assert!(pc_file.roles.contains_key("security"));
+
+        // Restoring defaults on PC later propagates brainstormer back to Mac.
+        restore_defaults(&pc).unwrap();
+        let pc_restored = to_sync_entries(&pc).unwrap();
+        assert!(merge_sync(&mac, &pc_restored).unwrap());
+        assert!(load(&mac).unwrap().roles.contains_key("brainstormer"));
+
+        let _ = std::fs::remove_dir_all(&mac);
+        let _ = std::fs::remove_dir_all(&pc);
     }
 }

@@ -2,10 +2,11 @@
 //! to choose, and asking, installing and updating them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use tokio::sync::Notify;
@@ -13,7 +14,8 @@ use tokio::sync::Notify;
 use anyhow::{Result, bail};
 use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, Cells, Event, HostId, HostSettings, KeepAwake,
-    RoleOffer, RoleSpec, SessionId, SessionState, Shell, THIS_COMPUTER, TaskState,
+    RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER,
+    TaskState,
 };
 
 pub mod roles;
@@ -56,8 +58,20 @@ const INSTRUCTION: &str = "instruction:";
 const INSTRUCTION_OFF: &str = "instruction-off:";
 /// A template piece of what Gannet tells agents that the person removed, by its id.
 const INSTRUCTION_DELETED: &str = "instruction-deleted:";
+/// LWW timestamp (ms) for a changeable instruction piece, by its id.
+const INSTRUCTION_AT: &str = "instruction-at:";
 /// The person's own words, told agents after Gannet's.
 const OWN_WORDS: &str = "own-words";
+/// LWW timestamp (ms) for `own-words`.
+const OWN_WORDS_AT: &str = "own-words-at";
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |since| (since.as_millis() as u64).max(1))
+}
+
+fn bump_ms(prev: u64) -> u64 {
+    now_ms().max(prev.saturating_add(1))
+}
 
 const HOST_NAME: usize = 40;
 
@@ -222,6 +236,107 @@ impl Setup {
     pub(super) fn restore_default_roles(&self) -> Result<()> {
         roles::restore_defaults(self.shared.home())?;
         self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    /// Builds the full cross-device LWW snapshot for this host (roles + instructions).
+    pub(super) fn shared_config(&self) -> SharedConfig {
+        let roles = roles::to_sync_entries(self.shared.home()).unwrap_or_default();
+        let store = self.store();
+        let mut instructions = BTreeMap::new();
+        for id in told::changeable_ids() {
+            let raw_words = store.setting(&format!("{INSTRUCTION}{id}")).ok().flatten();
+            let raw_off = store.setting(&format!("{INSTRUCTION_OFF}{id}")).ok().flatten();
+            let raw_deleted = store.setting(&format!("{INSTRUCTION_DELETED}{id}")).ok().flatten();
+            let raw_at = store.setting(&format!("{INSTRUCTION_AT}{id}")).ok().flatten();
+            if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
+                continue;
+            }
+            let decoded = raw_words.as_deref().and_then(told::decode_changed);
+            let emptied = raw_words.is_some() && decoded.is_none();
+            let (yours, from) = match decoded {
+                Some((w, f)) => (Some(w), f),
+                None => (None, String::new()),
+            };
+            let off = raw_off.is_some() || emptied;
+            let deleted = raw_deleted.is_some();
+            let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
+            instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });
+        }
+
+        let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
+        let own_at = store.setting(OWN_WORDS_AT).ok().flatten().and_then(|s| s.parse::<u64>().ok());
+        let own_words = match own_at {
+            Some(ts) => SyncedText { updated_ms: ts, text: own },
+            None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
+            None => SyncedText::default(),
+        };
+
+        SharedConfig { roles, instructions, own_words }
+    }
+
+    /// Merges incoming portable cross-device config (roles + instructions) into this host via LWW.
+    pub(super) fn sync_config(&self, incoming: &SharedConfig) -> Result<()> {
+        let before = self.shared_config();
+        let mut merged = before.clone();
+        if !merged.merge(incoming) {
+            return Ok(());
+        }
+
+        let mut any_applied = false;
+        if merged.roles != before.roles && roles::merge_sync(self.shared.home(), &merged.roles)? {
+            any_applied = true;
+        }
+
+        if merged.instructions != before.instructions || merged.own_words != before.own_words {
+            let mut store = self.store();
+            for (id, piece) in &merged.instructions {
+                if before.instructions.get(id) == Some(piece) {
+                    continue;
+                }
+                if told::switchable(id).is_err() {
+                    continue;
+                }
+                let words_key = format!("{INSTRUCTION}{id}");
+                let off_key = format!("{INSTRUCTION_OFF}{id}");
+                let del_key = format!("{INSTRUCTION_DELETED}{id}");
+                let at_key = format!("{INSTRUCTION_AT}{id}");
+                match piece.yours.as_deref() {
+                    Some(words) => match told::encode_changed(id, words, &piece.from)? {
+                        Some(encoded) => store.set(&words_key, &encoded)?,
+                        None => store.unset(&words_key)?,
+                    },
+                    None => store.unset(&words_key)?,
+                }
+                if piece.off {
+                    store.set(&off_key, "true")?;
+                } else {
+                    store.unset(&off_key)?;
+                }
+                if piece.deleted {
+                    store.set(&del_key, "true")?;
+                } else {
+                    store.unset(&del_key)?;
+                }
+                store.set(&at_key, &piece.updated_ms.to_string())?;
+                any_applied = true;
+            }
+
+            if merged.own_words != before.own_words {
+                let checked = told::own(&merged.own_words.text)?;
+                if checked.is_empty() {
+                    store.unset(OWN_WORDS)?;
+                } else {
+                    store.set(OWN_WORDS, checked)?;
+                }
+                store.set(OWN_WORDS_AT, &merged.own_words.updated_ms.to_string())?;
+                any_applied = true;
+            }
+        }
+
+        if any_applied {
+            self.shared.tell(Change::Settings);
+        }
         Ok(())
     }
 
@@ -434,6 +549,10 @@ impl Setup {
     /// a template (`instruction-deleted:<id>`, `true` or empty, or `*` to restore all), or their
     /// own words: from any of their devices, as what they say to a session is.
     fn set_words(&self, key: &str, words: &str) -> Result<()> {
+        let stamp = |store: &mut Store, at_key: &str| -> Result<()> {
+            let prev = store.setting(at_key)?.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            store.set(at_key, &bump_ms(prev).to_string())
+        };
         if let Some(id) = key.strip_prefix(INSTRUCTION_DELETED) {
             if id == "*" {
                 return match words {
@@ -445,6 +564,7 @@ impl Setup {
                                 store.unset(&del_key)?;
                                 store.unset(&format!("{INSTRUCTION_OFF}{piece_id}"))?;
                                 store.unset(&format!("{INSTRUCTION}{piece_id}"))?;
+                                stamp(&mut store, &format!("{INSTRUCTION_AT}{piece_id}"))?;
                             }
                         }
                         Ok(())
@@ -453,43 +573,69 @@ impl Setup {
                 };
             }
             told::switchable(id)?;
+            let at_key = format!("{INSTRUCTION_AT}{id}");
             return match words {
-                "true" | "1" | "on" => self.store().set(key, "true"),
+                "true" | "1" | "on" => {
+                    let mut store = self.store();
+                    store.set(key, "true")?;
+                    stamp(&mut store, &at_key)
+                }
                 "false" | "0" | "off" | "" => {
                     let mut store = self.store();
                     store.unset(key)?;
                     store.unset(&format!("{INSTRUCTION_OFF}{id}"))?;
-                    store.unset(&format!("{INSTRUCTION}{id}"))
+                    store.unset(&format!("{INSTRUCTION}{id}"))?;
+                    stamp(&mut store, &at_key)
                 }
                 other => bail!("A template is removed with true and restored with false, not {other}."),
             };
         }
         if let Some(id) = key.strip_prefix(INSTRUCTION_OFF) {
             told::switchable(id)?;
+            let at_key = format!("{INSTRUCTION_AT}{id}");
             return match words {
-                "true" | "1" | "on" => self.store().set(key, "true"),
-                "false" | "0" | "off" | "" => self.store().unset(key),
+                "true" | "1" | "on" => {
+                    let mut store = self.store();
+                    store.set(key, "true")?;
+                    stamp(&mut store, &at_key)
+                }
+                "false" | "0" | "off" | "" => {
+                    let mut store = self.store();
+                    store.unset(key)?;
+                    stamp(&mut store, &at_key)
+                }
                 other => bail!("A piece is turned off with true and back on with false, not {other}."),
             };
         }
         if let Some(id) = key.strip_prefix(INSTRUCTION) {
             let off = format!("{INSTRUCTION_OFF}{id}");
             let deleted = format!("{INSTRUCTION_DELETED}{id}");
+            let at_key = format!("{INSTRUCTION_AT}{id}");
             let mut store = self.store();
-            return match told::kept(id, words)? {
+            match told::kept(id, words)? {
                 told::Kept::Theirs(kept) => {
-                    store.set(key, &kept).and_then(|()| store.unset(&off)).and_then(|()| store.unset(&deleted))
+                    store.set(key, &kept)?;
+                    store.unset(&off)?;
+                    store.unset(&deleted)?;
                 }
                 told::Kept::Gannets => {
-                    store.unset(key).and_then(|()| store.unset(&off)).and_then(|()| store.unset(&deleted))
+                    store.unset(key)?;
+                    store.unset(&off)?;
+                    store.unset(&deleted)?;
                 }
-                told::Kept::Off => store.unset(key).and_then(|()| store.set(&off, "true")),
-            };
+                told::Kept::Off => {
+                    store.unset(key)?;
+                    store.set(&off, "true")?;
+                }
+            }
+            return stamp(&mut store, &at_key);
         }
+        let mut store = self.store();
         match told::own(words)? {
-            "" => self.store().unset(OWN_WORDS),
-            own => self.store().set(OWN_WORDS, own),
+            "" => store.unset(OWN_WORDS)?,
+            own => store.set(OWN_WORDS, own)?,
         }
+        stamp(&mut store, OWN_WORDS_AT)
     }
 
     pub(super) fn settings(&self) -> HostSettings {
@@ -559,6 +705,7 @@ impl Setup {
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             roles,
             github_disabled: !self.github(),
+            shared_config: Some(self.shared_config()),
         }
     }
 
@@ -867,7 +1014,9 @@ impl Setup {
             || key.starts_with(INSTRUCTION_DELETED)
             || key == OWN_WORDS
         {
-            return self.set_words(key, value);
+            self.set_words(key, value)?;
+            self.tell(Change::Settings);
+            return Ok(());
         }
         if key == GUARDIAN {
             return match value {

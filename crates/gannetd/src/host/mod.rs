@@ -233,6 +233,7 @@ impl Host {
             }
             Call::SaveRole { handle, role } => setup.save_role(&handle, role).map(done),
             Call::RestoreDefaultRoles {} => setup.restore_default_roles().map(done),
+            Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
             Call::SwitchAgent { session, agent, resume } => sessions.switch_agent(&session, &agent, resume).map(done),
