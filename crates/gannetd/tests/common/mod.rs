@@ -49,7 +49,13 @@ pub trait Person {
     }
 
     fn choose(&self, session: &SessionId, request: &str, choice: &str) -> bool {
-        self.does(Call::Choose { session: session.clone(), request: request.to_owned(), choice: choice.to_owned() })
+        self.does(Call::Choose {
+            session: session.clone(),
+            request: request.to_owned(),
+            choice: choice.to_owned(),
+            override_agent: None,
+            override_chosen: Vec::new(),
+        })
     }
 
     fn settle(&self, session: &SessionId) -> bool {

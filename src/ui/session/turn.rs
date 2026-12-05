@@ -19,14 +19,17 @@ use nsh_core::{
 use super::{
     asking::plan_tile,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    notice::{AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice},
+    notice::{
+        AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice,
+        spawned_notice,
+    },
     pictures, words,
 };
 use crate::{
     stage::{Stage, SurfaceId},
     timeline::{
-        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, RoleCard, Said, Stands, Visual,
-        Work, ago, is_video, lasted,
+        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, RoleCard, Said, SpawnedCard,
+        Stands, Visual, Work, ago, is_video, lasted,
     },
     ui::{
         button::{LINE_BUTTON, commit_icon_button, focus_ring, message_act},
@@ -861,6 +864,7 @@ enum Shape {
     Visual,
     Canvas,
     Role,
+    Spawned,
     RoleOffer,
 }
 
@@ -882,6 +886,7 @@ fn shape(block: &Block) -> Shape {
         Block::Visual(_) => Shape::Visual,
         Block::Canvas(_) => Shape::Canvas,
         Block::Role(_) => Shape::Role,
+        Block::Spawned(_) => Shape::Spawned,
         Block::RoleOffer(_) => Shape::RoleOffer,
     }
 }
@@ -908,7 +913,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
-            Block::Canvas(_) | Block::Role(_) | Block::RoleOffer(_) => {}
+            Block::Canvas(_) | Block::Role(_) | Block::Spawned(_) | Block::RoleOffer(_) => {}
         }
     }
     all
@@ -1030,6 +1035,37 @@ pub fn history(
                 let open = roles.map(|roles| {
                     let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child));
                     open
+                });
+                automated_card(notice, on_ask, view(), signal(false), open).into_element()
+            }
+            Shape::Spawned => {
+                let shown = move || {
+                    block.with(|(_, block)| match block {
+                        Block::Spawned(card) => card.clone(),
+                        _ => SpawnedCard {
+                            child: SessionId(String::new()),
+                            computer: SharedString::default(),
+                            here: true,
+                            agent: SharedString::default(),
+                            model: SharedString::default(),
+                            effort: SharedString::default(),
+                            swapped_from: SharedString::default(),
+                            asked: SharedString::default(),
+                        },
+                    })
+                };
+                let roles = use_context::<RoleCards>();
+                let kept = stored(roles.clone());
+                let notice = move || {
+                    let card = shown();
+                    let status = card.here.then(|| kept.get().and_then(|roles| (roles.status)(&card.child))).flatten();
+                    spawned_notice(&card, status.as_ref())
+                };
+                let open = roles.and_then(|roles| {
+                    untracked(shown).here.then(|| {
+                        let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child));
+                        open
+                    })
                 });
                 automated_card(notice, on_ask, view(), signal(false), open).into_element()
             }

@@ -19,15 +19,16 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use gannet_proto::{
-    AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, CiState, Event, FolderListing, Found,
-    HandedFile, HostId, Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq,
-    SessionId, SessionState, SessionSummary, Shell, THIS_COMPUTER, Task, TaskState,
+    AGENT_AUTO, Base, Branches, Branching, Call, Cells, Changes, ChoiceKind, Chosen, CiState, Event, FolderListing,
+    Found, HandedFile, HostId, Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying,
+    Seq, SessionId, SessionState, SessionSummary, Shell, THIS_COMPUTER, Task, TaskState, active_option_name,
+    is_model_option,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    asking::{Answer, Asking, Ended, Given},
+    asking::{Answer, Asking, CallerAnswer, CallerSink, Ended, Given},
     ci_watch::CiWatch,
     github_db,
     landings::Landings,
@@ -342,6 +343,7 @@ impl Sessions {
                 | Item::Visual { .. }
                 | Item::Canvas { .. }
                 | Item::Role { .. }
+                | Item::Spawned { .. }
                 | Item::RoleOffer { .. }
                 | Item::Picture { .. }
                 | Item::Todos { .. }
@@ -426,7 +428,7 @@ impl Sessions {
             && let Some((request, back)) = self.asking.dismiss_shown(session)
             && let Some(held) = self.hold(session, said, screen)?
         {
-            let _ = self.choose(session, &request, &back);
+            let _ = self.choose(session, &request, &back, None, &[]);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
         let is_queued = queued.is_some();
@@ -503,7 +505,18 @@ impl Sessions {
                     }
                 }
                 if let Some(asker) = &asker {
-                    self.moment(&session, &format!("Asked by the agent of {asker}"));
+                    let options = self.setup.options_of(&agent);
+                    let model = options
+                        .iter()
+                        .find(|o| is_model_option(o))
+                        .map(|o| active_option_name(o, &said.chosen))
+                        .unwrap_or_default();
+                    let label = if !said.chosen.is_empty() && !agent.is_empty() && !model.is_empty() {
+                        format!("Asked by the agent of {asker} ({agent} \u{00b7} {model})")
+                    } else {
+                        format!("Asked by the agent of {asker}")
+                    };
+                    self.moment(&session, &label);
                 }
                 (session, None, prepare)
             }
@@ -2255,7 +2268,19 @@ impl Sessions {
 
     pub(super) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         let (answer, answered) = oneshot::channel();
-        if !self.asking.put(session, request, Answer::Caller(answer))? {
+        if !self.asking.put(session, request, Answer::Caller(CallerSink::Choice(answer)))? {
+            bail!("That session was stopped.")
+        }
+        Ok(answered)
+    }
+
+    pub(super) fn raise_with_overrides(
+        &self,
+        session: &SessionId,
+        request: Request,
+    ) -> Result<oneshot::Receiver<CallerAnswer>> {
+        let (answer, answered) = oneshot::channel();
+        if !self.asking.put(session, request, Answer::Caller(CallerSink::WithOverrides(answer)))? {
             bail!("That session was stopped.")
         }
         Ok(answered)
@@ -2263,6 +2288,13 @@ impl Sessions {
 
     pub(super) fn step(&self, session: &SessionId, text: &str) {
         let _ = self.record(session, Item::Step { text: text.to_owned(), moment: false }, Some(text));
+    }
+
+    pub(super) fn record_spawned(&self, session: &SessionId, item: Item) {
+        if let Ok(Some((timed, event))) = self.store().append_any(session, &item) {
+            self.tell(Change::Item { session: session.clone(), timed });
+            self.tell(Change::Shell(event));
+        }
     }
 
     fn moment(&self, session: &SessionId, text: &str) {
@@ -2277,8 +2309,15 @@ impl Sessions {
         Ok(())
     }
 
-    pub(super) fn choose(self: &Arc<Self>, session: &SessionId, request: &str, choice: &str) -> Result<()> {
-        self.answer(session, request, Given::Choice(choice))
+    pub(super) fn choose(
+        self: &Arc<Self>,
+        session: &SessionId,
+        request: &str,
+        choice: &str,
+        override_agent: Option<&str>,
+        override_chosen: &[Chosen],
+    ) -> Result<()> {
+        self.answer(session, request, Given::Choice { choice, override_agent, override_chosen })
     }
 
     /// The person's answers to the questions the agent asked as `request`.
@@ -2301,21 +2340,30 @@ impl Sessions {
 
     fn answer(self: &Arc<Self>, session: &SessionId, request: &str, given: Given<'_>) -> Result<()> {
         let answered = self.asking.answer(session, request, given)?;
-        let word = match given {
-            Given::Choice(choice) => choice.to_owned(),
+        let (word, caller_answer) = match given {
+            Given::Choice { choice, override_agent, override_chosen } => (
+                choice.to_owned(),
+                CallerAnswer {
+                    choice: choice.to_owned(),
+                    override_agent: override_agent.map(str::to_owned),
+                    override_chosen: override_chosen.to_vec(),
+                },
+            ),
             Given::Expired => unreachable!(),
-            Given::Answers(_) => String::new(),
+            Given::Answers(_) => (String::new(), CallerAnswer::default()),
         };
         for caller in answered.also {
-            let _ = caller.send(word.clone());
+            caller.send(CallerAnswer { choice: word.clone(), override_agent: None, override_chosen: Vec::new() });
         }
         let caller_handled = matches!(answered.to, Answer::Caller(_));
         match answered.to {
-            Answer::Caller(caller) => drop(caller.send(word)),
+            Answer::Caller(caller) => caller.send(caller_answer),
             Answer::Agent => {
                 let ask = |request: &str| match given {
                     Given::Expired => unreachable!(),
-                    Given::Choice(choice) => Ask::Answer { request: request.to_owned(), choice: choice.to_owned() },
+                    Given::Choice { choice, .. } => {
+                        Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }
+                    }
                     Given::Answers(answers) => Ask::Reply { request: request.to_owned(), answers: answers.to_vec() },
                 };
                 let asked = self.live().get(session).map(|agent| agent.asks.clone());

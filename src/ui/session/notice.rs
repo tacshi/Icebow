@@ -9,7 +9,7 @@ use super::{
     words,
 };
 use crate::{
-    timeline::{RoleCard, RoleOfferCard},
+    timeline::{RoleCard, RoleOfferCard, SpawnedCard},
     ui::{
         button::focus_ring,
         icons::{Icon, icon, icon_of},
@@ -135,6 +135,55 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> A
         icon: Icon::At,
         tag: SharedString::from(if read_only { "Read-only" } else { "" }),
         opens: Some(SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" })),
+        ..AutomatedNotice::new(tone)
+    }
+}
+
+/// A child session started via `start_session`, shown inline in the parent timeline with live
+/// provider/model metadata, status badge, optional swap attribution, and one-tap Open.
+pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>) -> AutomatedNotice {
+    let (badge, tone) = match status.map(|status| status.state) {
+        Some(SessionState::Running) => (Some("Working"), Tone::Live),
+        Some(SessionState::Waiting) => (Some("Needs you"), Tone::Attention),
+        Some(SessionState::Stopped) => (Some("Stopped"), Tone::Destructive),
+        Some(SessionState::Done) => (Some("Done"), Tone::Quiet),
+        None => (None, Tone::Quiet),
+    };
+    let source = if card.here || card.computer.is_empty() {
+        SharedString::from(card.child.0.clone())
+    } else {
+        SharedString::from(format!("{} \u{00b7} {}", card.child.0, card.computer))
+    };
+    let mut spec = Vec::new();
+    if !card.agent.is_empty() {
+        spec.push(card.agent.as_ref());
+    }
+    if !card.model.is_empty() {
+        spec.push(card.model.as_ref());
+    }
+    if !card.effort.is_empty() {
+        spec.push(card.effort.as_ref());
+    }
+    let subject = (!spec.is_empty()).then(|| SharedString::from(spec.join(" \u{00b7} ")));
+    let tag = if !card.swapped_from.is_empty() {
+        SharedString::from(format!("Swapped from {}", card.swapped_from))
+    } else {
+        SharedString::default()
+    };
+    let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
+    let opens = card.here.then(|| {
+        SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" })
+    });
+    let icon = if card.agent.is_empty() { Icon::Agent } else { Icon::of_agent(&card.agent) };
+    AutomatedNotice {
+        source,
+        subject,
+        badge: badge.map(SharedString::from),
+        summary: says.unwrap_or_else(|| card.asked.clone()),
+        prompt: card.asked.clone(),
+        icon,
+        tag,
+        opens,
         ..AutomatedNotice::new(tone)
     }
 }
@@ -598,6 +647,35 @@ mod tests {
         assert_eq!((ran.tag.as_ref(), ran.opens.as_deref(), ran.tone), ("Ran", Some("Open"), Tone::Quiet));
         let ci = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnCiFail, ..card }, false);
         assert_eq!(ci.subject.as_deref(), Some("On CI fail"));
+    }
+
+    #[test]
+    fn a_spawned_card_reads_as_a_notice_with_model_and_swap_attribution() {
+        let card = SpawnedCard {
+            child: SessionId("w145".into()),
+            computer: "The Mac".into(),
+            here: true,
+            agent: "Claude Code".into(),
+            model: "Sonnet 4.6".into(),
+            effort: "Medium".into(),
+            swapped_from: "Opus 4.6".into(),
+            asked: "Audit errand race conditions".into(),
+        };
+        let status = RoleCardStatus {
+            state: SessionState::Running,
+            says: SharedString::from("Reading errand/mod.rs"),
+            viewing: false,
+            read_only: false,
+        };
+        let working = spawned_notice(&card, Some(&status));
+        assert_eq!(working.source.as_ref(), "w145");
+        assert_eq!(working.subject.as_deref(), Some("Claude Code · Sonnet 4.6 · Medium"));
+        assert_eq!(working.badge.as_deref(), Some("Working"));
+        assert_eq!(working.tone, Tone::Live);
+        assert_eq!(working.tag.as_ref(), "Swapped from Opus 4.6");
+        assert_eq!(working.summary.as_ref(), "Reading errand/mod.rs");
+        assert_eq!(working.opens.as_deref(), Some("Open"));
+        assert_eq!(working.icon, Icon::Claude);
     }
 
     #[test]

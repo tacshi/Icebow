@@ -103,8 +103,9 @@ const PIECES: [Piece; 9] = [
     theirs(
         "tools",
         "Gannet\u{2019}s tools",
-        "Gannet's own tools (its gannet MCP server) each say how to use them: list_computers, start_session and \
-         message_session to work on the person's other computers and sessions; run_on_computer to run a shell command \
+        "Gannet's own tools (its gannet MCP server) each say how to use them: list_computers, list_agents, \
+         start_session and message_session to inspect available providers, models, and quota and to work on the \
+         person's other computers and sessions; run_on_computer to run a shell command \
          directly on another paired computer; list_terminals and read_terminal to inspect open terminals and read \
          their recent output; claim and release_claim to take turns with other sessions here on the screen, a \
          simulator, a shared build folder or a push — keep claims brief and granular: never claim a resource (such as \

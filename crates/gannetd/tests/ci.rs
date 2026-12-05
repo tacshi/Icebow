@@ -402,7 +402,13 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     assert!(
         gannet_client::ask_once(
             &home,
-            Call::Choose { session: session.clone(), request: stale.id, choice: "allow".into() }
+            Call::Choose {
+                session: session.clone(),
+                request: stale.id,
+                choice: "allow".into(),
+                override_agent: None,
+                override_chosen: Vec::new(),
+            }
         )
         .is_err()
     );
@@ -426,7 +432,13 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     let waiting = when(&updates, &session, |s| s.state == SessionState::Waiting && s.request.is_some());
     let req = waiting.request.unwrap();
     assert!(req.title.contains("Merge PR #12"));
-    assert!(device.does(Call::Choose { session: session.clone(), request: req.id, choice: "allow".into() }));
+    assert!(device.does(Call::Choose {
+        session: session.clone(),
+        request: req.id,
+        choice: "allow".into(),
+        override_agent: None,
+        override_chosen: Vec::new(),
+    }));
     let told = approval_thread.join().unwrap().unwrap();
     assert!(told["told"].as_str().unwrap().contains("Merged PR #12"), "{told}");
 

@@ -1508,14 +1508,32 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             } else {
                 "Agents on this computer ask it to do work without asking you first."
             });
+            let guardrail = own.then(|| {
+                let defaults_only = move || host.settings().is_some_and(|s| s.errand_defaults_only);
+                let control = segmented_words(
+                    "Agent model choice",
+                    vec![("any", "Any enabled"), ("defaults", "My defaults only")],
+                    move || if defaults_only() { "defaults" } else { "any" },
+                    move |mode| host.set("errand-defaults-only", if mode == "defaults" { "true" } else { "false" }),
+                );
+                view().pl(px(40.0)).pb_2().child(setting(
+                    "Agent model choice",
+                    "Pause for approval when an agent requests a non-default model or effort.",
+                    control,
+                ))
+            });
             view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .pl(px(40.0))
-                .pb_1p5()
-                .child(says.flex_1().min_w(px(0.0)))
-                .child(first)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .pl(px(40.0))
+                        .pb_1p5()
+                        .child(says.flex_1().min_w(px(0.0)))
+                        .child(first),
+                )
+                .child(guardrail)
         });
         let ssh_field = (host.elsewhere() && is_desktop()).then(|| {
             let prefs = desk.prefs();

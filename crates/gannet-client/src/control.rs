@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gannet_proto::{Branching, Call, Saying, SessionId, SessionState, SessionSummary};
+use gannet_proto::{
+    Branching, Call, Chosen, HostSettings, Saying, SessionId, SessionState, SessionSummary, is_effort_option,
+    is_model_option, match_option_choice,
+};
 use serde::Serialize;
 
 use crate::{By, Client, Host, Link, Step, Update};
@@ -13,12 +16,15 @@ use crate::{By, Client, Host, Link, Step, Update};
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 const POLL_SLICE: Duration = Duration::from_secs(1);
 
-/// Options for starting a new session via [`start`].
+/// Options for starting a new session via [`start_session`].
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions {
     pub prompt: String,
     pub folders: Vec<String>,
     pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub chosen: Vec<Chosen>,
     pub branching: Option<Branching>,
     pub wait: bool,
     pub timeout: Option<Duration>,
@@ -107,11 +113,104 @@ pub fn list_sessions(host: &Host, include_archived: bool) -> Result<Vec<SessionS
     }
 }
 
+/// Fetches current [`HostSettings`] (including enabled agents, cached models, and options) from `host`.
+pub fn host_settings(host: &Host) -> Result<HostSettings, String> {
+    let (heard, updates) = mpsc::channel();
+    let client = Client::connect(host.clone(), move |update| {
+        let _ = heard.send(update);
+    });
+    let deadline = Some(Instant::now() + CONNECT_WAIT);
+    let mut asked = false;
+    loop {
+        match recv_until(&updates, deadline)? {
+            Update::Link(Link::Connected) if !asked => {
+                if !client.ask(Call::Settings {}) {
+                    return Err("The host did not take the request.".to_owned());
+                }
+                asked = true;
+            }
+            Update::Link(link) => {
+                if let Some(why) = link_error(host, link) {
+                    return Err(why);
+                }
+            }
+            Update::Refused(why) => return Err(why),
+            Update::Settings(settings) => return Ok(*settings),
+            _ => {}
+        }
+    }
+}
+
+fn resolve_run_chosen(
+    settings: &HostSettings,
+    agent_arg: Option<&str>,
+    model_arg: Option<&str>,
+    effort_arg: Option<&str>,
+    extra: &[Chosen],
+) -> Result<Vec<Chosen>, String> {
+    let mut resolved = extra.to_vec();
+    if model_arg.is_none() && effort_arg.is_none() {
+        return Ok(resolved);
+    }
+    let enabled: Vec<_> = settings.agents.iter().filter(|a| a.found && !a.disabled).collect();
+    let offer = match agent_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(wanted) => enabled
+            .iter()
+            .copied()
+            .find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+            .ok_or_else(|| {
+                let names: Vec<_> = enabled.iter().map(|a| format!("{} ({})", a.name, a.id)).collect();
+                format!("No enabled agent called `{wanted}`. Available: {}", names.join(", "))
+            })?,
+        None => settings
+            .taking
+            .as_deref()
+            .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
+            .or_else(|| enabled.first().copied())
+            .ok_or_else(|| "No enabled agent is installed on this host.".to_owned())?,
+    };
+    if let Some(wanted) = model_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(opt) = offer.options.iter().find(|o| is_model_option(o)) else {
+            return Err(format!("{} has no cached model list yet; omit --model to use its default.", offer.name));
+        };
+        let choice = match_option_choice(opt, wanted).ok_or_else(|| {
+            let valid: Vec<_> = opt.choices.iter().map(|c| format!("{} ({})", c.name, c.value)).collect();
+            format!("Unknown model `{wanted}` for {}. Available: {}", offer.name, valid.join(", "))
+        })?;
+        resolved.retain(|c| c.id != opt.id);
+        resolved.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
+    }
+    if let Some(wanted) = effort_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(opt) = offer.options.iter().find(|o| is_effort_option(o)) else {
+            return Err(format!("{} does not advertise a reasoning/effort option.", offer.name));
+        };
+        let choice = match_option_choice(opt, wanted).ok_or_else(|| {
+            let valid: Vec<_> = opt.choices.iter().map(|c| c.value.as_str()).collect();
+            format!("Unknown effort `{wanted}` for {}. Available: {}", offer.name, valid.join(", "))
+        })?;
+        resolved.retain(|c| c.id != opt.id);
+        resolved.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
+    }
+    Ok(resolved)
+}
+
 /// Starts a new session on `host` and optionally waits until its first turn settles.
 pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, String> {
     if options.prompt.trim().is_empty() {
         return Err("A prompt cannot be empty.".to_owned());
     }
+    let chosen = if options.model.is_some() || options.effort.is_some() {
+        let settings = host_settings(host)?;
+        resolve_run_chosen(
+            &settings,
+            options.agent.as_deref(),
+            options.model.as_deref(),
+            options.effort.as_deref(),
+            &options.chosen,
+        )?
+    } else {
+        options.chosen.clone()
+    };
     let (heard, updates) = mpsc::channel();
     let client = Client::connect(host.clone(), move |update| {
         let _ = heard.send(update);
@@ -131,7 +230,7 @@ pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, Stri
                     mentions: Vec::new(),
                     roles: Vec::new(),
                     brought: Vec::new(),
-                    chosen: Vec::new(),
+                    chosen: chosen.clone(),
                     agent: options.agent.clone(),
                     folders: options.folders.clone(),
                     from: None,
@@ -375,6 +474,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::Visual => "visual",
         By::Canvas => "canvas",
         By::Role => "role",
+        By::Spawned => "spawned",
         By::RoleOffer => "role offer",
         By::Picture => "picture",
         By::Mentions | By::Todos => return None,

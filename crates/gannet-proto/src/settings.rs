@@ -290,6 +290,67 @@ pub struct OptionChoice {
     pub about: String,
 }
 
+/// Whether `option` represents a provider's model selector.
+pub fn is_model_option(option: &AgentOption) -> bool {
+    option.category.eq_ignore_ascii_case("model")
+        || option.id.eq_ignore_ascii_case("model")
+        || option.name.eq_ignore_ascii_case("model")
+}
+
+/// Whether `option` represents a provider's reasoning / thought-level / effort selector.
+pub fn is_effort_option(option: &AgentOption) -> bool {
+    let cat = option.category.to_ascii_lowercase();
+    let id = option.id.to_ascii_lowercase();
+    let name = option.name.to_ascii_lowercase();
+    cat == "thought_level"
+        || cat == "reasoning"
+        || cat == "effort"
+        || id.contains("thought")
+        || id.contains("reason")
+        || id.contains("effort")
+        || id.contains("think")
+        || name.contains("reason")
+        || name.contains("thought")
+        || name.contains("effort")
+        || name.contains("think")
+}
+
+/// Matches a requested choice string against an `AgentOption`'s offered choices by exact `value`,
+/// case-insensitive `value`, or case-insensitive `name`.
+pub fn match_option_choice<'a>(option: &'a AgentOption, wanted: &str) -> Option<&'a OptionChoice> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    option
+        .choices
+        .iter()
+        .find(|choice| choice.value == wanted)
+        .or_else(|| option.choices.iter().find(|choice| choice.value.eq_ignore_ascii_case(wanted)))
+        .or_else(|| option.choices.iter().find(|choice| choice.name.eq_ignore_ascii_case(wanted)))
+}
+
+/// Resolves the active display name for `option` given optional per-session `chosen` overrides,
+/// falling back to the host's configured `option.chosen`, then `option.current`.
+pub fn active_option_name(option: &AgentOption, chosen: &[crate::Chosen]) -> String {
+    let value = chosen
+        .iter()
+        .find(|c| c.id == option.id)
+        .map(|c| c.value.as_str())
+        .filter(|v| !v.is_empty())
+        .or_else(|| (!option.chosen.is_empty()).then_some(option.chosen.as_str()))
+        .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()));
+    let Some(value) = value else {
+        return String::new();
+    };
+    option.choices.iter().find(|c| c.value == value).map_or_else(|| value.to_owned(), |c| c.name.clone())
+}
+
+/// Resolves the host's default model display name for an agent's cached `options`.
+pub fn default_model_name(options: &[AgentOption]) -> String {
+    options.iter().find(|o| is_model_option(o)).map(|o| active_option_name(o, &[])).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HostSettings {
     #[serde(default)]
@@ -372,6 +433,10 @@ pub struct HostSettings {
     /// `None` when talking to an older host that does not support config sync yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_config: Option<SharedConfig>,
+    /// When `unasked` auto-allow is on, whether agent-started sessions requesting a non-default
+    /// model or option still pause at the approval card for review or swap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub errand_defaults_only: bool,
 }
 
 /// How far bringing sessions in has come: `done` of `of`.

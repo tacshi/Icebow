@@ -5,6 +5,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 mod asking;
 mod drawing;
+mod errand;
 mod glance;
 mod mention;
 mod notice;
@@ -15,6 +16,7 @@ pub(super) mod turn;
 mod words;
 
 pub use asking::{Answers, plan_name, plan_tile, questions_form};
+pub use errand::{ErrandSelection, errand_request_body};
 pub use glance::{Spot, glance, steps_aside};
 pub use tile::{Glanced, glanced};
 pub use notice::{RoleCardStatus, RoleCards};
@@ -443,7 +445,7 @@ pub fn request_card<M>(
     asking_card(title, body, place, choices, means)
 }
 
-fn request_details(details: Vec<RequestDetail>) -> View {
+pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
     let items: Vec<View> = details
         .into_iter()
         .enumerate()

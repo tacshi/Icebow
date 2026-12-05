@@ -51,6 +51,7 @@ use self::{
     simulators::Simulators,
 };
 pub(crate) use self::{
+    asking::CallerAnswer,
     sessions::MOST_HOPS,
     shared::{Change, Screen},
 };
@@ -256,7 +257,13 @@ impl Host {
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
-            Call::Choose { session, request, choice } => sessions.choose(&session, &request, &choice).map(done),
+            Call::Choose { session, request, choice, override_agent, override_chosen } => {
+                sessions.choose(&session, &request, &choice, override_agent.as_deref(), &override_chosen).map(done)
+            }
+            Call::ProbeAgents {} => {
+                self.setup.probe_agents_now(None).await;
+                Ok(Value::Null)
+            }
             Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
             Call::Stop { session } => sessions.stop(&session).map(done),
             Call::Fork { session, before } => sessions.fork(&session, before).await,
@@ -616,12 +623,32 @@ impl Host {
         self.sessions.step(session, text);
     }
 
+    pub(crate) fn record_spawned(&self, session: &SessionId, item: gannet_proto::Item) {
+        self.sessions.record_spawned(session, item);
+    }
+
     pub(crate) fn record_child(&self, parent: &SessionId, host: &HostId, child: &SessionId) {
         let _ = self.shared.store().add_child(parent, host, child);
     }
 
     pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         self.sessions.raise(session, request)
+    }
+
+    pub(crate) fn raise_with_overrides(
+        &self,
+        session: &SessionId,
+        request: Request,
+    ) -> Result<oneshot::Receiver<CallerAnswer>> {
+        self.sessions.raise_with_overrides(session, request)
+    }
+
+    pub(crate) fn errand_defaults_only(&self) -> bool {
+        self.setup.errand_defaults_only()
+    }
+
+    pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {
+        self.setup.probe_agents_now(only).await;
     }
 
     pub(crate) fn program(&self) -> Option<PathBuf> {
