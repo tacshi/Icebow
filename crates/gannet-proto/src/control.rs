@@ -187,6 +187,8 @@ pub enum Call {
     SettleHelper { session: SessionId },
     #[serde(rename = "sessions.archive")]
     Archive { session: SessionId, archived: bool },
+    #[serde(rename = "sessions.pin")]
+    Pin { session: SessionId, pinned: bool },
     #[serde(rename = "sessions.watchCi")]
     WatchCi { session: SessionId, watch: bool },
     #[serde(rename = "sessions.openPr")]

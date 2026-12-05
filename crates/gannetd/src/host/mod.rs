@@ -256,6 +256,7 @@ impl Host {
             Call::Settle { session } => sessions.settle_seen(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
+            Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
             Call::Choose { session, request, choice } => sessions.choose(&session, &request, &choice).map(done),
             Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
             Call::Stop { session } => sessions.stop(&session).map(done),

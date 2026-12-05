@@ -198,6 +198,9 @@ pub struct SessionSummary {
     /// Its role hooks are paused: no role offers or runs itself in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub role_hooks_muted: bool,
+    /// Pinned above Working in the session list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Why a session waits for its agent, and until when if the agent said.
