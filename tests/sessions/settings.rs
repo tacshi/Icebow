@@ -341,3 +341,80 @@ fn projects_settings_switch_computers_and_place_github_above_folders() -> Result
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }
+
+#[test]
+fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quote() -> Result<(), String> {
+    let bench = Bench::new("settings-over-quote");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let script = bench.home.join("code/tide-tables/example.sh");
+    std::fs::write(&script, "echo first\necho selected\n").unwrap();
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    say(&mut app, &format!("Inspect [example.sh]({}).", file_address(&script)))?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:example.sh >> nth=0")?;
+    app.press("id:file-view >> text:/selected/")?;
+    app.press_keys(&["mod+left", "mod+shift+right"])?;
+    app.press("label:Quote this and say something about it")?;
+    let quote_field = "label:What you say about the quoted words";
+    app.wait_for(quote_field)?;
+
+    // Open Settings while the quote reply card is open and empty, wait past LINGER, then press Escape.
+    app.press_key("mod+,")?;
+    app.wait_for("id:settings")?;
+    app.wait(Duration::from_millis(500))?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:settings", GONE)?;
+    app.wait_for(quote_field)?;
+
+    // Focus returned to the quote input: typing goes straight into it.
+    app.press_keys(&["w", "h", "y"])?;
+    assert_eq!(app.screen().input_text(quote_field)?, Some("why"));
+
+    // Open Settings again with text in the quote, then press Escape: Settings closes and the quote stays.
+    app.press_key("mod+,")?;
+    app.wait_for("id:settings")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:settings", GONE)?;
+    app.wait_for(quote_field)?;
+    assert_eq!(app.screen().input_text(quote_field)?, Some("why"));
+
+    // Open Command Palette over the quote: Escape closes the palette and returns focus to the quote.
+    app.press_key("mod+k")?;
+    app.wait_for("id:command-palette")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:command-palette", GONE)?;
+    app.wait_for(quote_field)?;
+    app.press_keys(&["shift+1"])?;
+    assert_eq!(app.screen().input_text(quote_field)?, Some("why!"));
+
+    // Opening Command Palette and blurring its input (clicking mode pill) still closes on Escape.
+    app.press_key("mod+shift+p")?;
+    app.wait_for("id:command-palette")?;
+    app.press("id:command-palette >> text:/^All$/")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:command-palette", GONE)?;
+    app.wait_for(quote_field)?;
+
+    // Stacking Command Palette over Settings over the quote dismisses from top to bottom.
+    app.press_key("mod+,")?;
+    app.wait_for("id:settings")?;
+    app.press_key("mod+k")?;
+    app.wait_for("id:command-palette")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:command-palette", GONE)?;
+    app.wait_for("id:settings")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:settings", GONE)?;
+    app.wait_for(quote_field)?;
+    assert_eq!(app.screen().input_text(quote_field)?, Some("why!"));
+
+    app.press("label:Quote it")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    app.wait_for("text:/^“echo selected”$/")?;
+    app.wait_for("text:/^why!$/")?;
+    Ok(())
+}

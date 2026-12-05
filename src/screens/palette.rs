@@ -1,6 +1,6 @@
 use gannet_proto::{GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
-use nsh_core::prelude::*;
+use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     desk::Desk,
@@ -524,6 +524,15 @@ pub(crate) fn button(open: Open) -> impl IntoElement {
 /// Floating Command Palette & Quick Session Switcher overlay.
 pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
     let is_open = move || open.with(Option::is_some);
+    let palette_open = computed(is_open);
+    effect(move || {
+        if palette_open.get() {
+            untracked(|| {
+                let options = KeyOptions { when: When::Always, ..KeyOptions::default() };
+                on_key_with("escape", options, move |_| open.set(None));
+            });
+        }
+    });
     let last_mode = signal(Mode::All);
     effect(move || {
         if let Some(m) = open.get() {
