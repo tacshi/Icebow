@@ -20,7 +20,7 @@ pub(crate) use button::{
     way_button,
 };
 pub(crate) use chip::{
-    PullRequestChipStatus, Running, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
+    PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
     where_chip_group, worktree_check,
 };
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
@@ -61,7 +61,7 @@ pub(crate) use settings::{
     Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, allowances, danger_row_button,
     group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, row_button, rule, scope_pick,
     segmented, segmented_fill, segmented_words, setting, settings_frame, settings_list, spaced, status_note, swatches,
-    toggle, ways, workings,
+    toggle, unlock_password_field, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};

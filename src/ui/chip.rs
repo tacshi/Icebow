@@ -386,6 +386,42 @@ pub fn worktree_check(
         .child(label("Worktree", Type::Step).number_of_lines(1))
 }
 
+/// A labelled checkbox with a comfortable touch target, matching Alton's subtle option controls.
+pub fn check_option(
+    title: impl Into<SharedString>,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    let title = title.into();
+    nsh_base::checkbox()
+        .checked(checked)
+        .on_change(move |value: &bool| on_change(*value))
+        .h(px(tokens::small()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .indicator_style(|s| {
+            s.size(px(16.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(|| theme().muted_foreground)
+                .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
+        })
+        .indicator(when(checked, || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 11.0))))
+        .child(label(title, Type::Step).number_of_lines(1))
+}
+
 /// Where the open session runs: its folders and its branch. Its computer goes unsaid, as the
 /// session's row in the list names it.
 pub fn place_mark(

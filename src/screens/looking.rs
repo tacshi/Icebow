@@ -4,12 +4,12 @@ use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*
 
 use crate::{
     desk::Desk,
-    host::{Host, device_name, off_thread},
+    host::{Host, off_thread},
     looking::Looking,
     ui::{
-        Corner, Icon, Ink, Size, Type, Variant, animate_popover, button, corner, filling, icon_button, icon_of, ink,
-        label, note, picker_button, result_frame_with, screen_picture, secret_field, small_icon_button, system_menu,
-        waiting_icon_button,
+        Corner, Icon, Ink, Size, Type, Variant, animate_popover, button, check_option, corner, filling, icon_button,
+        icon_of, ink, label, picker_button, result_frame_with, screen_picture, secret_field, small_icon_button,
+        system_menu, waiting_icon_button,
     },
     unlock,
 };
@@ -311,6 +311,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let middle = host_control(desk, host);
     let face = face_id(host);
     let (typing, full) = (signal(false), signal(false));
+    let password_field = element_ref();
     let sees = move || looking().refused().is_none();
     let tools = view()
         .flex_row()
@@ -318,7 +319,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         .items_center()
         .gap_1()
         .child(when(
-            move || looking().asked() && sees(),
+            move || looking().asked() && !looking().locked() && sees(),
             move || {
                 let words = move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
                 button(Variant::Default, Size::Sm, words).on_press(move || host.see_whole_screen(!looking().whole()))
@@ -341,10 +342,15 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let picture = when(sees, move || {
         screen_picture(
             move || looking().source(),
-            move |x, y| host.press_screen(x, y),
+            move |x, y| {
+                host.press_screen(x, y);
+                if untracked(|| looking().locked()) {
+                    password_field.focus();
+                }
+            },
             move |text| host.send_screen_input([Call::Type { text }]),
             move |key| host.send_screen_input([Call::Press { key }]),
-            move || !full.get() && !looking().locked() && !typing.get(),
+            move || !full.get() && looking().size().is_some() && !looking().locked() && !typing.get(),
         )
     });
     let stage = view()
@@ -354,31 +360,54 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         .bg(|| theme().muted)
         .child(picture)
         .child(screen_status(host, looking));
-    let offer = when(
-        move || face.offered.get(),
-        move || {
-            let asks = format!(
-                "It unlocked. Keep its password on this {}, to unlock it with Face ID next time?",
-                device_name()
-            );
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().flex_1().child(note(asks)))
-                .child(button(Variant::Default, Size::Sm, "Not now").on_press(move || face.decline()))
-                .child(button(Variant::Primary, Size::Sm, "Keep").on_press(move || face.keep()))
-        },
-    );
-    let forget = when(
-        move || face.kept.get() && !looking().locked() && !face.offered.get() && !typing.get() && !full.get(),
-        move || {
-            view()
-                .flex_row()
-                .justify_center()
-                .child(button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()))
-        },
-    );
+    let face_bar =
+        when(
+            move || unlock::keeps() && sees() && !looking().locked() && !typing.get() && !full.get(),
+            move || {
+                let setup =
+                    when(
+                        move || face.setup.get(),
+                        move || {
+                            let field = secret_field(
+                                "Password for Face ID",
+                                "Computer password",
+                                || "Save",
+                                || true,
+                                true,
+                                None,
+                                move |password| face.save(password),
+                                None::<fn()>,
+                            );
+                            view().flex_row().items_center().justify_center().gap_2().w_full().child(field).child(
+                                button(Variant::Default, Size::Sm, "Cancel").on_press(move || face.setup.set(false)),
+                            )
+                        },
+                    );
+                let action = when(
+                    move || !face.setup.get(),
+                    move || {
+                        view()
+                            .flex_row()
+                            .justify_center()
+                            .child(when(
+                                move || face.kept.get(),
+                                move || {
+                                    button(Variant::Default, Size::Sm, "Forget password")
+                                        .on_press(move || face.forget())
+                                },
+                            ))
+                            .child(when(
+                                move || !face.kept.get(),
+                                move || {
+                                    button(Variant::Default, Size::Sm, "Save password for Face ID")
+                                        .on_press(move || face.setup.set(true))
+                                },
+                            ))
+                    },
+                );
+                view().items_center().gap_2().child(setup).child(action)
+            },
+        );
     let was_locked = stored(false);
     effect(move || {
         let locked = looking().locked();
@@ -392,10 +421,9 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         .px_2p5()
         .py_2()
         .child(stage)
-        .child(offer)
-        .child(forget)
-        .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
-        .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full)));
+        .child(face_bar)
+        .child(when(move || !full.get(), move || typed_in(host, face, looking, typing, password_field)))
+        .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full, password_field)));
     result_frame_with(Icon::Screen, "Screen", "", Some(middle), move || host.stop_looking(), tools, Vec::new(), body)
 }
 
@@ -406,47 +434,63 @@ fn typed_in(
     face: FaceId,
     looking: impl Fn() -> Looking + Copy + 'static,
     typing: Signal<bool>,
+    password_field: ElementRef,
 ) -> impl IntoElement {
-    let locked = move || looking().locked();
-    let shown = move || looking().refused().is_none() && (locked() || typing.get());
+    let locked = computed(move || looking().locked());
+    let shown = move || looking().refused().is_none() && (locked.get() || typing.get());
     when(shown, move || {
         let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
         let heading = move || -> SharedString {
-            if locked() { format!("{} is locked", name()).into() } else { format!("Type on {}", name()).into() }
+            if locked.get() { format!("{} is locked", name()).into() } else { format!("Type on {}", name()).into() }
         };
-        let glyph = icon_of(move || if locked() { Icon::Lock } else { Icon::Keyboard }, 14.0);
-        let invites = move || if locked() { "Its password".to_owned() } else { "Type letters to send".to_owned() };
-        let acts = move || if locked() { "Unlock" } else { "Type it" };
+        let glyph = icon_of(move || if locked.get() { Icon::Lock } else { Icon::Keyboard }, 14.0);
+        let is_locked = move || locked.get();
+        let invites = move || {
+            if locked.get() { "Its password".to_owned() } else { "Type letters to send".to_owned() }
+        };
+        let acts = move || if locked.get() { "Unlock" } else { "Type it" };
         let field = secret_field(
             "Type on the computer",
             invites,
             acts,
-            locked,
+            is_locked,
+            !face.kept.get_untracked(),
+            Some(&password_field),
             move |text| {
-                let is_locked = untracked(locked);
-                face.typed(&text, is_locked);
-                if is_locked {
+                let locked_now = locked.get_untracked();
+                face.typed(&text, locked_now);
+                if locked_now {
                     host.send_screen_input([Call::Type { text }, Call::Press { key: Key::Return }]);
                 } else {
                     host.send_screen_input([Call::Type { text }]);
                 }
             },
             Some(move || {
-                if !untracked(locked) {
+                if !locked.get_untracked() {
                     host.send_screen_input([Call::Press { key: Key::Return }]);
                 }
             }),
         );
         let controls = view().flex_row().items_center().justify_center().gap_2().w_full().child(field).child(when(
-            move || !locked(),
+            move || !locked.get(),
             move || {
                 button(Variant::Default, Size::Sm, "Return")
                     .on_press(move || host.send_screen_input([Call::Press { key: Key::Return }]))
             },
         ));
         let face_id = when(
-            move || face.kept.get() && locked(),
-            move || button(Variant::Default, Size::Sm, "Unlock with Face ID").on_press(move || face.unlock()),
+            move || face.kept.get() && locked.get(),
+            move || button(Variant::Primary, Size::Sm, "Unlock with Face ID").on_press(move || face.unlock()),
+        );
+        let remember_face = when(
+            move || unlock::keeps() && !face.kept.get() && locked.get(),
+            move || {
+                check_option(
+                    "Save password for Face ID",
+                    move || face.remember.get(),
+                    move |checked| face.remember.set(checked),
+                )
+            },
         );
         view()
             .items_center()
@@ -463,6 +507,7 @@ fn typed_in(
             )
             .child(controls)
             .child(face_id)
+            .child(remember_face)
     })
 }
 
@@ -475,6 +520,7 @@ fn full_screen(
     looking: impl Fn() -> Looking + Copy + 'static,
     typing: Signal<bool>,
     full: Signal<bool>,
+    password_field: ElementRef,
 ) -> impl IntoElement {
     let window = current_window();
     let was = window.state().map(|state| state.mode);
@@ -509,10 +555,15 @@ fn full_screen(
     };
     let picture = screen_picture(
         move || looking().source(),
-        move |x, y| host.press_screen(x, y),
+        move |x, y| {
+            host.press_screen(x, y);
+            if untracked(|| looking().locked()) {
+                password_field.focus();
+            }
+        },
         move |text| host.send_screen_input([Call::Type { text }]),
         move |key| host.send_screen_input([Call::Press { key }]),
-        move || !looking().locked() && !typing.get(),
+        move || looking().size().is_some() && !looking().locked() && !typing.get(),
     )
     .bg(|| nsh_base::theme().background.opacity(0.0));
     let under = view()
@@ -523,7 +574,7 @@ fn full_screen(
         .items_center()
         .px_4()
         .pointer_events(PointerEvents::BoxNone)
-        .child(typed_in(host, face, looking, typing));
+        .child(typed_in(host, face, looking, typing, password_field));
     let body = view().flex_1().relative().child(picture).child(under);
     let corner = view()
         .flex_row()
@@ -547,8 +598,9 @@ fn full_screen(
 struct FaceId {
     host: Host,
     kept: Signal<bool>,
+    remember: Signal<bool>,
     sent: Stored<Option<String>>,
-    offered: Signal<bool>,
+    setup: Signal<bool>,
 }
 
 fn face_id(host: Host) -> FaceId {
@@ -562,29 +614,24 @@ fn face_id(host: Host) -> FaceId {
             }
         });
     }
-    FaceId { host, kept, sent: stored(None), offered: signal(false) }
+    FaceId { host, kept, remember: signal(true), sent: stored(None), setup: signal(false) }
 }
 
 impl FaceId {
     fn typed(&self, text: &str, locked: bool) {
-        let keeps = unlock::keeps() && !self.kept.get_untracked() && locked;
+        let keeps = unlock::keeps() && !self.kept.get_untracked() && self.remember.get_untracked() && locked;
         self.sent.replace(keeps.then(|| text.to_owned()));
     }
 
     fn unlocked(&self) {
-        if self.sent.with(|sent| sent.is_some()) {
-            self.offered.set(true);
+        if let Some(password) = self.sent.replace(None) {
+            self.save(password);
         }
     }
 
-    fn decline(&self) {
-        self.sent.replace(None);
-        self.offered.set(false);
-    }
-
-    fn keep(&self) {
-        let (Some(computer), Some(password)) = (self.host.computer(), self.sent.replace(None)) else { return };
-        self.offered.set(false);
+    fn save(&self, password: String) {
+        let Some(computer) = self.host.computer() else { return };
+        self.setup.set(false);
         let face = *self;
         spawn(async move {
             match off_thread(move || unlock::keep(&computer, &password)).await {

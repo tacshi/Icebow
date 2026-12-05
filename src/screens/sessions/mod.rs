@@ -1865,8 +1865,11 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }
     } else {
         on_back_press(move || ways.takes_back());
+        let prev_overlays = std::cell::Cell::new(0_u16);
         effect(move || {
-            if ways.covered() {
+            let now = ways.non_palette_overlays();
+            let opened = now & !prev_overlays.replace(now);
+            if opened != 0 {
                 dismiss_keyboard();
             }
         });

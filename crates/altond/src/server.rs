@@ -21,13 +21,22 @@ use crate::{
     machine::terminals::{Out, Terminals},
     machine::{
         permissions,
-        screen::{self, Act},
+        screen::{self, Act, Input as ScreenInput},
     },
     permit, projects,
 };
 
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;
+
+fn screen_input(call: &Call) -> Option<ScreenInput> {
+    match call {
+        Call::Click { display, x, y } => Some(ScreenInput::Click { display: *display, x: *x, y: *y }),
+        Call::Type { text } => Some(ScreenInput::Type(text.clone())),
+        Call::Press { key } => Some(ScreenInput::Press(*key)),
+        _ => None,
+    }
+}
 
 struct Following {
     output: mpsc::Sender<Frame>,
@@ -369,6 +378,29 @@ impl Connection {
                             if in_flight.len() >= MAX_IN_FLIGHT {
                                 let answer = Answer::Error("Too many requests in flight; try again shortly.".into());
                                 self.send(&Frame::Res { id, answer }).await?;
+                            } else if let Some(input) = screen_input(&call) {
+                                // Enqueue screen input synchronously before reading the next frame
+                                // so back-to-back calls (e.g. Type then Press(Return)) never race.
+                                let screen = self.screen();
+                                if screen == Screen::Own {
+                                    let answer = Answer::Error(
+                                        "A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself."
+                                            .into(),
+                                    );
+                                    self.send(&Frame::Res { id, answer }).await?;
+                                } else {
+                                    self.host.note_screen();
+                                    let done = screen::enqueue_input(input);
+                                    let handle = in_flight.spawn(async move {
+                                        let outcome = match done.await {
+                                            Ok(Ok(())) => Ok(Value::Null),
+                                            Ok(Err(why)) => Err(why),
+                                            Err(_) => Err(anyhow::anyhow!("Screen input worker stopped.")),
+                                        };
+                                        (id, outcome)
+                                    });
+                                    in_flight_ids.insert(handle.id(), id);
+                                }
                             } else {
                                 let (host, device, errands, screen) =
                                     (self.host.clone(), self.device.clone(), self.errands.clone(), self.screen());
@@ -533,18 +565,6 @@ impl Connection {
             Call::Look { display, view, width } => {
                 host.note_screen();
                 on_screen(Act::Look { display, view, width }).await
-            }
-            Call::Click { display, x, y } => {
-                host.note_screen();
-                on_screen(Act::Click { display, x, y }).await
-            }
-            Call::Type { text } => {
-                host.note_screen();
-                on_screen(Act::Type(text)).await
-            }
-            Call::Press { key } => {
-                host.note_screen();
-                on_screen(Act::Press(key)).await
             }
             call => host.answer(call, device.as_ref()).await,
         }

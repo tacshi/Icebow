@@ -19,7 +19,7 @@ use nsh_core::{
 
 use crate::{
     desk::{Desk, Listed},
-    host::Host,
+    host::{Host, off_thread},
     prefs::{AppIcon, RemoteEditor, custom_ssh_uri, detected_remote_editors, inspect_editor_app, quota_strip_hideable},
     presence,
     scanner::scans,
@@ -31,8 +31,9 @@ use crate::{
         grouped_page, habits, kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes,
         pick, quota_details_with, result_closes, result_opens, row_button, rule, scope_pick, segmented,
         segmented_words, setting, settings_frame, settings_list, small_icon_button, spaced, stack, stacked,
-        status_note, swatches, tile_row, toggle, ways, workings,
+        status_note, swatches, tile_row, toggle, unlock_password_field, ways, workings,
     },
+    unlock,
 };
 
 #[cfg(test)]
@@ -141,7 +142,13 @@ fn parts(desk: Desk) -> Vec<Part> {
         "folders add remove repositories github pull requests issues",
     ));
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
-    parts.push(part(PAIRED, paired, glyph, workspace, "phones computers pair pairing code relay tailnet away remove"));
+    parts.push(part(
+        PAIRED,
+        paired,
+        glyph,
+        workspace,
+        "phones computers pair pairing code relay tailnet away remove face id unlock password",
+    ));
     parts.push(part(
         ABOUT,
         "About",
@@ -1568,7 +1575,50 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 },
             )
         });
-        view().child(listed(Icon::Computer, name, state, move || host.connected(), end)).child(asks).child(ssh_field)
+        let unlock_field = (host.elsewhere() && unlock::keeps()).then(|| {
+            when(
+                move || host.has_host(),
+                move || {
+                    let kept = signal(false);
+                    let saving = signal(false);
+                    if let Some(computer) = host.computer() {
+                        spawn(async move {
+                            if off_thread(move || unlock::kept(&computer)).await == Some(true) {
+                                let _ = kept.try_set(true);
+                            }
+                        });
+                    }
+                    let on_save = move |password: String| {
+                        let Some(computer) = host.computer() else { return };
+                        saving.set(true);
+                        spawn(async move {
+                            match off_thread(move || unlock::keep(&computer, &password)).await {
+                                Some(Ok(())) => {
+                                    let _ = kept.try_set(true);
+                                }
+                                Some(Err(why)) => host.say(why),
+                                None => {}
+                            }
+                            let _ = saving.try_set(false);
+                        });
+                    };
+                    let on_forget = move || {
+                        kept.set(false);
+                        if let Some(computer) = host.computer() {
+                            spawn(async move {
+                                let _ = off_thread(move || unlock::forget(&computer)).await;
+                            });
+                        }
+                    };
+                    view().pl(px(40.0)).pb_2().child(unlock_password_field(kept, saving, on_save, on_forget))
+                },
+            )
+        });
+        view()
+            .child(listed(Icon::Computer, name, state, move || host.connected(), end))
+            .child(asks)
+            .child(ssh_field)
+            .child(unlock_field)
     };
     let add = add_computer(desk, move || open.set(None));
     view().gap_2().child(view().child(each(seen, |host: &Host| host.place().home().clone(), row))).child(add)

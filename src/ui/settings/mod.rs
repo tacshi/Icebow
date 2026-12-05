@@ -1,6 +1,6 @@
 use alton_proto::Instruction;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, switch, tab, tabs, theme};
-use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, platform::Os, prelude::*};
+use nsh_core::{AutoFill, element::IntoChild, geometry::Axis, keymap::When, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
 use super::{
@@ -1032,6 +1032,85 @@ pub fn kept_field(
     let save =
         button(Variant::Default, Size::Md, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
     view().flex_row().items_center().gap_2().child(field).child(save)
+}
+
+/// A masked password control for pre-saving, changing, or forgetting a computer's Face ID unlock
+/// password in Settings.
+pub fn unlock_password_field(
+    kept: Signal<bool>,
+    saving: Signal<bool>,
+    on_save: impl Fn(String) + Copy + 'static,
+    on_forget: impl Fn() + Copy + 'static,
+) -> View {
+    let editing = signal(false);
+    let typed = signal(String::new());
+    let commit = move || {
+        let password = typed.get_untracked();
+        if password.is_empty() || saving.get_untracked() {
+            return;
+        }
+        typed.set(String::new());
+        editing.set(false);
+        dismiss_keyboard();
+        on_save(password);
+    };
+    let saved = when(
+        move || kept.get() && !editing.get(),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(note("Password saved for Face ID unlock.").flex_1().min_w(px(0.0)))
+                .child(row_button("Change").on_press(move || editing.set(true)))
+                .child(danger_row_button("Forget").on_press(move || {
+                    editing.set(false);
+                    typed.set(String::new());
+                    on_forget();
+                }))
+        },
+    );
+    let entry = when(
+        move || !kept.get() || editing.get(),
+        move || {
+            let field = input()
+                .value(move || typed.get())
+                .on_change(move |text: &str| typed.set(text.to_owned()))
+                .on_submit(move |_: &str| commit())
+                .masked(true)
+                .auto_fill(AutoFill::Password)
+                .auto_capitalize(AutoCapitalize::None)
+                .auto_correct(false)
+                .placeholder("Computer password for Face ID unlock")
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .label("Face ID unlock password")
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(tokens::control()))
+                .px_3()
+                .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card);
+            let save = button(Variant::Default, Size::Md, "Save")
+                .disabled(move || saving.get() || typed.with(String::is_empty))
+                .on_press(commit);
+            let cancel = when(
+                move || editing.get(),
+                move || {
+                    row_button("Cancel").on_press(move || {
+                        typed.set(String::new());
+                        editing.set(false);
+                        dismiss_keyboard();
+                    })
+                },
+            );
+            view().flex_row().items_center().gap_2().child(field).child(save).child(cancel)
+        },
+    );
+    view().gap_1p5().child(saved).child(entry)
 }
 
 /// How tall a field of words starts, and how tall it grows before it scrolls.
