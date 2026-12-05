@@ -591,12 +591,14 @@ fn build_made_places(db: &Connection, id: i64, session_key: &str) -> Result<Vec<
         return Ok(Vec::new());
     }
     let links = query_made_pr_links(db, id)?;
-    let own = format!("alton/{session_key}");
+    let own_branches = [format!("wt/{session_key}"), format!("alton/{session_key}")];
     let mut places = Vec::new();
     for (pos, raw_folder) in rows {
         let mut branches = Vec::new();
-        if !held_elsewhere.contains(&own) {
-            branches.push(own.clone());
+        for own in &own_branches {
+            if !held_elsewhere.contains(own) {
+                branches.push(own.clone());
+            }
         }
         for b in query_turn_branches(db, id, pos)? {
             if !b.is_empty() && !held_elsewhere.contains(&b) && !branches.contains(&b) {

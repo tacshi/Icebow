@@ -6,7 +6,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    Face,
+    Face, custom_worktree_branch,
     glance::{GLANCED, Spot},
     place, project_line, top_line,
 };
@@ -47,6 +47,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .number_of_lines(2_u32);
     let (computer, agents) =
         (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
+    let branch = move || face.with(custom_worktree_branch);
     let holds = move || face.with(|face| face.holds.clone());
     let tile = view()
         .role(AccessibilityRole::Button)
@@ -78,7 +79,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .child(now(seen, state))
         .child(view().flex_1().min_h(px(0.0)).child(said(seen)))
         .child(along(seen))
-        .child(place(computer, holds, agents, Type::Meta));
+        .child(place(computer, branch, holds, agents, Type::Meta));
     view().group().child(tile)
 }
 
@@ -209,6 +210,9 @@ fn along(seen: Memo<Glanced>) -> View {
 fn spoken(seen: &Glanced) -> SharedString {
     let Glanced { face, glimpse, asks, pull } = seen;
     let mut said = vec![format!("{} {}", project_line(&face.folders), face.id)];
+    if let Some(branch) = &face.worktree_branch {
+        said.push(format!("branch {branch}"));
+    }
     if let Some(from) = &face.from {
         said.push(from.spoken.to_string());
     }
