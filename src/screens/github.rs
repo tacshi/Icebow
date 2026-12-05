@@ -799,16 +799,17 @@ fn pull_pills(pull: &PullSummary) -> Vec<View> {
     pills
 }
 
-/// Whether the project and kind listed sit in the full-width top bar: whenever there is room for
-/// the list beside the one picked (desktop or tablet); on a phone or narrow window they sit above
-/// the list so they go away when an item opens in its place.
+/// Whether the project and kind listed sit in the full-width top bar: only on a computer with
+/// room for the list beside the one picked (inside the window's title bar). On a phone, tablet,
+/// or narrow desktop window they sit in the list header directly above the filter row.
 fn heads_in_bar() -> bool {
-    panes()
+    is_desktop() && panes()
 }
 
 /// Which project is listed and whether pull requests or issues. When `fill` is true (stacked
-/// above the filter row on a phone or narrow window), the kind segmented control expands to the
-/// trailing edge so it aligns with the Open / All control below.
+/// above the filter row in the list header), the kind segmented control stays on the same row and
+/// expands to the trailing edge so it aligns with the Open / All control below, letting long
+/// project names truncate inside the picker.
 fn heads(host: Host, open: Open, fill: bool) -> View {
     let kind = computed(move || browsed(open)().map_or(GitHubKind::PullRequest, |b| b.kind));
     let ways = vec![("pr", Icon::PullRequest, "Pull requests"), ("issue", Icon::Issue, "Issues")];
@@ -824,7 +825,7 @@ fn heads(host: Host, open: Open, fill: bool) -> View {
     };
     view()
         .flex_row()
-        .flex_wrap()
+        .when(!fill, |v| v.flex_wrap())
         .items_center()
         .gap_2()
         .min_w(px(0.0))
@@ -1725,18 +1726,9 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
         move || open.with(Option::is_some),
         move || {
             let empty = computed(move || matches!(open.get(), Some(GitHubPage::Empty)));
-            let middle = Some(dynamic(move || {
-                (heads_in_bar() && !empty.get()).then(|| {
-                    untracked(|| {
-                        let bar = heads(host, open, false);
-                        if is_desktop() {
-                            bar
-                        } else {
-                            view().flex_shrink_0().px_3().py_2().border_b_1().border_color(|| theme().border).child(bar)
-                        }
-                    })
-                })
-            }));
+            let middle = is_desktop().then(|| {
+                dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false))))
+            });
             let tools = move || {
                 (!empty.get()).then(|| {
                     small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || refresh(host, open))
