@@ -292,6 +292,14 @@ impl Host {
                 sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
             }
             Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
+            Call::StartDevServer { session, command, name, folder, port, ready_pattern, wait } => {
+                self.reject_if_read_only_role(&session, "start_dev_server")?;
+                sessions.start_dev_server(&session, command, name, folder, port, ready_pattern, wait).await
+            }
+            Call::StopDevServer { session, target } => {
+                self.reject_if_read_only_role(&session, "stop_dev_server")?;
+                sessions.stop_dev_server(&session, target.as_deref())
+            }
             Call::Busy { session, text, call } => {
                 sessions.tool_busy(&session, text, call);
                 Ok(Value::Null)

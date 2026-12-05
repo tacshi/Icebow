@@ -30,8 +30,8 @@ use crate::{
         allowances, button, compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here,
         grouped_page, habits, kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes,
         pick, quota_details_with, result_closes, result_opens, row_button, rule, scope_pick, segmented,
-        segmented_words, setting, settings_frame, settings_list, small_icon_button, spaced, stack, stacked,
-        status_note, swatches, tile_row, toggle, unlock_password_field, ways, workings,
+        segmented_words, setting, setting_actions, settings_frame, settings_list, small_icon_button, spaced, stack,
+        stacked, status_note, swatches, tile_row, toggle, unlock_password_field, ways, workings,
     },
     unlock,
 };
@@ -1178,10 +1178,9 @@ fn unheard(agent: &str, asking: bool, why: &str) -> String {
     )
 }
 
-/// Vertical stack of sign-in / sign-out buttons in an agent's Account row so the description
-/// keeps room to read and every button shares one width along the right edge.
+/// Wrapping row of sign-in / sign-out buttons placed below an agent's Account heading and note.
 fn account_actions<B, S>(buttons: impl IntoChild<B>, sign_out: impl IntoChild<S>) -> View {
-    view().items_stretch().gap_2().child(buttons).child(sign_out)
+    view().flex_row().flex_wrap().items_center().gap_2().child(buttons).child(sign_out)
 }
 
 /// What an agent's row opens on: whether new sessions start with it, the ways it signs in, and
@@ -1277,7 +1276,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     SIGN_IN.into()
                 }
             };
-            view().gap_3().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out)))
+            view().gap_3().child(rule()).child(setting_actions(heading, about, account_actions(buttons, sign_out)))
         },
     );
     let has_install_source = move || {
@@ -1406,38 +1405,41 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
             }
         };
-        let controls = dynamic(move || {
-            let agent = offer().unwrap_or_default();
-            if agent.version.is_empty() {
-                return row_button("Install").on_press(move || host.install(&key.get())).into_element();
-            }
-            if confirming_uninstall.get() {
-                return view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(row_button("Cancel").on_press(move || confirming_uninstall.set(false)))
-                    .child(danger_row_button("Confirm uninstall").on_press(move || {
-                        confirming_uninstall.set(false);
-                        host.command(Call::UninstallAgent { agent: key.get().to_string() });
-                    }))
-                    .into_element();
-            }
-            let update_btn =
-                (!agent.latest.is_empty()).then(|| row_button("Update").on_press(move || host.install(&key.get())));
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(update_btn)
-                .child(
+        let is_missing = move || offer().is_some_and(|agent| agent.version.is_empty());
+        let has_installed = move || offer().is_some_and(|agent| !agent.version.is_empty());
+        let has_update = move || offer().is_some_and(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
+        let controls = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(when(is_missing, move || row_button("Install").on_press(move || host.install(&key.get()))))
+            .child(when(
+                move || has_update() && !confirming_uninstall.get(),
+                move || row_button("Update").on_press(move || host.install(&key.get())),
+            ))
+            .child(when(
+                move || has_installed() && !confirming_uninstall.get(),
+                move || {
                     danger_row_button("Uninstall")
                         .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
-                        .on_press(move || confirming_uninstall.set(true)),
-                )
-                .into_element()
-        });
-        view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls))
+                        .on_press(move || confirming_uninstall.set(true))
+                },
+            ))
+            .child(when(
+                move || has_installed() && confirming_uninstall.get(),
+                move || row_button("Cancel").on_press(move || confirming_uninstall.set(false)),
+            ))
+            .child(when(
+                move || has_installed() && confirming_uninstall.get(),
+                move || {
+                    danger_row_button("Confirm uninstall").on_press(move || {
+                        confirming_uninstall.set(false);
+                        host.command(Call::UninstallAgent { agent: key.get().to_string() });
+                    })
+                },
+            ));
+        view().gap_3().child(rule()).child(setting_actions("Alton\u{2019}s copy", about, controls))
     });
     let options = move || {
         let settings = settings();

@@ -47,7 +47,7 @@ pub use settings::{
     SyncedText, active_option_name, built_in_role_templates, default_model_name, is_effort_option, is_model_option,
     match_option_choice, optional_role_templates, valid_role_handle,
 };
-pub use terminal::{Cells, Ran, Shell, TerminalId};
+pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{Bytes, FrameError, Hello, MAX_FRAME, Reader, agree, encode, try_encode};
 
 pub const PROTOCOL: &str = "alton/2";

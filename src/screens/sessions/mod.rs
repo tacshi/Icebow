@@ -21,6 +21,7 @@ mod inbox;
 mod composer;
 mod files;
 mod preview;
+pub(in crate::screens) use preview::open_host_localhost_url;
 use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
 
@@ -44,14 +45,14 @@ use crate::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Corner,
         FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink,
         PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size,
-        Stop, TILE, Taker, Top, Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
+        Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
         away_mark, bar, border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
         following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home,
         home_around_line, label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice,
         offer_card, offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark,
         project_mark, quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button,
         rule, search_field, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
-        todos_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, where_chip_group,
+        todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, where_chip_group,
         worktree_check,
     },
     voice,
@@ -544,54 +545,46 @@ fn agents_quota_sheet(desk: Desk, on_close: impl Fn() + Copy + 'static) -> impl 
 }
 
 fn active_tunnels(desk: Desk) -> impl IntoElement {
-    let tunnels = move || -> Vec<(Host, crate::host::Tunnel)> {
+    let rows = move || -> Vec<TunnelRow> {
+        if !is_desktop() {
+            return Vec::new();
+        }
         desk.hosts()
             .into_iter()
             .filter(Host::elsewhere)
-            .flat_map(|host| host.tunnels().into_iter().map(move |tunnel| (host, tunnel)))
+            .flat_map(|host| {
+                let host_key = host.key();
+                let host_name = host.computer_name();
+                let shells = host.shells();
+                host.tunnels().into_iter().map(move |tunnel| TunnelRow {
+                    key: SharedString::from(format!("{host_key}:{}", tunnel.remote)),
+                    local: tunnel.local,
+                    remote: tunnel.remote,
+                    host: host_name.clone(),
+                    service: shells.dev_server_on_port(tunnel.remote),
+                })
+            })
             .collect()
     };
-    when(
-        move || is_desktop() && !tunnels().is_empty(),
-        move || {
-            let rows = each(
-                tunnels,
-                |(host, tunnel)| format!("{}:{}", host.key(), tunnel.remote),
-                move |entry, _| {
-                    let (host, tunnel) = entry.get_untracked();
-                    let label = move || {
-                        let where_to = host.computer_name();
-                        if tunnel.local == tunnel.remote {
-                            SharedString::from(format!(":{} \u{2192} {where_to}", tunnel.remote))
-                        } else {
-                            SharedString::from(format!(":{} \u{2192} {where_to}:{}", tunnel.local, tunnel.remote))
-                        }
-                    };
-                    let url = format!("http://127.0.0.1:{}", tunnel.local);
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .py_1()
-                        .child(note(label).flex_1().min_w(px(0.0)).number_of_lines(1))
-                        .child(small_icon_button(Icon::External, || "Open in browser".into()).on_press(move || {
-                            drop(open_url(&url));
-                        }))
-                        .child(small_icon_button(Icon::Close, || "Stop tunnel".into()).on_press(move || {
-                            host.stop_forward(tunnel.remote);
-                        }))
-                },
-            );
-            view()
-                .pb_2()
-                .mb_1()
-                .border_b(px(0.5))
-                .border_color(|| nsh_base::theme().border)
-                .gap_1()
-                .child(note("Active tunnels"))
-                .child(rows)
-        },
-    )
+    let on_open = |row: &TunnelRow| {
+        drop(open_url(format!("http://127.0.0.1:{}", row.local)));
+    };
+    let on_stop = move |row: &TunnelRow| {
+        for host in desk.hosts().into_iter().filter(Host::elsewhere) {
+            if row.key.as_str() == format!("{}:{}", host.key(), row.remote) {
+                host.stop_forward(row.remote);
+                break;
+            }
+        }
+    };
+    let on_stop_all = move || {
+        for host in desk.hosts().into_iter().filter(Host::elsewhere) {
+            for tunnel in host.tunnels() {
+                host.stop_forward(tunnel.remote);
+            }
+        }
+    };
+    tunnels_card(rows, on_open, on_stop, on_stop_all)
 }
 
 fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {

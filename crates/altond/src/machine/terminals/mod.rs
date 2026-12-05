@@ -1,4 +1,5 @@
 mod asks;
+mod dev_server;
 pub(crate) mod job;
 mod printed;
 pub(crate) mod run;
@@ -15,7 +16,8 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{Bytes, Cells, DeviceId, Ran, SessionId, Shell, TerminalId};
+use alton_link::{PortProbe, probe_local_async};
+use alton_proto::{Bytes, Cells, DevServer, DeviceId, Ran, SessionId, Shell, TerminalId};
 use anyhow::{Context, Result, anyhow};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, oneshot};
@@ -260,17 +262,47 @@ fn agent_of(session: &SessionId) -> TerminalId {
     TerminalId(format!("agent-{}", session.0))
 }
 
+const DEV_SERVER_SIZE: Cells = Cells { cols: 120, rows: 36 };
+const DEV_SERVER_POLL: Duration = Duration::from_millis(200);
+const DEV_SERVER_OUTPUT_LINES: usize = 80;
+const DEV_SERVER_OUTPUT_CHARS: usize = 8 * 1024;
+
+pub(crate) struct DevServerStarted {
+    pub shell: Shell,
+    pub ready: bool,
+    pub output: String,
+    pub output_cut: bool,
+}
+
+enum LaunchMode {
+    Interactive,
+    Run(Report),
+    DevServer { command: String, server: DevServer },
+}
+
 fn describe_shell(shell: &Shell) -> String {
-    let label = match shell.command.as_deref() {
-        Some(cmd) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd).to_owned(),
+    let label = match (&shell.dev_server, shell.command.as_deref()) {
+        (Some(server), cmd) => server.display_name(cmd).to_owned(),
+        (None, Some(cmd)) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd).to_owned(),
         _ => shell.title.clone(),
     };
     let status = match shell.ended {
         None => "running".to_owned(),
         Some(code) => format!("ended, exit {code}"),
     };
+    let mut parts = vec![label];
+    if let Some(server) = &shell.dev_server {
+        match server.preview_url() {
+            Some(url) => parts.push(format!("dev server {url}")),
+            None => parts.push("dev server".to_owned()),
+        }
+    }
     let folder = shell.folder.trim();
-    if folder.is_empty() { format!("{label}, {status}") } else { format!("{label}, {folder}, {status}") }
+    if !folder.is_empty() {
+        parts.push(folder.to_owned());
+    }
+    parts.push(status);
+    parts.join(", ")
 }
 
 impl Terminals {
@@ -291,7 +323,7 @@ impl Terminals {
     }
 
     pub(crate) fn open(self: &Arc<Self>, folder: &Path, session: Option<SessionId>, size: Cells) -> Result<Shell> {
-        self.start(folder, session, size, None)
+        self.start(folder, session, size, LaunchMode::Interactive)
     }
 
     pub(crate) fn run(
@@ -302,8 +334,200 @@ impl Terminals {
         command: &str,
     ) -> Result<(Shell, oneshot::Receiver<Ran>)> {
         let (to, ran) = oneshot::channel();
-        let shell = self.start(folder, session, size, Some(Report { command: command.to_owned(), to }))?;
+        let shell = self.start(folder, session, size, LaunchMode::Run(Report { command: command.to_owned(), to }))?;
         Ok((shell, ran))
+    }
+
+    /// Starts a session-scoped dev server inside a managed terminal, waiting up to `wait_secs`
+    /// for it to become ready (detected/probed loopback port >= 1024, `ready_pattern`, or early exit).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_dev_server(
+        self: &Arc<Self>,
+        session: SessionId,
+        folder: PathBuf,
+        command: String,
+        name: Option<String>,
+        port: Option<u16>,
+        ready_pattern: Option<String>,
+        wait_secs: u64,
+    ) -> Result<DevServerStarted> {
+        let command = command.trim().to_owned();
+        if command.is_empty() {
+            return Err(anyhow!("Dev server command cannot be empty."));
+        }
+        let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        if let Some(p) = port
+            && p < 1024
+        {
+            return Err(anyhow!("Dev server port must be 1024 or higher (got {p})."));
+        }
+        let ready_pattern = ready_pattern.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+
+        // If this session already has a dev server with the same name, replace it cleanly.
+        if let Some(ref named) = name {
+            let _ = self.stop_dev_servers(&session, Some(named));
+        }
+
+        let initial_url = port.map(|p| format!("http://localhost:{p}"));
+        let server = DevServer { name, port, url: initial_url };
+        let terminals = self.clone();
+        let start_command = command.clone();
+        let shell = tokio::task::spawn_blocking(move || {
+            terminals.start(
+                &folder,
+                Some(session),
+                DEV_SERVER_SIZE,
+                LaunchMode::DevServer { command: start_command, server },
+            )
+        })
+        .await??;
+
+        let id = shell.id.clone();
+        let mut watch = self.watch(&id)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs.min(60));
+        let mut ready = false;
+
+        loop {
+            let (current_shell, output, output_cut) = self.snapshot_dev_server(&id)?;
+            if current_shell.ended.is_some() {
+                return Ok(DevServerStarted { shell: current_shell, ready: false, output, output_cut });
+            }
+
+            let updated_shell = self.sync_detected_url(&id, &output).unwrap_or(current_shell);
+            let pattern_matched = ready_pattern
+                .as_ref()
+                .is_some_and(|pat| output.to_ascii_lowercase().contains(&pat.to_ascii_lowercase()));
+
+            if pattern_matched {
+                ready = true;
+                return Ok(DevServerStarted { shell: updated_shell, ready, output, output_cut });
+            }
+            if ready_pattern.is_none()
+                && let Some(listening_port) = updated_shell.dev_server.as_ref().and_then(|s| s.port)
+                && listening_port >= 1024
+                && probe_local_async(listening_port).await == PortProbe::Open
+            {
+                ready = true;
+                return Ok(DevServerStarted { shell: updated_shell, ready, output, output_cut });
+            }
+
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(DevServerStarted { shell: updated_shell, ready, output, output_cut });
+            }
+            let step = (deadline - now).min(DEV_SERVER_POLL);
+            tokio::select! {
+                heard = watch.heard.recv() => {
+                    match heard {
+                        Ok(Out::Ended) | Err(broadcast::error::RecvError::Closed) => {
+                            let (final_shell, final_output, final_cut) = self.snapshot_dev_server(&id)?;
+                            return Ok(DevServerStarted {
+                                shell: final_shell,
+                                ready: false,
+                                output: final_output,
+                                output_cut: final_cut,
+                            });
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    }
+                }
+                () = tokio::time::sleep(step) => {}
+            }
+        }
+    }
+
+    fn snapshot_dev_server(&self, id: &TerminalId) -> Result<(Shell, String, bool)> {
+        let pty = self.pty(id)?;
+        let shell = held(&pty.shell).clone();
+        let (shown, cut) = {
+            let tail = held(&pty.tail);
+            (tail.replay(), tail.cut)
+        };
+        let rendered = printed_tail(&shown, shell.rows, DEV_SERVER_OUTPUT_LINES, DEV_SERVER_OUTPUT_CHARS);
+        Ok((shell, rendered.text, cut || rendered.cut))
+    }
+
+    fn sync_detected_url(&self, id: &TerminalId, text: &str) -> Option<Shell> {
+        let (port, url) = dev_server::detect_loopback_url(text)?;
+        let pty = self.pty(id).ok()?;
+        let (changed, updated) = {
+            let mut shell = held(&pty.shell);
+            let Some(server) = shell.dev_server.as_mut() else { return Some(shell.clone()) };
+            let changed = server.port != Some(port) || server.url.as_deref() != Some(url.as_str());
+            if changed {
+                server.port = Some(port);
+                server.url = Some(url);
+            }
+            (changed, shell.clone())
+        };
+        if changed {
+            self.told();
+        }
+        Some(updated)
+    }
+
+    /// Stops one dev server (matching `target` by terminal id or name) or all dev servers belonging
+    /// to `session`.
+    pub(crate) fn stop_dev_servers(&self, session: &SessionId, target: Option<&str>) -> Result<Vec<Shell>> {
+        let target = target.map(str::trim).filter(|t| !t.is_empty());
+        let matched_ids: Vec<TerminalId> = {
+            let all = held(&self.all);
+            all.iter()
+                .filter_map(|(id, pty)| {
+                    let shell = held(&pty.shell);
+                    let server = shell.dev_server.as_ref()?;
+                    if shell.session.as_ref() != Some(session) {
+                        return None;
+                    }
+                    let matches = match target {
+                        None => true,
+                        Some(want) => {
+                            id.0 == want
+                                || server.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(want))
+                        }
+                    };
+                    matches.then(|| id.clone())
+                })
+                .collect()
+        };
+        if matched_ids.is_empty() {
+            if let Some(want) = target {
+                let known: Vec<String> = held(&self.all)
+                    .values()
+                    .filter_map(|pty| {
+                        let shell = held(&pty.shell);
+                        let server = shell.dev_server.as_ref()?;
+                        (shell.session.as_ref() == Some(session))
+                            .then(|| format!("{} ({})", shell.id.0, server.display_name(shell.command.as_deref())))
+                    })
+                    .collect();
+                if known.is_empty() {
+                    return Err(anyhow!("No dev servers are running for this session."));
+                }
+                return Err(anyhow!(
+                    "No dev server matching `{want}` in this session. Active dev servers: {}",
+                    known.join(", ")
+                ));
+            }
+            return Ok(Vec::new());
+        }
+
+        let mut stopped = Vec::with_capacity(matched_ids.len());
+        let removed: Vec<Arc<Pty>> = {
+            let mut all = held(&self.all);
+            matched_ids.iter().filter_map(|id| all.remove(id)).collect()
+        };
+        for pty in removed {
+            pty.closed.store(true, Ordering::Relaxed);
+            if let Some(process) = &pty.process {
+                process.end();
+            }
+            stopped.push(held(&pty.shell).clone());
+        }
+        if !stopped.is_empty() {
+            self.told();
+        }
+        Ok(stopped)
     }
 
     fn start(
@@ -311,7 +535,7 @@ impl Terminals {
         folder: &Path,
         session: Option<SessionId>,
         size: Cells,
-        report: Option<Report>,
+        mode: LaunchMode,
     ) -> Result<Shell> {
         let shells =
             held(&self.all).values().filter(|pty| pty.process.is_some() && held(&pty.shell).ended.is_none()).count();
@@ -323,9 +547,17 @@ impl Terminals {
         let (shell, given) = program();
         let mut command = CommandBuilder::new(&shell);
         command.args(given);
-        if let Some(report) = &report {
-            command.args(only(&report.command));
-        }
+        let (command_text, dev_server, report, keep_on_exit) = match mode {
+            LaunchMode::Interactive => (None, None, None, false),
+            LaunchMode::Run(report) => {
+                command.args(only(&report.command));
+                (Some(report.command.clone()), None, Some(report), true)
+            }
+            LaunchMode::DevServer { command: cmd, server } => {
+                command.args(only(&cmd));
+                (Some(cmd), Some(server), None, true)
+            }
+        };
         command.cwd(folder);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -341,16 +573,22 @@ impl Terminals {
             .name(format!("terminal {} input", id.0))
             .spawn(move || type_into(writer, &typed))
             .context("could not type into the terminal")?;
+        let title = dev_server
+            .as_ref()
+            .and_then(|s| s.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| named(&shell));
         let listed = Shell {
             id: id.clone(),
-            title: named(&shell),
+            title,
             folder: folder.to_string_lossy().into_owned(),
             session,
             ended: None,
             cols: size.cols,
             rows: size.rows,
             agent: false,
-            command: report.as_ref().map(|report| report.command.clone()),
+            command: command_text,
+            dev_server,
         };
         let process = Process {
             input: Mutex::new(Some(input)),
@@ -363,31 +601,33 @@ impl Terminals {
         let pty = Pty::new(listed.clone(), Some(process));
         held(&self.all).insert(id.clone(), pty.clone());
         let reading = pty.clone();
+        let reader_terminals = self.clone();
         let (read_all, drained) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name(format!("terminal {} output", id.0))
             .spawn(move || {
-                read(reader, &reading);
+                read(reader, &reading, &reader_terminals);
                 drop(read_all);
             })
             .context("could not read the terminal")?;
         let terminals = self.clone();
         std::thread::Builder::new()
             .name(format!("terminal {} exit", id.0))
-            .spawn(move || terminals.wait(child, &pty, &drained, report))
+            .spawn(move || terminals.wait(child, &pty, &drained, report, keep_on_exit))
             .context("could not watch the terminal")?;
         self.told();
         Ok(listed)
     }
 
-    /// Waits for the shell to end. A command that was run stays, to show how it ended; a shell of
-    /// the person's own goes once it exits, as with `exit`.
+    /// Waits for the shell to end. A command that was run (or an unexpectedly exited dev server)
+    /// stays to show how it ended; a shell of the person's own goes once it exits, as with `exit`.
     fn wait(
         &self,
         mut child: Box<dyn Child + Send + Sync>,
         pty: &Pty,
         drained: &mpsc::Receiver<()>,
         report: Option<Report>,
+        keep_on_exit: bool,
     ) {
         let code = child.wait().map_or(1, |status| status.exit_code());
         let _ = drained.recv_timeout(DRAINS);
@@ -399,27 +639,28 @@ impl Terminals {
             shell.ended = Some(code);
             shell.id.clone()
         };
-        match report {
-            Some(report) => {
-                report.send(pty, code);
-                let mut all = held(&self.all);
-                let mut ended_runs: Vec<(u64, TerminalId)> = all
-                    .iter()
-                    .filter_map(|(tid, entry)| {
-                        let shell = held(&entry.shell);
-                        (shell.command.is_some() && shell.ended.is_some())
-                            .then_some((entry.touched.load(Ordering::Relaxed), tid.clone()))
-                    })
-                    .collect();
-                if ended_runs.len() > MOST_ENDED_RUNS {
-                    ended_runs.sort_by_key(|(touched, _)| *touched);
-                    let to_drop = ended_runs.len() - MOST_ENDED_RUNS;
-                    for (_, old_id) in ended_runs.into_iter().take(to_drop) {
-                        all.remove(&old_id);
-                    }
+        if let Some(report) = report {
+            report.send(pty, code);
+        }
+        if keep_on_exit && !pty.closed.load(Ordering::Relaxed) {
+            let mut all = held(&self.all);
+            let mut ended_runs: Vec<(u64, TerminalId)> = all
+                .iter()
+                .filter_map(|(tid, entry)| {
+                    let shell = held(&entry.shell);
+                    (shell.command.is_some() && shell.ended.is_some())
+                        .then_some((entry.touched.load(Ordering::Relaxed), tid.clone()))
+                })
+                .collect();
+            if ended_runs.len() > MOST_ENDED_RUNS {
+                ended_runs.sort_by_key(|(touched, _)| *touched);
+                let to_drop = ended_runs.len() - MOST_ENDED_RUNS;
+                for (_, old_id) in ended_runs.into_iter().take(to_drop) {
+                    all.remove(&old_id);
                 }
             }
-            None => drop(held(&self.all).remove(&id)),
+        } else {
+            drop(held(&self.all).remove(&id));
         }
         let _ = pty.out.send(Out::Ended);
         self.told();
@@ -442,6 +683,7 @@ impl Terminals {
                         rows: 0,
                         agent: true,
                         command: None,
+                        dev_server: None,
                     },
                     None,
                 )
@@ -455,7 +697,29 @@ impl Terminals {
     }
 
     pub(crate) fn forget(&self, session: &SessionId) {
-        if held(&self.all).remove(&agent_of(session)).is_some() {
+        let mut changed = false;
+        let removed_servers: Vec<Arc<Pty>> = {
+            let mut all = held(&self.all);
+            if all.remove(&agent_of(session)).is_some() {
+                changed = true;
+            }
+            let server_ids: Vec<TerminalId> = all
+                .iter()
+                .filter_map(|(id, pty)| {
+                    let shell = held(&pty.shell);
+                    (shell.session.as_ref() == Some(session) && shell.dev_server.is_some()).then(|| id.clone())
+                })
+                .collect();
+            server_ids.into_iter().filter_map(|id| all.remove(&id)).collect()
+        };
+        for pty in removed_servers {
+            changed = true;
+            pty.closed.store(true, Ordering::Relaxed);
+            if let Some(process) = &pty.process {
+                process.end();
+            }
+        }
+        if changed {
             self.told();
         }
     }
@@ -602,12 +866,27 @@ impl Drop for Terminals {
     }
 }
 
-fn read(mut reader: Box<dyn Read + Send>, pty: &Pty) {
+fn read(mut reader: Box<dyn Read + Send>, pty: &Pty, terminals: &Terminals) {
     let mut chunk = vec![0_u8; CHUNK];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => return,
-            Ok(n) => pty.show(&chunk[..n]),
+            Ok(n) => {
+                let bytes = &chunk[..n];
+                pty.show(bytes);
+                let maybe_url_hint = bytes.contains(&b':') || bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"port"));
+                if maybe_url_hint {
+                    let (is_dev, rows, id) = {
+                        let shell = held(&pty.shell);
+                        (shell.dev_server.is_some(), shell.rows, shell.id.clone())
+                    };
+                    if is_dev {
+                        let shown = held(&pty.tail).replay();
+                        let rendered = printed_tail(&shown, rows, 40, 4 * 1024);
+                        let _ = terminals.sync_detected_url(&id, &rendered.text);
+                    }
+                }
+            }
         }
     }
 }
@@ -872,6 +1151,7 @@ mod tests {
                 rows: 24,
                 agent: false,
                 command: None,
+                dev_server: None,
             },
             None,
         );
@@ -888,6 +1168,7 @@ mod tests {
                 rows: 24,
                 agent: false,
                 command: None,
+                dev_server: None,
             },
             None,
         );
@@ -910,5 +1191,63 @@ mod tests {
         assert!(!explicit.contains("Other open terminals:"), "{explicit}");
 
         assert!(terminals.read(Some(&session), Some(&TerminalId("missing".into())), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn dev_server_starts_detects_ready_pattern_stops_and_cleans_up_on_forget() {
+        let terminals = Arc::new(Terminals::default());
+        let session = SessionId("w-dev".into());
+        let other_session = SessionId("w-other".into());
+        let dir = std::env::temp_dir();
+
+        // Start a lightweight dev server that prints a localhost URL and stays alive.
+        let cmd = if cfg!(windows) {
+            "Write-Output 'Local: http://127.0.0.1:45123'; Start-Sleep -Seconds 30".to_owned()
+        } else {
+            "printf 'Local: http://127.0.0.1:45123\\n'; sleep 30".to_owned()
+        };
+        let started = terminals
+            .start_dev_server(
+                session.clone(),
+                dir.clone(),
+                cmd.clone(),
+                Some("web".into()),
+                None,
+                Some("127.0.0.1:45123".into()),
+                10,
+            )
+            .await
+            .unwrap();
+        assert!(started.ready, "expected ready_pattern to trigger: {:?}", started.output);
+        assert_eq!(started.shell.dev_server.as_ref().and_then(|s| s.port), Some(45123));
+        assert_eq!(
+            started.shell.dev_server.as_ref().and_then(|s| s.preview_url()).as_deref(),
+            Some("http://localhost:45123")
+        );
+
+        // Another session cannot stop this session's dev server.
+        assert!(terminals.stop_dev_servers(&other_session, Some("web")).is_err());
+
+        // Stopping by name kills and removes it.
+        let stopped = terminals.stop_dev_servers(&session, Some("web")).unwrap();
+        assert_eq!(stopped.len(), 1);
+        assert!(terminals.list().iter().all(|s| s.id != started.shell.id));
+
+        // Starting again and calling forget(session) cleans up all session dev servers automatically.
+        let again = terminals
+            .start_dev_server(
+                session.clone(),
+                dir,
+                cmd,
+                Some("api".into()),
+                None,
+                Some("127.0.0.1:45123".into()),
+                10,
+            )
+            .await
+            .unwrap();
+        assert!(terminals.list().iter().any(|s| s.id == again.shell.id));
+        terminals.forget(&session);
+        assert!(terminals.list().iter().all(|s| s.session.as_ref() != Some(&session)));
     }
 }

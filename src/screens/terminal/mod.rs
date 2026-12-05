@@ -46,6 +46,13 @@ fn tab_base_name(shell: Option<&Shell>) -> String {
     match shell {
         None => "Starting\u{2026}".to_owned(),
         Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
+        Some(Shell { dev_server: Some(server), command, .. }) => {
+            let name = clipped(server.display_name(command.as_deref()));
+            match server.port {
+                Some(port) => format!("{name} \u{b7} :{port}"),
+                None => name,
+            }
+        }
         Some(Shell { command: Some(command), .. }) => clipped(command),
         Some(shell) => {
             let name = folder_name(&shell.folder);
@@ -969,6 +976,7 @@ mod tests {
             rows: 24,
             agent: false,
             command: None,
+            dev_server: None,
         }
     }
 
@@ -985,6 +993,12 @@ mod tests {
         let long = run("cargo test --workspace --all-features", None);
         assert_eq!(tab_title(Some(&long), 1), "cargo test --workspace --al\u{2026}");
         assert_eq!(tab_title(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
+        let dev = Shell {
+            dev_server: Some(alton_proto::DevServer { name: Some("web".into()), port: Some(5173), url: None }),
+            command: Some("npm run dev".into()),
+            ..shell("/Users/ada/storefront", None)
+        };
+        assert_eq!(tab_title(Some(&dev), 1), "web \u{b7} :5173");
     }
 
     #[test]

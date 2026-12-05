@@ -6,6 +6,37 @@ use crate::SessionId;
 #[serde(transparent)]
 pub struct TerminalId(pub String);
 
+/// Metadata for an Alton-managed dev server running inside a [`Shell`] terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevServer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl DevServer {
+    /// Display name for chips, tray rows, and terminal tabs, falling back to `command` or `"Dev server"`.
+    pub fn display_name<'a>(&'a self, command: Option<&'a str>) -> &'a str {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| command.map(str::trim).filter(|cmd| !cmd.is_empty()))
+            .unwrap_or("Dev server")
+    }
+
+    /// Loopback URL to open or preview, preferring the explicit `url` or deriving `http://localhost:<port>`.
+    pub fn preview_url(&self) -> Option<String> {
+        if let Some(url) = self.url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+            return Some(url.to_owned());
+        }
+        self.port.filter(|&port| port >= 1024).map(|port| format!("http://localhost:{port}"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shell {
     pub id: TerminalId,
@@ -23,6 +54,8 @@ pub struct Shell {
     pub agent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_server: Option<DevServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +108,7 @@ mod tests {
             rows: 24,
             agent: false,
             command: None,
+            dev_server: None,
         };
         let json = json!({
             "id": "t3", "title": "zsh", "folder": "/Users/ada/storefront", "session": "w1", "cols": 80, "rows": 24
@@ -136,5 +170,27 @@ mod tests {
         assert!(Cells { cols: 80, rows: 24 }.usable());
         assert!(!Cells { cols: 1, rows: 1 }.usable());
         assert!(!Cells { cols: 80, rows: 2 }.usable());
+    }
+
+    #[test]
+    fn a_dev_server_shell_round_trips_and_derives_preview_url() {
+        let server = DevServer { name: Some("web".into()), port: Some(5173), url: None };
+        assert_eq!(server.display_name(Some("npm run dev")), "web");
+        assert_eq!(server.preview_url().as_deref(), Some("http://localhost:5173"));
+        let shell = Shell {
+            id: TerminalId("t5".into()),
+            title: "web".into(),
+            folder: "/Users/ada/storefront".into(),
+            session: Some(SessionId("w1".into())),
+            ended: None,
+            cols: 120,
+            rows: 36,
+            agent: false,
+            command: Some("npm run dev".into()),
+            dev_server: Some(server),
+        };
+        let encoded = serde_json::to_value(&shell).unwrap();
+        assert_eq!(encoded["dev_server"], json!({ "name": "web", "port": 5173 }));
+        assert_eq!(serde_json::from_value::<Shell>(encoded).unwrap(), shell);
     }
 }

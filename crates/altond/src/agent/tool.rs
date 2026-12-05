@@ -36,6 +36,8 @@ const CI_LOGS: &str = "read_ci_logs";
 const GH_APPROVAL: &str = "request_github_approval";
 const LIST_TERMINALS: &str = "list_terminals";
 const READ_TERMINAL: &str = "read_terminal";
+const START_DEV_SERVER: &str = "start_dev_server";
+const STOP_DEV_SERVER: &str = "stop_dev_server";
 const LIST_ROLES: &str = "list_roles";
 const READ_ROLE_RESULT: &str = "read_role_result";
 const LIST_ROLE_CONFIGS: &str = "list_role_configs";
@@ -43,7 +45,7 @@ const CONFIGURE_ROLE: &str = "configure_role";
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 26] = [
+const BUSY: [(&str, &str); 28] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -66,6 +68,8 @@ const BUSY: [(&str, &str); 26] = [
     (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
     (LIST_TERMINALS, "Looking at your terminals\u{2026}"),
     (READ_TERMINAL, "Reading terminal output\u{2026}"),
+    (START_DEV_SERVER, "Starting dev server\u{2026}"),
+    (STOP_DEV_SERVER, "Stopping dev server\u{2026}"),
     (LIST_ROLES, "Checking right-side roles\u{2026}"),
     (READ_ROLE_RESULT, "Reading role result\u{2026}"),
     (LIST_ROLE_CONFIGS, "Reading role configurations\u{2026}"),
@@ -606,6 +610,66 @@ fn tools() -> Value {
             }
         },
         {
+            "name": START_DEV_SERVER,
+            "description": "Starts a long-running dev server inside an Alton-managed terminal for this session \
+                            (auto-allowed within this session's workspace folders). Waits up to `wait_seconds` \
+                            (default 15, max 60) until a loopback port (1024+) starts listening, `ready_pattern` \
+                            appears in output, or the process exits early. Returns `terminal_id` (use \
+                            `read_terminal` for ongoing logs), detected `http://localhost:<port>` URL, status, \
+                            `allow_tunnels`, and startup output. Reusing `name` in this session stops and replaces \
+                            the previous server with that name. Alton shows running dev servers in the session UI, \
+                            tunnels their `http://localhost:<port>` links on paired desktops when Allow localhost \
+                            previews is enabled, and cleans them up when the session settles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to start the dev server (e.g. \"npm run dev\", \"vite --port 5173\", \"python3 -m http.server 8000\")."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Short display label shown in Alton's UI (e.g. \"web\", \"api\")."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional working directory inside this session's workspace folders (absolute or relative to the session's first folder)."
+                    },
+                    "port": {
+                        "type": "integer",
+                        "minimum": 1024,
+                        "maximum": 65535,
+                        "description": "Optional expected loopback port (1024+). If omitted, Alton auto-detects it from server output."
+                    },
+                    "ready_pattern": {
+                        "type": "string",
+                        "description": "Optional case-insensitive text substring in output that signals the server is ready."
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 60,
+                        "description": "Seconds to wait for readiness before returning (default 15, max 60)."
+                    }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": STOP_DEV_SERVER,
+            "description": "Stops one dev server (by `target` terminal_id or name) or all dev servers belonging to \
+                            this session, killing their process trees.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Optional terminal id (e.g. \"t4\") or dev server name (e.g. \"web\") to stop. Omit to stop all dev servers in this session."
+                    }
+                }
+            }
+        },
+        {
             "name": LIST_ROLES,
             "description": "Lists the @role sidecar sessions (such as @reviewer or @brainstormer) currently bound \
                             to this session in Alton's Right Stage, with their provider, status, and output preview.",
@@ -747,6 +811,12 @@ fn listed_terminals(shells: &[Shell]) -> String {
             if shell.agent {
                 details.push("agent".to_owned());
             }
+            if let Some(server) = &shell.dev_server {
+                match server.preview_url() {
+                    Some(url) => details.push(format!("dev server {url}")),
+                    None => details.push("dev server".to_owned()),
+                }
+            }
             if !shell.folder.is_empty() {
                 details.push(shell.folder.clone());
             }
@@ -757,14 +827,93 @@ fn listed_terminals(shells: &[Shell]) -> String {
                 None => "running".to_owned(),
                 Some(code) => format!("ended, exit {code}"),
             });
-            let label = match shell.command.as_deref() {
-                Some(cmd) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd),
+            let label = match (&shell.dev_server, shell.command.as_deref()) {
+                (Some(server), cmd) => server.display_name(cmd),
+                (None, Some(cmd)) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd),
                 _ => shell.title.as_str(),
             };
             format!("- {} ({label}): {}", shell.id.0, details.join(", "))
         })
         .collect();
     format!("Open terminals on this computer:\n{}\n\nRead one with read_terminal.", lines.join("\n"))
+}
+
+fn told_dev_server_started(answer: &Value) -> String {
+    let id = answer["terminal_id"].as_str().unwrap_or("?");
+    let name = answer["name"].as_str().unwrap_or("Dev server");
+    let status = answer["status"].as_str().unwrap_or("starting");
+    let url = answer["url"].as_str();
+    let folder = answer["folder"].as_str().unwrap_or_default();
+    let allow_tunnels = answer["allow_tunnels"].as_bool().unwrap_or(false);
+    let output = answer["output"].as_str().unwrap_or_default().trim_end();
+    let exit_code = answer["exit_code"].as_u64();
+
+    let mut lines = Vec::new();
+    match status {
+        "running" => {
+            if let Some(url) = url {
+                lines.push(format!("Dev server `{name}` is running at {url} (terminal `{id}`)."));
+            } else {
+                lines.push(format!("Dev server `{name}` is running (terminal `{id}`)."));
+            }
+        }
+        "exited" => {
+            let code = exit_code.map_or_else(|| "unknown".to_owned(), |c| c.to_string());
+            lines.push(format!("Dev server `{name}` exited during startup with code {code} (terminal `{id}`)."));
+        }
+        _ => {
+            if let Some(url) = url {
+                lines.push(format!(
+                    "Dev server `{name}` is still starting at {url} (terminal `{id}`). Check logs with `read_terminal`."
+                ));
+            } else {
+                lines.push(format!(
+                    "Dev server `{name}` is still starting (terminal `{id}`; no listening port detected yet). Check logs with `read_terminal`."
+                ));
+            }
+        }
+    }
+    if !folder.is_empty() {
+        lines.push(format!("Folder: {folder}"));
+    }
+    if status != "exited" {
+        if allow_tunnels {
+            lines.push(
+                "Paired desktop previews: enabled (sharing the http://localhost:<port> link will auto-tunnel)."
+                    .to_owned(),
+            );
+        } else {
+            lines.push(
+                "Paired desktop previews: off on this host (person can enable Allow localhost previews in Settings)."
+                    .to_owned(),
+            );
+        }
+    }
+    if !output.is_empty() {
+        lines.push(format!("\nStartup output:\n```\n{output}\n```"));
+    }
+    lines.join("\n")
+}
+
+fn told_dev_server_stopped(answer: &Value) -> String {
+    let Some(items) = answer["stopped"].as_array() else {
+        return "No dev servers were running for this session.".to_owned();
+    };
+    if items.is_empty() {
+        return "No dev servers were running for this session.".to_owned();
+    }
+    let names: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let id = item["terminal_id"].as_str().unwrap_or("?");
+            let name = item["name"].as_str().unwrap_or("Dev server");
+            match item["url"].as_str() {
+                Some(url) => format!("`{name}` ({id}, {url})"),
+                None => format!("`{name}` ({id})"),
+            }
+        })
+        .collect();
+    format!("Stopped dev server{}: {}.", if names.len() == 1 { "" } else { "s" }, names.join(", "))
 }
 
 /// What altond said back in words, for a call that answers so.
@@ -1338,6 +1487,36 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             };
             Ok((words(alton_client::ask_once(home, call)?), None))
         }
+        START_DEV_SERVER => {
+            let command = text("command")?;
+            let port = match given.get("port") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let p = v.as_u64().ok_or_else(|| format!("{name}: `port` must be an integer (1024-65535)."))?;
+                    if !(1024..=65535).contains(&p) {
+                        return Err(format!("{name}: `port` must be between 1024 and 65535."));
+                    }
+                    Some(p as u16)
+                }
+            };
+            let wait_secs = given["wait_seconds"].as_u64().unwrap_or(15).min(60);
+            let call = Call::StartDevServer {
+                session: session.clone(),
+                command,
+                name: maybe("name"),
+                folder: maybe("cwd"),
+                port,
+                ready_pattern: maybe("ready_pattern"),
+                wait: wait_secs,
+            };
+            let answer = alton_client::ask_once(home, call)?;
+            Ok((told_dev_server_started(&answer), None))
+        }
+        STOP_DEV_SERVER => {
+            let call = Call::StopDevServer { session: session.clone(), target: maybe("target") };
+            let answer = alton_client::ask_once(home, call)?;
+            Ok((told_dev_server_stopped(&answer), None))
+        }
         other => Err(format!("Alton has no tool called {other}.")),
     }
 }
@@ -1476,6 +1655,8 @@ mod tests {
                 STOP_JOB,
                 LIST_TERMINALS,
                 READ_TERMINAL,
+                START_DEV_SERVER,
+                STOP_DEV_SERVER,
                 LIST_ROLES,
                 READ_ROLE_RESULT,
                 LIST_ROLE_CONFIGS,
@@ -1745,5 +1926,15 @@ mod tests {
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__canvas_open" })), Some("Opening canvas\u{2026}"));
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__canvas_update" })), Some("Updating canvas\u{2026}"));
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__canvas_read" })), Some("Reading canvas\u{2026}"));
+        assert_eq!(
+            auto_allow(&json!({ "name": "mcp__alton__start_dev_server" })),
+            Some("Starting dev server\u{2026}")
+        );
+        assert_eq!(
+            auto_allow(&json!({ "name": "mcp__alton__stop_dev_server" })),
+            Some("Stopping dev server\u{2026}")
+        );
+        assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__start_dev_server" })), None);
+        assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__stop_dev_server" })), None);
     }
 }

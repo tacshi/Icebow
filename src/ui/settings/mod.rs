@@ -454,6 +454,28 @@ pub fn setting<C>(
     }
 }
 
+/// A setting block whose action buttons sit below its heading and description, so
+/// multi-button or wide-button controls never crowd the explanatory note.
+pub fn setting_actions<C>(
+    name: impl IntoReactive<SharedString>,
+    about: impl IntoReactive<SharedString>,
+    actions: impl IntoChild<C>,
+) -> View {
+    let words = if grouped() {
+        view().gap_1().child(label(name, Type::Body)).child(described(about))
+    } else {
+        view()
+            .gap_0p5()
+            .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
+            .child(described(about))
+    };
+    if grouped() {
+        view().py_2().gap_3().child(words).child(actions)
+    } else {
+        view().py_3().gap_3().child(words).child(actions)
+    }
+}
+
 fn described(about: impl IntoReactive<SharedString>) -> impl IntoElement {
     let about = about.into_reactive();
     let said = about.clone();

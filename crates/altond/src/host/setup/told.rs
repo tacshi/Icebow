@@ -56,7 +56,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 10] = [
+const PIECES: [Piece; 11] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
@@ -105,13 +105,25 @@ const PIECES: [Piece; 10] = [
         "Alton's MCP server (`alton`) provides tools whose schemas describe their arguments:\n\
          - Multi-device & sessions: `list_computers`, `list_agents`, `start_session`, `message_session`, \
          `run_on_computer`\n\
-         - Terminals: `list_terminals`, `read_terminal`\n\
+         - Terminals & dev servers: `list_terminals`, `read_terminal`, `start_dev_server`, `stop_dev_server`\n\
          - Shared resources: `claim` and `release_claim` for the screen, simulators, shared build folders, or \
          pushes\u{2014}keep claims brief: never hold one while compiling, building, or preparing; claim right before \
          use and release immediately after\n\
          - OS permissions: `ask_to_allow` when the OS refuses screen, accessibility, or protected-file access\n\
          - Visuals & `@role` sidecars: `draw` (SVG), `canvas_open`/`canvas_update`/`canvas_read` (interactive Right \
          Stage HTML), `list_roles`/`read_role_result`/`list_role_configs`/`configure_role`",
+        Goes::Tools,
+    ),
+    theirs(
+        "dev-servers",
+        "Running dev servers",
+        "Use `start_dev_server` instead of backgrounding with `&` or `nohup` whenever you need a long-running dev \
+         server\u{2014}whether for local verification or to let the person preview live changes. Bind to \
+         loopback on an unprivileged port (1024+) and include the `http://localhost:<port>` link in your reply: \
+         Alton surfaces the server in the session and automatically tunnels that link on paired desktops when Allow \
+         localhost previews is enabled. Stop temporary servers you only needed for testing (`stop_dev_server`); \
+         leave preview servers running when the person asked to see the app (Alton cleans them up when the session \
+         settles).",
         Goes::Tools,
     ),
     theirs(

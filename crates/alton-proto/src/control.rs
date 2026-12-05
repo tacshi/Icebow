@@ -712,6 +712,30 @@ pub enum Call {
     Resize { terminal: TerminalId, size: Cells },
     #[serde(rename = "terminals.close")]
     CloseTerminal { terminal: TerminalId },
+    /// Starts a session-scoped dev server inside a managed terminal, waiting until it becomes ready
+    /// (loopback port/URL detected, `ready_pattern` matched, or early exit) or `wait` seconds elapse.
+    #[serde(rename = "dev_servers.start")]
+    StartDevServer {
+        session: SessionId,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ready_pattern: Option<String>,
+        #[serde(default)]
+        wait: u64,
+    },
+    /// Stops one dev server (by terminal id or name) or all dev servers belonging to `session`.
+    #[serde(rename = "dev_servers.stop")]
+    StopDevServer {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
 }
 
 /// Words the person quoted from a session, and what they said about them
