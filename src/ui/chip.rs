@@ -460,11 +460,13 @@ pub fn place_mark(
 pub enum Running {
     Task,
     Checks,
+    Server,
 }
 
 fn running_mark(running: Running) -> View {
     match running {
         Running::Task => breathing_dot(Ink::Live),
+        Running::Server => breathing_dot(Ink::Success),
         Running::Checks => {
             let turn = motion();
             let _ = turn.play(MotionPreset::Spin);
