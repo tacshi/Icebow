@@ -4,8 +4,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Alton signed for development, with its alternate icons (scripts/ios-icons.sh) and its
-notice extension (scripts/ios-notices.sh), installs it on iPhones and iPads and opens it.
+Builds Alton signed for development, with its alternate icons (scripts/ios-icons.sh), its notice
+extension (scripts/ios-notices.sh) and its quota widgets (scripts/ios-widgets.sh), installs it on
+iPhones and iPads and opens it.
 
   scripts/run-ios.sh                    lists the paired devices and asks which
   scripts/run-ios.sh --device <device>  a device by name or UDID (repeat for several)
@@ -18,10 +19,10 @@ those connected. Devices that cannot be reached now are listed too, marked [not 
 they can still be picked.
 
 Signing: ALTON_IOS_SIGN_IDENTITY (an "Apple Development: …" identity), ALTON_IOS_PROFILE (a
-development .mobileprovision) and ALTON_IOS_NOTICES_PROFILE (the notice extension's). Without
-them, the newest development profiles on this Mac that cover the app and the extension, and the
-identity of the app's team, are used. With none for the extension, it is left out, and notices
-pushed to the build show only that a session has news.
+development .mobileprovision), ALTON_IOS_NOTICES_PROFILE (the notice extension's) and
+ALTON_IOS_WIDGETS_PROFILE (the quota widgets extension's). Without them, the newest development
+profiles on this Mac that cover the app and each extension (with group.app.capyvibe.alton), and
+the identity of the app's team, are used. Missing extension profiles leave those extensions out.
 HELP
 }
 
@@ -178,16 +179,38 @@ for folder in folders:
         fits = covered == app or covered == "*" or (covered.endswith("*") and app.startswith(covered[:-1]))
         if not fits or not rights.get("get-task-allow") or "ProvisionedDevices" not in profile:
             continue
-        if required_group:
-            groups = rights.get("com.apple.security.application-groups") or []
-            if required_group not in groups:
-                continue
+        groups = rights.get("com.apple.security.application-groups") or []
+        if required_group and required_group not in groups:
+            continue
         if profile.get("ExpirationDate") and profile["ExpirationDate"] < datetime.datetime.now():
             continue
-        found.append((covered == app, profile.get("CreationDate"), path, team))
+        has_group = f"group.{app}" in groups
+        found.append((covered == app, has_group, profile.get("CreationDate"), path, team))
 if found:
-    _, _, path, team = max(found)
+    _, _, _, path, team = max(found)
     print(f"{path}\t{team}")
+PY
+}
+
+profile_missing_capabilities() {
+  python3 - "$1" "$2" <<'PY'
+import plistlib, subprocess, sys
+
+path, group = sys.argv[1:3]
+try:
+    decoded = subprocess.run(["security", "cms", "-D", "-i", path], capture_output=True, check=True).stdout
+    rights = plistlib.loads(decoded).get("Entitlements", {})
+except Exception:
+    sys.exit(0)
+_, _, covered = rights.get("application-identifier", "").partition(".")
+groups = rights.get("com.apple.security.application-groups") or []
+missing = []
+if group not in groups:
+    missing.append(group)
+if not rights.get("aps-environment"):
+    missing.append("Push Notifications")
+if missing:
+    print(f"{covered}\t{', '.join(missing)}")
 PY
 }
 
@@ -226,6 +249,13 @@ Name one in ALTON_IOS_SIGN_IDENTITY."
   fi
   echo "Signing as: $IDENTITY"
   echo "Profile: $(basename "$PROFILE")"
+  local missing covered caps
+  missing="$(profile_missing_capabilities "$PROFILE" "group.$APP_ID")"
+  if [[ -n "$missing" ]]; then
+    covered="${missing%%$'\t'*}"
+    caps="${missing#*$'\t'}"
+    echo "Warning: $(basename "$PROFILE") ($covered) does not grant $caps: quota widgets and sealed push notices need a profile for $APP_ID with those capabilities." >&2
+  fi
   if [[ -n "$NOTICES_PROFILE" ]]; then
     echo "Notice extension's profile: $(basename "$NOTICES_PROFILE")"
   else
