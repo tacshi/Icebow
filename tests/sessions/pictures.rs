@@ -108,6 +108,16 @@ fn pictures_that_go_with_what_is_said_are_looked_at_one_after_another() -> Resul
     phone.press("label:Close")?;
     phone.wait_for_gone("id:pictures", GONE)?;
     phone.wait_for("label:Attached: Pasted image.png")?;
+    // Sliding down on a phone or tablet also closes the full-screen preview.
+    phone.press("label:Look at Pasted image.png")?;
+    phone.wait_for("id:pictures")?;
+    phone.drag(
+        "id:picture-page-0",
+        nsh_engine::Point::new(Points(0.0), Points(220.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for_gone("id:pictures", GONE)?;
+    phone.wait_for("label:Attached: Pasted image.png")?;
     Ok(())
 }
 
