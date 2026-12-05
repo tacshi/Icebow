@@ -391,19 +391,29 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
         }
     };
     let body = move |key: SharedString| {
-        let usual = {
-            let key = key.clone();
-            move || usual_agent(&settings()) == *key
+        let key = stored(key);
+        let usual = move || usual_agent(&settings()) == *key.get();
+        let active_path = move || {
+            settings()
+                .agents
+                .into_iter()
+                .find(|agent| *agent.id == *key.get() && agent.global_found && !agent.active_path.is_empty())
+                .map(|agent| agent.active_path)
+                .unwrap_or_default()
         };
-        when(
+        let path_note = when(
+            move || !active_path().is_empty(),
+            move || note(move || SharedString::from(format!("Using your own install: {}", active_path()))),
+        );
+        let make_default = when(
             move || !usual(),
             move || {
-                let key = key.clone();
                 view()
                     .items_start()
-                    .child(row_button("Start new sessions with it").on_press(move || host.set("agent", &key)))
+                    .child(row_button("Start new sessions with it").on_press(move || host.set("agent", &key.get())))
             },
-        )
+        );
+        view().gap_2().child(path_note).child(make_default)
     };
     let working = move || settings().agents.iter().any(|agent| agent.found && !agent.disabled);
     let go = move || SharedString::from(if working() { "Continue" } else { "Install Claude Code and continue" });
@@ -415,7 +425,8 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
     };
     let about = move || {
         SharedString::from(format!(
-            "The agents found on {}, or one tap away. Sign in to each the way you would in a terminal.",
+            "Alton uses your globally installed agents on {} first, or installs its own copy in one tap. \
+             Sign in to each the way you would in a terminal, and adjust install sources anytime in Settings.",
             called(host)
         ))
     };

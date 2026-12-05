@@ -474,6 +474,10 @@ impl Host {
                 setup.set(&key, &value, screen)?;
                 if key == "agent" || key == "command" {
                     setup.probe_agents();
+                } else if key == "prefer_global_agents" {
+                    setup.refresh_all_agents();
+                } else if let Some(id) = key.strip_prefix("agent-source:").or_else(|| key.strip_prefix("agent-path:")) {
+                    setup.refresh_agent(id);
                 }
                 Ok(json!({ "settings": setup.settings() }))
             }

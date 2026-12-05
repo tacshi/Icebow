@@ -34,6 +34,46 @@ impl KeepAwake {
     }
 }
 
+/// Which installation of a known agent Alton runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSource {
+    /// Follow the host's default install priority (prefer global on PATH when enabled, else Alton's copy).
+    #[default]
+    Auto,
+    /// Use the person's globally installed binary on PATH.
+    Global,
+    /// Use Alton's managed copy under `~/.alton/agents/<id>`.
+    Managed,
+    /// Use an explicit custom binary path or command wrapper configured for this agent.
+    Custom,
+}
+
+impl AgentSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Global => "global",
+            Self::Managed => "managed",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub const fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" | "default" => Some(Self::Auto),
+            "global" | "system" | "existing" | "path" => Some(Self::Global),
+            "managed" | "alton" => Some(Self::Managed),
+            "custom" | "custom_path" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AgentOffer {
     pub id: String,
@@ -76,6 +116,24 @@ pub struct AgentOffer {
     /// Whether this agent supports signing out from Alton.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_sign_out: bool,
+    /// Whether a globally installed copy of this agent was found on PATH.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub global_found: bool,
+    /// Resolved path of the globally installed binary on PATH, when found.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub global_path: String,
+    /// Configured source preference for this agent (`auto`, `global`, `managed`, `custom`).
+    #[serde(default, skip_serializing_if = "AgentSource::is_auto")]
+    pub source: AgentSource,
+    /// Which source is currently active (`global`, `managed`, `custom`, or `auto` when none).
+    #[serde(default, skip_serializing_if = "AgentSource::is_auto")]
+    pub active_source: AgentSource,
+    /// Explicit custom binary path configured for this agent (used when `source == Custom`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_path: String,
+    /// Resolved executable path currently active for this agent, when found.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub active_path: String,
 }
 
 /// How much quota an agent has left, its reset timers, and any reset tickets its provider gave.
@@ -446,6 +504,17 @@ pub struct HostSettings {
     /// model or option still pause at the approval card for review or swap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub errand_defaults_only: bool,
+    /// Whether `Auto` agent source prefers Alton's managed copy over globally installed agents on PATH.
+    /// Defaults to `false` (global installs are preferred by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_managed_agents: bool,
+}
+
+impl HostSettings {
+    /// Whether `Auto` agent source prioritizes globally installed agents on PATH over Alton's managed copy.
+    pub fn prefers_global_agents(&self) -> bool {
+        !self.prefer_managed_agents
+    }
 }
 
 /// How far bringing sessions in has come: `done` of `of`.
@@ -540,6 +609,21 @@ mod tests {
         assert_eq!(KeepAwake::parse("while-busy"), Some(KeepAwake::WhileBusy));
         assert_eq!(KeepAwake::parse("busy"), Some(KeepAwake::WhileBusy));
         assert_eq!(KeepAwake::parse("unknown"), None);
+    }
+
+    #[test]
+    fn agent_source_round_trips_and_parses_aliases() {
+        for mode in [AgentSource::Auto, AgentSource::Global, AgentSource::Managed, AgentSource::Custom] {
+            assert_eq!(AgentSource::parse(mode.as_str()), Some(mode));
+            let wire = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<AgentSource>(&wire).unwrap(), mode);
+        }
+        assert_eq!(AgentSource::parse(""), Some(AgentSource::Auto));
+        assert_eq!(AgentSource::parse("existing"), Some(AgentSource::Global));
+        assert_eq!(AgentSource::parse("alton"), Some(AgentSource::Managed));
+        assert_eq!(AgentSource::parse("custom_path"), Some(AgentSource::Custom));
+        assert_eq!(AgentSource::parse("bogus"), None);
+        assert!(HostSettings::default().prefers_global_agents());
     }
 
     #[test]

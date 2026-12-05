@@ -5,8 +5,8 @@ mod welcome;
 use std::{rc::Rc, time::Duration};
 
 use alton_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Call, Device, DeviceId, Fetched, HostId, HostSettings,
-    KeepAwake, Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, AgentSource, Call, Device, DeviceId, Fetched, HostId,
+    HostSettings, KeepAwake, Permissions, Project, ProjectId, SessionState, THIS_COMPUTER,
 };
 use nsh_base::{dialog, input, theme};
 use nsh_core::{
@@ -701,16 +701,30 @@ fn custom_agent_row(settings: &HostSettings) -> AgentRow {
     }
 }
 
+fn effective_source(agent: &AgentOffer) -> AgentSource {
+    match agent.active_source {
+        AgentSource::Auto if !agent.found => AgentSource::Auto,
+        AgentSource::Auto if !agent.version.is_empty() => AgentSource::Managed,
+        AgentSource::Auto => AgentSource::Global,
+        other => other,
+    }
+}
+
 fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
     let usual = usual_agent(settings);
     let known = settings.agents.iter().map(|agent| {
         let is_usual = agent.found && !agent.disabled && agent.id == usual;
         let options = if is_usual && !settings.options.is_empty() { &settings.options } else { &agent.options };
+        let active = effective_source(agent);
         AgentRow {
             key: agent.id.clone().into(),
             glyph: Icon::of_agent(&agent.name),
             name: agent.name.clone().into(),
-            version: agent.version.clone().into(),
+            version: if active == AgentSource::Managed {
+                agent.version.clone().into()
+            } else {
+                SharedString::default()
+            },
             says: agent_says(agent).into(),
             usual: is_usual,
             disabled: agent.found && agent.disabled,
@@ -720,8 +734,10 @@ fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
                 _ if agent.disabled => SharedString::default(),
                 _ if signs_in(agent) => SIGN_IN.into(),
                 _ if !changes || !agent.installable => SharedString::default(),
-                _ if agent.version.is_empty() => "Install".into(),
-                _ if !agent.latest.is_empty() => "Update".into(),
+                _ if !agent.found && matches!(agent.source, AgentSource::Auto | AgentSource::Managed) => {
+                    "Install".into()
+                }
+                _ if active == AgentSource::Managed && !agent.latest.is_empty() => "Update".into(),
                 _ => SharedString::default(),
             },
             quota: if agent.disabled { None } else { agent.quota.clone() },
@@ -758,7 +774,13 @@ fn agent_says(agent: &AgentOffer) -> String {
         return agent.trouble.clone();
     }
     if !agent.found {
-        return "Not installed".to_owned();
+        return match agent.source {
+            AgentSource::Global => "Not found on PATH".to_owned(),
+            AgentSource::Managed => "Alton\u{2019}s copy not installed".to_owned(),
+            AgentSource::Custom if agent.custom_path.trim().is_empty() => "No custom path set".to_owned(),
+            AgentSource::Custom => "Custom path not found".to_owned(),
+            AgentSource::Auto => "Not installed".to_owned(),
+        };
     }
     if agent.disabled {
         return "Turned off".to_owned();
@@ -769,10 +791,14 @@ fn agent_says(agent: &AgentOffer) -> String {
         Some(true) => Some("Signed in".to_owned()),
         None => None,
     };
-    let from = match (agent.version.is_empty(), agent.latest.is_empty()) {
-        (false, false) => format!("Alton\u{2019}s own copy, {} is out", agent.latest),
-        (false, true) => "Alton\u{2019}s own copy".to_owned(),
-        (true, _) => "Your own install".to_owned(),
+    let from = match effective_source(agent) {
+        AgentSource::Global => "Your own install".to_owned(),
+        AgentSource::Custom => "Custom path".to_owned(),
+        AgentSource::Managed | AgentSource::Auto => match (agent.version.is_empty(), agent.latest.is_empty()) {
+            (false, false) => format!("Alton\u{2019}s own copy, {} is out", agent.latest),
+            (false, true) => "Alton\u{2019}s own copy".to_owned(),
+            (true, _) => "Your own install".to_owned(),
+        },
     };
     signed.into_iter().chain([from]).collect::<Vec<_>>().join(" \u{b7} ")
 }
@@ -1053,18 +1079,50 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
             })
         },
     );
+    let install_priority = when(
+        move || changes,
+        move || {
+            let priority_choices = move || {
+                vec![
+                    Pick {
+                        key: "true".into(),
+                        name: "Your own install".into(),
+                        about: "Use your globally installed agent on PATH first, falling back to Alton\u{2019}s copy."
+                            .into(),
+                    },
+                    Pick {
+                        key: "false".into(),
+                        name: "Alton\u{2019}s copy".into(),
+                        about: "Use Alton\u{2019}s managed copy first, falling back to your global install.".into(),
+                    },
+                ]
+            };
+            setting(
+                "Install priority",
+                "When an agent is installed both globally on PATH and by Alton, choose which copy Automatic uses first.",
+                pick(
+                    || "Install priority".into(),
+                    priority_choices,
+                    move || SharedString::from(if settings().prefers_global_agents() { "true" } else { "false" }),
+                    move |value: &SharedString| host.set("prefer_global_agents", value),
+                ),
+            )
+        },
+    );
     let rows = move || agent_rows(&settings(), changes);
     let add = move || custom_agent_row(&settings());
     let on_toggle = move |key: &SharedString, enabled: bool| {
         host.set(&format!("agent-disabled:{key}"), if enabled { "false" } else { "true" });
     };
-    view().gap_3().child(none).child(head).child(guardian).child(failover).child(failover_order).child(agent_split(
-        rows,
-        add,
-        act,
-        on_toggle,
-        move |key| agent_body(host, open, key, changes),
-    ))
+    view()
+        .gap_3()
+        .child(none)
+        .child(head)
+        .child(install_priority)
+        .child(guardian)
+        .child(failover)
+        .child(failover_order)
+        .child(agent_split(rows, add, act, on_toggle, move |key| agent_body(host, open, key, changes)))
 }
 
 fn resolved_failover_order(settings: &HostSettings) -> (Vec<AgentOffer>, Vec<AgentOffer>) {
@@ -1222,15 +1280,137 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             view().gap_3().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out)))
         },
     );
+    let has_install_source = move || {
+        !custom
+            && offer().is_some_and(|agent| {
+                agent.installable
+                    || agent.global_found
+                    || !agent.version.is_empty()
+                    || agent.source != AgentSource::Auto
+            })
+    };
+    let install_source = when(has_install_source, move || {
+        let source_choices = move || {
+            let s = settings();
+            let agent = offer().unwrap_or_default();
+            let auto_about = if s.prefers_global_agents() {
+                "Follows install priority (your own install first)."
+            } else {
+                "Follows install priority (Alton\u{2019}s copy first)."
+            };
+            let global_about = if agent.global_found && !agent.global_path.is_empty() {
+                format!("Uses {}", agent.global_path)
+            } else if agent.global_found {
+                "Uses your globally installed binary on PATH.".to_owned()
+            } else {
+                "Not currently found on PATH.".to_owned()
+            };
+            let managed_about = if !agent.version.is_empty() {
+                format!("Version {}, managed by Alton.", agent.version)
+            } else {
+                "Not installed yet. Install Alton\u{2019}s copy below.".to_owned()
+            };
+            vec![
+                Pick { key: AgentSource::Auto.as_str().into(), name: "Automatic".into(), about: auto_about.into() },
+                Pick {
+                    key: AgentSource::Global.as_str().into(),
+                    name: "Your own install".into(),
+                    about: global_about.into(),
+                },
+                Pick {
+                    key: AgentSource::Managed.as_str().into(),
+                    name: "Alton\u{2019}s copy".into(),
+                    about: managed_about.into(),
+                },
+                Pick {
+                    key: AgentSource::Custom.as_str().into(),
+                    name: "Custom path".into(),
+                    about: "Run a specific binary path or wrapper command on this computer.".into(),
+                },
+            ]
+        };
+        let source_about = move || {
+            let agent = offer().unwrap_or_default();
+            if !agent.active_path.is_empty() {
+                let kind = match effective_source(&agent) {
+                    AgentSource::Global => "Using your own install",
+                    AgentSource::Managed => "Using Alton\u{2019}s copy",
+                    AgentSource::Custom => "Using custom path",
+                    AgentSource::Auto => "Active binary",
+                };
+                SharedString::from(format!("{kind}: {}", agent.active_path))
+            } else if agent.source == AgentSource::Custom && !agent.custom_path.trim().is_empty() {
+                SharedString::from(format!(
+                    "No executable found at {}. Check the path or switch source.",
+                    agent.custom_path.trim()
+                ))
+            } else if agent.source == AgentSource::Global {
+                SharedString::from("Not found on PATH. Install it globally or switch to Automatic.")
+            } else if agent.source == AgentSource::Managed {
+                SharedString::from("Alton\u{2019}s copy is not installed yet.")
+            } else {
+                SharedString::from("Choose whether Alton runs your global install, its own copy, or a custom path.")
+            }
+        };
+        let picker = when(
+            move || changes,
+            move || {
+                setting(
+                    "Install source",
+                    source_about,
+                    pick(
+                        || "Install source".into(),
+                        source_choices,
+                        move || SharedString::from(offer().map_or(AgentSource::Auto, |a| a.source).as_str()),
+                        move |value: &SharedString| host.set(&format!("agent-source:{}", key.get()), value),
+                    ),
+                )
+            },
+        );
+        let remote_note = when(move || !changes, move || note(source_about));
+        let custom_path_field = when(
+            move || changes && offer().is_some_and(|agent| agent.source == AgentSource::Custom),
+            move || {
+                let current_path = move || SharedString::from(offer().map(|a| a.custom_path).unwrap_or_default());
+                kept_field("Binary path", current_path, "/path/to/agent", true, move |path| {
+                    host.set(&format!("agent-path:{}", key.get()), &path);
+                })
+            },
+        );
+        view().gap_3().child(rule()).child(picker).child(remote_note).child(custom_path_field)
+    });
     let confirming_uninstall = signal(false);
-    let can_uninstall =
-        move || !custom && changes && offer().is_some_and(|agent| !agent.version.is_empty() && !agent.installing);
-    let uninstall = when(can_uninstall, move || {
+    let show_managed_copy = move || {
+        !custom
+            && changes
+            && offer().is_some_and(|agent| {
+                agent.installable
+                    && !agent.installing
+                    && (!agent.version.is_empty() || agent.found || agent.source == AgentSource::Managed)
+            })
+    };
+    let managed_copy = when(show_managed_copy, move || {
         let about = move || {
-            let ver = offer().map(|a| a.version).unwrap_or_default();
-            SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
+            let agent = offer().unwrap_or_default();
+            if agent.version.is_empty() {
+                return SharedString::from(
+                    "Not installed. Install Alton\u{2019}s managed copy to use or keep as a fallback.",
+                );
+            }
+            let ver = &agent.version;
+            if effective_source(&agent) != AgentSource::Managed {
+                SharedString::from(format!("Version {ver}. Kept on disk while another source is active."))
+            } else if !agent.latest.is_empty() {
+                SharedString::from(format!("Version {ver} ({} is available).", agent.latest))
+            } else {
+                SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
+            }
         };
         let controls = dynamic(move || {
+            let agent = offer().unwrap_or_default();
+            if agent.version.is_empty() {
+                return row_button("Install").on_press(move || host.install(&key.get())).into_element();
+            }
             if confirming_uninstall.get() {
                 return view()
                     .flex_row()
@@ -1243,9 +1423,18 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     }))
                     .into_element();
             }
-            danger_row_button("Uninstall")
-                .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
-                .on_press(move || confirming_uninstall.set(true))
+            let update_btn =
+                (!agent.latest.is_empty()).then(|| row_button("Update").on_press(move || host.install(&key.get())));
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(update_btn)
+                .child(
+                    danger_row_button("Uninstall")
+                        .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
+                        .on_press(move || confirming_uninstall.set(true)),
+                )
                 .into_element()
         });
         view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls))
@@ -1347,7 +1536,8 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         .child(signing)
         .child(quota)
         .child(when(move || startable() || (usual() && !disabled()), move || own.clone()))
-        .child(uninstall)
+        .child(install_source)
+        .child(managed_copy)
 }
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);

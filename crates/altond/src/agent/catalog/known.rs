@@ -5,12 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_proto::{AgentOffer, AgentQuota, Fetched};
+use alton_proto::{AgentOffer, AgentQuota, AgentSource, Fetched};
 use anyhow::{Result, anyhow, bail};
 
 use super::{
     account::{self, Account},
-    install::{ACP_REGISTRY, Installed, Listing, Lists, Offered, newer, on_path},
+    install::{ACP_REGISTRY, Installed, Listing, Lists, Offered, is_executable, newer, on_path},
     quota,
 };
 
@@ -86,6 +86,128 @@ const QUOTA_TURN_DEBOUNCE: Duration = Duration::from_secs(60);
 const SETTLING: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// Host- and agent-level install source preferences controlling whether Alton runs globally
+/// installed binaries on PATH, Alton's managed copies, or explicit custom paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentPrefs {
+    pub prefer_global: bool,
+    pub sources: HashMap<String, AgentSource>,
+    pub custom_paths: HashMap<String, String>,
+}
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        Self { prefer_global: true, sources: HashMap::new(), custom_paths: HashMap::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedStart {
+    command: Vec<String>,
+    active_source: AgentSource,
+    active_path: String,
+    prefer_global_cli: bool,
+}
+
+fn is_bare_program(program: &str) -> bool {
+    Path::new(program).components().count() == 1 && !program.contains(['/', '\\'])
+}
+
+/// Resolves a known agent's globally installed binary on PATH (or honors test fixtures with
+/// explicit paths).
+fn resolve_global(agent: &KnownAgent) -> Option<(String, Vec<String>)> {
+    let program = agent.command.first()?;
+    if is_bare_program(program) {
+        if let Some(resolved) = on_path(program) {
+            let path = resolved.to_string_lossy().into_owned();
+            let mut command = Vec::with_capacity(agent.command.len());
+            command.push(path.clone());
+            command.extend(agent.command[1..].iter().cloned());
+            return Some((path, command));
+        }
+        // Synthetic unit-test fixtures (unlisted + bare name + found: true) keep working even
+        // when the fake binary is not on PATH; real installable catalog agents require PATH.
+        if agent.listed.is_none() && agent.found {
+            return Some((program.clone(), agent.command.clone()));
+        }
+        return None;
+    }
+    agent.found.then(|| (program.clone(), agent.command.clone()))
+}
+
+/// Resolves a user-supplied custom binary path (or command line) for a known agent. When only a
+/// single executable path/program is given, appends the known agent's default ACP arguments.
+fn resolve_custom(agent: &KnownAgent, raw: &str) -> Option<(String, Vec<String>)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let direct = Path::new(raw);
+    if is_executable(direct) {
+        let mut command = Vec::with_capacity(agent.command.len().max(1));
+        command.push(raw.to_owned());
+        command.extend(agent.command.get(1..).unwrap_or_default().iter().cloned());
+        return Some((raw.to_owned(), command));
+    }
+    let parts = command_line(raw)?;
+    let (program, explicit_args) = parts.split_first()?;
+    let resolved = if is_bare_program(program) {
+        on_path(program)?.to_string_lossy().into_owned()
+    } else if is_executable(Path::new(program)) {
+        program.clone()
+    } else {
+        return None;
+    };
+    let mut command = vec![resolved.clone()];
+    if explicit_args.is_empty() {
+        command.extend(agent.command.get(1..).unwrap_or_default().iter().cloned());
+    } else {
+        command.extend(explicit_args.iter().cloned());
+    }
+    Some((resolved, command))
+}
+
+fn resolve_agent(
+    agent: &KnownAgent,
+    installed: Option<&Installed>,
+    prefs: &AgentPrefs,
+) -> (Option<(String, Vec<String>)>, Option<ResolvedStart>) {
+    let global = resolve_global(agent);
+    let managed = installed.map(|i| (i.command.first().cloned().unwrap_or_default(), i.command.clone()));
+    let configured = prefs.sources.get(&agent.id).copied().unwrap_or(AgentSource::Auto);
+    let make = |active_source: AgentSource, (active_path, command): (String, Vec<String>)| ResolvedStart {
+        command,
+        active_source,
+        active_path,
+        prefer_global_cli: match active_source {
+            AgentSource::Global | AgentSource::Custom => true,
+            AgentSource::Managed => false,
+            AgentSource::Auto => prefs.prefer_global,
+        },
+    };
+    let resolved = match configured {
+        AgentSource::Auto => {
+            if prefs.prefer_global {
+                global
+                    .clone()
+                    .map(|g| make(AgentSource::Global, g))
+                    .or_else(|| managed.map(|m| make(AgentSource::Managed, m)))
+            } else {
+                managed
+                    .map(|m| make(AgentSource::Managed, m))
+                    .or_else(|| global.clone().map(|g| make(AgentSource::Global, g)))
+            }
+        }
+        AgentSource::Global => global.clone().map(|g| make(AgentSource::Global, g)),
+        AgentSource::Managed => managed.map(|m| make(AgentSource::Managed, m)),
+        AgentSource::Custom => {
+            let raw = prefs.custom_paths.get(&agent.id).map(String::as_str).unwrap_or_default();
+            resolve_custom(agent, raw).map(|c| make(AgentSource::Custom, c))
+        }
+    };
+    (global, resolved)
+}
+
 pub(crate) struct Agents {
     known: Vec<KnownAgent>,
     folder: PathBuf,
@@ -107,6 +229,7 @@ struct Standing {
     quota_checked: HashMap<String, Instant>,
     checked: Option<Instant>,
     checked_ms: u64,
+    prefs: AgentPrefs,
 }
 
 impl Agents {
@@ -125,14 +248,50 @@ impl Agents {
         self.now.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    pub(crate) fn set_prefs(&self, prefs: AgentPrefs) {
+        self.now().prefs = prefs;
+    }
+
+    pub(crate) fn clear_runtime_state(&self, id: Option<&str>) {
+        let mut now = self.now();
+        match id {
+            Some(id) => {
+                now.accounts.remove(id);
+                now.quotas.remove(id);
+                now.quota_checked.remove(id);
+            }
+            None => {
+                now.accounts.clear();
+                now.quotas.clear();
+                now.quota_checked.clear();
+                now.checked = None;
+            }
+        }
+    }
+
+    pub(crate) fn name_of(&self, id: &str) -> Option<String> {
+        self.known.iter().find(|agent| agent.id == id).map(|agent| agent.name.clone())
+    }
+
+    fn resolve(&self, agent: &KnownAgent) -> Option<ResolvedStart> {
+        let now = self.now();
+        let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
+        resolved
+    }
+
     fn started(&self, agent: &KnownAgent) -> Option<(String, Vec<String>)> {
-        let copy = self.now().installed.get(&agent.id).map(|installed| installed.command.clone());
-        let command = copy.or_else(|| agent.found.then(|| agent.command.clone()))?;
-        Some((agent.name.clone(), command))
+        let resolved = self.resolve(agent)?;
+        Some((agent.name.clone(), resolved.command))
     }
 
     pub(crate) fn start(&self, id: &str) -> Option<(String, Vec<String>)> {
         self.started(self.known.iter().find(|agent| agent.id == id)?)
+    }
+
+    pub(crate) fn start_with_cli_pref(&self, id: &str) -> Option<(String, Vec<String>, bool)> {
+        let agent = self.known.iter().find(|agent| agent.id == id)?;
+        let resolved = self.resolve(agent)?;
+        Some((agent.name.clone(), resolved.command, resolved.prefer_global_cli))
     }
 
     pub(crate) fn first_enabled(&self, disabled: &HashSet<String>) -> Option<(String, Vec<String>)> {
@@ -140,14 +299,15 @@ impl Agents {
     }
 
     pub(crate) fn can_sign_out(&self, id: &str) -> bool {
-        self.start(id).is_some_and(|(_, server)| account::logout_of(id, &server).is_some())
+        self.start_with_cli_pref(id)
+            .is_some_and(|(_, server, prefer_global)| account::can_sign_out(id, &server, prefer_global))
     }
 
     pub(crate) async fn sign_out(&self, id: &str) -> Result<String> {
-        let Some((name, server)) = self.start(id) else {
+        let Some((name, server, prefer_global)) = self.start_with_cli_pref(id) else {
             bail!("That agent is not installed on this computer.");
         };
-        account::sign_out(id, &server).await?;
+        account::sign_out(id, &server, prefer_global).await?;
         let mut now = self.now();
         now.accounts.insert(id.to_owned(), Account { signed_in: Some(false), who: String::new() });
         now.quotas.remove(id);
@@ -156,10 +316,10 @@ impl Agents {
     }
 
     pub(crate) async fn use_reset_ticket(&self, id: &str, ticket_id: Option<&str>) -> Result<String> {
-        let Some((name, server)) = self.start(id) else {
+        let Some((name, server, prefer_global)) = self.start_with_cli_pref(id) else {
             bail!("That agent is not installed on this computer.");
         };
-        let refreshed = quota::use_reset_ticket(id, &server, ticket_id).await?;
+        let refreshed = quota::use_reset_ticket(id, &server, prefer_global, ticket_id).await?;
         let mut now = self.now();
         if let Some(snapshot) = refreshed {
             now.quotas.insert(id.to_owned(), snapshot);
@@ -210,13 +370,24 @@ impl Agents {
         let now = self.now();
         let offer = |agent: &KnownAgent| {
             let installed = now.installed.get(&agent.id);
+            let (global, resolved) = resolve_agent(agent, installed, &now.prefs);
             let version = installed.map(|installed| installed.version.clone()).unwrap_or_default();
             let offered = now.offered.get(&agent.id);
             let latest = offered.filter(|offered| installed.is_none() || newer(&offered.version, &version));
+            let source = now.prefs.sources.get(&agent.id).copied().unwrap_or(AgentSource::Auto);
+            let custom_path = now.prefs.custom_paths.get(&agent.id).cloned().unwrap_or_default();
+            let (found, active_source, active_path) = match resolved {
+                Some(resolved) => (true, resolved.active_source, resolved.active_path),
+                None => (false, AgentSource::Auto, String::new()),
+            };
+            let (global_found, global_path) = match global {
+                Some((path, _)) => (true, path),
+                None => (false, String::new()),
+            };
             AgentOffer {
                 id: agent.id.clone(),
                 name: agent.name.clone(),
-                found: agent.found || installed.is_some(),
+                found,
                 version,
                 latest: latest.map(|offered| offered.version.clone()).unwrap_or_default(),
                 installable: agent.listed.is_some(),
@@ -226,6 +397,12 @@ impl Agents {
                 signed_in: now.accounts.get(&agent.id).and_then(|account| account.signed_in),
                 account: now.accounts.get(&agent.id).map(|account| account.who.clone()).unwrap_or_default(),
                 quota: now.quotas.get(&agent.id).cloned(),
+                global_found,
+                global_path,
+                source,
+                active_source,
+                custom_path,
+                active_path,
                 ..AgentOffer::default()
             }
         };
@@ -234,8 +411,8 @@ impl Agents {
 
     /// Who the agent `id` says is signed in, asked now, for an agent here that says.
     pub(crate) async fn account(&self, id: &str) -> Option<Account> {
-        let (_, server) = self.start(id)?;
-        let account = account::ask(id, &server).await;
+        let (_, server, prefer_global) = self.start_with_cli_pref(id)?;
+        let account = account::ask(id, &server, prefer_global).await;
         match &account {
             Some(said) => self.now().accounts.insert(id.to_owned(), said.clone()),
             None => self.now().accounts.remove(id),
@@ -260,29 +437,27 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let here: Vec<(String, Vec<String>, bool)> = {
+            let here: Vec<(String, Vec<String>, bool, bool)> = {
                 let now = agents.now();
                 agents
                     .known
                     .iter()
                     .filter_map(|agent| {
-                        let installed = now.installed.get(&agent.id);
-                        let command = installed
-                            .map(|i| i.command.clone())
-                            .or_else(|| agent.found.then(|| agent.command.clone()))?;
+                        let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
+                        let resolved = resolved?;
                         let stale_quota =
                             again || now.quota_checked.get(&agent.id).is_none_or(|at| at.elapsed() >= QUOTA_FRESH);
-                        Some((agent.id.clone(), command, stale_quota))
+                        Some((agent.id.clone(), resolved.command, resolved.prefer_global_cli, stale_quota))
                     })
                     .collect()
             };
             let mut tasks = tokio::task::JoinSet::new();
-            for (id, server, ask_quota) in here {
+            for (id, server, prefer_global, ask_quota) in here {
                 tasks.spawn(async move {
-                    let mut account = account::ask(&id, &server).await;
+                    let mut account = account::ask(&id, &server, prefer_global).await;
                     let mut signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
                     let quota = if ask_quota && !signed_out {
-                        match quota::ask(&id, &server).await {
+                        match quota::ask(&id, &server, prefer_global).await {
                             quota::QuotaOutcome::Available(snapshot) => {
                                 if account.is_none() {
                                     account = Some(Account { signed_in: Some(true), who: String::new() });
@@ -344,24 +519,23 @@ impl Agents {
     /// Refreshes one agent's quota in the background (debounced to at most once per minute),
     /// calling `news` when a new snapshot arrives.
     pub(crate) fn refresh_quota(self: &Arc<Self>, id: &str, news: impl FnOnce() + Send + 'static) {
-        let Some((id, server)) = ({
+        let Some((id, server, prefer_global)) = ({
             let mut now = self.now();
             let agent = self.known.iter().find(|agent| agent.id == id);
             let Some(agent) = agent else { return };
             if now.quota_checked.get(&agent.id).is_some_and(|at| at.elapsed() < QUOTA_TURN_DEBOUNCE) {
                 return;
             }
-            let installed = now.installed.get(&agent.id);
-            let command = installed.map(|i| i.command.clone()).or_else(|| agent.found.then(|| agent.command.clone()));
-            let Some(command) = command else { return };
+            let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
+            let Some(resolved) = resolved else { return };
             now.quota_checked.insert(agent.id.clone(), Instant::now());
-            Some((agent.id.clone(), command))
+            Some((agent.id.clone(), resolved.command, resolved.prefer_global_cli))
         }) else {
             return;
         };
         let agents = self.clone();
         tokio::spawn(async move {
-            match quota::ask(&id, &server).await {
+            match quota::ask(&id, &server, prefer_global).await {
                 quota::QuotaOutcome::Available(snapshot) => {
                     let mut now = agents.now();
                     if now.accounts.get(&id).is_none_or(|acc| acc.signed_in != Some(true)) {
@@ -599,5 +773,76 @@ mod tests {
         assert_eq!(called("/opt/claude-agent-acp/claude-agent-acp").as_deref(), Some("Claude Code"));
         assert_eq!(called("/Users/agyeman/bin/quill-acp"), None);
         assert_eq!(called("legacy-acp"), None);
+    }
+
+    #[test]
+    fn resolve_agent_prefers_global_by_default_and_honors_source_and_custom_path() {
+        let dir = std::env::temp_dir().join(format!("alton-resolve-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom_bin = dir.join("custom-agy");
+        std::fs::write(&custom_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&custom_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&custom_bin, perms).unwrap();
+        }
+        let agent = KnownAgent {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            command: vec!["/usr/local/bin/agy".into(), "acp".into()],
+            found: true,
+            listed: None,
+        };
+        let managed = Installed {
+            version: "1.5.22".into(),
+            command: vec!["/home/user/.alton/agents/agy/1.5.22/agy".into(), "acp".into()],
+        };
+
+        // Default: prefer_global = true -> picks global over managed.
+        let prefs = AgentPrefs::default();
+        let (global, resolved) = resolve_agent(&agent, Some(&managed), &prefs);
+        assert!(global.is_some());
+        let resolved = resolved.unwrap();
+        assert_eq!(resolved.active_source, AgentSource::Global);
+        assert_eq!(resolved.active_path, "/usr/local/bin/agy");
+        assert!(resolved.prefer_global_cli);
+
+        // prefer_global = false -> picks managed over global.
+        let mut prefs_managed = AgentPrefs { prefer_global: false, ..AgentPrefs::default() };
+        let (_, resolved) = resolve_agent(&agent, Some(&managed), &prefs_managed);
+        let resolved = resolved.unwrap();
+        assert_eq!(resolved.active_source, AgentSource::Managed);
+        assert_eq!(resolved.active_path, "/home/user/.alton/agents/agy/1.5.22/agy");
+        assert!(!resolved.prefer_global_cli);
+
+        // Per-agent Global override wins even when host prefers managed.
+        prefs_managed.sources.insert("agy".into(), AgentSource::Global);
+        let (_, resolved) = resolve_agent(&agent, Some(&managed), &prefs_managed);
+        assert_eq!(resolved.unwrap().active_source, AgentSource::Global);
+
+        // Per-agent Managed override wins even when host prefers global.
+        let mut per_managed = AgentPrefs::default();
+        per_managed.sources.insert("agy".into(), AgentSource::Managed);
+        let (_, resolved) = resolve_agent(&agent, Some(&managed), &per_managed);
+        assert_eq!(resolved.unwrap().active_source, AgentSource::Managed);
+
+        // Per-agent Custom path appends default `acp` arg when bare binary path is given.
+        let mut per_custom = AgentPrefs::default();
+        per_custom.sources.insert("agy".into(), AgentSource::Custom);
+        per_custom.custom_paths.insert("agy".into(), custom_bin.to_string_lossy().into_owned());
+        let (_, resolved) = resolve_agent(&agent, Some(&managed), &per_custom);
+        let resolved = resolved.unwrap();
+        assert_eq!(resolved.active_source, AgentSource::Custom);
+        assert_eq!(resolved.command, vec![custom_bin.to_string_lossy().into_owned(), "acp".into()]);
+
+        // Missing custom path does not silently fall back.
+        per_custom.custom_paths.insert("agy".into(), "/nonexistent/custom-agy".into());
+        let (_, resolved) = resolve_agent(&agent, Some(&managed), &per_custom);
+        assert!(resolved.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

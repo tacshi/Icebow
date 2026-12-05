@@ -649,7 +649,7 @@ fn the_host_installs_its_own_copy_of_an_agent_from_a_registry_and_updates_it() {
 
 #[cfg(unix)]
 #[test]
-fn the_hosts_own_copy_is_used_before_one_the_person_installed() {
+fn global_install_is_prioritized_by_default_and_source_priority_is_configurable() {
     let home = home("settings-copy-first");
     let shelf = home.with_extension("registry");
     let _ = std::fs::remove_dir_all(&shelf);
@@ -677,16 +677,47 @@ fn the_hosts_own_copy_is_used_before_one_the_person_installed() {
     connected(&updates);
     assert!(own.does(Call::Settings {}));
     let theirs = agent_when(&updates, |agent| agent.latest == "1.0.0");
-    assert!(theirs.agents[0].found && theirs.agents[0].installable && theirs.agents[0].version.is_empty());
+    assert!(theirs.prefers_global_agents());
+    assert!(theirs.agents[0].found && theirs.agents[0].global_found && theirs.agents[0].installable);
+    assert_eq!(theirs.agents[0].active_source, alton_proto::AgentSource::Global);
+    assert_eq!(theirs.agents[0].active_path, "/nowhere/quill-acp");
+    assert!(theirs.agents[0].version.is_empty());
+
+    // Installing Alton's managed copy keeps global prioritized by default.
+    assert!(own.does(Call::InstallAgent { agent: "quill-acp".into() }));
+    let both = agent_when(&updates, |agent| agent.version == "1.0.0" && !agent.installing);
+    assert_eq!(both.agents[0].active_source, alton_proto::AgentSource::Global);
     assert!(own.send("Look around", &[], None, None));
     let failed = sessions_when(&updates, |sessions| {
         sessions.first().is_some_and(|session| session.state == SessionState::Stopped)
     });
     assert!(!failed[0].says.starts_with("Looked."), "{}", failed[0].says);
-    assert!(own.does(Call::InstallAgent { agent: "quill-acp".into() }));
-    agent_when(&updates, |agent| agent.version == "1.0.0" && !agent.installing);
+
+    // Switching host install priority to Alton's copy runs the managed copy instead.
+    assert!(own.does(set("prefer_global_agents", "false")));
+    let managed = settings_where(&updates, |s| {
+        !s.prefers_global_agents() && s.agents[0].active_source == alton_proto::AgentSource::Managed
+    });
+    assert!(managed.agents[0].active_path.contains("quill-acp"));
     assert!(own.send("Look again", &[], None, None));
     let done = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look again");
+    assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
+
+    // Switching host back to prefer global, then overriding this agent to Custom path.
+    assert!(own.does(set("prefer_global_agents", "true")));
+    settings_where(&updates, |s| {
+        s.prefers_global_agents() && s.agents[0].active_source == alton_proto::AgentSource::Global
+    });
+    let custom_bin = scripted_agent()[0].clone();
+    assert!(own.does(set("agent-path:quill-acp", &custom_bin)));
+    assert!(own.does(set("agent-source:quill-acp", "custom")));
+    let custom = settings_where(&updates, |s| {
+        s.agents[0].source == alton_proto::AgentSource::Custom
+            && s.agents[0].active_source == alton_proto::AgentSource::Custom
+    });
+    assert_eq!(custom.agents[0].active_path, custom_bin);
+    assert!(own.send("Look custom", &[], None, None));
+    let done = sessions_when(&updates, |sessions| ended(sessions) && sessions[0].title == "Look custom");
     assert!(done[0].says.starts_with("Looked."), "{}", done[0].says);
 }
 

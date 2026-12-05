@@ -127,7 +127,26 @@ fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it()
     let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
     assert_eq!(row(failed, true), ("npm could not install Claude: offline.".into(), "Install".into()));
     let own = AgentOffer { installable: true, latest: "2.12.1".into(), ..offered("Codex", true) };
-    assert_eq!(row(own.clone(), true), ("Your own install".into(), "Install".into()));
+    assert_eq!(row(own.clone(), true), ("Your own install".into(), String::new()));
+    let both_global_active = AgentOffer {
+        version: "2.11.0".into(),
+        latest: "2.12.1".into(),
+        global_found: true,
+        active_source: AgentSource::Global,
+        ..own
+    };
+    assert_eq!(row(both_global_active, true), ("Your own install".into(), String::new()));
+    let pinned_managed_missing =
+        AgentOffer { found: false, installable: true, source: AgentSource::Managed, ..offered("Codex", false) };
+    assert_eq!(row(pinned_managed_missing, true), ("Alton\u{2019}s copy not installed".into(), "Install".into()));
+    let pinned_custom_missing = AgentOffer {
+        found: false,
+        installable: true,
+        source: AgentSource::Custom,
+        custom_path: "/missing/codex".into(),
+        ..offered("Codex", false)
+    };
+    assert_eq!(row(pinned_custom_missing, true), ("Custom path not found".into(), String::new()));
     let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
     assert_eq!(row(theirs, true), ("Your own install".into(), String::new()));
 }

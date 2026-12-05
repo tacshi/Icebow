@@ -21,7 +21,7 @@ use tokio::{
 };
 
 use super::{
-    account::{AGY, CLAUDE, CODEX, codex_cli},
+    account::{AGY, CLAUDE, CODEX, claude_cli_candidates, codex_cli},
     install::on_path,
 };
 use crate::projects::home_dir;
@@ -65,10 +65,10 @@ pub(crate) enum QuotaOutcome {
 }
 
 /// Asks an agent for its current quota snapshot when supported.
-pub(crate) async fn ask(id: &str, server: &[String]) -> QuotaOutcome {
+pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool) -> QuotaOutcome {
     match id {
-        CODEX => codex(server).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
-        CLAUDE => claude(server).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        CODEX => codex(server, prefer_global).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        CLAUDE => claude(server, prefer_global).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
         AGY => antigravity(server).await,
         _ => QuotaOutcome::Unavailable,
     }
@@ -102,8 +102,8 @@ pub(crate) fn spent_snapshot(existing: Option<&AgentQuota>, until_ms: u64, now_m
 }
 
 /// Queries Codex's own `app-server` JSON-RPC endpoint (`account/rateLimits/read`) over stdio.
-async fn codex(server: &[String]) -> Option<AgentQuota> {
-    let mut argv = codex_cli(server)?;
+async fn codex(server: &[String], prefer_global: bool) -> Option<AgentQuota> {
+    let mut argv = codex_cli(server, prefer_global)?;
     argv.push("app-server".to_owned());
     let (program, args) = argv.split_first()?;
     let mut child = Command::new(program)
@@ -149,10 +149,11 @@ async fn codex(server: &[String]) -> Option<AgentQuota> {
 pub(crate) async fn use_reset_ticket(
     id: &str,
     server: &[String],
+    prefer_global: bool,
     ticket_id: Option<&str>,
 ) -> anyhow::Result<Option<AgentQuota>> {
     match id {
-        CODEX => codex_use_reset_ticket(server, ticket_id).await,
+        CODEX => codex_use_reset_ticket(server, prefer_global, ticket_id).await,
         _ => anyhow::bail!("This agent does not support redeeming reset tickets from Alton."),
     }
 }
@@ -183,8 +184,13 @@ fn uuid_v4() -> anyhow::Result<String> {
     ))
 }
 
-async fn codex_use_reset_ticket(server: &[String], ticket_id: Option<&str>) -> anyhow::Result<Option<AgentQuota>> {
-    let mut argv = codex_cli(server).ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
+async fn codex_use_reset_ticket(
+    server: &[String],
+    prefer_global: bool,
+    ticket_id: Option<&str>,
+) -> anyhow::Result<Option<AgentQuota>> {
+    let mut argv =
+        codex_cli(server, prefer_global).ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
     argv.push("app-server".to_owned());
     let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing Codex CLI command."))?;
     let mut child = Command::new(program)
@@ -456,21 +462,11 @@ enum ClaudeCliOutcome {
 }
 
 /// Queries Claude Code's quota via its own CLI stdio `get_usage` control request (so Claude itself
-/// handles Keychain access and OAuth token refresh), falling back to `/api/oauth/usage` only if
-/// neither `claude-agent-acp --cli` nor `claude` on PATH supports `get_usage`.
-async fn claude(server: &[String]) -> Option<AgentQuota> {
-    if !server.is_empty() {
-        let mut bundled = server.to_vec();
-        bundled.push("--cli".to_owned());
-        match claude_cli_quota(&bundled).await {
-            ClaudeCliOutcome::Available(quota) => return Some(quota),
-            ClaudeCliOutcome::Unavailable => return None,
-            ClaudeCliOutcome::Failed => {}
-        }
-    }
-    if let Some(own) = on_path("claude") {
-        let argv = [own.to_string_lossy().into_owned()];
-        match claude_cli_quota(&argv).await {
+/// handles Keychain access and OAuth token refresh), ordering global `claude` vs `claude-agent-acp --cli`
+/// according to `prefer_global`, and falling back to `/api/oauth/usage` only if neither supports `get_usage`.
+async fn claude(server: &[String], prefer_global: bool) -> Option<AgentQuota> {
+    for candidate in claude_cli_candidates(server, prefer_global) {
+        match claude_cli_quota(&candidate).await {
             ClaudeCliOutcome::Available(quota) => return Some(quota),
             ClaudeCliOutcome::Unavailable => return None,
             ClaudeCliOutcome::Failed => {}
@@ -1487,7 +1483,7 @@ mod tests {
                 eprintln!("{id}: not installed");
                 continue;
             };
-            let quota = ask(id, &server).await;
+            let quota = ask(id, &server, true).await;
             eprintln!("{name} ({id}): {quota:#?}");
             assert!(matches!(quota, QuotaOutcome::Available(_)), "expected live quota for {name} ({id})");
         }
