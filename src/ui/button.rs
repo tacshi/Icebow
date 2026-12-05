@@ -119,6 +119,18 @@ pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedStr
     dressed(nsh_base::button(), variant, size).child(label_text(content, variant))
 }
 
+/// A compact picker trigger matching [`Size::Sm`] buttons in height, surface, focus ring, and
+/// touch target, while shrinking gracefully when space in a toolbar row is tight.
+pub fn picker_button(open: impl Fn() -> bool + Copy + 'static) -> ButtonElement {
+    let button = dressed(nsh_base::button(), Variant::Default, Size::Sm)
+        .pl_2p5()
+        .pr_2()
+        .flex_shrink(1.0)
+        .selected(open)
+        .style_when(open, |s| s.bg(|| theme().muted));
+    if is_desktop() { button.min_w(px(0.0)) } else { button }
+}
+
 pub fn icon_text_button(
     variant: Variant,
     size: Size,
@@ -962,6 +974,7 @@ mod target_tests {
             .items_start()
             .child(button(Variant::Primary, Size::Sm, "OK").test_id("ok"))
             .child(button(Variant::Default, Size::Md, "No").test_id("no"))
+            .child(picker_button(|| false).test_id("pick").child(label("RockyMac", Type::Step).number_of_lines(1)))
     }
 
     #[test]
@@ -971,7 +984,7 @@ mod target_tests {
             config.environment.os = os;
             let mut app = Headless::start(config).unwrap();
             app.wait_for("id:ok").unwrap();
-            for (id, expected_h) in [("id:ok", 32.0), ("id:no", 40.0)] {
+            for (id, expected_h) in [("id:ok", 32.0), ("id:no", 40.0), ("id:pick", 32.0)] {
                 let size = app.screen().layout(id).unwrap().unwrap().bounds.size;
                 let slop = mobile_hit_slop(size.height.0, minimum);
                 let hit_w = size.width.0 + slop.left.0 + slop.right.0;
