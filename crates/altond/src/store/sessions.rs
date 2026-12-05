@@ -56,6 +56,10 @@ impl Store {
         query_devices(&self.db)
     }
 
+    pub(crate) fn device_name(&self, device: &DeviceId) -> Result<Option<String>> {
+        query_device_name(&self.db, &device.0)
+    }
+
     pub(crate) fn trusts(&self, device: &DeviceId) -> Result<bool> {
         query_trusts(&self.db, &device.0)
     }
@@ -666,6 +670,12 @@ fn query_devices(db: &Connection) -> Result<Vec<Device>> {
     let mut all = db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
     let devices = all.query_map([], parse_device_row)?;
     Ok(devices.collect::<rusqlite::Result<_>>()?)
+}
+
+fn query_device_name(db: &Connection, id: &str) -> Result<Option<String>> {
+    let name: Option<String> =
+        db.query_row("SELECT coalesce(given, name) FROM devices WHERE id = ?1", [id], |row| row.get(0)).optional()?;
+    Ok(name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()))
 }
 
 fn parse_device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {

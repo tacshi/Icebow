@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_proto::{HostActivity, SessionId};
+use alton_proto::{DeviceId, HostActivity, SessionId};
 use tokio::sync::broadcast;
 
 use super::shared::{Change, Shared};
@@ -30,6 +30,7 @@ pub(super) struct Activity {
 #[derive(Default)]
 struct State {
     screen_until: Option<Instant>,
+    screen_device: Option<DeviceId>,
     current: HostActivity,
 }
 
@@ -43,12 +44,14 @@ impl Activity {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).current.clone()
     }
 
-    /// Records a remote screen look/click/type/key action on this computer.
-    pub(super) fn note_screen(&self) {
+    /// Records a remote screen look/click/type/key action on this computer from `device`.
+    /// This only updates live activity visibility and never acquires a claim on the screen resource.
+    pub(super) fn note_screen(&self, device: Option<&DeviceId>) {
         let now = Instant::now();
         {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             state.screen_until = Some(now + SCREEN_HOLD);
+            state.screen_device = device.cloned();
         }
         self.refresh(now);
     }
@@ -85,19 +88,44 @@ impl Activity {
     }
 
     fn refresh(&self, now: Instant) {
-        let claims = self.shared.store().claims().unwrap_or_default();
+        let device_id = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match state.screen_until {
+                Some(until) if now < until => state.screen_device.clone(),
+                Some(_) => {
+                    state.screen_until = None;
+                    state.screen_device = None;
+                    None
+                }
+                None => None,
+            }
+        };
+        let (claims, resolved_device) = {
+            let store = self.shared.store();
+            let claims = store.claims().unwrap_or_default();
+            let device_name = device_id.as_ref().and_then(|id| store.device_name(id).ok().flatten());
+            (claims, device_name)
+        };
         let browsers = Browser::active_sessions();
         let changed = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let screen_active = match state.screen_until {
-                Some(until) if now < until => true,
+            let (screen_active, screen_device) = match state.screen_until {
+                Some(until) if now < until => {
+                    let name = if state.screen_device == device_id {
+                        resolved_device
+                    } else {
+                        state.current.computer_device.clone()
+                    };
+                    (true, name)
+                }
                 Some(_) => {
                     state.screen_until = None;
-                    false
+                    state.screen_device = None;
+                    (false, None)
                 }
-                None => false,
+                None => (false, None),
             };
-            let next = compute(screen_active, &claims, browsers);
+            let next = compute(screen_active, screen_device, &claims, browsers);
             if state.current != next {
                 state.current = next;
                 true
@@ -111,8 +139,14 @@ impl Activity {
     }
 }
 
-fn compute(screen_active: bool, claims: &[Holding], mut browser_sessions: Vec<SessionId>) -> HostActivity {
+fn compute(
+    screen_active: bool,
+    screen_device: Option<String>,
+    claims: &[Holding],
+    mut browser_sessions: Vec<SessionId>,
+) -> HostActivity {
     let computer_session = claims.iter().find(|held| is_computer_claim(&held.claim.what)).map(|h| h.session.clone());
+    let computer_device = if screen_active { screen_device } else { None };
     let computer = screen_active || computer_session.is_some();
     for held in claims {
         if is_browser_claim(&held.claim.what) && !browser_sessions.contains(&held.session) {
@@ -120,7 +154,7 @@ fn compute(screen_active: bool, claims: &[Holding], mut browser_sessions: Vec<Se
         }
     }
     browser_sessions.sort_by(|a, b| a.0.cmp(&b.0));
-    HostActivity { computer, computer_session, browser_sessions }
+    HostActivity { computer, computer_session, computer_device, browser_sessions }
 }
 
 fn has_word(what: &str, needle: &str) -> bool {
@@ -165,14 +199,44 @@ mod tests {
     #[test]
     fn compute_merges_screen_claims_and_browser_namespaces() {
         let claims = vec![holding("w3", "the screen"), holding("w5", "Chrome browser")];
-        let act = compute(false, &claims, vec![SessionId("w2".into()), SessionId("w5".into())]);
+        let act = compute(false, None, &claims, vec![SessionId("w2".into()), SessionId("w5".into())]);
         assert!(act.computer);
         assert_eq!(act.computer_session, Some(SessionId("w3".into())));
+        assert_eq!(act.computer_device, None);
         assert_eq!(act.browser_sessions, vec![SessionId("w2".into()), SessionId("w5".into())]);
 
-        let screen_only = compute(true, &[], vec![]);
+        let screen_only = compute(true, Some("iPad".into()), &[], vec![]);
         assert!(screen_only.computer);
         assert_eq!(screen_only.computer_session, None);
+        assert_eq!(screen_only.computer_device.as_deref(), Some("iPad"));
         assert!(screen_only.browser_sessions.is_empty());
+    }
+
+    #[test]
+    fn note_screen_reports_device_name_without_claiming_screen_resource() {
+        let dir = std::env::temp_dir().join(format!(
+            "alton-activity-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::open(&dir).unwrap();
+        let device = DeviceId("ipad-device-1".into());
+        shared.store().trust(&device, "iPad").unwrap();
+
+        let activity = Activity::new(shared.clone());
+        activity.note_screen(Some(&device));
+
+        let current = activity.current();
+        assert!(current.computer);
+        assert_eq!(current.computer_device.as_deref(), Some("iPad"));
+        assert_eq!(current.computer_session, None);
+        assert!(shared.store().claims().unwrap().is_empty(), "remote screen usage must not acquire a claim");
+
+        shared.store().name_device(&device, Some("Ada's iPad")).unwrap();
+        activity.refresh(Instant::now());
+        assert_eq!(activity.current().computer_device.as_deref(), Some("Ada's iPad"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

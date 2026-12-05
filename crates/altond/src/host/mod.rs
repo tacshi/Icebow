@@ -171,8 +171,8 @@ impl Host {
         self.activity.current()
     }
 
-    pub(crate) fn note_screen(&self) {
-        self.activity.note_screen();
+    pub(crate) fn note_screen(&self, device: Option<&DeviceId>) {
+        self.activity.note_screen(device);
     }
 
     fn watch_wake(self: &Arc<Self>) {

@@ -389,7 +389,7 @@ impl Connection {
                                     );
                                     self.send(&Frame::Res { id, answer }).await?;
                                 } else {
-                                    self.host.note_screen();
+                                    self.host.note_screen(self.device.as_ref());
                                     let done = screen::enqueue_input(input);
                                     let handle = in_flight.spawn(async move {
                                         let outcome = match done.await {
@@ -563,7 +563,9 @@ impl Connection {
                 Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
             }
             Call::Look { display, view, width } => {
-                host.note_screen();
+                if screen != Screen::Own {
+                    host.note_screen(device.as_ref());
+                }
                 on_screen(Act::Look { display, view, width }).await
             }
             call => host.answer(call, device.as_ref()).await,
