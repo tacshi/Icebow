@@ -493,11 +493,19 @@ fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placemen
         .child(hint_on(name, hint))
 }
 
+fn commit_side() -> f32 {
+    if tokens::fingers() { tokens::control() } else { LINE_BUTTON }
+}
+
+fn commit_glyph() -> f32 {
+    if tokens::fingers() { 22.0 } else { 16.0 }
+}
+
 pub fn commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> &'static str + 'static,
 ) -> ButtonElement {
-    let side = if tokens::fingers() { tokens::control() } else { LINE_BUTTON };
+    let side = commit_side();
     square(nsh_base::button())
         .size(px(side))
         .rounded(move || px(side / 2.0))
@@ -506,7 +514,29 @@ pub fn commit_icon_button(
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
-        .child(icon_of(glyph, 16.0))
+        .child(icon_of(glyph, commit_glyph()))
+}
+
+/// A secondary round action button beside [`commit_icon_button`] in the Line (such as Talk while
+/// Stop or Send holds the primary slot): matching diameter, round shape, and glyph scale on a
+/// quiet surface so the primary action stays unmistakable.
+pub fn secondary_commit_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    let side = commit_side();
+    let scale = motion::press_scale(true);
+    square(nsh_base::button())
+        .size(px(side))
+        .rounded(move || px(side / 2.0))
+        .accessibility_label(move || Some(name()))
+        .child(hint_on(name, Placement::Top))
+        .bg(|| theme().secondary)
+        .text_color(|| theme().secondary_foreground)
+        .hover(|s| s.bg(|| theme().border))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .child(icon(glyph, commit_glyph()))
 }
 
 /// A tool that opens a panel and puts it away (the terminal, the simulator), drawn in the bar
