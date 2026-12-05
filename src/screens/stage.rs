@@ -15,8 +15,9 @@ use crate::{
         clamp_split_ratio, clamp_stage_width, should_park_side,
     },
     ui::{
-        Corner, INSTANT, Icon, LineField, MARGIN, Type, across_width, arriving, compact, corner, foot_icon_button,
-        icon_of, label, panes, room_above, room_below, stage_slides_in, stage_slides_out, wide_stage,
+        Corner, INSTANT, Icon, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
+        foot_icon_button, icon_of, label, panes, room_above, room_below, stage_slides_in, stage_slides_out,
+        swipe_committed, swipe_exit, swipe_spring, wide_stage,
     },
 };
 
@@ -598,6 +599,83 @@ pub(crate) fn docked(
         if !is_desktop() && !full() { px(above()) } else { px(0.0) }
     };
 
+    let drag_x = animated_value(0.0);
+    let swipe_dismissing = signal(false);
+    effect(move || {
+        if visible.get() {
+            drag_x.set(0.0);
+            swipe_dismissing.set(false);
+        }
+    });
+    let right_slide = drag_x.node().interpolate_with(
+        &[0.0, 1.0],
+        AnimationOutput::Numbers(vec![0.0, 1.0]),
+        Interpolation {
+            extrapolate_left: Extrapolate::Clamp,
+            extrapolate_right: Extrapolate::Extend,
+            easing: Easing::Linear,
+        },
+    );
+    let touch_close_edge = move || {
+        view()
+            .absolute()
+            .left(px(0.0))
+            .top(px(HEAD))
+            .bottom(px(0.0))
+            .w(px(22.0))
+            .test_id("stage-close-swipe")
+            .pan_values(Some(&drag_x), None)
+            .pan_activation(
+                PanActivation::default()
+                    .direction(PanDirection::Right)
+                    .active_offset_x(px(12.0))
+                    .fail_offset_y(px(10.0)),
+            )
+            .pan_enabled(move || visible.get() && !swipe_dismissing.get())
+            .on_pan_end(move |event: &PanEvent| {
+                if swipe_dismissing.get_untracked() {
+                    return;
+                }
+                let dx = event.value_x.unwrap_or(event.translation.x.0);
+                let span = untracked(width).max(MIN_STAGE_WIDTH);
+                if swipe_committed(event.cancelled, dx, event.velocity_x, span, SwipeRule::HORIZONTAL_PANE) {
+                    if untracked(full) {
+                        drag_x.set(0.0);
+                        stage.exit_full();
+                    } else {
+                        swipe_dismissing.set(true);
+                        if reduce_motion() || dx >= span - 1.0 {
+                            drag_x.set(0.0);
+                            stage.close();
+                            dismiss_keyboard();
+                        } else {
+                            let (ms, easing) =
+                                swipe_exit(dx, event.velocity_x, span, SwipeRule::HORIZONTAL_PANE.flick_velocity);
+                            spawn(async move {
+                                let _ = drag_x.timing(span, ms, easing).await;
+                                stage.close();
+                                dismiss_keyboard();
+                                drag_x.set(0.0);
+                            });
+                        }
+                    }
+                } else if dx <= 0.0 || reduce_motion() {
+                    drag_x.set(0.0);
+                } else {
+                    let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
+                }
+            })
+    };
+
+    let panel_body = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .bind_translate_x(&right_slide)
+        .child(stage_inner(desk, stage, shown, true, field))
+        .child(when(move || is_desktop() && visible.get() && !full(), resize_grip))
+        .child(when(move || !is_desktop() && visible.get(), touch_close_edge));
+
     let panel = view()
         .element_ref(&whole)
         .absolute()
@@ -613,8 +691,7 @@ pub(crate) fn docked(
         .w(move || if full() { auto() } else { Length::from(px(width())) })
         .bind_motion(&slide)
         .test_id("stage")
-        .child(stage_inner(desk, stage, shown, true, field))
-        .child(when(move || visible.get() && !full(), resize_grip));
+        .child(panel_body);
 
     // The room the Stage takes in the row: none once it closes, while the panel, drawn over the
     // conversation, slides away.
@@ -702,6 +779,92 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         move || shown.primary().and_then(|id| stage.surface(&id)).is_some_and(|s| s.owns_chrome(Presentation::Sheet));
     let fills_over_line = move || compact() || stage.is_full();
 
+    let drag_y = animated_value(0.0);
+    let sheet_h = signal(600.0_f32);
+    let dismissing = signal(false);
+    effect(move || {
+        if stage.is_open() {
+            drag_y.set(0.0);
+            dismissing.set(false);
+        }
+    });
+    let down = drag_y.node().interpolate_with(
+        &[0.0, 1.0],
+        AnimationOutput::Numbers(vec![0.0, 1.0]),
+        Interpolation {
+            extrapolate_left: Extrapolate::Clamp,
+            extrapolate_right: Extrapolate::Extend,
+            easing: Easing::Linear,
+        },
+    );
+    let grabber = (!is_desktop()).then(|| {
+        when(
+            move || !owns_sheet_chrome(),
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .h(px(24.0))
+                    .items_center()
+                    .justify_center()
+                    .test_id("stage-sheet-grabber")
+                    .pan_values(None, Some(&drag_y))
+                    .pan_activation(
+                        PanActivation::default()
+                            .direction(PanDirection::Down)
+                            .active_offset_y(px(8.0))
+                            .fail_offset_x(px(14.0)),
+                    )
+                    .pan_enabled(move || stage.is_open() && !dismissing.get())
+                    .on_pan_end(move |event: &PanEvent| {
+                        if dismissing.get_untracked() {
+                            return;
+                        }
+                        let distance = event.value_y.unwrap_or(event.translation.y.0);
+                        let height = sheet_h.get_untracked().max(320.0);
+                        if swipe_committed(
+                            event.cancelled,
+                            distance,
+                            event.velocity_y,
+                            height,
+                            SwipeRule::VERTICAL_DISMISS,
+                        ) {
+                            dismissing.set(true);
+                            if reduce_motion() || distance >= height - 1.0 {
+                                stage.close();
+                                dismiss_keyboard();
+                                drag_y.set(0.0);
+                            } else {
+                                let (ms, easing) = swipe_exit(
+                                    distance,
+                                    event.velocity_y,
+                                    height,
+                                    SwipeRule::VERTICAL_DISMISS.flick_velocity,
+                                );
+                                spawn(async move {
+                                    let _ = drag_y.timing(height, ms, easing).await;
+                                    stage.close();
+                                    dismiss_keyboard();
+                                });
+                            }
+                        } else if distance <= 0.0 || reduce_motion() {
+                            drag_y.set(0.0);
+                        } else {
+                            let _ = drag_y.spring(0.0, swipe_spring(event.velocity_y));
+                        }
+                    })
+                    .child(view().w(px(36.0)).h(px(4.0)).rounded_full().bg(|| theme().border))
+            },
+        )
+    });
+
+    let body = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .style_when(owns_sheet_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
+        .bind_translate_y(&down)
+        .child(grabber)
+        .child(stage_inner(desk, stage, shown, false, field));
+
     let panel = view()
         .element_ref(&whole)
         .absolute()
@@ -709,6 +872,11 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         .right(px(0.0))
         .top(move || if owns_sheet_chrome() { px(0.0) } else { px(above()) })
         .bottom(move || if owns_sheet_chrome() || fills_over_line() { px(0.0) } else { px(below() + MARGIN) })
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if bounds.size.height.0 > 0.0 && (sheet_h.get_untracked() - bounds.size.height.0).abs() > 0.5 {
+                sheet_h.set(bounds.size.height.0);
+            }
+        })
         .style_when(owns_sheet_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
         .style_when(move || !owns_sheet_chrome(), |s| s.bg(|| theme().background).overflow_hidden())
         .style_when(
@@ -719,7 +887,7 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         .bind_motion(&lift)
         .origin_top()
         .test_id("stage")
-        .child(stage_inner(desk, stage, shown, false, field));
+        .child(body);
 
     view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(panel)
 }
