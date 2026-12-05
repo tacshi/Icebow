@@ -1580,6 +1580,12 @@ impl Host {
         }
     }
 
+    pub(crate) fn use_reset_ticket(&self, agent: &str, ticket_id: Option<&str>) {
+        if !self.ask(Call::UseResetTicket { agent: agent.to_owned(), ticket_id: ticket_id.map(str::to_owned) }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {
         let open = Files { session: session.clone(), from: None, files: Vec::new(), attached };
         let asks = open.asks();

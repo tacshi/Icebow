@@ -827,6 +827,12 @@ impl Setup {
         Ok(())
     }
 
+    pub(super) async fn use_reset_ticket(self: &Arc<Self>, id: &str, ticket_id: Option<&str>) -> Result<()> {
+        let _ = self.agents.use_reset_ticket(id, ticket_id).await?;
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
     pub(super) async fn uninstall_agent(self: &Arc<Self>, id: &str) -> Result<()> {
         let name = self.agents.uninstall(id).await?;
         self.probes().remove(&name);

@@ -1,7 +1,7 @@
 mod roles;
 mod welcome;
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gannet_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, Device, DeviceId, Fetched, HostId, HostSettings, KeepAwake,
@@ -24,9 +24,10 @@ use crate::{
     timeline,
     ui::{
         AgentRow, Allowance, BarButton, Brand, Corner, Devices, FolderBrowser, HostStatus, Icon, Kept, Listing,
-        PageBar, Paired, Part, Pick, Projects, STRONG, Size, Type, Variant, Way, agent_split, allowances, button,
-        compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here, grouped_page, habits,
-        kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes, pick, quota_details,
+        PageBar, Paired, Part, Pick, Projects, STRONG, Size, Type, UseTicketAction, Variant, Way, agent_split,
+        allowances, button, compact, corner, danger_row_button, file_size, glyph_tile, group_of, grouped_here,
+        grouped_page, habits, kept_field, kept_words, label, listed, mono, note, overlay_presence, pairing, panes,
+        pick, quota_details_with,
         result_closes, result_opens, row_button, rule, scope_pick, segmented, segmented_words, setting, settings_frame,
         settings_list, small_icon_button, spaced, stack, stacked, status_note, swatches, tile_row, toggle, ways,
         workings,
@@ -1242,12 +1243,17 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             })
         },
     );
+    let confirming_ticket: Signal<Option<String>> = signal(None);
     let quota = when(
         move || !custom && startable(),
         move || {
             let block = dynamic(move || {
                 let agent = offer().unwrap_or_default();
                 let now = host.now_ms();
+                let use_ticket = UseTicketAction {
+                    confirming: confirming_ticket,
+                    on_use: Rc::new(move |ticket_id| host.use_reset_ticket(&key.get(), ticket_id.as_deref())),
+                };
                 untracked(move || match &agent.quota {
                     Some(quota) => view()
                         .p_3()
@@ -1255,7 +1261,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                         .border_1()
                         .border_color(|| theme().border)
                         .bg(|| theme().muted.opacity(0.3))
-                        .child(quota_details(quota, now))
+                        .child(quota_details_with(quota, now, Some(use_ticket)))
                         .into_element(),
                     None if agent.signed_in == Some(false) => {
                         note("Quota shows here once it is signed in.").into_element()

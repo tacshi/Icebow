@@ -257,11 +257,13 @@ impl Sessions {
             .as_deref()
             .map(str::trim)
             .filter(|a| !a.is_empty())
-            .or_else(|| spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()));
+            .or_else(|| spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()))
+            .map(str::to_owned)
+            .or_else(|| self.auto_pick_role_agent(req));
         let Some(asked_agent) = asked_agent else {
-            bail!("Choose an agent for `@{handle}` first.");
+            bail!("No installed agent is available for `@{handle}` on this computer.");
         };
-        let choice = self.setup.pin(Some(asked_agent))?;
+        let choice = self.setup.pin(Some(&asked_agent))?;
         let Some((agent_name, _)) = self.setup.taking_by(&choice) else {
             bail!("The agent configured for `@{handle}` is not available on this computer.");
         };
@@ -367,6 +369,33 @@ impl Sessions {
                 "agent": agent_name,
             }
         }))
+    }
+
+    /// Auto-picks an installed, enabled agent for a role with no pinned provider, preferring a
+    /// different signed-in agent than the main session for a cross-provider second opinion.
+    fn auto_pick_role_agent(&self, req: &InvokeRole) -> Option<String> {
+        let settings = self.setup.settings();
+        let main_agent = req
+            .session
+            .as_ref()
+            .and_then(|parent| self.store().summary(parent).ok().flatten())
+            .map(|s| s.agent)
+            .filter(|a| !a.is_empty())
+            .or_else(|| req.main_agent.clone().filter(|a| !a.is_empty()))
+            .or(settings.taking)
+            .unwrap_or_default();
+        let mut candidates: Vec<_> = settings.agents.into_iter().filter(|a| a.found && !a.disabled).collect();
+        candidates.sort_by_key(|a| {
+            let signed_out = usize::from(a.signed_in == Some(false));
+            let same_as_main = usize::from(
+                !main_agent.is_empty()
+                    && (a.name.eq_ignore_ascii_case(&main_agent) || a.id.eq_ignore_ascii_case(&main_agent)),
+            );
+            let spent = usize::from(a.quota.as_ref().is_some_and(|q| q.is_spent()));
+            let used_pct = a.quota.as_ref().and_then(|q| q.binding_window().map(|w| 100 - w.remaining_pct)).unwrap_or(50);
+            (signed_out, same_as_main, spent, used_pct)
+        });
+        candidates.into_iter().next().map(|a| a.id)
     }
 
     /// The sidecar bound for `(parent, handle)` that can take this ask: one whose session is gone,

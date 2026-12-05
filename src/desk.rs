@@ -252,12 +252,24 @@ pub(crate) enum Offered {
     File(FoundFile),
 }
 
-/// A `@role` invocation waiting for the person to choose which agent should power that role.
-#[derive(Clone, PartialEq)]
-pub(crate) struct PendingRoleSetup {
-    pub host: Host,
-    pub role: RoleOffer,
-    pub body: String,
+/// Picks the best available agent for a role in Auto mode, preferring a signed-in agent different
+/// from `main_agent` with healthy remaining quota.
+pub(crate) fn auto_pick_role_agent(
+    available: &[gannet_proto::AgentOffer],
+    main_agent: &str,
+) -> Option<gannet_proto::AgentOffer> {
+    let mut ranked: Vec<&gannet_proto::AgentOffer> = available.iter().collect();
+    ranked.sort_by_key(|a| {
+        let signed_out = usize::from(a.signed_in == Some(false));
+        let same_as_main = usize::from(
+            !main_agent.is_empty()
+                && (a.name.eq_ignore_ascii_case(main_agent) || a.id.eq_ignore_ascii_case(main_agent)),
+        );
+        let spent = usize::from(a.quota.as_ref().is_some_and(|q| q.is_spent()));
+        let used_pct = a.quota.as_ref().and_then(|q| q.binding_window().map(|w| 100 - w.remaining_pct)).unwrap_or(50);
+        (signed_out, same_as_main, spent, used_pct)
+    });
+    ranked.into_iter().next().cloned()
 }
 
 /// A file attached to go along with what is sent next.
@@ -399,7 +411,7 @@ pub(crate) struct Desk {
     prefs: Prefs,
     stage: Stage,
     beside: Signal<Option<(Host, SessionId)>>,
-    pending_role: Signal<Option<PendingRoleSetup>>,
+    role_agent_override: Signal<Option<(String, String)>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
     open_settings: Signal<Option<Option<&'static str>>>,
@@ -450,7 +462,7 @@ impl Desk {
             prefs,
             stage,
             beside: signal(None),
-            pending_role: signal(None),
+            role_agent_override: signal(None),
             asked: signal(None),
             offered: signal(0),
             open_settings: signal(None),
@@ -745,8 +757,8 @@ impl Desk {
     }
 
     /// Sends what the Line says to the computer it speaks to, routing leading `@role` directly to
-    /// its Right Stage sidecar (or guiding the user to pick an agent when unconfigured) and
-    /// injecting inline `@role` references into Main.
+    /// its Right Stage sidecar (auto-picking another installed agent when the role has none pinned)
+    /// and injecting inline `@role` references into Main.
     pub(crate) fn send(&self, text: String) {
         let host = self.current();
         let roles = untracked(|| host.roles());
@@ -754,12 +766,9 @@ impl Desk {
         if let Some((handle, body)) = naming::leading_role(&text, &handles)
             && let Some(offer) = roles.iter().find(|r| r.handle == handle).cloned()
         {
-            if !offer.ready {
-                self.pending_role.set(Some(PendingRoleSetup { host, role: offer, body: body.to_owned() }));
-                return;
-            }
-            self.pending_role.set(None);
-            host.invoke_role(&offer.handle, body.to_owned(), None);
+            let chosen = untracked(|| self.resolved_role_agent(&offer)).map(|(agent, _)| agent.id);
+            self.role_agent_override.set(None);
+            host.invoke_role(&offer.handle, body.to_owned(), chosen);
             return;
         }
         let inline = naming::inline_roles(&text, &handles);
@@ -767,32 +776,41 @@ impl Desk {
         host.send(text, pointed, inline);
     }
 
-    /// Asks the person which agent `role` should use before running it with `body`, as sending a
-    /// leading `@role` with none does.
-    pub(crate) fn choose_role_agent(&self, host: Host, role: RoleOffer, body: String) {
-        self.pending_role.set(Some(PendingRoleSetup { host, role, body }));
-    }
-
-    pub(crate) fn pending_role(&self) -> Option<PendingRoleSetup> {
-        self.pending_role.get()
-    }
-
-    pub(crate) fn cancel_pending_role(&self) {
-        self.pending_role.set(None);
-    }
-
-    pub(crate) fn complete_pending_role(&self, agent_id: &str, remember: bool) {
-        let Some(pending) = self.pending_role.get_untracked() else { return };
-        self.pending_role.set(None);
-        if remember {
-            let mut spec = pending.role.to_spec();
-            spec.agent = Some(agent_id.to_owned());
-            pending.host.save_role(&pending.role.handle, Some(spec));
+    /// Overrides the agent for the leading `@role` in the current draft (or clears back to its
+    /// configured/auto provider when `agent_id` is `None`).
+    pub(crate) fn set_role_agent_override(&self, handle: &str, agent_id: Option<&str>) {
+        match agent_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => self.role_agent_override.set(Some((handle.to_owned(), id.to_owned()))),
+            None => self.role_agent_override.set(None),
         }
-        pending.host.invoke_role(&pending.role.handle, pending.body, Some(agent_id.to_owned()));
     }
 
-    /// Leading `@role` currently typed in the draft (used to display the direct-routing pill).
+    /// Resolves which installed agent will power `role` right now, returning `(agent, is_auto)`.
+    /// Prefers an explicit composer override, then the role's configured agent, then auto-picks a
+    /// different signed-in agent than the main session for a second opinion.
+    pub(crate) fn resolved_role_agent(&self, role: &RoleOffer) -> Option<(gannet_proto::AgentOffer, bool)> {
+        let host = self.current();
+        let available: Vec<gannet_proto::AgentOffer> =
+            host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
+        if available.is_empty() {
+            return None;
+        }
+        if let Some((h, id)) = self.role_agent_override.get()
+            && h == role.handle
+            && let Some(agent) = available.iter().find(|a| a.id == id)
+        {
+            return Some((agent.clone(), false));
+        }
+        if let Some(id) = role.agent.as_deref().map(str::trim).filter(|id| !id.is_empty())
+            && let Some(agent) = available.iter().find(|a| a.id == id)
+        {
+            return Some((agent.clone(), false));
+        }
+        let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
+        auto_pick_role_agent(&available, &main_agent).map(|agent| (agent, true))
+    }
+
+    /// Leading `@role` currently typed in the draft (used to display the inline role switcher).
     pub(crate) fn leading_role_in_draft(&self) -> Option<RoleOffer> {
         let draft = self.draft().get();
         let roles = self.current().roles();
@@ -1702,5 +1720,38 @@ mod tests {
         assert_eq!(written_in("@", "[@moon.rs](src/moon.rs)"), "[@moon.rs](src/moon.rs) ");
         assert_eq!(written_in("Check", "w7 on The studio PC"), "Check w7 on The studio PC ");
         assert_eq!(written_in("mail ada@example.com ", "w4"), "mail ada@example.com w4 ");
+    }
+
+    #[test]
+    fn auto_pick_role_agent_prefers_different_signed_in_agent_with_quota() {
+        let make = |id: &str, name: &str, signed_in: Option<bool>, remaining: u8| gannet_proto::AgentOffer {
+            id: id.into(),
+            name: name.into(),
+            found: true,
+            signed_in,
+            quota: Some(gannet_proto::AgentQuota {
+                windows: vec![gannet_proto::QuotaWindow {
+                    id: "5h".into(),
+                    label: "5-hour".into(),
+                    remaining_pct: remaining,
+                    window_mins: 300,
+                    ..Default::default()
+                }],
+                spent: remaining == 0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let agents = vec![
+            make("agy", "Antigravity", Some(true), 80),
+            make("claude-agent-acp", "Claude Code", Some(true), 25),
+            make("codex-acp", "Codex", Some(true), 70),
+        ];
+        // Main session is Antigravity -> picks Codex (different provider, healthier quota than Claude).
+        assert_eq!(super::auto_pick_role_agent(&agents, "Antigravity").unwrap().id, "codex-acp");
+        // Main session is Codex -> picks Antigravity.
+        assert_eq!(super::auto_pick_role_agent(&agents, "Codex").unwrap().id, "agy");
+        // Only one agent -> falls back to it.
+        assert_eq!(super::auto_pick_role_agent(&agents[..1], "Antigravity").unwrap().id, "agy");
     }
 }

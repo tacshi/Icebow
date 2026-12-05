@@ -10,8 +10,8 @@ use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Corner, STRONG, Size, Type, Variant, button, corner, danger_row_button, group_of, kept_field, kept_words,
-        label, note, row_button, rule, segmented_words, setting, spaced,
+        Corner, Pick, STRONG, Size, Type, Variant, button, corner, danger_row_button, group_of, kept_field, kept_words,
+        label, note, pick, row_button, rule, segmented_words, setting, spaced,
     },
 };
 
@@ -77,7 +77,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                 } else if r.agent.is_some() {
                     format!("{} (unavailable)", r.agent_name)
                 } else {
-                    "Ask on first use".to_owned()
+                    "Auto".to_owned()
                 };
                 let access = if r.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
                 SharedString::from(format!("{agent} \u{00b7} {access}"))
@@ -107,31 +107,52 @@ fn roles_on(host: Host) -> impl IntoElement {
 
         let editor = when(is_open, move || {
             let agents = computed(available_agents);
-            let agent_pills = dynamic(move || {
-                let current_agent = role.with(|r| r.agent.clone());
+            let provider_choices = move || {
+                let mut choices = vec![Pick {
+                    key: SharedString::default(),
+                    name: "Auto (another agent)".into(),
+                    about: "Picks a different installed agent than the main session.".into(),
+                }];
                 let list = agents.get();
-                let mut btns: Vec<AnyElement> = Vec::new();
-                let none_selected = current_agent.is_none();
-                btns.push(
-                    button(if none_selected { Variant::Primary } else { Variant::Default }, Size::Sm, "Ask each time")
-                        .on_press(move || save_role_with(host, role, |s| s.agent = None))
-                        .into_element(),
-                );
+                let current_id = role.with(|r| r.agent.clone());
+                let mut has_current = current_id.is_none();
                 for offer in list {
-                    let selected = current_agent.as_deref() == Some(offer.id.as_str());
-                    let id = offer.id.clone();
-                    btns.push(
-                        button(
-                            if selected { Variant::Primary } else { Variant::Default },
-                            Size::Sm,
-                            offer.name.clone(),
-                        )
-                        .on_press(move || save_role_with(host, role, |s| s.agent = Some(id.clone())))
-                        .into_element(),
-                    );
+                    if current_id.as_deref() == Some(offer.id.as_str()) {
+                        has_current = true;
+                    }
+                    choices.push(Pick {
+                        key: SharedString::from(offer.id),
+                        name: SharedString::from(offer.name),
+                        about: SharedString::default(),
+                    });
                 }
-                view().flex_row().flex_wrap().gap_1p5().children(btns).into_element()
-            });
+                if !has_current
+                    && let Some(id) = current_id
+                {
+                    let name = role.with(|r| {
+                        if r.agent_name.is_empty() {
+                            format!("{id} (unavailable)")
+                        } else {
+                            format!("{} (unavailable)", r.agent_name)
+                        }
+                    });
+                    choices.push(Pick {
+                        key: SharedString::from(id),
+                        name: SharedString::from(name),
+                        about: SharedString::default(),
+                    });
+                }
+                choices
+            };
+            let provider_control = pick(
+                || "Provider".into(),
+                provider_choices,
+                move || role.with(|r| SharedString::from(r.agent.clone().unwrap_or_default())),
+                move |value: &SharedString| {
+                    let next = (!value.is_empty()).then(|| value.to_string());
+                    save_role_with(host, role, |s| s.agent = next);
+                },
+            );
 
             let access_control = segmented_words(
                 "Role access",
@@ -235,7 +256,11 @@ fn roles_on(host: Host) -> impl IntoElement {
                 .gap_3()
                 .pt_2()
                 .pb_3()
-                .child(view().gap_1p5().child(label("Provider", Type::Meta).font_weight(STRONG)).child(agent_pills))
+                .child(setting(
+                    "Provider",
+                    "Auto picks another installed agent for a second opinion.",
+                    provider_control,
+                ))
                 .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control))
                 .child(setting("Context", "What Gannet packs automatically when invoking this role.", context_control))
                 .child(setting(

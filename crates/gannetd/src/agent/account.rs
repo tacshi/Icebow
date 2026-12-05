@@ -2,12 +2,13 @@
 //! signed in. Each sign-in is the agent's own program, run where the person answers it, so Gannet
 //! never holds what an agent signs in with.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, ffi::OsStr, path::{Path, PathBuf}, time::Duration};
 
 use gannet_proto::SignIn;
 use serde_json::Value;
 
 use super::install::on_path;
+use crate::projects::home_dir;
 
 /// A way an agent signs in, with all it runs: the program, its arguments, and what is set for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,19 +123,111 @@ fn read(id: &str, said: &str) -> Option<Account> {
 }
 
 /// Claude's `auth status` prints JSON: whether it is logged in, the email, and the plan.
+///
+/// Claude Code caches `subscriptionType` and `planTier` in `.credentials.json` at sign-in time and
+/// does not always refresh them after a plan change, whereas `~/.claude.json` (`oauthAccount`) is
+/// refreshed from Anthropic's profile API. When both match the same account, prefer the fresher
+/// profile tier.
 fn claude(said: &str) -> Option<Account> {
     let json = &said[said.find('{')?..=said.rfind('}')?];
     let told: Value = serde_json::from_str(json).ok()?;
+    let profile = (told["loggedIn"].as_bool() == Some(true) && told["authMethod"].as_str() == Some("claude.ai"))
+        .then(|| claude_profile(told["configDirectory"].as_str()))
+        .flatten();
+    claude_with_profile(&told, profile.as_ref())
+}
+
+fn claude_with_profile(told: &Value, profile: Option<&Value>) -> Option<Account> {
     let signed_in = told["loggedIn"].as_bool()?;
-    let plan = match (told["planTier"].as_str(), told["subscriptionType"].as_str(), told["authMethod"].as_str()) {
-        (Some(tier), ..) if !tier.is_empty() => worded(tier),
-        (_, Some(kind), _) if !kind.is_empty() => worded(kind),
-        (.., Some("console")) => "Anthropic Console".to_owned(),
-        _ => String::new(),
-    };
+    let plan = profile
+        .and_then(|profile| claude_profile_plan(told, profile))
+        .unwrap_or_else(|| {
+            match (told["planTier"].as_str(), told["subscriptionType"].as_str(), told["authMethod"].as_str()) {
+                (Some(tier), ..) if !tier.is_empty() => worded(tier),
+                (_, Some(kind), _) if !kind.is_empty() => worded(kind),
+                (.., Some("console")) => "Anthropic Console".to_owned(),
+                _ => String::new(),
+            }
+        });
     let email = told["email"].as_str().unwrap_or_default();
     let who = [email, plan.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
     Some(Account { signed_in: Some(signed_in), who: if signed_in { who } else { String::new() } })
+}
+
+fn claude_profile(config_dir: Option<&str>) -> Option<Value> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = config_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+        let dir = Path::new(dir);
+        paths.push(dir.join(".claude.json"));
+        if dir.file_name() == Some(OsStr::new(".claude"))
+            && let Some(parent) = dir.parent()
+        {
+            paths.push(parent.join(".claude.json"));
+        }
+    }
+    if let Some(home) = home_dir() {
+        let default = home.join(".claude.json");
+        if !paths.contains(&default) {
+            paths.push(default);
+        }
+    }
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn claude_profile_plan(told: &Value, profile: &Value) -> Option<String> {
+    let oauth = profile.get("oauthAccount")?;
+    let email = told["email"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let profile_email = oauth["emailAddress"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let org = told["orgId"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let profile_org = oauth["organizationUuid"].as_str().map(str::trim).filter(|s| !s.is_empty());
+
+    let mut matched = false;
+    if let (Some(a), Some(b)) = (email, profile_email) {
+        if !a.eq_ignore_ascii_case(b) {
+            return None;
+        }
+        matched = true;
+    }
+    if let (Some(a), Some(b)) = (org, profile_org) {
+        if a != b {
+            return None;
+        }
+        matched = true;
+    }
+    if !matched {
+        return None;
+    }
+
+    for field in ["userRateLimitTier", "organizationRateLimitTier"] {
+        if let Some(tier) = oauth[field].as_str().and_then(claude_rate_limit_tier) {
+            return Some(tier);
+        }
+    }
+    oauth["organizationType"].as_str().and_then(claude_org_type)
+}
+
+fn claude_rate_limit_tier(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let rest = lower.strip_prefix("default_claude_").or_else(|| lower.strip_prefix("claude_")).unwrap_or(&lower);
+    if rest.is_empty() || rest == "ai" {
+        return None;
+    }
+    Some(worded(rest))
+}
+
+fn claude_org_type(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let rest = lower.strip_prefix("claude_").unwrap_or(&lower);
+    if rest.is_empty() || rest == "ai" || rest == "individual" {
+        return None;
+    }
+    Some(worded(rest))
 }
 
 /// `max_20x` as a person reads it: Max 20x.
@@ -198,5 +291,45 @@ mod tests {
         let claude_out = logout_of(CLAUDE, &["/opt/claude-agent-acp".to_owned()]).unwrap();
         assert_eq!(claude_out, ["/opt/claude-agent-acp", "--cli", "auth", "logout"]);
         assert_eq!(logout_of("agy", &["agy".to_owned(), "acp".to_owned()]), None);
+    }
+
+    #[test]
+    fn claude_prefers_fresh_profile_tier_over_stale_sign_in_tier() {
+        let stale: Value = serde_json::from_str(
+            r#"{ "loggedIn": true, "authMethod": "claude.ai", "email": "ada@example.com",
+                 "orgId": "org-1", "subscriptionType": "max", "planTier": "max_20x" }"#,
+        )
+        .unwrap();
+        let downgraded: Value = serde_json::from_str(
+            r#"{ "oauthAccount": { "emailAddress": "ada@example.com", "organizationUuid": "org-1",
+                 "organizationType": "claude_pro", "organizationRateLimitTier": "default_claude_ai",
+                 "userRateLimitTier": null } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_with_profile(&stale, Some(&downgraded)).unwrap().who,
+            "ada@example.com \u{b7} Pro"
+        );
+
+        let max_5x: Value = serde_json::from_str(
+            r#"{ "oauthAccount": { "emailAddress": "ada@example.com", "organizationUuid": "org-1",
+                 "organizationType": "claude_max", "organizationRateLimitTier": "default_claude_max_5x" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_with_profile(&stale, Some(&max_5x)).unwrap().who,
+            "ada@example.com \u{b7} Max 5x"
+        );
+
+        let other_account: Value = serde_json::from_str(
+            r#"{ "oauthAccount": { "emailAddress": "other@example.com", "organizationUuid": "org-2",
+                 "organizationType": "claude_pro", "organizationRateLimitTier": "default_claude_ai" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_with_profile(&stale, Some(&other_account)).unwrap().who,
+            "ada@example.com \u{b7} Max 20x",
+            "a profile for a different account must not override auth status"
+        );
     }
 }

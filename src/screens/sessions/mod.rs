@@ -37,9 +37,9 @@ use crate::{
         Corner, QuotaEntry, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top,
         Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
         border_glow, button, clear_where_chip, column_list, compact, corner, feed, file_size, fingers, following,
-        following_in_stage, foot_icon_button, for_form, frame, glyph_tile, history, home, home_around_line, icon,
+        following_in_stage, foot_icon_button, for_form, frame, glyph_tile, history, home, home_around_line,
         label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card,
-        offer_list, pairing, panes, path_line, picked_tile_row, picture, pictures, place_mark, project_mark,
+        offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark, project_mark,
         quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button, search_field,
         segmented_words, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
         todos_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, worktree_check,
@@ -918,7 +918,6 @@ pub(super) fn opened_feed(
         run: Rc::new(move |handle: &str, ask: &str| {
             let roles = untracked(|| host.roles());
             match roles.into_iter().find(|role| role.handle == handle) {
-                Some(role) if !role.ready => desk.choose_role_agent(host, role, ask.to_owned()),
                 Some(_) => host.run_role(&untracked(id), handle, ask.to_owned()),
                 None => host.say(format!("@{handle} is no longer a role on this computer.")),
             }
@@ -2111,154 +2110,77 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     }
 }
 
-/// Subtle routing pill shown above the Line when the draft begins with `@role`, clarifying that
-/// pressing Send invokes the right-side role without waking the main session.
+/// Subtle inline switcher shown above the Line when the draft begins with `@role`, showing which
+/// agent will run the right-side role (auto-picking another installed agent when none is pinned)
+/// and letting the person switch it right there before sending.
 fn role_route_pill(desk: Desk) -> impl IntoElement {
     let leading = computed(move || desk.leading_role_in_draft());
     when(
-        move || leading.with(Option::is_some) && desk.pending_role().is_none(),
+        move || leading.with(Option::is_some),
         move || {
-            let text = move || {
-                let Some(role) = leading.get() else { return SharedString::default() };
-                if role.ready && !role.agent_name.is_empty() {
-                    SharedString::from(format!(
-                        "\u{2192} Sending to @{} ({} \u{00b7} right pane)",
-                        role.handle, role.agent_name
-                    ))
-                } else {
-                    SharedString::from(format!(
-                        "\u{2192} @{} \u{00b7} choose an agent on send",
-                        role.handle
-                    ))
-                }
-            };
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .px_2p5()
-                .py_1()
-                .self_start()
-                .rounded(|| corner(Corner::Small))
-                .bg(|| theme().muted)
-                .test_id("role-route-pill")
-                .child(view().text_color(|| theme().primary).child(icon(Icon::At, 12.0)))
-                .child(label(text, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
-        },
-    )
-}
-
-/// Guided inline picker shown above the Line when the user invokes a `@role` that has no agent
-/// configured yet.
-fn role_setup_card(desk: Desk) -> impl IntoElement {
-    let pending = computed(move || desk.pending_role());
-    when(
-        move || pending.with(Option::is_some),
-        move || {
-            let remember = signal(true);
-            let Some(setup) = pending.get_untracked() else {
-                return view().into_element();
-            };
-            let handle = setup.role.handle.clone();
-            let host = setup.host;
-            let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
-            let mut candidates: Vec<gannet_proto::AgentOffer> =
-                host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
-            // Put agents different from the main session first so cross-provider reviews are one click.
-            candidates.sort_by_key(|a| usize::from(!main_agent.is_empty() && a.name.eq_ignore_ascii_case(&main_agent)));
-            let title = SharedString::from(format!("Choose an agent for @{handle}"));
-            let subtitle = SharedString::from(format!(
-                "Pick which provider powers @{handle} in the right pane."
-            ));
-            let choices: Vec<AnyElement> = candidates
-                .into_iter()
-                .enumerate()
-                .map(|(index, agent)| {
-                    let diff = !main_agent.is_empty() && !agent.name.eq_ignore_ascii_case(&main_agent);
-                    let caption = if diff {
-                        format!("{} (different provider)", agent.name)
-                    } else {
-                        agent.name.clone()
-                    };
-                    let variant = if index == 0 { Variant::Primary } else { Variant::Default };
-                    let id = agent.id.clone();
-                    button(variant, Size::Sm, caption)
-                        .test_id(&format!("role-setup-agent-{}", agent.id))
-                        .on_press(move || desk.complete_pending_role(&id, remember.get_untracked()))
-                        .into_element()
-                })
-                .collect();
-            let body = if choices.is_empty() {
+            dynamic(move || {
+                let Some(role) = leading.get() else { return view().into_element() };
+                let handle = role.handle.clone();
+                let Some((agent, is_auto)) = desk.resolved_role_agent(&role) else {
+                    return view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1()
+                        .self_start()
+                        .rounded(|| corner(Corner::Small))
+                        .bg(|| theme().muted)
+                        .test_id("role-route-pill")
+                        .child(
+                            label(
+                                SharedString::from(format!("No agent installed for @{handle}")),
+                                Type::Micro,
+                            )
+                            .text_color(|| theme().muted_foreground),
+                        )
+                        .child(button(Variant::Default, Size::Sm, "Open Settings").on_press(move || {
+                            desk.request_settings(Some("agents"));
+                        }))
+                        .into_element();
+                };
+                let chosen_id = stored(SharedString::from(agent.id.clone()));
+                let handle_for_pick = stored(handle.clone());
+                let handle_for_label = stored(handle.clone());
+                let choices = move || {
+                    desk.current()
+                        .agents()
+                        .into_iter()
+                        .filter(|a| a.found && !a.disabled)
+                        .map(|a| Pick {
+                            key: SharedString::from(a.id),
+                            name: SharedString::from(a.name),
+                            about: SharedString::default(),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let dropdown = pick(
+                    move || SharedString::from(format!("Agent for @{}", handle_for_label.get())),
+                    choices,
+                    move || chosen_id.get(),
+                    move |value: &SharedString| desk.set_role_agent_override(&handle_for_pick.get(), Some(value)),
+                );
+                let hint = if is_auto { "Auto \u{00b7} right pane" } else { "Right pane" };
                 view()
                     .flex_row()
                     .items_center()
                     .gap_2()
+                    .self_start()
+                    .test_id("role-route-pill")
                     .child(
-                        label("No installed agents are enabled on this host.", Type::Meta)
-                            .text_color(|| theme().muted_foreground),
+                        label(SharedString::from(format!("@{handle} via")), Type::Micro)
+                            .font_weight(STRONG)
+                            .text_color(|| theme().foreground),
                     )
-                    .child(button(Variant::Default, Size::Sm, "Open Settings").on_press(move || {
-                        desk.cancel_pending_role();
-                        host.look_settings();
-                    }))
+                    .child(dropdown)
+                    .child(label(hint, Type::Micro).text_color(|| theme().muted_foreground))
                     .into_element()
-            } else {
-                view().flex_row().flex_wrap().gap_2().children(choices).into_element()
-            };
-            let remember_label = SharedString::from(format!("Remember for @{handle}"));
-            let toggle = nsh_base::button()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .py_0p5()
-                .self_start()
-                .test_id("role-setup-remember")
-                .on_press(move || remember.update(|r| *r = !*r))
-                .child(
-                    view()
-                        .size(px(14.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded(|| corner(Corner::Small))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(move || if remember.get() { theme().primary } else { theme().card })
-                        .child(when(
-                            move || remember.get(),
-                            move || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 10.0)),
-                        )),
-                )
-                .child(label(remember_label, Type::Micro).text_color(|| theme().muted_foreground));
-            view()
-                .gap_2()
-                .p_3()
-                .rounded(|| corner(Corner::Large))
-                .bg(|| theme().card)
-                .border_1()
-                .border_color(|| theme().border)
-                .test_id("role-setup-card")
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            view()
-                                .gap_0p5()
-                                .flex_1()
-                                .min_w_0()
-                                .child(label(title, Type::Step).font_weight(STRONG))
-                                .child(label(subtitle, Type::Micro).text_color(|| theme().muted_foreground)),
-                        )
-                        .child(
-                            small_icon_button(Icon::Close, || SharedString::from("Cancel"))
-                                .on_press(move || desk.cancel_pending_role()),
-                        ),
-                )
-                .child(body)
-                .child(toggle)
-                .into_element()
+            })
         },
     )
 }
@@ -2476,7 +2398,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             over: Some(
                 view()
                     .gap_1()
-                    .child(role_setup_card(desk))
                     .child(role_route_pill(desk))
                     .child(editing(desk))
                     .child(goes_along(desk, field))

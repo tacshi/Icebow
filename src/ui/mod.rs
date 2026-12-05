@@ -51,7 +51,8 @@ pub(crate) use motion::{
 };
 pub(crate) use open::open_in;
 pub(crate) use quota::{
-    QuotaEntry, QuotaTone, quota_button_spoken, quota_details, quota_sheet, quota_strip, quota_subtitle,
+    QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
+    quota_subtitle,
 };
 pub(crate) use session::{
     Act, Answers, Face, Glanced, Origin, RoleCardStatus, RoleCards, SessionRow, Spot, Waiting, asking_card, glance,

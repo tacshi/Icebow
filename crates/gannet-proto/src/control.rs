@@ -365,6 +365,12 @@ pub enum Call {
     UninstallAgent { agent: String },
     #[serde(rename = "agents.signOut")]
     SignOutAgent { agent: String },
+    #[serde(rename = "agents.useResetTicket")]
+    UseResetTicket {
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket_id: Option<String>,
+    },
     #[serde(rename = "agents.update")]
     UpdateAgents {},
     #[serde(rename = "permissions.list")]

@@ -155,6 +155,21 @@ impl Agents {
         Ok(name)
     }
 
+    pub(crate) async fn use_reset_ticket(&self, id: &str, ticket_id: Option<&str>) -> Result<String> {
+        let Some((name, server)) = self.start(id) else {
+            bail!("That agent is not installed on this computer.");
+        };
+        let refreshed = quota::use_reset_ticket(id, &server, ticket_id).await?;
+        let mut now = self.now();
+        if let Some(snapshot) = refreshed {
+            now.quotas.insert(id.to_owned(), snapshot);
+            now.quota_checked.insert(id.to_owned(), Instant::now());
+        } else {
+            now.quota_checked.remove(id);
+        }
+        Ok(name)
+    }
+
     pub(crate) async fn uninstall(&self, id: &str) -> Result<String> {
         let Some(agent) = self.known.iter().find(|agent| agent.id == id) else {
             bail!("This host does not know an agent called {id}.");
