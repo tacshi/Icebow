@@ -22,8 +22,8 @@ pub(crate) use button::{
     small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
-    PullRequestChipStatus, Running, clear_where_chip, place_mark, pull_request_chip, running_chip, suggestion,
-    where_chip, worktree_check,
+    PullRequestChipStatus, Running, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
+    where_chip_group, worktree_check,
 };
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{

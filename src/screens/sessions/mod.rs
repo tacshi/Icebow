@@ -36,13 +36,14 @@ use crate::{
         Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, Pick, Place,
         Corner, QuotaEntry, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top,
         Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
-        border_glow, button, clear_where_chip, column_list, compact, corner, feed, file_size, fingers, following,
+        border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
         following_in_stage, foot_icon_button, for_form, frame, glyph_tile, history, home, home_around_line,
         label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card,
         offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark, project_mark,
-        quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button, search_field,
-        segmented_words, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
-        todos_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, worktree_check,
+        quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button, rule,
+        search_field, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
+        todos_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, where_chip_group,
+        worktree_check,
     },
     voice,
 };
@@ -1276,30 +1277,12 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let shown = keep_order(&mut kept.borrow_mut(), ranked, |(host, project, _)| (host.key(), project.id.clone()));
         shown.into_iter().take(RECENT).collect::<Vec<_>>()
     });
-    let last_project: Signal<Option<(Host, ProjectId)>> = signal(None);
     let pick = move |there: Host, project: &ProjectId| {
-        last_project.set(Some((there, project.clone())));
         desk.start_in(&there, project);
         field.focus();
     };
     let choose_chat = move || {
-        let here = desk.current();
-        if !here.chose_none()
-            && let Some((project, _)) = here.projects().into_iter().find(|(_, ticked)| *ticked)
-        {
-            last_project.set(Some((here, project.id)));
-        }
-        here.work_in_no_folder();
-        field.focus();
-    };
-    let choose_projects = move || {
-        if desk.current().chose_none() {
-            if let Some((there, id)) = last_project.get_untracked() {
-                desk.start_in(&there, &id);
-            } else if let Some((there, project, _)) = recent.get_untracked().first() {
-                desk.start_in(there, &project.id);
-            }
-        }
+        desk.current().work_in_no_folder();
         field.focus();
     };
     let looked = std::cell::Cell::new(false);
@@ -1313,10 +1296,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         }
         if let Some((_, latest, _)) = recent.get().into_iter().find(|(there, ..)| *there == here) {
             looked.set(true);
-            untracked(|| {
-                last_project.set(Some((here, latest.id.clone())));
-                here.work_in(&latest.id);
-            });
+            untracked(|| here.work_in(&latest.id));
         }
     });
     let desktop = is_desktop();
@@ -1331,13 +1311,20 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             });
         }
     }
-    let project = move |known: ReadSignal<(Host, gannet_proto::Project, u64)>, _| {
+    let project = move |known: ReadSignal<(Host, gannet_proto::Project, u64)>| {
         let (there, project, _) = known.get_untracked();
         let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
         let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
         let path = path_line(there.written(&project.path)).flex_shrink(1.0);
         let under = view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path);
-        let used = move || SharedString::from(timeline::brief(there.now_ms(), known.with(|known| known.2)));
+        let used = move || {
+            let at = known.with(|known| known.2);
+            if at == 0 {
+                SharedString::from("")
+            } else {
+                SharedString::from(timeline::brief(there.now_ms(), at))
+            }
+        };
         let ago = note(used).number_of_lines(1).tabular_nums();
         let picked = {
             let id = id.clone();
@@ -1348,6 +1335,24 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             .accessibility_label(SharedString::from(format!("Work in {name}")))
             .on_press(move || pick(there, &id))
     };
+    let pinned = computed(move || {
+        let here = desk.current();
+        if here.chose_none() {
+            return None;
+        }
+        let active = here.projects().into_iter().find(|(_, ticked)| *ticked).map(|(p, _)| p)?;
+        let in_recent = recent.with(|list| list.iter().any(|(h, p, _)| *h == here && p.id == active.id));
+        if in_recent {
+            return None;
+        }
+        let used = desk
+            .recent_projects()
+            .into_iter()
+            .find(|(h, p, _)| *h == here && p.id == active.id)
+            .map(|(_, _, at)| at)
+            .unwrap_or(0);
+        Some((here, active, used))
+    });
     let key = |(host, project, _): &(Host, gannet_proto::Project, u64)| (host.key(), project.id.clone());
     let all = move || desk.projects().len();
     let more = move || SharedString::from(format!("All projects ({})", all()));
@@ -1358,24 +1363,27 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         }
     };
     let folderless = move || desk.current().chose_none();
-    let mode_key = move || if folderless() { "chat" } else { "projects" };
-    let on_mode = move |which: &'static str| match which {
-        "chat" => choose_chat(),
-        _ => choose_projects(),
-    };
     let listed = move || {
-        let switcher = segmented_words("Start in", vec![("projects", "Projects"), ("chat", "Chat")], mode_key, on_mode);
-        let rows = dynamic(move || {
-            if folderless() {
-                let under = note("No folder \u{00b7} general assistant").number_of_lines(1);
-                return picked_tile_row(glyph_tile(Icon::Chat), "Just chat", under, view(), folderless)
-                    .accessibility_label("Just chat, no folder")
-                    .on_press(choose_chat)
-                    .into_element();
-            }
-            each(move || recent.get(), key, project).into_element()
+        let head = label("Where to run", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
+        let chat_under = note("General assistant, no folder").number_of_lines(1);
+        let chat_key = desktop.then(|| {
+            let shortcut = if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" };
+            note(shortcut).number_of_lines(1)
         });
-        let listed = listing_with(switcher, more, move || !folderless() && all() > RECENT, open_all, rows);
+        let just_chat = picked_tile_row(glyph_tile(Icon::Chat), "Just chat", chat_under, view().child(chat_key), folderless)
+            .accessibility_label("Just chat, no folder")
+            .on_press(choose_chat);
+        let pinned_row = dynamic(move || match pinned.get() {
+            Some(entry) => project(signal(entry).read_only()).into_element(),
+            None => view().into_element(),
+        });
+        let rows = view()
+            .gap_0p5()
+            .child(just_chat)
+            .child(view().px_2().py_0p5().child(rule()))
+            .child(pinned_row)
+            .child(each(move || recent.get(), key, move |known, _| project(known)));
+        let listed = listing_with(head, more, move || all() > RECENT, open_all, rows);
         let hint = desktop.then(|| note(shortcut_hint()).text_center().px_2p5());
         view().gap_3().child(listed).child(hint)
     };
@@ -1520,18 +1528,11 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         move || desk.current().chosen_names(),
         move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
     );
-    let clear = when(
+    where_chip_group(
+        picker.build(chip),
         move || !desk.current().chose_none(),
-        move || clear_where_chip().on_press(move || desk.current().work_in_no_folder()),
-    );
-    view()
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap_1()
-        .child(picker.build(chip))
-        .child(clear)
+        move || desk.current().work_in_no_folder(),
+    )
 }
 
 const CHIP_GAP: f32 = 4.0;
