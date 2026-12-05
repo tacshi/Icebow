@@ -2,11 +2,17 @@ use std::{rc::Rc, time::Duration};
 
 use gannet_proto::{HandedFile, Mention, Quote, SessionId};
 use nsh_base::{
-    ButtonElement, TextViewCodeAction, TextViewCodeActionEvent, TextViewElement, TextViewLinkPressEvent, TextViewLinks,
-    TextViewPart, TextViewParts, TextViewSelectionEvent, input, text_view, text_view::CustomNode, theme,
+    ButtonElement, TextViewElement, TextViewLinkPressEvent, TextViewLinks, TextViewPart, TextViewParts,
+    TextViewSelectionEvent, TextViewStyles, button as base_button, input, text_view,
+    text_view::{Block as TextBlock, CodeBlock, CustomNode, Document},
+    theme,
 };
 use nsh_core::{
-    ResizeMode, element::ImageSrc, element::desktop::MenuItem, keymap::Modifiers, platform::Os, prelude::*,
+    ResizeMode,
+    element::{ImageSrc, Style, StyleRefinement, desktop::MenuItem},
+    keymap::Modifiers,
+    platform::Os,
+    prelude::*,
     time::unix_ms,
 };
 
@@ -102,8 +108,13 @@ const FORK_SAID: &str = "A new session goes on from just before this. This one s
 const FORK_REPLY: &str = "A new session goes on from here. This one stays as it is.";
 const REWIND: &str = "Takes this message, and all that came after it, out of the conversation.";
 const EDIT: &str = "Change it and send. It takes the place of this message and all after it.";
-const RUN: &str = "run";
 const SHELLS: [&str; 11] = ["sh", "bash", "zsh", "shell", "fish", "powershell", "pwsh", "ps1", "cmd", "bat", "batch"];
+const CODE_SIZE: f32 = 13.0;
+const CODE_LINE: f32 = 1.6;
+const CODE_LINE_HEIGHT: f32 = CODE_SIZE * CODE_LINE;
+const CODE_ACTIONS_INSET: f32 = 6.0;
+const CODE_ACTION_SIZE: f32 = 24.0;
+const CODE_COPIED: Duration = Duration::from_millis(1500);
 
 fn clock() -> ReadSignal<f64> {
     every(TICKS)
@@ -238,21 +249,146 @@ fn styled(shown: TextViewElement) -> TextViewElement {
     shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(|| theme().foreground)
 }
 
+pub(crate) fn is_shell_language(language: Option<&str>) -> bool {
+    let Some(lang) = language.map(str::trim).filter(|lang| !lang.is_empty()) else {
+        return false;
+    };
+    SHELLS.iter().any(|shell| shell.eq_ignore_ascii_case(lang))
+}
+
+fn trimmed_code(code: &str) -> &str {
+    code.strip_suffix('\n').unwrap_or(code)
+}
+
+fn code_line_numbers(code: &str) -> String {
+    let lines = trimmed_code(code).split('\n').count().max(1);
+    let mut out = String::with_capacity(lines * 4);
+    for n in 1..=lines {
+        if n > 1 {
+            out.push('\n');
+        }
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{n}"));
+    }
+    out
+}
+
+fn mono_font() -> SharedString {
+    theme().font_mono.clone().unwrap_or_else(|| SharedString::from("monospace"))
+}
+
+fn code_action_button(
+    icon_el: impl IntoElement,
+    label: impl Fn() -> SharedString + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    base_button()
+        .w(px(CODE_ACTION_SIZE))
+        .h(px(CODE_ACTION_SIZE))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().accent).text_color(|| theme().foreground))
+        .active(|s| s.bg(|| theme().accent.opacity(0.8)).scale(0.95))
+        .focus_visible(focus_ring)
+        .transition_transform()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .accessibility_label(move || Some(label()))
+        .on_press(on_press)
+        .child(icon_el)
+}
+
+fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy + 'static>) -> AnyElement {
+    let hover = is_desktop();
+    let copied = signal(false);
+    let copy_text = code.code.clone();
+    let copy_btn = code_action_button(
+        icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 14.0),
+        move || SharedString::from(if copied.get() { "Copied" } else { "Copy" }),
+        move || {
+            drop(set_clipboard(copy_text.clone()));
+            copied.set(true);
+            spawn(async move {
+                timer(CODE_COPIED).await;
+                let _ = copied.try_set(false);
+            });
+        },
+    );
+    let run_btn = on_run.filter(|_| is_shell_language(code.language.as_deref())).map(|run| {
+        let command: SharedString = code.code.clone().into();
+        code_action_button(icon(Icon::Run, 14.0), || SharedString::from("Run"), move || run(command.clone()))
+    });
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .when(hover, |h| {
+            h.absolute()
+                .top(px(CODE_ACTIONS_INSET))
+                .right(px(CODE_ACTIONS_INSET))
+                .rounded(px(6.0))
+                .bg(|| theme().muted)
+                .opacity(0.0)
+                .group_hover(|s| s.opacity(1.0))
+                .transition_opacity()
+                .duration(motion::INSTANT)
+        })
+        .when(!hover, |h| h.justify_end().pt(px(CODE_ACTIONS_INSET)).px(px(CODE_ACTIONS_INSET)))
+        .child(copy_btn)
+        .child(run_btn);
+    let (above, over) = if hover { (None, Some(header)) } else { (Some(header), None) };
+    let top_pad = if above.is_some() { 4.0 } else { 14.0 };
+
+    let numbers = text(code_line_numbers(&code.code))
+        .font_family(mono_font)
+        .text_size(px(CODE_SIZE))
+        .line_height(px(CODE_LINE_HEIGHT))
+        .tabular_nums()
+        .text_right()
+        .text_color(|| theme().muted_foreground)
+        .selectable(false);
+    let gutter = view().flex_none().items_end().pl(px(14.0)).pr(px(12.0)).pt(px(top_pad)).pb(px(14.0)).child(numbers);
+
+    let mut inner_code = code.clone();
+    inner_code.code = trimmed_code(&code.code).to_owned();
+    let inner_doc = Document::new(vec![TextBlock::CodeBlock(inner_code)]);
+    let inner = text_view()
+        .document(move || Some(inner_doc.clone()))
+        .styles(move || {
+            let mut styles = TextViewStyles::default();
+            styles.code_block = Some(
+                Style::from(StyleRefinement::default().border(px(0.0)).rounded(px(0.0)).bg(theme().muted.opacity(0.0)))
+                    .into(),
+            );
+            styles.code_block_code =
+                Some(Style::from(StyleRefinement::default().pl(px(12.0)).pr(px(16.0)).pt(px(top_pad)).pb(px(14.0))).into());
+            styles
+        });
+    let body = view().flex_row().items_start().child(gutter).child(view().flex_1().min_w(px(0.0)).child(inner));
+
+    view()
+        .relative()
+        .flex_col()
+        .when(hover, |b| b.group())
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .text_size(px(CODE_SIZE))
+        .line_height(px(CODE_LINE_HEIGHT))
+        .child(above)
+        .child(body)
+        .child(over)
+        .into_element()
+}
+
+pub(super) fn numbered_code_blocks(shown: TextViewElement) -> TextViewElement {
+    shown.render_code_block(|code: &CodeBlock| code_block_view(code, None::<fn(SharedString)>))
+}
+
 fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
-    let actions = vec![
-        TextViewCodeAction::new("copy").with_label("Copy"),
-        TextViewCodeAction::new(RUN).with_label("Run").with_languages(SHELLS),
-    ];
-    shown
-        .code_block_actions(actions)
-        .render_code_block_action(|_: &TextViewCodeAction| {
-            view().text_color(|| theme().muted_foreground).child(icon(Icon::Run, 14.0))
-        })
-        .on_code_block_action(move |event: &TextViewCodeActionEvent| {
-            if event.id == RUN {
-                on_run(event.code.code.clone().into());
-            }
-        })
+    shown.render_code_block(move |code: &CodeBlock| code_block_view(code, Some(on_run)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -966,11 +1102,16 @@ fn said(
                 move || !words().trim().is_empty(),
                 move || {
                     quotable(
-                        words::reading(text_view(), move || kept_lines(&words()).into(), Vec::new(), Fill::Bubble)
-                            .gap_1p5()
-                            .text_size(px(tokens::prose()))
-                            .line_height(px(tokens::prose_line()))
-                            .text_color(|| theme().foreground),
+                        numbered_code_blocks(words::reading(
+                            text_view(),
+                            move || kept_lines(&words()).into(),
+                            Vec::new(),
+                            Fill::Bubble,
+                        ))
+                        .gap_1p5()
+                        .text_size(px(tokens::prose()))
+                        .line_height(px(tokens::prose_line()))
+                        .text_color(|| theme().foreground),
                         on_ask,
                     )
                 },
@@ -1344,7 +1485,7 @@ pub(super) fn quotable(shown: TextViewElement, on_ask: impl Fn(Quote) + Copy + '
 
 /// The Quote button grown into a card: the words it quotes, and a field for what the person says
 /// about them. Enter keeps both for the next message; Escape, or leaving it empty, lets them go.
-fn reply_card(
+pub(crate) fn reply_card(
     words: impl Fn() -> SharedString + 'static,
     typed: Signal<String>,
     keep: impl Fn() + Copy + 'static,
@@ -1504,5 +1645,23 @@ mod tests {
         assert_eq!(split_step_changes("Edit old.rs -3"), ("Edit old.rs", None, Some("-3")));
         assert_eq!(split_step_changes("Read scripts/publish.sh"), ("Read scripts/publish.sh", None, None));
         assert_eq!(split_step_changes("Run git log -5"), ("Run git log -5", None, None));
+    }
+
+    #[test]
+    fn code_line_numbers_count_lines_without_trailing_blank_line() {
+        assert_eq!(code_line_numbers(""), "1");
+        assert_eq!(code_line_numbers("git status"), "1");
+        assert_eq!(code_line_numbers("fn a() {}\nfn b() {}"), "1\n2");
+        assert_eq!(code_line_numbers("fn a() {}\nfn b() {}\n"), "1\n2");
+        assert_eq!(code_line_numbers("a\n\nc"), "1\n2\n3");
+    }
+
+    #[test]
+    fn shell_languages_match_case_insensitively() {
+        assert!(is_shell_language(Some("bash")));
+        assert!(is_shell_language(Some(" SH ")));
+        assert!(is_shell_language(Some("pwsh")));
+        assert!(!is_shell_language(Some("rust")));
+        assert!(!is_shell_language(None));
     }
 }
