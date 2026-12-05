@@ -144,6 +144,163 @@ async fn codex(server: &[String]) -> Option<AgentQuota> {
     parse_codex(&result, now_ms())
 }
 
+/// Redeems one provider-granted reset ticket (currently Codex `account/rateLimitResetCredit/consume`)
+/// and returns the refreshed quota snapshot when available.
+pub(crate) async fn use_reset_ticket(
+    id: &str,
+    server: &[String],
+    ticket_id: Option<&str>,
+) -> anyhow::Result<Option<AgentQuota>> {
+    match id {
+        CODEX => codex_use_reset_ticket(server, ticket_id).await,
+        _ => anyhow::bail!("This agent does not support redeeming reset tickets from Gannet."),
+    }
+}
+
+fn uuid_v4() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("Could not generate idempotency key: {err}"))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    ))
+}
+
+async fn codex_use_reset_ticket(server: &[String], ticket_id: Option<&str>) -> anyhow::Result<Option<AgentQuota>> {
+    let mut argv = codex_cli(server).ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
+    argv.push("app-server".to_owned());
+    let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing Codex CLI command."))?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| anyhow::anyhow!("Could not start Codex app-server: {err}"))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("Codex app-server stdin unavailable."))?;
+    let mut lines = BufReader::new(
+        child.stdout.take().ok_or_else(|| anyhow::anyhow!("Codex app-server stdout unavailable."))?,
+    )
+    .lines();
+
+    let idempotency_key = uuid_v4()?;
+    let credit_id = ticket_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+
+    let outcome = tokio::time::timeout(ASKED_FOR, async {
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": { "name": "gannet", "version": env!("CARGO_PKG_VERSION") }
+            }
+        });
+        write_line(&mut stdin, &init).await.ok_or_else(|| anyhow::anyhow!("Could not reach Codex app-server."))?;
+        read_rpc_reply(&mut lines, 1).await?;
+
+        let ready = json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} });
+        write_line(&mut stdin, &ready).await.ok_or_else(|| anyhow::anyhow!("Could not initialize Codex app-server."))?;
+
+        let mut params = serde_json::Map::new();
+        params.insert("idempotencyKey".to_owned(), Value::String(idempotency_key));
+        if let Some(credit_id) = credit_id {
+            params.insert("creditId".to_owned(), Value::String(credit_id));
+        }
+        let consume = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "account/rateLimitResetCredit/consume",
+            "params": Value::Object(params),
+        });
+        write_line(&mut stdin, &consume)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Could not send reset ticket request to Codex."))?;
+        let consumed = read_rpc_reply(&mut lines, 2).await?;
+        let outcome = parse_codex_consume_outcome(&consumed)?;
+
+        let read = json!({ "jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": {} });
+        let refreshed = if write_line(&mut stdin, &read).await.is_some() {
+            read_rpc_reply(&mut lines, 3).await.ok().and_then(|val| parse_codex(&val, now_ms()))
+        } else {
+            None
+        };
+        Ok::<_, anyhow::Error>((outcome, refreshed))
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Timed out waiting for Codex to use the reset ticket."))?;
+
+    let _ = child.kill().await;
+    let (outcome, refreshed) = outcome?;
+    match outcome {
+        CodexConsumeOutcome::Reset => Ok(refreshed),
+        CodexConsumeOutcome::NothingToReset => {
+            anyhow::bail!("Nothing to reset right now \u{2014} Codex quota is not used yet.")
+        }
+        CodexConsumeOutcome::NoCredit => anyhow::bail!("No Codex reset tickets are available."),
+        CodexConsumeOutcome::AlreadyRedeemed => anyhow::bail!("That reset ticket was already used."),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexConsumeOutcome {
+    Reset,
+    NothingToReset,
+    NoCredit,
+    AlreadyRedeemed,
+}
+
+fn parse_codex_consume_outcome(value: &Value) -> anyhow::Result<CodexConsumeOutcome> {
+    match value.get("outcome").and_then(Value::as_str) {
+        Some("reset") => Ok(CodexConsumeOutcome::Reset),
+        Some("nothingToReset") => Ok(CodexConsumeOutcome::NothingToReset),
+        Some("noCredit") => Ok(CodexConsumeOutcome::NoCredit),
+        Some("alreadyRedeemed") => Ok(CodexConsumeOutcome::AlreadyRedeemed),
+        Some(other) => anyhow::bail!("Codex returned an unexpected reset outcome: {other}."),
+        None => anyhow::bail!("Codex did not report whether the reset ticket was applied."),
+    }
+}
+
+async fn read_rpc_reply(
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    id: u64,
+) -> anyhow::Result<Value> {
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        if msg.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        if let Some(error) = msg.get("error") {
+            let detail = error
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Codex rejected the request.");
+            anyhow::bail!("{detail}");
+        }
+        return msg.get("result").cloned().ok_or_else(|| anyhow::anyhow!("Codex returned an empty response."));
+    }
+    anyhow::bail!("Codex closed the connection before answering.")
+}
+
 async fn write_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Option<()> {
     let mut line = serde_json::to_string(value).ok()?;
     line.push('\n');
@@ -1298,6 +1455,25 @@ mod tests {
         assert_eq!(merged.windows[0].remaining_pct, 0);
         assert_eq!(merged.windows[0].resets_at_ms, 3_000_000);
         assert_eq!(merged.windows[1].remaining_pct, 60);
+    }
+
+    #[test]
+    fn parses_codex_reset_ticket_outcomes() {
+        assert_eq!(parse_codex_consume_outcome(&json!({ "outcome": "reset" })).unwrap(), CodexConsumeOutcome::Reset);
+        assert_eq!(
+            parse_codex_consume_outcome(&json!({ "outcome": "nothingToReset" })).unwrap(),
+            CodexConsumeOutcome::NothingToReset
+        );
+        assert_eq!(
+            parse_codex_consume_outcome(&json!({ "outcome": "noCredit" })).unwrap(),
+            CodexConsumeOutcome::NoCredit
+        );
+        assert_eq!(
+            parse_codex_consume_outcome(&json!({ "outcome": "alreadyRedeemed" })).unwrap(),
+            CodexConsumeOutcome::AlreadyRedeemed
+        );
+        assert!(parse_codex_consume_outcome(&json!({ "outcome": "unknown" })).is_err());
+        assert!(parse_codex_consume_outcome(&json!({})).is_err());
     }
 
     #[tokio::test]

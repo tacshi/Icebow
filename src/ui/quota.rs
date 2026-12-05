@@ -4,12 +4,14 @@
 //! - [`quota_glance`]: compact inline bar + percentage for Settings rows and the Line's Agent menu.
 //! - [`quota_details`]: full per-window breakdown with reset countdowns and tickets for Settings.
 
+use std::rc::Rc;
+
 use gannet_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
 use nsh_base::theme;
 use nsh_core::{color::rgb, prelude::*};
 
 use super::{
-    button::{focus_ring, small_icon_button},
+    button::{Size, Variant, button, focus_ring, small_icon_button},
     icons::{Icon, icon, icon_of},
     layout::dialog_frame_with,
     motion,
@@ -307,14 +309,74 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
         .child(quota_meter(window.remaining_pct, is_spent, None))
 }
 
+/// Inline confirmation + callback for redeeming a provider-granted reset ticket.
+#[derive(Clone)]
+pub struct UseTicketAction {
+    pub confirming: Signal<Option<String>>,
+    pub on_use: Rc<dyn Fn(Option<String>)>,
+}
+
+fn ticket_use_control(
+    action: &UseTicketAction,
+    confirm_key: String,
+    ticket_id: Option<String>,
+    spoken_target: String,
+) -> impl IntoElement {
+    let confirming = action.confirming;
+    let on_use = action.on_use.clone();
+    dynamic(move || {
+        let is_confirming = confirming.get().as_deref() == Some(confirm_key.as_str());
+        if is_confirming {
+            let on_use = on_use.clone();
+            let ticket_id = ticket_id.clone();
+            let confirm_label = SharedString::from(format!("Confirm using {spoken_target}"));
+            return view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .flex_shrink_0()
+                .child(button(Variant::Default, Size::Sm, "Cancel").on_press(move || confirming.set(None)))
+                .child(
+                    button(Variant::Primary, Size::Sm, "Confirm")
+                        .accessibility_label(confirm_label)
+                        .on_press(move || {
+                            confirming.set(None);
+                            (on_use)(ticket_id.clone());
+                        }),
+                )
+                .into_element();
+        }
+        let confirm_key = confirm_key.clone();
+        let use_label = SharedString::from(format!("Use {spoken_target}"));
+        button(Variant::Default, Size::Sm, "Use")
+            .accessibility_label(use_label)
+            .on_press(move || confirming.set(Some(confirm_key.clone())))
+            .into_element()
+    })
+}
+
 /// Reset tickets pill/row shown in the expanded state whenever the provider reports reset tickets.
-fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool) -> View {
+fn tickets_row(
+    tickets: &ResetTickets,
+    now_ms: f64,
+    detailed: bool,
+    use_ticket: Option<&UseTicketAction>,
+) -> View {
     let has_any = tickets.available > 0;
     let count = SharedString::from(tickets_label(tickets.available));
     let expiry = (tickets.next_expires_ms > 0).then(|| {
         let left = timeline::resets_in(now_ms, tickets.next_expires_ms);
         SharedString::from(if left == "now" { "Expiring soon".to_owned() } else { format!("Expires in {left}") })
     });
+    let show_item_rows = detailed
+        && tickets.items.iter().any(|item| !item.title.is_empty() || item.expires_at_ms > 0 || !item.id.is_empty());
+    let summary_use = (has_any && !show_item_rows)
+        .then(|| {
+            use_ticket.map(|action| {
+                ticket_use_control(action, "next".to_owned(), None, "reset ticket".to_owned())
+            })
+        })
+        .flatten();
     let badge = view()
         .flex_row()
         .items_center()
@@ -338,26 +400,36 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool) -> View {
         .child(view().flex_1())
         .child(expiry.map(|says| {
             label(says, Type::Micro).tabular_nums().number_of_lines(1).text_color(|| theme().muted_foreground)
-        }));
-    if !detailed || tickets.items.is_empty() {
+        }))
+        .child(summary_use);
+    if !show_item_rows {
         return badge;
     }
     let named_items: Vec<View> = tickets
         .items
         .iter()
-        .filter(|item| !item.title.is_empty() || item.expires_at_ms > 0)
+        .enumerate()
+        .filter(|(_, item)| !item.title.is_empty() || item.expires_at_ms > 0 || !item.id.is_empty())
         .take(4)
-        .map(|item| {
+        .map(|(idx, item)| {
             let title = if item.title.is_empty() { "Reset ticket".to_owned() } else { item.title.clone() };
             let exp = (item.expires_at_ms > 0).then(|| {
                 let left = timeline::resets_in(now_ms, item.expires_at_ms);
                 SharedString::from(if left == "now" { "Expiring".to_owned() } else { format!("Exp. {left}") })
             });
+            let action_btn = has_any.then(|| {
+                use_ticket.map(|action| {
+                    let key = if item.id.is_empty() { format!("idx:{idx}") } else { item.id.clone() };
+                    let ticket_id = (!item.id.is_empty()).then(|| item.id.clone());
+                    ticket_use_control(action, key, ticket_id, format!("reset ticket: {title}"))
+                })
+            }).flatten();
             view()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .px_2()
+                .py_0p5()
                 .child(
                     label(SharedString::from(title), Type::Micro)
                         .flex_1()
@@ -366,6 +438,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool) -> View {
                         .text_color(|| theme().muted_foreground),
                 )
                 .child(exp.map(|e| label(e, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)))
+                .child(action_btn)
         })
         .collect();
     if named_items.is_empty() {
@@ -385,10 +458,11 @@ fn credits_row(credits: &QuotaCredits) -> View {
     view().child(label(SharedString::from(says), Type::Micro).text_color(|| theme().muted_foreground))
 }
 
-/// Full per-agent quota breakdown (reused inside Settings → Agents expanded body).
-pub fn quota_details(quota: &AgentQuota, now_ms: f64) -> View {
+/// Full per-agent quota breakdown (reused inside Settings → Agents expanded body) with an optional
+/// action to redeem a reset ticket.
+pub fn quota_details_with(quota: &AgentQuota, now_ms: f64, use_ticket: Option<UseTicketAction>) -> View {
     let windows: Vec<View> = quota.windows.iter().map(|window| window_row(window, now_ms)).collect();
-    let tickets = quota.reset_tickets.as_ref().map(|tickets| tickets_row(tickets, now_ms, true));
+    let tickets = quota.reset_tickets.as_ref().map(|tickets| tickets_row(tickets, now_ms, true, use_ticket.as_ref()));
     let credits = quota.credits.as_ref().map(credits_row);
     let updated = (quota.checked_ms > 0).then(|| {
         let ago = timeline::ago(now_ms, quota.checked_ms).to_lowercase();
@@ -576,7 +650,7 @@ fn quota_sections(
                         Some(quota) => {
                             let windows: Vec<View> =
                                 quota.windows.iter().map(|window| window_row(window, now)).collect();
-                            let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, detailed_tickets));
+                            let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, detailed_tickets, None));
                             let credits = quota.credits.as_ref().map(credits_row);
                             view().gap_1p5().child(windows).child(tickets).child(credits)
                         }
@@ -1191,5 +1265,68 @@ mod tests {
         assert_ne!(mid, 0x1E9E52);
         assert_ne!(mid, 0xD99B00);
         assert_eq!(progress_color(50, true), progress_color(0, false));
+    }
+
+    #[test]
+    fn reset_ticket_use_requires_inline_confirmation() {
+        use std::sync::{Arc, Mutex};
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+
+        static USED: std::sync::OnceLock<Arc<Mutex<Vec<Option<String>>>>> = std::sync::OnceLock::new();
+        let used = USED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        used.lock().unwrap().clear();
+
+        #[component]
+        fn TicketHarness() -> impl IntoElement {
+            let confirming: Signal<Option<String>> = signal(None);
+            let used = USED.get().unwrap().clone();
+            let quota = AgentQuota {
+                checked_ms: 1_000_000,
+                windows: vec![QuotaWindow {
+                    id: "codex:primary".into(),
+                    label: "5-hour".into(),
+                    remaining_pct: 17,
+                    window_mins: 300,
+                    resets_at_ms: 2_000_000,
+                    ..Default::default()
+                }],
+                reset_tickets: Some(ResetTickets {
+                    available: 1,
+                    next_expires_ms: 8_000_000,
+                    items: vec![gannet_proto::ResetTicket {
+                        id: "credit-1".into(),
+                        title: "Full reset (Weekly + 5 hr)".into(),
+                        expires_at_ms: 8_000_000,
+                    }],
+                }),
+                ..Default::default()
+            };
+            let action = UseTicketAction {
+                confirming,
+                on_use: Rc::new(move |id| used.lock().unwrap().push(id)),
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(420.0)).p_3().child(quota_details_with(&quota, 1_000_000.0, Some(action.clone())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TicketHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(460.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Full reset (Weekly + 5 hr)").unwrap();
+        app.press("Use").unwrap();
+        assert!(used.lock().unwrap().is_empty(), "first tap should only reveal confirmation");
+        app.wait_for("Confirm").unwrap();
+        app.press("Cancel").unwrap();
+        assert!(used.lock().unwrap().is_empty(), "cancel must not redeem the ticket");
+
+        app.press("Use").unwrap();
+        app.wait_for("Confirm").unwrap();
+        app.press("Confirm").unwrap();
+        assert_eq!(*used.lock().unwrap(), vec![Some("credit-1".to_owned())]);
     }
 }

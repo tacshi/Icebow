@@ -469,6 +469,10 @@ impl Host {
                 setup.sign_out_agent(&agent).await?;
                 Ok(json!({ "settings": setup.settings() }))
             }
+            Call::UseResetTicket { agent, ticket_id } => {
+                setup.use_reset_ticket(&agent, ticket_id.as_deref()).await?;
+                Ok(json!({ "settings": setup.settings() }))
+            }
             Call::UpdateAgents {} => {
                 own_screen(screen, "Agents are updated")?;
                 setup.update_agents();
