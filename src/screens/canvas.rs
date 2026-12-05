@@ -155,16 +155,13 @@ fn consume_open_tag(bytes: &[u8], pos: usize, name: &[u8]) -> Option<usize> {
     Some(end)
 }
 
-/// Strips any author-supplied `<meta http-equiv>` tags and places Alton's strict offline CSP,
-/// viewport, and base reset styles at byte 0 inside `<head>` so neither HTML comments nor
-/// pre-`<head>` elements can precede or neutralize the CSP.
-pub(crate) fn prepare_html(raw_html: &str) -> String {
+fn prepare_html_inner(raw_html: &str, extra_head: &str) -> String {
     let cleaned = strip_http_equiv_meta(raw_html);
     let head_inject = format!(
         "<meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{OFFLINE_CSP}\">\
-         <style>{BASE_CSS}</style>"
+         <style>{BASE_CSS}</style>{extra_head}"
     );
     let bytes = cleaned.as_bytes();
     let mut pos = skip_ws_and_comments(bytes, 0);
@@ -182,6 +179,23 @@ pub(crate) fn prepare_html(raw_html: &str) -> String {
         return format!("<!doctype html><html><head>{head_inject}{}</html>", &cleaned[after_head..]);
     }
     format!("<!doctype html><html><head>{head_inject}</head><body>{cleaned}</body></html>")
+}
+
+/// Strips any author-supplied `<meta http-equiv>` tags and places Alton's strict offline CSP,
+/// viewport, and base reset styles at byte 0 inside `<head>` so neither HTML comments nor
+/// pre-`<head>` elements can precede or neutralize the CSP.
+#[cfg(test)]
+pub(crate) fn prepare_html(raw_html: &str) -> String {
+    prepare_html_inner(raw_html, "")
+}
+
+/// Prepares HTML like [`prepare_html`] and injects a `<head>` bootstrap call that seeds
+/// `window.alton.state` and `window.alton.theme` with the latest values before any author
+/// scripts run, so HTML patches and manual reloads never revert to mount-time values.
+pub(crate) fn prepare_html_with_context(raw_html: &str, state: &Value, theme: &Value) -> String {
+    let bootstrap =
+        format!("<script>window.__altonInit&&window.__altonInit({},{});</script>", js_json(state), js_json(theme));
+    prepare_html_inner(raw_html, &bootstrap)
 }
 
 /// Builds the pre-content JS shim exposing `window.alton` and applying Alton's theme tokens.
@@ -239,6 +253,13 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
     }},
   }};
   window.alton = alton;
+  window.__altonInit = function(nextState, nextTheme) {{
+    if (nextState !== undefined) alton.state = nextState;
+    if (nextTheme && typeof nextTheme === 'object') {{
+      alton.theme = nextTheme;
+      applyThemeVars(nextTheme);
+    }}
+  }};
   window.__altonApplyState = function(next) {{
     alton.state = next;
     stateListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
@@ -327,9 +348,13 @@ impl Surface for CanvasSurface {
         let reload_nonce = self.reload_nonce;
 
         let initial_state = host.canvas(&scope, &producer, &id).map(|c| c.state).unwrap_or_else(|| json!({}));
-        let initial_shim = bridge_script(&initial_state, &current_theme_json());
+        let initial_theme = current_theme_json();
+        let initial_shim = bridge_script(&initial_state, &initial_theme);
+        let bootstrapped = stored(RefCell::new((initial_state.clone(), initial_theme.clone())));
 
-        // Memoize prepared HTML so state-only updates do NOT reload the WebView.
+        // Memoize prepared HTML so state-only and theme-only updates do NOT reload the WebView.
+        // When HTML does change (patch/replace/reload), read the latest state & theme untracked
+        // so the reloaded document initializes with current values rather than mount-time ones.
         let html_scope = scope.clone();
         let html_producer = producer.clone();
         let html_id = id.clone();
@@ -341,7 +366,21 @@ impl Surface for CanvasSurface {
             }
             html
         });
-        let prepared_html = computed(move || prepare_html(&raw_html.get()));
+        let prep_scope = scope.clone();
+        let prep_producer = producer.clone();
+        let prep_id = id.clone();
+        let prepared_html = computed(move || {
+            let html = raw_html.get();
+            untracked(|| {
+                let state =
+                    host.canvas(&prep_scope, &prep_producer, &prep_id).map(|c| c.state).unwrap_or_else(|| json!({}));
+                let theme = current_theme_json();
+                bootstrapped.with(|cell| {
+                    *cell.borrow_mut() = (state.clone(), theme.clone());
+                });
+                prepare_html_with_context(&html, &state, &theme)
+            })
+        });
 
         // Push live state updates into the running WebView without reloading it.
         let state_scope = scope.clone();
@@ -368,7 +407,7 @@ impl Surface for CanvasSurface {
         });
 
         // Push live theme updates on light/dark switch without reloading the WebView.
-        let last_theme = stored(RefCell::new(current_theme_json()));
+        let last_theme = stored(RefCell::new(initial_theme));
         effect(move || {
             let next = current_theme_json();
             let changed = last_theme.with(|cell| {
@@ -386,6 +425,9 @@ impl Surface for CanvasSurface {
             }
         });
 
+        let load_scope = scope.clone();
+        let load_producer = producer.clone();
+        let load_id = id.clone();
         let msg_scope = scope.clone();
         let msg_producer = producer.clone();
         let msg_id = id.clone();
@@ -404,6 +446,26 @@ impl Surface for CanvasSurface {
             .html(move || prepared_html.get(), None)
             .on_load(move |_: &WebNavigation| {
                 error_msg.set(None);
+                untracked(|| {
+                    let (boot_state, boot_theme) = bootstrapped.with(|cell| cell.borrow().clone());
+                    if let Some(canvas) = host.canvas(&load_scope, &load_producer, &load_id)
+                        && canvas.state != boot_state
+                    {
+                        last_state.with(|cell| *cell.borrow_mut() = canvas.state.clone());
+                        let js = format!(
+                            "window.__altonApplyState && window.__altonApplyState({});",
+                            js_json(&canvas.state)
+                        );
+                        web_ref.inject_java_script(js);
+                    }
+                    let cur_theme = current_theme_json();
+                    if cur_theme != boot_theme {
+                        last_theme.with(|cell| *cell.borrow_mut() = cur_theme.clone());
+                        let js =
+                            format!("window.__altonApplyTheme && window.__altonApplyTheme({});", js_json(&cur_theme));
+                        web_ref.inject_java_script(js);
+                    }
+                });
             })
             .on_unavailable(move |msg: &str| {
                 error_msg.set(Some(format!("WebView unavailable: {msg}")));
@@ -641,5 +703,31 @@ mod tests {
         assert!(out2.starts_with("<!doctype html><html><head><meta charset=\"utf-8\">"));
         assert!(!out2.to_ascii_lowercase().contains("http-equiv=\"refresh\""));
         assert!(out2.find(OFFLINE_CSP).unwrap() < out2.find("<img").unwrap());
+    }
+
+    #[test]
+    fn prepare_html_with_context_seeds_latest_state_and_theme_before_author_scripts() {
+        let input = r#"<!doctype html><html><head><script>window.seen = window.alton.state;</script></head><body>Hi</body></html>"#;
+        let state = json!({ "status": "running", "progress": 75, "note": "</script>" });
+        let theme = json!({ "dark": false, "bg": "#ffffff" });
+        let out = prepare_html_with_context(input, &state, &theme);
+
+        let csp_pos = out.find(OFFLINE_CSP).expect("CSP present");
+        let init_pos = out.find("window.__altonInit&&window.__altonInit(").expect("bootstrap present");
+        let author_pos = out.find("window.seen = window.alton.state;").expect("author script present");
+
+        assert!(csp_pos < init_pos, "CSP must precede bootstrap");
+        assert!(init_pos < author_pos, "bootstrap must precede author scripts");
+        assert!(out.contains("\"status\":\"running\""));
+        assert!(out.contains("\"progress\":75"));
+        assert!(out.contains("\"dark\":false"));
+        assert!(out.contains("\\u003c/script\\u003e"));
+        assert!(!out.contains("\"</script>\""));
+    }
+
+    #[test]
+    fn bridge_script_exposes_init_hook() {
+        let script = bridge_script(&json!({}), &json!({ "dark": true }));
+        assert!(script.contains("window.__altonInit = function(nextState, nextTheme)"));
     }
 }
