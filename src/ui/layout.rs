@@ -1003,12 +1003,40 @@ const MAX_ZOOM: f32 = 4.0;
 const DOUBLE_TAP_ZOOM: f32 = 2.5;
 const DOUBLE_TAP_MS: f64 = 280.0;
 const SINGLE_TAP_DELAY_MS: u64 = 260;
+const PICTURE_DISMISS_SHARE: f32 = 0.18;
+const PICTURE_DISMISS_MIN: f32 = 80.0;
+const PICTURE_DISMISS_MAX: f32 = 140.0;
+const PICTURE_DISMISS_VELOCITY: f32 = 700.0;
+const PICTURE_CANCEL_UP_VELOCITY: f32 = -500.0;
+const PICTURE_SPRING_DAMPING: f32 = 0.92;
+
+/// Whether releasing a downward drag on the full-screen picture viewer (`distance` points down at
+/// `velocity_y` points per second, in a viewport `height` tall) should dismiss it.
+fn picture_swiped_away(cancelled: bool, distance: f32, velocity_y: f32, height: f32) -> bool {
+    if cancelled || distance <= 0.0 || velocity_y <= PICTURE_CANCEL_UP_VELOCITY {
+        return false;
+    }
+    let threshold = (height * PICTURE_DISMISS_SHARE).clamp(PICTURE_DISMISS_MIN, PICTURE_DISMISS_MAX);
+    distance >= threshold || velocity_y >= PICTURE_DISMISS_VELOCITY
+}
+
+/// Duration (ms) and easing for sliding a dismissed picture the rest of the way off screen.
+fn dismiss_exit(distance: f32, velocity_y: f32, height: f32) -> (f32, Easing) {
+    let remaining = (height - distance).max(0.0);
+    if velocity_y >= PICTURE_DISMISS_VELOCITY {
+        let ms = (remaining / velocity_y * 1000.0).clamp(90.0, motion::SINK);
+        (ms, Easing::EaseOut)
+    } else {
+        (motion::SINK, Easing::EaseIn)
+    }
+}
 
 /// Pictures to look at one after another, from the `first`. On a computer they show over the
 /// window, dimmed around them, and a press beside a picture puts them away, as Escape does; the
 /// buttons that turn them do not. On a phone or a tablet they fill the screen edge-to-edge on a
 /// dark ground with a floating translucent top bar, pinch and double-tap zoom, landscape rotation,
-/// and tap-to-hide chrome that preserves zoom. The one shown can be copied, saved, or quoted.
+/// tap-to-hide chrome that preserves zoom, and slide-down-to-dismiss when unzoomed. The one shown
+/// can be copied, saved, or quoted.
 pub fn pictures(
     all: impl Fn() -> Vec<Shot> + Copy + 'static,
     first: usize,
@@ -1024,6 +1052,8 @@ pub fn pictures(
     let at = signal(first);
     let chrome = signal(true);
     let zoomed = signal(false);
+    let dismissing = signal(false);
+    let tap_gen = stored(0_u64);
     let count = move || all().len();
     let go = move |to: usize| {
         let to = to.min(count().saturating_sub(1));
@@ -1056,8 +1086,10 @@ pub fn pictures(
                 }
             });
             let last_tap = stored(0.0_f64);
-            let tap_gen = stored(0_u64);
             let on_tap = move |event: &PressEvent| {
+                if dismissing.get_untracked() {
+                    return;
+                }
                 let now = unix_ms();
                 let generation = tap_gen.with(|g| {
                     *g += 1;
@@ -1149,7 +1181,7 @@ pub fn pictures(
     let strip = scroll()
         .horizontal()
         .paging(true)
-        .scrollable(move || over || !zoomed.get())
+        .scrollable(move || over || (!zoomed.get() && !dismissing.get()))
         .scrollbar(ScrollbarSetting::Hidden)
         .flex_1()
         .element_ref(&pager)
@@ -1324,11 +1356,78 @@ pub fn pictures(
                     .child(title_col)
                     .child(view().flex_row().items_center().gap_1p5().child(quote).child(copy).child(save)),
             );
-        let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim));
-        let front = overlay().inset_0().child(strip).child(chevrons).child(bar);
+        let drag_y = animated_value(0.0);
+        let viewport_h = animated_value(room.get_untracked().1.max(320.0));
+        effect(move || {
+            let h = room.get().1;
+            if h > 0.0 {
+                viewport_h.set(h);
+            }
+        });
+        let down = drag_y.node().interpolate_with(
+            &[0.0, 1.0],
+            AnimationOutput::Numbers(vec![0.0, 1.0]),
+            Interpolation {
+                extrapolate_left: Extrapolate::Clamp,
+                extrapolate_right: Extrapolate::Extend,
+                easing: Easing::Linear,
+            },
+        );
+        let progress = down.div(&viewport_h).interpolate(&[0.0, 0.5], &[0.0, 1.0]);
+        let scrim_opacity = progress.interpolate(&[0.0, 1.0], &[1.0, 0.0]);
+        let chrome_opacity = down.interpolate(&[0.0, 24.0], &[1.0, 0.0]);
+        let picture_scale = progress.interpolate(&[0.0, 1.0], &[1.0, 0.88]);
+        let can_slide = move || !zoomed.get() && !dismissing.get();
+        let canvas = view().flex_1().bind_translate_y(&down);
+        let canvas = if reduce_motion() { canvas } else { canvas.bind_scale(&picture_scale) }.child(strip);
+        let chrome_layer = view()
+            .absolute()
+            .inset_0()
+            .pointer_events(move || if dismissing.get() { PointerEvents::None } else { PointerEvents::BoxNone })
+            .bind_opacity(&chrome_opacity)
+            .child(chevrons)
+            .child(bar);
+        let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim)).bind_opacity(&scrim_opacity);
+        let front = overlay()
+            .inset_0()
+            .pan_values(None, Some(&drag_y))
+            .pan_enabled(can_slide)
+            .pan_scroll_handoff(can_slide)
+            .on_pan_start(move |_: &PanEvent| {
+                tap_gen.with(|g| *g += 1);
+            })
+            .on_pan_end(move |event: &PanEvent| {
+                if dismissing.get_untracked() {
+                    return;
+                }
+                let distance = event.value_y.unwrap_or(event.translation.y.0);
+                let height = room.get_untracked().1.max(320.0);
+                if picture_swiped_away(event.cancelled, distance, event.velocity_y, height) {
+                    dismissing.set(true);
+                    if reduce_motion() || distance >= height - 1.0 {
+                        on_back();
+                    } else {
+                        let (ms, easing) = dismiss_exit(distance, event.velocity_y, height);
+                        spawn(async move {
+                            let _ = drag_y.timing(height, ms, easing).await;
+                            on_back();
+                        });
+                    }
+                    return;
+                }
+                if distance <= 0.0 || reduce_motion() {
+                    drag_y.set(0.0);
+                } else {
+                    let mut spring = Spring::new(motion::BASE).damping_ratio(PICTURE_SPRING_DAMPING);
+                    spring.velocity = Some(event.velocity_y);
+                    let _ = drag_y.spring(0.0, spring);
+                }
+            })
+            .child(canvas)
+            .child(chrome_layer);
         return nsh_base::dialog()
             .label("Pictures")
-            .animation(ModalAnimation::Fade)
+            .animation(move || if dismissing.get() { ModalAnimation::None } else { ModalAnimation::Fade })
             .presentation(ModalPresentation::FullScreen)
             .supported_orientations([Orientation::Portrait, Orientation::Landscape])
             .status_bar_translucent(true)
@@ -1946,6 +2045,87 @@ mod tests {
         // Close button fires on_back.
         app.press("label:Close")?;
         assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn picture_slide_down_dismiss_thresholds() {
+        // Below distance and velocity thresholds: snaps back.
+        assert!(!picture_swiped_away(false, 50.0, 200.0, 800.0));
+        // Landscape phone (390pt tall): clamped minimum threshold of 80pt.
+        assert!(!picture_swiped_away(false, 79.0, 0.0, 390.0));
+        assert!(picture_swiped_away(false, 80.0, 0.0, 390.0));
+        // Tall iPad (1024pt tall): clamped maximum threshold of 140pt.
+        assert!(!picture_swiped_away(false, 139.0, 0.0, 1024.0));
+        assert!(picture_swiped_away(false, 140.0, 0.0, 1024.0));
+        // Fast downward flick dismisses even over a short distance.
+        assert!(picture_swiped_away(false, 25.0, 750.0, 1024.0));
+        // Upward drag, cancelled gesture, or strong upward reversal cancels dismissal.
+        assert!(!picture_swiped_away(false, 0.0, 900.0, 800.0));
+        assert!(!picture_swiped_away(false, -120.0, 0.0, 800.0));
+        assert!(!picture_swiped_away(true, 220.0, 900.0, 800.0));
+        assert!(!picture_swiped_away(false, 220.0, -600.0, 800.0));
+
+        // Exit animation honors fast flick velocity with ease-out and slow drag with ease-in.
+        let (fast_ms, fast_ease) = dismiss_exit(100.0, 2500.0, 400.0);
+        assert_eq!(fast_ease, Easing::EaseOut);
+        assert!((90.0..=motion::SINK).contains(&fast_ms));
+        let (slow_ms, slow_ease) = dismiss_exit(180.0, 100.0, 800.0);
+        assert_eq!(slow_ease, Easing::EaseIn);
+        assert_eq!(slow_ms, motion::SINK);
+    }
+
+    #[test]
+    fn mobile_fullscreen_viewer_slides_down_to_close_without_blocking_horizontal_paging() -> Result<(), String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::{DragOptions, Headless};
+
+        static CLOSED: AtomicUsize = AtomicUsize::new(0);
+        CLOSED.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn Viewer() -> impl IntoElement {
+            let shots = stored(vec![
+                Shot { name: "First".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+                Shot { name: "Second".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            ]);
+            pictures(
+                move || shots.with(|all| all.clone()),
+                0,
+                |_, _| {},
+                |_, _| {},
+                None::<fn(Shot)>,
+                || {
+                    CLOSED.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        }
+
+        let mut config = EngineConfig::new(Root::of::<Viewer>());
+        config.environment.os = nsh_core::platform::Os::Ios;
+        config.viewport = Size::new(Points(1024.0), Points(768.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:pictures")?;
+        app.wait_for("text:/^1 of 2$/")?;
+
+        // Short downward drag below threshold snaps back without closing.
+        app.drag("id:picture-page-0", Point::new(Points(0.0), Points(40.0)), DragOptions::default())?;
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 0, "short drag should snap back");
+
+        // Upward drag does not close.
+        app.drag("id:picture-page-0", Point::new(Points(0.0), Points(-200.0)), DragOptions::default())?;
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 0, "upward drag should not close");
+
+        // Horizontal swipe still pages to the next picture without closing.
+        app.drag("id:picture-page-0", Point::new(Points(-600.0), Points(0.0)), DragOptions::default())?;
+        app.wait_for("text:/^2 of 2$/")?;
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 0, "horizontal swipe should page, not close");
+
+        // Sliding down past the threshold closes the preview.
+        app.drag("id:picture-page-1", Point::new(Points(0.0), Points(220.0)), DragOptions::default())?;
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 1, "sliding down should dismiss the viewer");
         Ok(())
     }
 
