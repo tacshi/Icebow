@@ -261,9 +261,11 @@ impl Client {
     pub fn forward(&self, remote_port: u16) -> Result<u16, String> {
         match &self.host {
             Host::Here(_) => Ok(remote_port),
-            Host::Linked { .. } => {
-                self.shared.doors.to(remote_port).map_err(|why| format!("Could not forward port {remote_port}: {why}"))
-            }
+            Host::Linked { .. } => self
+                .shared
+                .doors
+                .forward(remote_port)
+                .map_err(|why| format!("Could not forward port {remote_port}: {why}")),
         }
     }
 

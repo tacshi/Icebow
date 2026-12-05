@@ -584,8 +584,10 @@ pub fn result_frame_expandable<T, B>(
 }
 
 /// A result over the sessions, as `result_frame`, with `middle` in its bar between its name and
-/// its tools on a computer, or under the sheet's title bar on a touch device; `bar_tools`, when
-/// given, sit in the sheet's own navigation bar beside Close rather than in an extra strip under it.
+/// its tools on a computer, or in the leading slot beside `tools` under the sheet's title bar on
+/// a touch device (or below the title bar when `bar_tools` occupy the navigation bar); `bar_tools`,
+/// when given, sit in the sheet's own navigation bar beside Close rather than in an extra strip
+/// under it.
 #[allow(clippy::too_many_arguments)]
 pub fn result_frame_with<M, T, B>(
     glyph: impl IntoReactive<Icon>,
@@ -669,26 +671,28 @@ where
     }
     let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
     bar_tools.push(close);
+    let (lead, below) = if !has_bar_tools { (middle, None) } else { (None, middle) };
     let head = (!has_bar_tools).then(|| {
         let of = of.into_reactive();
         let has_of = of.clone();
         let of = when(
             move || !has_of.get().is_empty(),
             move || {
-                label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
+                label(of.clone(), Type::Micro)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .tabular_nums()
+                    .text_color(|| theme().muted_foreground)
             },
         );
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .pt_1()
-            .pb_2()
-            .child(view().flex_1().min_w(px(0.0)).child(of))
-            .child(tools)
+        let left = match lead {
+            Some(lead) => view().flex_1().min_w(px(0.0)).flex_row().items_center().gap_2().child(lead).child(of),
+            None => view().flex_1().min_w(px(0.0)).child(of),
+        };
+        view().flex_row().items_center().gap_2().px_4().pt_1().pb_2().child(left).child(tools)
     });
-    let middle = middle.map(|middle| view().flex_shrink_0().child(middle));
+    let middle = below.map(|middle| view().flex_shrink_0().child(middle));
     let shown = || keyboard_height().0 > 0.0;
     let inner = view()
         .flex_1()
@@ -2194,6 +2198,68 @@ mod tests {
             bounds.origin.x.0 + bounds.size.width.0 <= 390.0 - 12.0 + 0.5,
             "sheet footer must clear right safe area: {:?}",
             bounds
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mobile_result_sheet_puts_middle_beside_tools_on_one_row() -> Result<(), String> {
+        use nsh_base::MenuButtonItem;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::{Size as ButtonSize, Variant, button, picker_button, small_icon_button, system_menu};
+
+        #[component]
+        fn ScreenSheetBench() -> impl IntoElement {
+            let trigger = picker_button(|| false)
+                .test_id("switch-screen-host")
+                .child(label("Very Long Studio MacBook Pro Name", Type::Step).min_w(px(0.0)).flex_shrink(1.0).number_of_lines(1));
+            let middle = system_menu(
+                || "Choose computer".into(),
+                || vec![MenuButtonItem::new("mac", "Very Long Studio MacBook Pro Name")],
+                |_| {},
+                trigger,
+            )
+            .min_w(px(0.0))
+            .flex_shrink(1.0);
+            let tools = view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .child(button(Variant::Default, ButtonSize::Sm, "Whole screen").test_id("whole-screen"))
+                .child(small_icon_button(Icon::Keyboard, || "Type on it".into()).test_id("type-on-it"))
+                .child(small_icon_button(Icon::Expand, || "Full screen".into()).test_id("full-screen"));
+            let body = view().flex_1().min_h(px(0.0)).test_id("screen-body");
+            result_frame_with(Icon::Screen, "Screen", "", Some(middle), || {}, tools, Vec::new(), body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ScreenSheetBench>());
+        config.environment.os = nsh_core::platform::Os::Ios;
+        config.viewport = Size::new(Points(375.0), Points(812.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:switch-screen-host")?;
+        let picker = app.screen().layout("id:switch-screen-host")?.ok_or("picker missing")?.bounds;
+        let whole = app.screen().layout("id:whole-screen")?.ok_or("whole missing")?.bounds;
+        let expand = app.screen().layout("id:full-screen")?.ok_or("expand missing")?.bounds;
+        let picker_mid_y = picker.origin.y.0 + picker.size.height.0 / 2.0;
+        let whole_mid_y = whole.origin.y.0 + whole.size.height.0 / 2.0;
+        assert!(
+            (picker_mid_y - whole_mid_y).abs() < 1.0,
+            "host picker must share one row with tools: picker={picker:?} whole={whole:?}"
+        );
+        assert!(
+            (picker.size.height.0 - whole.size.height.0).abs() < 0.5,
+            "host picker height must match Size::Sm button: picker={picker:?} whole={whole:?}"
+        );
+        assert!(
+            picker.origin.x.0 + picker.size.width.0 <= whole.origin.x.0 + 0.5,
+            "host picker must sit left of tools without overlapping: picker={picker:?} whole={whole:?}"
+        );
+        assert!(
+            expand.origin.x.0 + expand.size.width.0 <= 375.0 + 0.5,
+            "tools must stay inside narrow 375pt phone viewport: expand={expand:?}"
         );
         Ok(())
     }

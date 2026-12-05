@@ -8,7 +8,7 @@ use crate::{
     looking::Looking,
     ui::{
         Corner, Icon, Ink, Size, Type, Variant, animate_popover, button, corner, filling, icon_button, icon_of, ink,
-        label, note, result_frame_with, screen_picture, secret_field, small_icon_button, system_menu,
+        label, note, picker_button, result_frame_with, screen_picture, secret_field, small_icon_button, system_menu,
         waiting_icon_button,
     },
     unlock,
@@ -178,35 +178,62 @@ pub(crate) fn toolbar_button(desk: Desk) -> impl IntoElement {
     )
 }
 
-/// Compact computer switcher shown in the Screen viewer header when 2+ remote hosts are connected.
-fn host_picker(desk: Desk, active: Host) -> impl IntoElement {
+/// Status dot (when the computer's system is asking) or computer icon for the header host badge.
+fn host_glyph(active: Host) -> impl IntoElement {
+    let active_asking = move || active.asking();
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .child(when(active_asking, || view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention))))
+        .child(when(
+            move || !active_asking(),
+            || view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 14.0)),
+        ))
+}
+
+/// Computer identity in the Screen viewer header: an interactive switcher when 2+ remote hosts
+/// are connected, or a quiet non-interactive label when only one remote host is connected.
+fn host_control(desk: Desk, active: Host) -> impl IntoElement {
     let many = move || screen_hosts(desk).len() > 1;
-    when(many, move || {
+    let active_name = move || active.computer_name();
+    let single = when(
+        move || !many(),
+        move || {
+            let badge = view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .test_id("screen-host-name")
+                .child(host_glyph(active))
+                .child(
+                    label(active_name, Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .number_of_lines(1)
+                        .text_color(|| theme().foreground),
+                );
+            if is_desktop() { badge.max_w(px(220.0)) } else { badge }
+        },
+    );
+    let switcher = when(many, move || {
         let listed = signal(false);
-        let active_name = move || active.computer_name();
-        let active_asking = move || active.asking();
-        let trigger = nsh_base::button()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .h(px(26.0))
-            .px_2()
-            .max_w(px(180.0))
-            .rounded(|| corner(Corner::Small))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .text_color(|| theme().foreground)
-            .hover(|s| s.bg(|| theme().muted))
+        let trigger = picker_button(move || listed.get())
             .test_id("switch-screen-host")
             .accessibility_label(move || Some(SharedString::from(format!("Screen computer: {}", active_name()))))
-            .child(when(active_asking, || view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention))))
-            .child(when(
-                move || !active_asking(),
-                || view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 12.0)),
-            ))
-            .child(label(active_name, Type::Meta).number_of_lines(1).flex_shrink(1.0))
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
+            .child(host_glyph(active))
+            .child(
+                label(active_name, Type::Step)
+                    .font_weight(FontWeight::MEDIUM)
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .number_of_lines(1),
+            )
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 13.0)));
+        let trigger = if is_desktop() { trigger.max_w(px(220.0)) } else { trigger };
         if !is_desktop() {
             let items = move || {
                 let entries = screen_hosts(desk).into_iter().map(|host| {
@@ -219,7 +246,11 @@ fn host_picker(desk: Desk, active: Host) -> impl IntoElement {
                     look_at(desk, target);
                 }
             };
-            return system_menu(|| "Choose computer".into(), items, pick_by_key, trigger).into_element();
+            let spoken = move || SharedString::from(format!("Screen computer: {}", active_name()));
+            return system_menu(spoken, items, pick_by_key, trigger)
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .into_element();
         }
         animate_popover(
             popover()
@@ -239,25 +270,40 @@ fn host_picker(desk: Desk, active: Host) -> impl IntoElement {
             Align::Start,
         )
         .into_element()
-    })
+    });
+    view().flex_row().items_center().min_w(px(0.0)).flex_shrink(1.0).child(single).child(switcher)
 }
 
-/// What the picture of a computer's screen is to the person, said beside its name.
-fn says(looking: &Looking) -> SharedString {
-    if let Some(why) = looking.refused() {
-        return why;
-    }
-    if looking.size().is_none() {
-        "Asking for a picture of its screen\u{2026}".into()
-    } else if looking.locked() {
-        "It is locked. Type its password, and it unlocks.".into()
-    } else if looking.asked() && !looking.whole() {
-        "Its system is asking. Tap or type as you would at the computer.".into()
-    } else if looking.asked() {
-        "Its system is asking, somewhere on its screen. Tap or type as you would at the computer.".into()
-    } else {
-        "Nothing is asking now. Tap or type as you would at the computer.".into()
-    }
+/// Centered loading or refusal overlay shown inside the muted screen canvas until a frame arrives.
+fn screen_status(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> impl IntoElement {
+    let refused = move || looking().refused().is_some();
+    let loading = move || looking().refused().is_none() && looking().size().is_none();
+    let words = move || -> SharedString {
+        if let Some(why) = looking().refused() {
+            return why;
+        }
+        format!("Asking for a picture of {}\u{2026}", host.computer_name()).into()
+    };
+    when(
+        move || refused() || loading(),
+        move || {
+            view()
+                .absolute()
+                .inset(px(0.0))
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .bg(|| theme().muted)
+                .test_id("screen-status")
+                .child(label(words, Type::Meta).text_center().text_color(|| theme().muted_foreground))
+                .child(when(refused, move || {
+                    button(Variant::Default, Size::Sm, "Try again")
+                        .test_id("screen-try-again")
+                        .on_press(move || host.look_at_screen())
+                }))
+        },
+    )
 }
 
 pub(crate) fn screen(desk: Desk) -> impl IntoElement {
@@ -272,40 +318,13 @@ pub(crate) fn screen(desk: Desk) -> impl IntoElement {
 
 fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let looking = move || host.looking().unwrap_or_default();
-    let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
-    let many = move || screen_hosts(desk).len() > 1;
-    let subtitle = move || {
-        if many() {
-            says(&looking())
-        } else {
-            SharedString::from(format!("{} \u{00b7} {}", name(), says(&looking())))
-        }
-    };
-    let of = move || if is_desktop() { SharedString::default() } else { subtitle() };
-    let middle = if is_desktop() {
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .min_w(px(0.0))
-            .child(host_picker(desk, host))
-            .child(
-                label(subtitle, Type::Micro)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .number_of_lines(1)
-                    .text_color(|| theme().muted_foreground),
-            )
-            .into_element()
-    } else {
-        when(many, move || view().px_4().pb_2().items_start().child(host_picker(desk, host))).into_element()
-    };
+    let middle = host_control(desk, host);
     let face = face_id(host);
     let (typing, full) = (signal(false), signal(false));
     let sees = move || looking().refused().is_none();
     let tools = view()
         .flex_row()
+        .flex_shrink_0()
         .items_center()
         .gap_1()
         .child(when(
@@ -316,14 +335,6 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 button(Variant::Default, Size::Sm, words)
                     .on_press(move || host.see_whole_screen(!looking().whole()))
             },
-        ))
-        .child(when(
-            move || !sees(),
-            move || button(Variant::Default, Size::Sm, "Try again").on_press(move || host.look_at_screen()),
-        ))
-        .child(when(
-            move || face.kept.get() && !looking().locked(),
-            move || button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()),
         ))
         .child(when(
             move || sees() && !looking().locked(),
@@ -348,6 +359,13 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
             move || !full.get() && !looking().locked() && !typing.get(),
         )
     });
+    let stage = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .bg(|| theme().muted)
+        .child(picture)
+        .child(screen_status(host, looking));
     let offer = when(
         move || face.offered.get(),
         move || {
@@ -364,6 +382,15 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .child(button(Variant::Primary, Size::Sm, "Keep").on_press(move || face.keep()))
         },
     );
+    let forget = when(
+        move || face.kept.get() && !looking().locked() && !face.offered.get() && !typing.get() && !full.get(),
+        move || {
+            view()
+                .flex_row()
+                .justify_center()
+                .child(button(Variant::Default, Size::Sm, "Forget password").on_press(move || face.forget()))
+        },
+    );
     let was_locked = stored(false);
     effect(move || {
         let locked = looking().locked();
@@ -376,14 +403,15 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         .gap_3()
         .px_2p5()
         .py_2()
-        .child(picture)
+        .child(stage)
         .child(offer)
+        .child(forget)
         .child(when(move || !full.get(), move || typed_in(host, face, looking, typing)))
         .child(when(move || full.get(), move || full_screen(host, face, looking, typing, full)));
     result_frame_with(
         Icon::Screen,
         "Screen",
-        of,
+        "",
         Some(middle),
         move || host.stop_looking(),
         tools,

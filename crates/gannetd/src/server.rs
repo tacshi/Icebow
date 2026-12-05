@@ -551,13 +551,13 @@ impl Connection {
     async fn answer(&mut self, call: Call) -> Result<Value> {
         match call {
             Call::Subscribe { cursor } => {
-                self.host.in_front();
                 let snapshot = self.host.snapshot()?;
                 let seq = snapshot.seq();
                 self.shell = Some(seq);
                 if cursor != Some(seq) {
                     self.send(&Frame::Event(snapshot)).await?;
                 }
+                self.host.in_front();
                 Ok(json!({ "seq": seq }))
             }
             Call::Watch { session, cursor } => {

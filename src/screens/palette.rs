@@ -359,7 +359,7 @@ fn build_entries(
     let mut ranked: Vec<&SessionRow> = sessions
         .iter()
         .filter(|row| {
-            let folder = row.folder.as_deref().unwrap_or("");
+            let folder = row.folder.as_deref().unwrap_or("Chat");
             matches_query(trimmed, &[&row.title, &row.id.0, folder, &row.computer])
         })
         .collect();
@@ -372,7 +372,7 @@ fn build_entries(
 
     let session_limit = if mode == Mode::Sessions || !trimmed.is_empty() { 14 } else { 6 };
     for (pos, row) in ranked.into_iter().take(session_limit).enumerate() {
-        let folder = row.folder.as_deref().unwrap_or("No folder");
+        let folder = row.folder.as_deref().unwrap_or("Chat");
         let subtitle = format!("{folder} · {} · {}", row.id.0, row.computer);
         let shortcut = if mode == Mode::Sessions && trimmed.is_empty() {
             match pos {
@@ -1036,5 +1036,23 @@ mod tests {
         let sessions_only = build_entries(Mode::Sessions, "New session", &[], &sessions, false, false, true, &none);
         assert!(!sessions_only.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&sessions_only[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
+    }
+
+    #[test]
+    fn palette_labels_folderless_sessions_as_chat() {
+        let none = SessionResults::default();
+        let sessions = vec![SessionRow {
+            host_idx: 0,
+            id: SessionId("w12".into()),
+            title: "Quick question".into(),
+            folder: None,
+            computer: "This Mac".into(),
+            state: SessionState::Done,
+            archived: false,
+            updated_ms: 1,
+            muted: false,
+        }];
+        let found = build_entries(Mode::Sessions, "chat", &[], &sessions, false, false, true, &none);
+        assert_eq!(found[0].subtitle, "Chat · w12 · This Mac");
     }
 }

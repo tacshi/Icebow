@@ -939,12 +939,13 @@ impl Sessions {
     }
 
     fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
-        let (has_wt, has_made) = {
+        let (has_wt, raw_made) = {
             let store = self.store();
             let wt = !store.worktrees_left(session).unwrap_or_default().is_empty();
-            let made = !store.made_places(session).unwrap_or_default().is_empty();
+            let made = store.made_places(session).unwrap_or_default();
             (wt, made)
         };
+        let has_made = raw_made.iter().any(|place| files::is_repository(&place.folder));
         let links_merged = github_db::all_pull_links_merged(&self.shared, session);
         if !has_wt && !has_made && !links_merged {
             return;
@@ -966,29 +967,39 @@ impl Sessions {
         let weak = Arc::downgrade(self);
         tokio::task::spawn_blocking(move || {
             let Some(host) = weak.upgrade() else { return };
-            let candidates = {
-                let store = host.store();
-                let ids = store.settled_to_tidy().unwrap_or_default();
-                ids.into_iter()
-                    .map(|s| {
-                        let wts = store.worktrees_left(&s).unwrap_or_default();
-                        let places = store.made_places(&s).unwrap_or_default();
-                        (s, wts, places)
-                    })
-                    .collect::<Vec<_>>()
-            };
+            let ids = host.store().settled_to_tidy().unwrap_or_default();
+            let mut repo_is: HashMap<PathBuf, bool> = HashMap::new();
+            let mut repo_slugs: HashMap<PathBuf, Option<String>> = HashMap::new();
             let mut repo_refs: HashMap<PathBuf, files::RepoRefs> = HashMap::new();
-            let mut refs_of = |folder: &Path| -> files::RepoRefs {
-                repo_refs.entry(folder.to_path_buf()).or_insert_with(|| files::RepoRefs::of(folder)).clone()
-            };
             let mut needed = Vec::new();
-            for (session, wts, places) in candidates {
+            for session in ids {
                 if host.live().contains_key(&session) {
                     continue;
                 }
+                let (wts, raw_places) = {
+                    let store = host.store();
+                    (
+                        store.worktrees_left(&session).unwrap_or_default(),
+                        store.made_places(&session).unwrap_or_default(),
+                    )
+                };
+                let places: Vec<crate::store::MadePlace> = raw_places
+                    .into_iter()
+                    .filter_map(|raw| {
+                        raw.resolve(
+                            |folder| *repo_is.entry(folder.to_path_buf()).or_insert_with(|| files::is_repository(folder)),
+                            |folder| {
+                                repo_slugs
+                                    .entry(folder.to_path_buf())
+                                    .or_insert_with(|| files::repo_slug(folder))
+                                    .clone()
+                            },
+                        )
+                    })
+                    .collect();
                 let wt_needs = wts.iter().any(|wt| wt.at.is_dir() || wt.made);
                 let place_needs = places.iter().any(|p| {
-                    let refs = refs_of(&p.folder);
+                    let refs = repo_refs.entry(p.folder.clone()).or_insert_with(|| files::RepoRefs::of(&p.folder));
                     p.branches.iter().any(|b| refs.has_branch(b))
                         || p.merged_prs.iter().any(|(_, sha)| refs.has_sha(sha))
                         || p.open_prs.iter().any(|(_, sha)| refs.has_sha(sha))
@@ -1011,7 +1022,7 @@ impl Sessions {
     }
 
     async fn tidy_session(host: Arc<Self>, session: SessionId, ask_github: bool) {
-        let (left, made_places, folders) = {
+        let (left, raw_places, folders) = {
             let store = host.store();
             if !store.is_settled_or_archived(&session).unwrap_or(false) {
                 return;
@@ -1021,6 +1032,23 @@ impl Sessions {
                 store.made_places(&session).unwrap_or_default(),
                 store.folders(&session).unwrap_or_default(),
             )
+        };
+        let made_places: Vec<crate::store::MadePlace> = if raw_places.is_empty() {
+            Vec::new()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let mut slugs: HashMap<PathBuf, Option<String>> = HashMap::new();
+                raw_places
+                    .into_iter()
+                    .filter_map(|raw| {
+                        raw.resolve(files::is_repository, |folder| {
+                            slugs.entry(folder.to_path_buf()).or_insert_with(|| files::repo_slug(folder)).clone()
+                        })
+                    })
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
         };
         let links_merged = github_db::all_pull_links_merged(&host.shared, &session);
         if left.is_empty() && made_places.is_empty() && !links_merged {

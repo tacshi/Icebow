@@ -18,8 +18,9 @@ mod tokens;
 
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
-    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, picked_tile_row, small_icon_button,
-    small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
+    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, picked_tile_row, picker_button,
+    small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
+    way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
