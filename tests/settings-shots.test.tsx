@@ -44,7 +44,7 @@ for (const size of sizes) {
       }
       await app.press("label:Close Settings");
       await app.screenshot(`out/settings-${name}-list.png`);
-      await app.press("label:/^Where: No folder/");
+      await app.press("label:/^Where: Just chat/");
       await app.waitFor("label:The studio PC");
       await app.waitFor("label:windows-build");
       await app.wait(250);

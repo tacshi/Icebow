@@ -41,10 +41,10 @@ for (const size of sizes) {
       await app.waitFor("label:New session");
       if (app.texts().includes("Nothing here yet")) {
         await app.screenshot(`out/sessions-${name}-nothing.png`);
-        await app.press("label:Where: No folder");
+        await app.press("label:Where: Just chat");
         await app.waitFor("Where to work");
         await app.screenshot(`out/sessions-${name}-no-projects.png`);
-        await app.press("label:Where: No folder");
+        await app.press("label:Where: Just chat");
       }
       await app.type(line, `Rename postcode to postalCode in the API and both apps (${name})`);
       await app.screenshot(`out/sessions-${name}-typing.png`);
@@ -101,7 +101,7 @@ for (const size of sizes) {
     test(`an agent, ${size.name}, ${colorScheme}`, async () => {
       const app = await open("..", { width: size.width, height: size.height, colorScheme });
       await app.waitFor("label:New session");
-      await app.press("label:Where: No folder");
+      await app.press("label:Where: Just chat");
       await app.waitFor("label:tide-tables");
       await app.press("label:tide-tables");
       await app.waitFor("label:tide-tables, chosen");
@@ -181,7 +181,7 @@ for (const shot of [
       await app.waitFor("label:session in tide-tables");
       await app.screenshot(`out/sessions-${shot.name}-start.png`);
     }
-    await app.press("label:Where: No folder");
+    await app.press("label:Where: Just chat");
     await app.waitFor("label:tide-tables");
     await app.press("label:tide-tables");
     await app.press("label:Where: tide-tables");
@@ -208,7 +208,7 @@ for (const colorScheme of schemes) {
   test(`the results, computer, ${colorScheme}`, async () => {
     const app = await open("..", { width: 900, height: 700, colorScheme });
     await app.waitFor("label:New session");
-    await app.press("label:Where: No folder");
+    await app.press("label:Where: Just chat");
     await app.waitFor("label:tide-tables");
     await app.press("label:tide-tables");
     await app.press("label:Where: tide-tables, branch main");
@@ -240,7 +240,7 @@ for (const size of sizes) {
 test("a request, computer, light", async () => {
   const app = await open("..", { width: 900, height: 700, colorScheme: "light" });
   await app.waitFor("label:New session");
-  await app.press("label:Where: No folder");
+  await app.press("label:Where: Just chat");
   await app.waitFor("label:tide-tables");
   await app.press("label:tide-tables");
   await app.press("label:Where: tide-tables");
