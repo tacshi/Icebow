@@ -65,13 +65,18 @@ mod tests {
         let idle = HostActivity::default();
         assert_eq!(BorderMode::from_activity(&idle), None);
 
-        let browser =
-            HostActivity { computer: false, computer_session: None, browser_sessions: vec![SessionId("w4".into())] };
+        let browser = HostActivity {
+            computer: false,
+            computer_session: None,
+            computer_device: None,
+            browser_sessions: vec![SessionId("w4".into())],
+        };
         assert_eq!(BorderMode::from_activity(&browser), Some(BorderMode::Browser));
 
         let both = HostActivity {
             computer: true,
             computer_session: Some(SessionId("w2".into())),
+            computer_device: None,
             browser_sessions: vec![SessionId("w4".into())],
         };
         assert_eq!(BorderMode::from_activity(&both), Some(BorderMode::Computer));

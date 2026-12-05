@@ -11,6 +11,10 @@ pub struct HostActivity {
     /// Session currently driving the computer, when known (for example via a screen claim).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_session: Option<SessionId>,
+    /// Paired device currently viewing or driving this computer's screen, when known.
+    /// Remote screen activity is purely informational and does not claim the screen resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_device: Option<String>,
     /// Sessions currently running an active `agent-browser` instance on this host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browser_sessions: Vec<SessionId>,
@@ -107,5 +111,15 @@ mod tests {
         let picture: Picture = serde_json::from_str(wire).unwrap();
         assert_eq!(picture.jpeg.0, vec![0xff, 0xd8, 0xff]);
         assert!(!picture.locked && picture.prompt.is_none() && !picture.displays[0].main);
+    }
+
+    #[test]
+    fn activity_from_an_older_host_defaults_computer_device_to_none() {
+        let wire = r#"{"computer":true}"#;
+        let activity: HostActivity = serde_json::from_str(wire).unwrap();
+        assert!(activity.computer);
+        assert_eq!(activity.computer_session, None);
+        assert_eq!(activity.computer_device, None);
+        assert!(activity.browser_sessions.is_empty());
     }
 }

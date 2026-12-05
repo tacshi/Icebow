@@ -72,9 +72,10 @@ pub(crate) struct HostGlowInput {
 pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<ActiveGlow> {
     let pick_computer = hosts.iter().filter(|host| host.activity.computer).min_by_key(|host| host.elsewhere);
     if let Some(host) = pick_computer {
-        let mut text = match &host.activity.computer_session {
-            Some(id) => format!("Using screen \u{b7} {}", id.0),
-            None => "Using screen".to_owned(),
+        let mut text = match (&host.activity.computer_session, host.activity.computer_device.as_deref()) {
+            (Some(id), _) => format!("Using screen \u{b7} {}", id.0),
+            (None, Some(device)) if !device.is_empty() => format!("{device} using screen"),
+            _ => "Using screen".to_owned(),
         };
         if many_hosts && host.elsewhere && !host.computer_name.is_empty() {
             text.push_str(&format!(" on {}", host.computer_name));
@@ -198,6 +199,7 @@ mod tests {
         elsewhere: bool,
         computer: bool,
         computer_session: Option<&str>,
+        computer_device: Option<&str>,
         browsers: &[&str],
     ) -> HostGlowInput {
         HostGlowInput {
@@ -207,6 +209,7 @@ mod tests {
             activity: HostActivity {
                 computer,
                 computer_session: computer_session.map(|id| SessionId(id.to_owned())),
+                computer_device: computer_device.map(str::to_owned),
                 browser_sessions: browsers.iter().map(|id| SessionId((*id).to_owned())).collect(),
             },
         }
@@ -214,26 +217,48 @@ mod tests {
 
     #[test]
     fn computer_takes_priority_over_browser_and_local_over_remote() {
-        let hosts = vec![host("Studio", true, true, Some("w9"), &[]), host("MacBook", false, false, None, &["w2"])];
+        let hosts =
+            vec![host("Studio", true, true, Some("w9"), None, &[]), host("MacBook", false, false, None, None, &["w2"])];
         let glow = resolve_glow(&hosts, true).unwrap();
         assert_eq!(glow.kind, GlowKind::Computer);
         assert_eq!(glow.text, "Using screen \u{b7} w9 on Studio");
 
-        let both_computer =
-            vec![host("Studio", true, true, Some("w9"), &[]), host("MacBook", false, true, Some("w1"), &[])];
+        let both_computer = vec![
+            host("Studio", true, true, Some("w9"), None, &[]),
+            host("MacBook", false, true, Some("w1"), None, &[]),
+        ];
         let glow = resolve_glow(&both_computer, true).unwrap();
         assert_eq!(glow.kind, GlowKind::Computer);
         assert_eq!(glow.text, "Using screen \u{b7} w1");
     }
 
     #[test]
+    fn remote_device_displays_device_name_using_screen() {
+        let local = vec![host("MacBook", false, true, None, Some("iPad"), &[])];
+        let glow = resolve_glow(&local, false).unwrap();
+        assert_eq!(glow.kind, GlowKind::Computer);
+        assert_eq!(glow.text, "iPad using screen");
+        assert_eq!(glow.target, None);
+
+        let remote = vec![host("Studio", true, true, None, Some("iPad"), &[])];
+        let glow = resolve_glow(&remote, true).unwrap();
+        assert_eq!(glow.kind, GlowKind::Computer);
+        assert_eq!(glow.text, "iPad using screen on Studio");
+        assert_eq!(glow.target, None);
+
+        let fallback = vec![host("MacBook", false, true, None, None, &[])];
+        let glow = resolve_glow(&fallback, false).unwrap();
+        assert_eq!(glow.text, "Using screen");
+    }
+
+    #[test]
     fn browser_activity_formats_single_and_multiple_sessions() {
-        let single = vec![host("MacBook", false, false, None, &["w4"])];
+        let single = vec![host("MacBook", false, false, None, None, &["w4"])];
         let glow = resolve_glow(&single, false).unwrap();
         assert_eq!(glow.kind, GlowKind::Browser);
         assert_eq!(glow.text, "Using browser \u{b7} w4");
 
-        let multi = vec![host("MacBook", false, false, None, &["w4", "w7"])];
+        let multi = vec![host("MacBook", false, false, None, None, &["w4", "w7"])];
         let glow = resolve_glow(&multi, false).unwrap();
         assert_eq!(glow.kind, GlowKind::Browser);
         assert_eq!(glow.text, "Using browser \u{b7} 2 sessions");
