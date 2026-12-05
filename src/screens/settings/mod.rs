@@ -1486,8 +1486,9 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 crate::host::this_computer().into()
             }
         };
-        let both = host.screen().is_some();
         let state = move || {
+            let _ = desk.devices();
+            let both = host.screen().is_some();
             SharedString::from(match (host.connected(), host.elsewhere()) {
                 (true, true) if both => "Here now \u{00b7} sees this computer too",
                 (true, true) => "Here now",
@@ -1579,6 +1580,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
         if !adding.get() {
             let add = tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view());
             let start = move || {
+                desk.clear_pairing_error();
                 alton_link::ask_leave_to_look();
                 adding.set(true);
             };
@@ -1598,12 +1600,24 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             }
         };
         let given = move |text: &str| {
+            if desk.pairing() {
+                return true;
+            }
             let pairs = alton_link::Given::parse(text).is_ok();
             if pairs {
                 add(text);
             }
             pairs
         };
+        let failed = when(
+            move || desk.pairing_error().is_some(),
+            move || {
+                label(move || SharedString::from(desk.pairing_error().unwrap_or_default()), Type::Step)
+                    .text_center()
+                    .text_pretty()
+                    .text_color(|| theme().destructive)
+            },
+        );
         let says = SharedString::from(if own {
             "On the other computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the \
              code it shows here, or paste its long code if it is on another network. Each computer then sees the \
@@ -1625,6 +1639,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             .max_w(px(360.0))
             .child(note(says))
             .child(pairing(code, move || desk.pairing(), pair, given))
+            .child(failed)
             .into_element()
     })
 }

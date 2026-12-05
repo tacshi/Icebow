@@ -445,6 +445,7 @@ pub(crate) struct Desk {
     home: Stored<PathBuf>,
     own: Signal<bool>,
     pairing: Signal<bool>,
+    pairing_error: Signal<Option<String>>,
     met: Stored<HashMap<HostId, Instant>>,
     starting: Signal<Starting>,
     prefs: Prefs,
@@ -499,6 +500,7 @@ impl Desk {
             home: stored(home.clone()),
             own: signal(own_now),
             pairing: signal(false),
+            pairing_error: signal(None),
             met: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs,
@@ -746,7 +748,10 @@ impl Desk {
     }
 
     pub(crate) fn own(&self) -> Option<Host> {
-        self.own.get().then(|| self.hosts.with(|all| all.iter().copied().find(|host| !host.elsewhere()))).flatten()
+        self.own
+            .get()
+            .then(|| self.hosts.with_untracked(|all| all.iter().copied().find(|host| !host.elsewhere())))
+            .flatten()
     }
 
     /// True on a fresh desktop install before the user chooses client-only vs local host.
@@ -1774,7 +1779,11 @@ impl Desk {
             self.show(&first);
             return first.try_code(code);
         }
+        if self.pairing.get_untracked() {
+            return;
+        }
         let (desk, code, home, hosts, called) = (*self, code.trim().to_owned(), self.home.get(), own, device_name());
+        self.pairing_error.set(None);
         self.pairing.set(true);
         let pairs = async move {
             let answer = off_thread(move || alton_client::join(&home, &code, &called, hosts)).await;
@@ -1791,8 +1800,15 @@ impl Desk {
                     desk.current().say(says);
                     joined();
                 }
-                Some(Err(why)) => desk.current().say(why),
-                None => desk.current().say("That computer could not be added."),
+                Some(Err(why)) => {
+                    desk.pairing_error.set(Some(why.clone()));
+                    desk.current().say(why);
+                }
+                None => {
+                    let why = "That computer could not be added.".to_owned();
+                    desk.pairing_error.set(Some(why.clone()));
+                    desk.current().say(why);
+                }
             }
         };
         self.owner.run(|| drop(spawn(pairs)));
@@ -1800,6 +1816,16 @@ impl Desk {
 
     pub(crate) fn pairing(&self) -> bool {
         self.pairing.get() || (!self.own.get() && !self.first().has_host() && self.first().trying())
+    }
+
+    pub(crate) fn pairing_error(&self) -> Option<String> {
+        self.pairing_error.get()
+    }
+
+    pub(crate) fn clear_pairing_error(&self) {
+        if self.pairing_error.with_untracked(Option::is_some) {
+            self.pairing_error.set(None);
+        }
     }
 
     /// Tooltip/label describing how a file on `host` will open on this desktop.
