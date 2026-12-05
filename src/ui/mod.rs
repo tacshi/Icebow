@@ -63,7 +63,10 @@ pub(crate) use session::{
 };
 pub(crate) use session::{
     todos::todos_card,
-    turn::{OpenLink, Quoting, Unfolded, history, is_shell_language, printout, reading, reading_document, reply_card},
+    turn::{
+        OpenLink, QuoteCover, Quoting, Unfolded, history, is_shell_language, printout, reading, reading_document,
+        reply_card,
+    },
 };
 pub(crate) use agents::{AgentRow, agent_list, agent_split};
 pub(crate) use settings::{

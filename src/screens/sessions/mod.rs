@@ -33,8 +33,9 @@ use crate::{
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, FolderBrowser,
-        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PaneSwipes, Pick, Place,
-        Corner, QuotaEntry, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top,
+        Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink, PaneSwipes, Pick,
+        Place, Corner, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size, Stop,
+        TILE, Taker, Top,
         Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar,
         border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
         following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home, home_around_line,
@@ -148,6 +149,39 @@ impl Ways {
             || self.quota.get()
             || self.palette.with(Option::is_some);
         self.open.with(Option::is_some) || over || host.pictures().is_some() || looking::active_host(self.desk).is_some()
+    }
+
+    /// Whether a higher overlay (Settings, Quota, Palette, Background, pictures, or screen look)
+    /// lies over a result-level overlay such as a file view, plan review, or GitHub screen.
+    fn over_result(&self) -> bool {
+        let host = self.desk.current();
+        self.open.with(Option::is_some)
+            || self.quota.get()
+            || self.palette.with(Option::is_some)
+            || host.background().is_some()
+            || host.pictures().is_some()
+            || looking::active_host(self.desk).is_some()
+    }
+
+    /// Bitmask of non-palette overlays currently open, so opening any overlay (including one
+    /// stacked over another, such as Settings over a file view) blurs any focused input beneath it.
+    fn non_palette_overlays(&self) -> u16 {
+        let host = self.desk.current();
+        let flags = [
+            self.open.with(Option::is_some),
+            self.quota.get(),
+            self.gh.with(Option::is_some),
+            self.desk.glancing(),
+            host.shown().is_some(),
+            host.files().is_some(),
+            host.background().is_some(),
+            host.opened_file().is_some(),
+            host.reviewed().is_some(),
+            host.tray().is_some(),
+            host.pictures().is_some(),
+            looking::active_host(self.desk).is_some(),
+        ];
+        flags.into_iter().enumerate().fold(0_u16, |mask, (bit, on)| mask | (u16::from(on) << bit))
     }
 
     fn can(&self, go: Go) -> bool {
@@ -2267,6 +2301,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     right_stage.register(simulator::SimulatorSurface::new(desk));
     right_stage.register(beside::SessionSurface::new(desk, ways.gh));
     provide_context(right_stage);
+    provide_context(QuoteCover::new(move || ways.covered()));
     stage::controller(desk);
     canvas::sync_canvases(desk);
     let composing = ways.composing;
@@ -2439,15 +2474,18 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if !(is_desktop() && panes()) {
         desk.end_glance();
     }
+    let over_result = QuoteCover::new(move || ways.over_result());
     let over_desk = move |part: fn(Desk, Host) -> AnyElement| {
         dynamic(move || {
             let host = desk.current();
+            provide_context(over_result);
             untracked(|| part(desk, host))
         })
     };
     let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
             let host = speaks_to.get();
+            provide_context(over_result);
             untracked(|| part(host))
         })
     };
@@ -2465,6 +2503,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }))
         .child(dynamic(move || {
             let host = speaks_to.get();
+            provide_context(over_result);
             untracked(|| github::screen(host, ways.gh).into_element())
         }))
         .child(over(|host| result(host).into_element()))
@@ -2496,6 +2535,32 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     if is_desktop() {
         let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
         on_key_with("escape", escape, move |_| ways.escape());
+        let covered_open = computed(move || ways.covered());
+        effect(move || {
+            if covered_open.get() {
+                untracked(|| {
+                    let close = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
+                    on_key_with("escape", close, move |_| ways.escape());
+                });
+            }
+        });
+        let settings_open = computed(move || open.with(Option::is_some));
+        effect(move || {
+            if settings_open.get() {
+                untracked(|| {
+                    let close = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
+                    on_key_with("escape", close, move |_| ways.escape());
+                });
+            }
+        });
+        let prev_overlays = std::cell::Cell::new(0_u16);
+        effect(move || {
+            let now = ways.non_palette_overlays();
+            let opened = now & !prev_overlays.replace(now);
+            if opened != 0 {
+                dismiss_keyboard();
+            }
+        });
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+f", first, move |_| {
             if desk.has_sessions() || beside(desk) {

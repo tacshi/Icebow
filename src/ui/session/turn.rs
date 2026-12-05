@@ -784,6 +784,26 @@ impl Unfolded {
     }
 }
 
+/// Whether an overlay (such as Settings) covers the surface a quote reply card sits on. While
+/// covered, the reply card releases keyboard focus so Escape dismisses the overlay instead of the
+/// quote, keeps an empty draft open, and takes focus back once the overlay closes.
+#[derive(Clone, Copy)]
+pub struct QuoteCover(Memo<bool>);
+
+impl QuoteCover {
+    pub fn new(covered: impl Fn() -> bool + 'static) -> Self {
+        Self(computed(covered))
+    }
+
+    pub fn get(self) -> bool {
+        self.0.get()
+    }
+
+    pub fn get_untracked(self) -> bool {
+        self.0.get_untracked()
+    }
+}
+
 /// How many passages of a conversation are being quoted right now: words selected to quote, or a
 /// reply card open on them. Provided over [`history`], floating controls such as `Latest` can step
 /// aside while the person is quoting.
@@ -1667,13 +1687,37 @@ pub(crate) fn reply_card(
     keep: impl Fn() + Copy + 'static,
     close: impl Fn() + Copy + 'static,
 ) -> View {
+    let field_ref = element_ref();
     let focused = signal(true);
+    let returns = Rc::new(std::cell::Cell::new(false));
+    let covered = use_context::<QuoteCover>();
+    let is_covered = move || covered.is_some_and(QuoteCover::get);
+    if let Some(covered) = covered {
+        let was = std::cell::Cell::new(covered.get_untracked());
+        let returns = returns.clone();
+        effect(move || {
+            let now = covered.get();
+            if was.replace(now) == now {
+                return;
+            }
+            if now {
+                let had = focused.get_untracked();
+                returns.set(had);
+                if had {
+                    field_ref.blur();
+                }
+            } else if returns.replace(false) {
+                field_ref.focus();
+            }
+        });
+    }
     let field = input()
+        .element_ref(&field_ref)
         .value(move || typed.get())
         .on_change(move |text: &str| typed.set(text.to_owned()))
         .on_submit(move |_: &str| keep())
         .on_key_press(move |key: &str| {
-            if key == "Escape" {
+            if key == "Escape" && !untracked(is_covered) {
                 close();
             }
         })
@@ -1682,7 +1726,10 @@ pub(crate) fn reply_card(
             focused.set(false);
             spawn(async move {
                 timer(LINGER).await;
-                if !focused.get_untracked() && typed.with_untracked(|typed| typed.trim().is_empty()) {
+                if !focused.get_untracked()
+                    && !untracked(is_covered)
+                    && typed.with_untracked(|typed| typed.trim().is_empty())
+                {
                     close();
                 }
             });
