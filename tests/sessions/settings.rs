@@ -266,3 +266,78 @@ fn settings_switch_computers_without_a_redundant_heading() -> Result<(), String>
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }
+
+#[test]
+fn projects_settings_switch_computers_and_place_github_above_folders() -> Result<(), String> {
+    let bench = Bench::new("projects-scope");
+    let _host = linked_host(&bench.home);
+    let pc_home = std::env::temp_dir().join(format!("mf-app-projects-pc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pc_home);
+    let _pc = computer(&pc_home, false);
+    let (pc_own, pc_heard) = device(&pc_home, None);
+    asked(&pc_own, gannet_proto::Call::Set { key: "name".into(), value: "The studio PC".into() })?;
+    let (_, long) = invited(&pc_own, &pc_heard)?;
+    gannet_client::join(&bench.home, &long, "The studio PC", true)?;
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.project("local-repo");
+    let remote_repo = pc_home.join("code/windows-build");
+    std::fs::create_dir_all(&remote_repo).unwrap();
+    asked(&pc_own, gannet_proto::Call::AddProject { path: remote_repo.to_string_lossy().into_owned() })?;
+    app.wait_for("label:Settings")?;
+    app.press("label:Settings")?;
+    app.wait_for("id:settings")?;
+    app.press("id:settings >> text:/^Projects$/")?;
+    app.wait_for("id:settings-body >> text:/^The studio PC$/")?;
+    app.wait_for("id:settings-body >> text:/^local-repo$/")?;
+    assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "no redundant Computer heading");
+    assert_eq!(
+        app.screen().count("id:settings-body >> text:/^windows-build$/")?,
+        0,
+        "remote projects are in their computer tab, not stacked below local projects"
+    );
+    let github = app
+        .screen()
+        .layout("id:settings-body >> label:GitHub integration")?
+        .ok_or("GitHub integration toggle is not laid out")?
+        .bounds;
+    let local_row = app
+        .screen()
+        .layout("id:settings-body >> text:/^local-repo$/")?
+        .ok_or("local-repo row is not laid out")?
+        .bounds;
+    assert!(
+        github.origin.y.0 < local_row.origin.y.0,
+        "GitHub integration ({:?}) must appear above project rows ({:?})",
+        github,
+        local_row
+    );
+    // Toggle GitHub integration off and back on for this computer.
+    app.press("id:settings-body >> label:GitHub integration")?;
+    app.press("id:settings-body >> label:GitHub integration")?;
+    app.press("id:settings-body >> text:/^The studio PC$/")?;
+    app.wait_for("id:settings-body >> text:/^windows-build$/")?;
+    assert_eq!(
+        app.screen().count("id:settings-body >> text:/^local-repo$/")?,
+        0,
+        "local projects are hidden when viewing the remote computer tab"
+    );
+    let remote_github = app
+        .screen()
+        .layout("id:settings-body >> label:GitHub integration")?
+        .ok_or("remote GitHub integration toggle is not laid out")?
+        .bounds;
+    let remote_row = app
+        .screen()
+        .layout("id:settings-body >> text:/^windows-build$/")?
+        .ok_or("windows-build row is not laid out")?
+        .bounds;
+    assert!(
+        remote_github.origin.y.0 < remote_row.origin.y.0,
+        "GitHub integration ({:?}) must appear above remote project rows ({:?})",
+        remote_github,
+        remote_row
+    );
+    let _ = std::fs::remove_dir_all(&pc_home);
+    Ok(())
+}

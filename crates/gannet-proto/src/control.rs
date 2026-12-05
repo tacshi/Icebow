@@ -137,6 +137,20 @@ pub enum Call {
     /// Merges portable cross-device config (roles and instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]
     SyncConfig { config: crate::SharedConfig },
+    /// Lists configured `@role` definitions and installed agents on this host (for MCP tools).
+    #[serde(rename = "roles.listConfigs")]
+    ListRoleConfigs {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_templates: bool,
+    },
+    /// Proposes creating, updating, or deleting a `@role` via a confirmation card in `session`.
+    #[serde(rename = "roles.configure")]
+    ConfigureRole {
+        session: SessionId,
+        proposal: crate::RoleConfigProposal,
+        #[serde(default)]
+        wait: u64,
+    },
     #[serde(rename = "sessions.option")]
     Prefer { session: SessionId, option: String, value: String },
     /// Goes on with another of the host's agents in a session that is not working: it is told

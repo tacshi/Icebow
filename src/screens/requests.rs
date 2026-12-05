@@ -112,6 +112,7 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
     request_card(
         SharedString::from(request.title),
         SharedString::from(request.what.unwrap_or_default()),
+        request.details,
         place,
         choices,
         means,
@@ -183,6 +184,7 @@ mod tests {
             choices,
             plan: Some("# Fix the tides".into()),
             questions: Vec::new(),
+            details: Vec::new(),
         };
         let plan = asked(vec![
             offered("No, keep planning", ChoiceKind::RejectOnce),

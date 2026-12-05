@@ -129,54 +129,118 @@ fn now_ms() -> u64 {
 
 const MOST_MISSED: u8 = 3;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Poll {
+    /// Still polling without a new state to publish (quietly waiting for a run, or tolerating a transient miss).
+    Waiting,
+    /// A concrete check state to publish (`None` clears a previously published running state).
+    Heard(Option<Ci>),
+}
+
+fn has_workflows(folder: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder.join(".github").join("workflows")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .path()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"))
+    })
+}
+
 pub(crate) struct Watch {
     ci: Ci,
     folder: PathBuf,
     looked: bool,
     over: bool,
+    announced: bool,
+    seen_run: bool,
     missed: u8,
 }
 
 impl Watch {
+    /// Watches a push that is already shown as running (explicit trunk watch or restored after restart).
     pub(crate) fn new(ci: Ci, folder: PathBuf) -> Self {
-        Watch { ci, folder, looked: false, over: false, missed: 0 }
+        let seen_run = !ci.url.is_empty();
+        Watch { ci, folder, looked: false, over: false, announced: true, seen_run, missed: 0 }
+    }
+
+    /// Quietly polls for a pull request's checks and only publishes `Running` once GitHub reports an actual run.
+    pub(crate) fn quiet(ci: Ci, folder: PathBuf) -> Self {
+        Watch { ci, folder, looked: false, over: false, announced: false, seen_run: false, missed: 0 }
     }
 
     pub(crate) fn commit(&self) -> &str {
         &self.ci.commit
     }
 
-    pub(crate) async fn next(&mut self) -> Option<Option<Ci>> {
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub(crate) async fn next(&mut self) -> Option<Poll> {
         if self.over {
             return None;
         }
         tokio::time::sleep(if self.looked { LOOK_EVERY } else { FIRST_LOOK }).await;
         self.looked = true;
-        let (ci, folder) = (&self.ci, &self.folder);
-        let waited = now_ms().saturating_sub(ci.since_ms);
-        let heard = match look(folder, &ci.commit).await {
+        let waited = now_ms().saturating_sub(self.ci.since_ms);
+        let saw = look(&self.folder, &self.ci.commit).await;
+        let failed = match &saw {
+            Some(Seen::Failed(runs)) => failed_jobs(&self.folder, runs).await,
+            _ => Vec::new(),
+        };
+        let workflows = has_workflows(&self.folder);
+        self.advance(saw, failed, waited, workflows)
+    }
+
+    fn advance(&mut self, saw: Option<Seen>, failed: Vec<String>, waited: u64, workflows: bool) -> Option<Poll> {
+        let ci = &self.ci;
+        match saw {
             None => {
                 self.missed = self.missed.saturating_add(1);
-                if self.missed < MOST_MISSED && waited < WATCHED_FOR { Some(ci.clone()) } else { None }
+                if self.missed < MOST_MISSED && waited < WATCHED_FOR {
+                    Some(Poll::Waiting)
+                } else {
+                    self.over = true;
+                    self.announced.then_some(Poll::Heard(None))
+                }
             }
             Some(seen) => {
                 self.missed = 0;
                 match seen {
-                    Seen::Nothing if waited < APPEARS_WITHIN => Some(ci.clone()),
-                    Seen::Nothing | Seen::Cancelled => None,
-                    Seen::Running(url) if waited < WATCHED_FOR => Some(Ci { url, ..ci.clone() }),
-                    Seen::Running(_) => None,
-                    Seen::Passed(url) => Some(Ci { state: CiState::Passed, url, ..ci.clone() }),
+                    Seen::Nothing if !self.seen_run && workflows && waited < APPEARS_WITHIN => Some(Poll::Waiting),
+                    Seen::Nothing | Seen::Cancelled => {
+                        self.over = true;
+                        self.announced.then_some(Poll::Heard(None))
+                    }
+                    Seen::Running(url) if waited < WATCHED_FOR => {
+                        self.seen_run = true;
+                        self.announced = true;
+                        Some(Poll::Heard(Some(Ci { state: CiState::Running, url, ..ci.clone() })))
+                    }
+                    Seen::Running(_) => {
+                        self.over = true;
+                        self.announced.then_some(Poll::Heard(None))
+                    }
+                    Seen::Passed(url) => {
+                        self.seen_run = true;
+                        self.announced = true;
+                        self.over = true;
+                        Some(Poll::Heard(Some(Ci { state: CiState::Passed, url, ..ci.clone() })))
+                    }
                     Seen::Failed(runs) => {
-                        let failed = failed_jobs(folder, &runs).await;
+                        self.seen_run = true;
+                        self.announced = true;
+                        self.over = true;
                         let url = runs.first().cloned().unwrap_or_default();
-                        Some(Ci { state: CiState::Failed, failed, url, ..ci.clone() })
+                        Some(Poll::Heard(Some(Ci { state: CiState::Failed, failed, url, ..ci.clone() })))
                     }
                 }
             }
-        };
-        self.over = heard.as_ref().is_none_or(|heard| heard.state != CiState::Running);
-        Some(heard)
+        }
     }
 }
 
@@ -223,5 +287,37 @@ mod tests {
              https://github.com/ada/storefront/actions/runs/1234. `gh run view 1234 --log-failed` shows why.)"
         );
         assert_eq!(run_of("https://github.com/ada/storefront/actions/runs/1234/job/9"), "1234");
+    }
+
+    #[test]
+    fn quiet_pr_watch_stays_silent_without_runs_and_stops_when_repo_has_no_workflows() {
+        let pr = PullRequest { number: 183, url: "https://github.com/ada/storefront/pull/183".into() };
+        let initial = following("gannet/w1155", pr, "7691847".into());
+
+        // Repo without `.github/workflows`: first `Seen::Nothing` ends silently without publishing Running.
+        let mut no_wf = Watch::quiet(initial.clone(), PathBuf::from("/tmp/none"));
+        assert_eq!(no_wf.advance(Some(Seen::Nothing), Vec::new(), 3_000, false), None);
+        assert!(no_wf.over);
+
+        // Repo with `.github/workflows`: waits quietly until a real run appears, then publishes Running -> Passed.
+        let mut with_wf = Watch::quiet(initial.clone(), PathBuf::from("/tmp/with-wf"));
+        assert_eq!(with_wf.advance(Some(Seen::Nothing), Vec::new(), 3_000, true), Some(Poll::Waiting));
+        assert!(!with_wf.over);
+        let run_url = "https://github.com/ada/storefront/actions/runs/99".to_owned();
+        assert_eq!(
+            with_wf.advance(Some(Seen::Running(run_url.clone())), Vec::new(), 10_000, true),
+            Some(Poll::Heard(Some(Ci { state: CiState::Running, url: run_url.clone(), ..initial.clone() })))
+        );
+        assert_eq!(
+            with_wf.advance(Some(Seen::Passed(run_url.clone())), Vec::new(), 30_000, true),
+            Some(Poll::Heard(Some(Ci { state: CiState::Passed, url: run_url, ..initial.clone() })))
+        );
+        assert!(with_wf.over);
+
+        // Already-announced watch (e.g. explicit trunk watch or restored after restart) clears immediately
+        // when the repo has no workflows and GitHub reports no runs.
+        let mut announced = Watch::new(initial, PathBuf::from("/tmp/none"));
+        assert_eq!(announced.advance(Some(Seen::Nothing), Vec::new(), 3_000, false), Some(Poll::Heard(None)));
+        assert!(announced.over);
     }
 }
