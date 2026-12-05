@@ -68,7 +68,7 @@ const RECEDED: f32 = 0.5;
 /// The project a row names: its first folder, and how many more it works in.
 fn project_line(folders: &[SharedString]) -> SharedString {
     match folders {
-        [] => "No folder".into(),
+        [] => "Chat".into(),
         [only] => only.clone(),
         [first, more @ ..] => format!("{first} +{}", more.len()).into(),
     }
@@ -586,6 +586,13 @@ mod tests {
     }
 
     #[test]
+    fn project_line_says_chat_when_empty_and_names_folders_otherwise() {
+        assert_eq!(project_line(&[]), "Chat");
+        assert_eq!(project_line(&names(&["Gannet"])), "Gannet");
+        assert_eq!(project_line(&names(&["Gannet", "aSnap"])), "Gannet +1");
+    }
+
+    #[test]
     fn stacked_provider_icons_deduplicate_keep_active_last_and_cap_at_three() {
         assert_eq!(agent_icons(&names(&["Claude Code"])), vec![Icon::Claude]);
         assert_eq!(agent_icons(&names(&["Claude Code", "Antigravity"])), vec![Icon::Claude, Icon::Antigravity]);
@@ -639,6 +646,9 @@ mod tests {
         let direct = face("w114", "Onboarding experience design", None);
         assert_eq!(row_name(&spawned), "Composer caret fix verification, Gannet w115, from w65 on ROCKYPC, Running");
         assert_eq!(row_name(&direct), "Onboarding experience design, Gannet w114, Running");
+        let mut chat_row = direct.clone();
+        chat_row.folders.clear();
+        assert_eq!(row_name(&chat_row), "Onboarding experience design, Chat w114, Running");
         let mut beside_row = spawned.clone();
         beside_row.beside = true;
         assert_eq!(
