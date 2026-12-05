@@ -16,7 +16,7 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("label:Runs in storefront")?;
-    assert_eq!(app.screen().count("text:No folder")?, 0);
+    assert_eq!(app.screen().count("text:/^Chat$/")?, 0);
     Ok(())
 }
 
