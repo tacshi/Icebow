@@ -33,6 +33,13 @@ for (const size of sizes) {
         await app.press(`text:/^${part}$/ >> nth=0`);
         await app.wait(250);
         await app.screenshot(`out/settings-${name}-${part.toLowerCase()}.png`);
+        if (part === "Projects" && (await shows(app, "id:settings-body >> text:/^The studio PC$/"))) {
+          await app.waitFor("id:settings-body >> label:GitHub integration");
+          await app.press("id:settings-body >> text:/^The studio PC$/");
+          await app.waitFor("id:settings-body >> text:/^windows-build$/");
+          await app.wait(250);
+          await app.screenshot(`out/settings-${name}-projects-remote.png`);
+        }
         if (part === "Agents" && (await shows(app, "label:/^Model: /"))) {
           await app.press("label:/^Model: / >> nth=0");
           await app.waitFor("text:/^Slower, for hard work$/");
