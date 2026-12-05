@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- JSON-encoded SessionRole when this session is a bound @role sidecar of another session.
     role_meta TEXT,
     -- Its role hooks are paused (`host::sessions::role_hooks` keeps it).
-    role_hooks_muted INTEGER
+    role_hooks_muted INTEGER,
+    pinned INTEGER NOT NULL DEFAULT 0
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -416,7 +417,7 @@ const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0)
+    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0), pinned
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -488,6 +489,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
         from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         role_hooks_muted: row.get(31)?,
+        pinned: row.get(32)?,
     })
 }
 
@@ -703,6 +705,7 @@ impl Store {
                 ("settled_turns", "INTEGER"),
                 ("role_meta", "TEXT"),
                 ("role_hooks_muted", "INTEGER"),
+                ("pinned", "INTEGER NOT NULL DEFAULT 0"),
             ] {
                 add_column(&tx, "sessions", column, kind)?;
             }
@@ -2129,11 +2132,39 @@ impl Store {
             bail!("A session that is going cannot be archived. Stop it first, or wait for it to finish.")
         }
         // Brought back, it is done again (not settled), where the person finds it.
+        // Archiving also unpins it so it leaves the Pinned group.
         let now = tx.execute(
-            "UPDATE sessions SET archived = ?2, settled = CASE WHEN ?2 THEN settled ELSE 0 END
+            "UPDATE sessions
+             SET archived = ?2,
+                 settled = CASE WHEN ?2 THEN settled ELSE 0 END,
+                 pinned = CASE WHEN ?2 THEN 0 ELSE pinned END
              WHERE id = ?1 AND archived != ?2",
             params![id, archived],
         )?;
+        if now == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn pin(&mut self, session: &SessionId, pinned: bool) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let (archived, role_meta): (bool, Option<String>) = tx
+            .query_row("SELECT archived, role_meta FROM sessions WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .with_context(|| format!("no session {}", session.0))?;
+        if pinned && archived {
+            bail!("An archived session cannot be pinned. Bring it back first.");
+        }
+        if pinned && role_meta.is_some() {
+            bail!("A role sidecar session cannot be pinned.");
+        }
+        let now = tx.execute("UPDATE sessions SET pinned = ?2 WHERE id = ?1 AND pinned != ?2", params![id, pinned])?;
         if now == 0 {
             return Ok(None);
         }
