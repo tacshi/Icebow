@@ -300,12 +300,18 @@ fn offer_from_events(pr: u64, events: &[PrWatchEvent]) -> Option<(PrOffer, Strin
 pub(super) struct CiWatch {
     shared: Arc<Shared>,
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
+    following: Mutex<HashMap<SessionId, String>>,
     wake: Arc<Notify>,
 }
 
 impl CiWatch {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { shared, remotes: Mutex::new(HashMap::new()), wake: Arc::new(Notify::new()) })
+        Arc::new(Self {
+            shared,
+            remotes: Mutex::new(HashMap::new()),
+            following: Mutex::new(HashMap::new()),
+            wake: Arc::new(Notify::new()),
+        })
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -320,6 +326,10 @@ impl CiWatch {
         self.remotes.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn following(&self) -> MutexGuard<'_, HashMap<SessionId, String>> {
+        self.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Keeps the remotes a repository had as a turn began, to see later what the turn pushed.
     pub(super) fn remember(&self, session: &SessionId, folder: &Path, remotes: files::Remotes) {
         self.remotes().insert((session.clone(), folder.to_path_buf()), remotes);
@@ -332,6 +342,7 @@ impl CiWatch {
 
     pub(super) fn forget(&self, session: &SessionId) {
         self.remotes().retain(|(of, _), _| of != session);
+        self.following().remove(session);
     }
 
     /// Wakes the PR watch loop immediately (e.g. when the person comes to Gannet or a turn ends).
@@ -365,7 +376,7 @@ impl CiWatch {
             match BranchPr::of(&folder, &pushed.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
-                    watch.start(&session, ci::following(&pushed.branch, pr, head), folder)
+                    watch.follow_pr(&session, ci::following(&pushed.branch, pr, head), folder)
                 }
                 Some(merged) if branch.merged_in(&folder, &merged).await => {}
                 Some(_) => watch.keep(&session, &ci::offered(CiState::PrOffered, pushed), &folder),
@@ -384,7 +395,7 @@ impl CiWatch {
             match BranchPr::of(&folder, &opening.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
-                    watch.start(&session, ci::following(&opening.branch, pr, head), folder)
+                    watch.follow_pr(&session, ci::following(&opening.branch, pr, head), folder)
                 }
                 _ => watch.heard(&session, &opening.commit, None),
             }
@@ -518,6 +529,7 @@ impl CiWatch {
     }
 
     fn keep(&self, session: &SessionId, ci: &Ci, folder: &Path) {
+        self.following().remove(session);
         match self.store().keep_ci(session, ci, folder) {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
             Ok(None) => {}
@@ -525,13 +537,71 @@ impl CiWatch {
         }
     }
 
-    fn start(self: &Arc<Self>, session: &SessionId, followed: Ci, folder: PathBuf) {
-        self.keep(session, &followed, &folder);
-        self.follow(session.clone(), ci::Watch::new(followed, folder));
+    /// Quietly watches a pull request commit's checks and only publishes `CiState::Running` once
+    /// GitHub reports an actual workflow run, so repos without CI never get stuck showing Running.
+    fn follow_pr(self: &Arc<Self>, session: &SessionId, followed: Ci, folder: PathBuf) {
+        self.following().insert(session.clone(), followed.commit.clone());
+        match self.store().clear_stale_ci(session, &followed.commit) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => crate::host_log!("stale CI before following PR was not cleared: {why:#}"),
+        }
+        let host = Arc::downgrade(self);
+        let session = session.clone();
+        let mut watch = ci::Watch::quiet(followed, folder);
+        tokio::spawn(async move {
+            let mut announced = false;
+            while let Some(poll) = watch.next().await {
+                let Some(host) = host.upgrade() else { return };
+                if host.following().get(&session).map(String::as_str) != Some(watch.commit()) {
+                    return;
+                }
+                let current = host.store().ci(&session).ok().flatten();
+                if current.as_ref().is_some_and(|now| now.state == CiState::Merged) {
+                    break;
+                }
+                match poll {
+                    ci::Poll::Waiting => {
+                        if current.as_ref().is_some_and(|now| now.commit != watch.commit()) {
+                            break;
+                        }
+                    }
+                    ci::Poll::Heard(Some(heard)) => {
+                        if !announced {
+                            if current.as_ref().is_some_and(|now| now.commit != watch.commit()) {
+                                break;
+                            }
+                            announced = true;
+                            host.appeared(&session, &heard, watch.folder());
+                        } else if current.is_none_or(|now| now.commit != watch.commit() || now.state != CiState::Running)
+                        {
+                            break;
+                        } else {
+                            host.heard(&session, watch.commit(), Some(&heard));
+                        }
+                    }
+                    ci::Poll::Heard(None) => {
+                        if announced
+                            && current.is_some_and(|now| now.commit == watch.commit() && now.state == CiState::Running)
+                        {
+                            host.heard(&session, watch.commit(), None);
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(host) = host.upgrade() {
+                let mut following = host.following();
+                if following.get(&session).map(String::as_str) == Some(watch.commit()) {
+                    following.remove(&session);
+                }
+            }
+        });
     }
 
     /// The person's answer to the offer to watch the CI of a push to the trunk.
     pub(super) fn answer(self: &Arc<Self>, session: &SessionId, watch: bool) -> Result<()> {
+        self.following().remove(session);
         let (watched, folder, event) = {
             let mut store = self.store();
             let pending = store.ci_pending(session)?;
@@ -695,6 +765,7 @@ impl CiWatch {
             return;
         }
         if events.iter().any(|e| matches!(e, PrWatchEvent::Closed)) {
+            self.following().remove(session);
             if let Ok(Some(ci)) = self.store().ci(session)
                 && ci.state == CiState::Running
             {
@@ -716,6 +787,18 @@ impl CiWatch {
                 self.tell(Change::Shell(ev));
             }
             return;
+        }
+
+        // Clear stale CI from an older commit when the PR head moved outside a Gannet turn.
+        if !previous.state.head_sha.is_empty()
+            && !snap.head_sha.is_empty()
+            && previous.state.head_sha != snap.head_sha
+            && let Ok(Some(ci)) = self.store().ci(session)
+            && ci.state != CiState::Merged
+            && ci.pr.as_ref().is_some_and(|p| p.number == snap.number)
+            && ci.commit != snap.head_sha
+        {
+            self.heard(session, &ci.commit, None);
         }
 
         // Clear any stale conflict offer card from before conflicts became auto-resolved.
@@ -786,6 +869,7 @@ impl CiWatch {
     /// The session's work landed: the pull request whose checks it followed is merged, and they
     /// are followed no more.
     pub(super) fn landed(&self, session: &SessionId) {
+        self.following().remove(session);
         let landed = self.store().ci_landed(session);
         match landed {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
@@ -800,15 +884,27 @@ impl CiWatch {
     fn follow(self: &Arc<Self>, session: SessionId, mut watch: ci::Watch) {
         let host = Arc::downgrade(self);
         tokio::spawn(async move {
-            while let Some(heard) = watch.next().await {
+            while let Some(poll) = watch.next().await {
                 let Some(host) = host.upgrade() else { return };
                 let watched = host.store().ci(&session).ok().flatten();
                 if watched.is_none_or(|now| now.commit != watch.commit() || now.state != CiState::Running) {
                     return;
                 }
-                host.heard(&session, watch.commit(), heard.as_ref());
+                if let ci::Poll::Heard(heard) = poll {
+                    host.heard(&session, watch.commit(), heard.as_ref());
+                }
             }
         });
+    }
+
+    fn appeared(&self, session: &SessionId, heard: &Ci, folder: &Path) {
+        let says = (heard.state == CiState::Failed).then(|| ci::says(heard));
+        let failed = says.as_deref().map(|says| Failed { says, next: ci::FIX });
+        match self.store().ci_appeared(session, heard, folder, failed) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => crate::host_log!("what CI said was not kept: {why:#}"),
+        }
     }
 
     fn heard(&self, session: &SessionId, commit: &str, heard: Option<&Ci>) {

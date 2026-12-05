@@ -1996,6 +1996,55 @@ impl Store {
         Ok(Some(event))
     }
 
+    /// Clears stale CI state (from an earlier commit or a `PrOpening` placeholder) before
+    /// quietly watching a new commit on a pull request.
+    pub(crate) fn clear_stale_ci(&mut self, session: &SessionId, commit: &str) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let now = ci_from(tx.query_row("SELECT ci FROM sessions WHERE id = ?1", [id], |row| row.get(0))?);
+        let stale = |now: &Ci| now.state != CiState::Merged && (now.commit != commit || now.state == CiState::PrOpening);
+        if !now.as_ref().is_some_and(stale) {
+            return Ok(None);
+        }
+        tx.execute("UPDATE sessions SET ci = NULL WHERE id = ?1", [id])?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Records the first observed CI run for a quietly followed pull request commit, along with any
+    /// immediate failure notice. Never overwrites an already-merged pull request.
+    pub(crate) fn ci_appeared(
+        &mut self,
+        session: &SessionId,
+        ci: &Ci,
+        folder: &Path,
+        failed: Option<Failed<'_>>,
+    ) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction()?;
+        let now = ci_from(tx.query_row("SELECT ci FROM sessions WHERE id = ?1", [id], |row| row.get(0))?);
+        if now.as_ref().is_some_and(|now| now.state == CiState::Merged) || now.as_ref() == Some(ci) {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE sessions SET ci = ?2, ci_folder = ?3, ci_told = 0 WHERE id = ?1",
+            params![id, serde_json::to_string(ci)?, folder.to_string_lossy()],
+        )?;
+        if let Some(Failed { says, next }) = failed {
+            tx.execute(
+                "UPDATE sessions SET settled = 0, updated_ms = ?2,
+                     says = CASE WHEN state IN ('done', 'stopped') THEN ?3 ELSE says END,
+                     next = CASE WHEN state = 'done' THEN ?4 ELSE next END
+                 WHERE id = ?1",
+                params![id, now_ms(), says, next],
+            )?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
     /// The session's work landed: the checks of its pull request, merged, are over.
     pub(crate) fn ci_landed(&mut self, session: &SessionId) -> Result<Option<Event>> {
         let followed =
@@ -2856,6 +2905,50 @@ mod tests {
         let trunk = Ci { pr: None, ..running.clone() };
         store.keep_ci(&session, &trunk, Path::new("/code/web")).unwrap();
         assert!(store.ci_landed(&session).unwrap().is_none(), "checks of a push to the trunk go on");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn clear_stale_ci_and_ci_appeared_manage_quiet_pr_checks_safely() {
+        let (folder, mut store) = fresh("quiet-pr-ci");
+        let session = begun(&mut store, "Resolve conflicts").id;
+        let pr = gannet_proto::PullRequest { number: 183, url: "https://github.com/ada/storefront/pull/183".into() };
+        let old = Ci {
+            state: CiState::Failed,
+            branch: "gannet/w1155".into(),
+            commit: "old-sha".into(),
+            failed: vec!["test".into()],
+            url: "https://github.com/ada/storefront/actions/runs/1".into(),
+            since_ms: 1,
+            pr: Some(pr.clone()),
+        };
+        store.keep_ci(&session, &old, Path::new("/code/web")).unwrap();
+        // New commit clears the old commit's CI instead of leaving stale Failed/Running behind.
+        assert!(store.clear_stale_ci(&session, "new-sha").unwrap().is_some());
+        assert_eq!(store.ci(&session).unwrap(), None);
+
+        // When a real run appears (even if it already failed), ci_appeared stores it and marks the session unsettled.
+        store.settle(&session, SessionState::Done, "Done.").unwrap();
+        let failed = Ci {
+            state: CiState::Failed,
+            branch: "gannet/w1155".into(),
+            commit: "new-sha".into(),
+            failed: vec!["lint".into()],
+            url: "https://github.com/ada/storefront/actions/runs/2".into(),
+            since_ms: 2,
+            pr: Some(pr),
+        };
+        let said = Failed { says: "CI failed: lint", next: "Fix CI" };
+        assert!(store.ci_appeared(&session, &failed, Path::new("/code/web"), Some(said)).unwrap().is_some());
+        let summary = store.summary(&session).unwrap().unwrap();
+        assert_eq!(summary.ci.as_ref().map(|c| c.state), Some(CiState::Failed));
+        assert_eq!(summary.says, "CI failed: lint");
+        assert_eq!(summary.next.as_deref(), Some("Fix CI"));
+
+        // Once merged, ci_appeared never overwrites Merged.
+        assert!(store.ci_landed(&session).unwrap().is_some());
+        assert!(store.ci_appeared(&session, &failed, Path::new("/code/web"), Some(said)).unwrap().is_none());
+        assert_eq!(store.ci(&session).unwrap().map(|c| c.state), Some(CiState::Merged));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

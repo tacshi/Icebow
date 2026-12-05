@@ -527,6 +527,23 @@ fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRe
     }
 }
 
+fn running_checks(session: &SessionSummary) -> Option<Ci> {
+    let ci = session.ci.as_ref().filter(|ci| ci.state == CiState::Running)?;
+    if let Some(ci_pr) = &ci.pr
+        && let Some(pr) = pull_request(session)
+        && pr.number == ci_pr.number
+    {
+        let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
+        if pr.state.eq_ignore_ascii_case("merged")
+            || pr.state.eq_ignore_ascii_case("closed")
+            || watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting)
+        {
+            return None;
+        }
+    }
+    Some(ci.clone())
+}
+
 pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
     let id = stored(id);
     let of = move || host.session(&id.get());
@@ -548,11 +565,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 .on_press(move || host.open_background(&id.get()))
         },
     );
-    let ci = computed(move || {
-        host.github_enabled()
-            .then(|| of().and_then(|session| session.ci).filter(|ci| ci.state == CiState::Running))
-            .flatten()
-    });
+    let ci = computed(move || host.github_enabled().then(|| of().as_ref().and_then(running_checks)).flatten());
     let pr = computed(move || host.github_enabled().then(|| of().as_ref().and_then(pull_request)).flatten());
     let open_pr = move || {
         if let Some(link) = pr.get_untracked() {
@@ -846,5 +859,41 @@ mod tests {
             pull_request_chip_state(&session, &pr),
             (PullRequestChipStatus::Merged, "PR #153 \u{b7} Merged".into())
         );
+    }
+
+    #[test]
+    fn running_checks_chip_yields_to_merged_closed_and_conflicting_pr_states() {
+        let mut session = session();
+        let pr = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 183,
+            title: "Add MCP role config".into(),
+            url: "https://example.com/pull/183".into(),
+            state: "open".into(),
+            repo: "tacshi/Gannet".into(),
+            head_sha: None,
+            draft: false,
+        };
+        session.links = vec![pr];
+        session.ci = Some(ci(CiState::Running, Some(183)));
+        assert!(running_checks(&session).is_some(), "open PR with active CI shows Running");
+
+        session.pr_watch = Some(PrWatchState {
+            number: 183,
+            conflicts: true,
+            mergeable: Mergeability::Conflicting,
+            ..Default::default()
+        });
+        assert!(running_checks(&session).is_none(), "merge conflicts take priority over Running");
+
+        session.pr_watch.as_mut().unwrap().conflicts = false;
+        session.pr_watch.as_mut().unwrap().mergeable = Mergeability::Mergeable;
+        assert!(running_checks(&session).is_some());
+
+        session.links[0].state = "closed".into();
+        assert!(running_checks(&session).is_none(), "closed PR never shows Running");
+
+        session.links[0].state = "merged".into();
+        assert!(running_checks(&session).is_none(), "merged PR never shows Running");
     }
 }
