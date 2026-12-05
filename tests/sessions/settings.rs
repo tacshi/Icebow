@@ -227,9 +227,42 @@ fn settings_switch_computers_without_a_redundant_heading() -> Result<(), String>
     assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "no redundant Computer heading or row label");
     app.press("text:/^The studio PC$/")?;
     app.wait_for("text:/on The studio PC/")?;
+
+    let wait_pc_settings = |what: &str, check: fn(&gannet_proto::HostSettings) -> bool| -> Result<(), String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            if let Ok(gannet_client::Update::Settings(s)) = pc_heard.recv_timeout(Duration::from_millis(50))
+                && check(&s)
+            {
+                return Ok(());
+            }
+        }
+        Err(format!("timed out waiting for PC settings: {what}"))
+    };
+
+    // Roles and Instructions are unified across devices (no per-computer switcher) and sync both ways.
+    app.press("id:settings >> text:/^Roles$/")?;
+    app.wait_for("text:/^Configured roles$/")?;
+    assert_eq!(app.screen().count("text:/^The studio PC$/")?, 0, "Roles has no per-computer switcher");
+    app.type_text("label:New role handle", "security")?;
+    app.type_text("label:New role label", "Security")?;
+    app.press("text:/^Add role$/")?;
+    app.wait_for("id:settings-role-security")?;
+    wait_pc_settings("role @security synced to PC", |s| {
+        s.roles.iter().any(|r| r.handle == "security" && r.label == "Security")
+    })?;
+
     app.press("id:settings >> text:/^Instructions$/")?;
-    app.wait_for("text:/^The studio PC$/")?;
-    assert_eq!(app.screen().count("text:/^Computer$/")?, 0, "Instructions uses the same clean computer switcher");
+    app.wait_for("text:/^Tidying up after a merge$/")?;
+    assert_eq!(app.screen().count("text:/^The studio PC$/")?, 0, "Instructions has no per-computer switcher");
+    app.type_text("label:Your own words", "Prefer short replies.")?;
+    app.press("text:/^Save$/")?;
+    wait_pc_settings("own_words synced to PC", |s| s.own_words == "Prefer short replies.")?;
+
+    // Reverse direction: an edit made directly on The studio PC syncs back to the Mac UI.
+    asked(&pc_own, gannet_proto::Call::Set { key: "instruction-off:browsing".into(), value: "true".into() })?;
+    app.wait_for("id:instruction-browsing >> text:/^Off$/")?;
+
     let _ = std::fs::remove_dir_all(&pc_home);
     Ok(())
 }

@@ -6,7 +6,8 @@ use gannet_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
     Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
     HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Key, Opener, Patched, Permissions, Project, ProjectId,
-    QuestionAnswer, Quote, Request, RoleOffer, RoleSpec, Saying, SessionId, SessionState, SessionSummary, ShownFile,
+    QuestionAnswer, Quote, Request, RoleOffer, RoleSpec, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    ShownFile,
 };
 use nsh_core::{
     file_dialog::OpenDialog,
@@ -1347,6 +1348,16 @@ impl Host {
     pub(crate) fn restore_default_roles(&self) {
         self.client.with(|client| {
             client.ask(Call::RestoreDefaultRoles {});
+        });
+    }
+
+    pub(crate) fn shared_config(&self) -> Option<SharedConfig> {
+        self.settings.with(|settings| settings.as_ref().and_then(|s| s.shared_config.clone()))
+    }
+
+    pub(crate) fn sync_config(&self, config: SharedConfig) {
+        self.client.with(|client| {
+            client.ask(Call::SyncConfig { config });
         });
     }
 

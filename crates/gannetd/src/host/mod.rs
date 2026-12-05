@@ -233,6 +233,7 @@ impl Host {
             }
             Call::SaveRole { handle, role } => setup.save_role(&handle, role).map(done),
             Call::RestoreDefaultRoles {} => setup.restore_default_roles().map(done),
+            Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::ListRoleConfigs { include_templates } => sessions.list_role_configs(include_templates),
             Call::ConfigureRole { session, proposal, wait } => {
                 let told = sessions.configure_role(&session, proposal, wait).await?;

@@ -134,6 +134,9 @@ pub enum Call {
     /// Restores built-in role templates into `<GANNET_HOME>/roles.json` (adding any missing defaults).
     #[serde(rename = "roles.restoreDefaults")]
     RestoreDefaultRoles {},
+    /// Merges portable cross-device config (roles and instructions) into this host using LWW timestamps.
+    #[serde(rename = "config.sync")]
+    SyncConfig { config: crate::SharedConfig },
     /// Lists configured `@role` definitions and installed agents on this host (for MCP tools).
     #[serde(rename = "roles.listConfigs")]
     ListRoleConfigs {

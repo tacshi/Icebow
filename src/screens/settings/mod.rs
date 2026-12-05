@@ -790,23 +790,41 @@ fn agent(desk: Desk, open: Open) -> impl IntoElement {
         .child(view().mt_8().child(welcome::from_apps(desk, open)))
 }
 
-fn instructions(desk: Desk, open: Open) -> impl IntoElement {
-    per_computer(desk, open, |host, _| instructions_on(host).into_element())
+pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
+    when(
+        move || !desk.offline_computers().is_empty(),
+        move || {
+            let text = move || {
+                let names = desk.offline_computers();
+                let joined = match names.as_slice() {
+                    [] => return SharedString::default(),
+                    [one] => format!("Changes will sync to {one} when it reconnects."),
+                    [a, b] => format!("Changes will sync to {a} and {b} when they reconnect."),
+                    many => {
+                        let list = many.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                        format!("Changes will sync to {list} when they reconnect.")
+                    }
+                };
+                SharedString::from(joined)
+            };
+            label(text, Type::Micro).text_color(|| theme().muted_foreground)
+        },
+    )
 }
 
-/// What Gannet tells each agent it starts on `host`: the pieces the person may turn off or reword
-/// from any of their devices; their own words, typed here or kept in an AGENTS.md; and how Gannet
-/// works, which stays in Gannet's words.
-fn instructions_on(host: Host) -> impl IntoElement {
-    host.look_settings();
-    let pieces = move || host.settings().map(|settings| settings.instructions).unwrap_or_default();
+/// Settings → Instructions: unified across paired computers, with the pieces the person may turn
+/// off or reword from any device; their own words, synced everywhere and followed by each
+/// computer's AGENTS.md; and how Gannet works, which stays in Gannet's words.
+fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
+    desk.look_all_settings();
+    let pieces = move || desk.synced_instructions();
     let kind =
         move |changeable: bool| move || pieces().into_iter().filter(|piece| piece.changeable == changeable).collect();
-    let own = move || SharedString::from(host.settings().map(|settings| settings.own_words).unwrap_or_default());
-    let keep = move |id: &str, words: String| host.set(&format!("instruction:{id}"), &words);
-    let switch = move |id: &str, off: bool| host.set(&format!("instruction-off:{id}"), if off { "true" } else { "" });
-    let delete = move |id: &str| host.set(&format!("instruction-deleted:{id}"), "true");
-    let restore = move |id: &str| host.set(&format!("instruction-deleted:{id}"), "");
+    let own = move || SharedString::from(desk.synced_own_words());
+    let keep = move |id: &str, words: String| desk.set_synced_instruction_words(id, words);
+    let switch = move |id: &str, off: bool| desk.set_synced_instruction_off(id, off);
+    let delete = move |id: &str| desk.set_synced_instruction_deleted(id, true);
+    let restore = move |id: &str| desk.set_synced_instruction_deleted(id, false);
     let says = move || {
         let words: usize = pieces()
             .iter()
@@ -814,13 +832,13 @@ fn instructions_on(host: Host) -> impl IntoElement {
             .map(|piece| piece.yours.as_ref().unwrap_or(&piece.gannets).split_whitespace().count())
             .sum();
         SharedString::from(format!(
-            "Gannet tells each agent it starts on {} these words, after the agent\u{2019}s own instructions: {words} \
-             words at most, fewer where a piece is not for that session. New sessions start with them; one already \
-             started keeps those it began with.",
-            called(host)
+            "Gannet tells each agent it starts these words, after the agent\u{2019}s own instructions: {words} \
+             words at most, fewer where a piece is not for that session. Instructions sync across your paired \
+             computers; new sessions start with them."
         ))
     };
     let unheard = move || {
+        let host = desk.current();
         SharedString::from(match host.settings() {
             None => format!("Asking {} what it tells its agents\u{2026}", called(host)),
             Some(_) => {
@@ -830,7 +848,13 @@ fn instructions_on(host: Host) -> impl IntoElement {
     };
     let heard = move || !pieces().is_empty();
     let file = move || {
-        let home = host.settings().map(|settings| settings.home).unwrap_or_default();
+        if desk.several() {
+            return SharedString::from(
+                "Told after all of Gannet\u{2019}s words, followed by AGENTS.md in Gannet\u{2019}s home on each \
+                 computer if you keep one.",
+            );
+        }
+        let home = desk.current().settings().map(|settings| settings.home).unwrap_or_default();
         let sep = if home.contains('\\') { '\\' } else { '/' };
         let file = if home.is_empty() {
             "AGENTS.md in Gannet\u{2019}s home".to_owned()
@@ -845,7 +869,7 @@ fn instructions_on(host: Host) -> impl IntoElement {
             own,
             SharedString::default,
             "Anything every agent here should know, such as \u{201c}Answer in French.\u{201d}",
-            move |words| host.set("own-words", &words),
+            move |words| desk.set_synced_own_words(words),
         );
         view()
             .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))
@@ -853,7 +877,7 @@ fn instructions_on(host: Host) -> impl IntoElement {
             .child(group_of("How Gannet works", workings(kind(false))))
     };
     view()
-        .child(view().mb_6().child(note(says)))
+        .child(view().mb_6().gap_2().child(note(says)).child(offline_sync_note(desk)))
         .child(when(move || !heard(), move || note(unheard)))
         .child(when(heard, all))
 }

@@ -1,51 +1,39 @@
 use gannet_proto::{
-    AgentOffer, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, built_in_role_templates,
+    RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, built_in_role_templates,
     optional_role_templates, valid_role_handle,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::{Open, called, per_computer};
+use super::{Open, offline_sync_note};
 use crate::{
     desk::Desk,
-    host::Host,
     ui::{
         Corner, Pick, STRONG, Size, Type, Variant, button, corner, danger_row_button, group_of, kept_field, kept_words,
         label, note, pick, row_button, rule, segmented_words, setting, spaced,
     },
 };
 
-/// Settings → Roles: the `@role` sidecars on each computer, their agent, access and context,
-/// with the templates to add or restore.
-pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
-    per_computer(desk, open, |host, _| roles_on(host).into_element())
-}
-
-fn save_role_with(host: Host, role: ReadSignal<RoleOffer>, mutate: impl FnOnce(&mut RoleSpec)) {
+fn save_role_with(desk: Desk, role: ReadSignal<RoleOffer>, mutate: impl FnOnce(&mut RoleSpec)) {
     let current = role.get_untracked();
     let mut spec = current.to_spec();
     mutate(&mut spec);
-    host.save_role(&current.handle, Some(spec));
+    desk.save_synced_role(&current.handle, Some(spec));
 }
 
-fn roles_on(host: Host) -> impl IntoElement {
-    host.look_settings();
-    let roles = move || host.roles();
-    let available_agents =
-        move || host.agents().into_iter().filter(|a| a.found && !a.disabled).collect::<Vec<AgentOffer>>();
+/// Settings → Roles: unified `@role` sidecars synced across paired computers, with their
+/// preferred provider, access, context, hooks, and templates to add or restore.
+pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
+    desk.look_all_settings();
+    let roles = move || desk.synced_roles();
     let expanded: Signal<Option<String>> = signal(None);
     let new_handle = signal(String::new());
     let new_label = signal(String::new());
     let new_error = signal(Option::<String>::None);
 
-    let intro = move || {
-        SharedString::from(format!(
-            "Type @handle (such as @reviewer or @brainstormer) on {} to run a read-only sidecar in the Right Stage \
-             without switching your main session\u{2019}s provider. Roles are stored in roles.json and can be edited \
-             or deleted freely.",
-            called(host)
-        ))
-    };
+    let intro = "Type @handle (such as @reviewer or @brainstormer) to run a read-only sidecar in the Right Stage \
+                 without switching your main session\u{2019}s provider. Roles sync across your paired computers \
+                 and can be edited or deleted freely.";
 
     let role_card = move |role: ReadSignal<RoleOffer>, _| {
         let handle = role.with_untracked(|r| r.handle.clone());
@@ -71,13 +59,25 @@ fn roles_on(host: Host) -> impl IntoElement {
         };
         let title = move || role.with(|r| SharedString::from(format!("@{} \u{00b7} {}", r.handle, r.label)));
         let summary = move || {
+            let (agents, total_hosts) = desk.synced_agents();
             role.with(|r| {
-                let agent = if r.ready && !r.agent_name.is_empty() {
-                    r.agent_name.clone()
-                } else if r.agent.is_some() {
-                    format!("{} (unavailable)", r.agent_name)
-                } else {
-                    "Auto".to_owned()
+                let agent = match r.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                    None => "Auto".to_owned(),
+                    Some(choice) => {
+                        match agents
+                            .iter()
+                            .find(|(offer, _)| offer.id == choice || offer.name.eq_ignore_ascii_case(choice))
+                        {
+                            Some((offer, where_at)) if total_hosts <= 1 || where_at.len() >= total_hosts => {
+                                offer.name.clone()
+                            }
+                            Some((offer, _)) => format!("{} (Auto elsewhere)", offer.name),
+                            None => {
+                                let name = if r.agent_name.is_empty() { choice } else { r.agent_name.as_str() };
+                                format!("{name} (Auto fallback)")
+                            }
+                        }
+                    }
                 };
                 let access = if r.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
                 SharedString::from(format!("{agent} \u{00b7} {access}"))
@@ -106,24 +106,29 @@ fn roles_on(host: Host) -> impl IntoElement {
             );
 
         let editor = when(is_open, move || {
-            let agents = computed(available_agents);
             let provider_choices = move || {
                 let mut choices = vec![Pick {
                     key: SharedString::default(),
                     name: "Auto (another agent)".into(),
                     about: "Picks a different installed agent than the main session.".into(),
                 }];
-                let list = agents.get();
+                let (list, total_hosts) = desk.synced_agents();
                 let current_id = role.with(|r| r.agent.clone());
                 let mut has_current = current_id.is_none();
-                for offer in list {
+                for (offer, where_at) in list {
                     if current_id.as_deref() == Some(offer.id.as_str()) {
                         has_current = true;
                     }
+                    let about = if total_hosts > 1 && where_at.len() < total_hosts {
+                        let names = where_at.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                        SharedString::from(format!("On {names} \u{00b7} falls back to Auto elsewhere"))
+                    } else {
+                        SharedString::default()
+                    };
                     choices.push(Pick {
                         key: SharedString::from(offer.id),
                         name: SharedString::from(offer.name),
-                        about: SharedString::default(),
+                        about,
                     });
                 }
                 if !has_current
@@ -131,15 +136,15 @@ fn roles_on(host: Host) -> impl IntoElement {
                 {
                     let name = role.with(|r| {
                         if r.agent_name.is_empty() {
-                            format!("{id} (unavailable)")
+                            format!("{id} (Auto fallback)")
                         } else {
-                            format!("{} (unavailable)", r.agent_name)
+                            format!("{} (Auto fallback)", r.agent_name)
                         }
                     });
                     choices.push(Pick {
                         key: SharedString::from(id),
                         name: SharedString::from(name),
-                        about: SharedString::default(),
+                        about: "Not installed on connected computers \u{00b7} falls back to Auto.".into(),
                     });
                 }
                 choices
@@ -150,7 +155,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                 move || role.with(|r| SharedString::from(r.agent.clone().unwrap_or_default())),
                 move |value: &SharedString| {
                     let next = (!value.is_empty()).then(|| value.to_string());
-                    save_role_with(host, role, |s| s.agent = next);
+                    save_role_with(desk, role, |s| s.agent = next);
                 },
             );
 
@@ -160,7 +165,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                 move || role.with(|r| r.access.as_str()),
                 move |choice| {
                     if let Some(access) = RoleAccess::parse(choice) {
-                        save_role_with(host, role, |s| s.access = access);
+                        save_role_with(desk, role, |s| s.access = access);
                     }
                 },
             );
@@ -171,7 +176,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                 move || role.with(|r| r.context_mode.as_str()),
                 move |choice| {
                     if let Some(mode) = RoleContextMode::parse(choice) {
-                        save_role_with(host, role, |s| s.context_mode = mode);
+                        save_role_with(desk, role, |s| s.context_mode = mode);
                     }
                 },
             );
@@ -190,7 +195,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                     },
                     move |choice| {
                         if let Some(mode) = RoleHookMode::parse(choice) {
-                            save_role_with(host, role, |s| s.set_hook(event, mode));
+                            save_role_with(desk, role, |s| s.set_hook(event, mode));
                         }
                     },
                 )
@@ -216,7 +221,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                         },
                         move |choice| {
                             if let Ok(lines) = choice.parse::<u32>() {
-                                save_role_with(host, role, |s| {
+                                save_role_with(desk, role, |s| {
                                     s.set_hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges, lines)
                                 });
                             }
@@ -235,7 +240,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                 move || role.with(|r| SharedString::from(r.system_prompt.clone())),
                 move || template_prompt.get(),
                 "Instructions telling this role how to inspect and respond",
-                move |text| save_role_with(host, role, |s| s.system_prompt = text),
+                move |text| save_role_with(desk, role, |s| s.system_prompt = text),
             );
 
             let default_ask = kept_field(
@@ -243,13 +248,13 @@ fn roles_on(host: Host) -> impl IntoElement {
                 move || role.with(|r| SharedString::from(r.default_ask.clone())),
                 "Used when you send a bare @role",
                 false,
-                move |text| save_role_with(host, role, |s| s.default_ask = text),
+                move |text| save_role_with(desk, role, |s| s.default_ask = text),
             );
 
             let delete_btn = danger_row_button("Delete role").on_press(move || {
                 let h = handle_key.get();
                 expanded.set(None);
-                host.save_role(&h, None);
+                desk.save_synced_role(&h, None);
             });
 
             view()
@@ -258,7 +263,7 @@ fn roles_on(host: Host) -> impl IntoElement {
                 .pb_3()
                 .child(setting(
                     "Provider",
-                    "Auto picks another installed agent for a second opinion.",
+                    "Auto picks another installed agent for a second opinion. Falls back to Auto if a pinned provider isn\u{2019}t installed on a computer.",
                     provider_control,
                 ))
                 .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control))
@@ -311,7 +316,7 @@ fn roles_on(host: Host) -> impl IntoElement {
             }
             let lbl = new_label.get_untracked().trim().to_owned();
             new_error.set(None);
-            host.save_role(
+            desk.save_synced_role(
                 &raw,
                 Some(RoleSpec {
                     label: lbl,
@@ -383,18 +388,21 @@ fn roles_on(host: Host) -> impl IntoElement {
                     .map(|(h, spec)| {
                         let caption = format!("Add @{} template", h);
                         button(Variant::Default, Size::Sm, caption)
-                            .on_press(move || host.save_role(&h, Some(spec.clone())))
+                            .on_press(move || desk.save_synced_role(&h, Some(spec.clone())))
                             .into_element()
                     })
                     .collect();
-                actions
-                    .push(row_button("Restore defaults").on_press(move || host.restore_default_roles()).into_element());
+                actions.push(
+                    row_button("Restore defaults")
+                        .on_press(move || desk.restore_default_synced_roles())
+                        .into_element(),
+                );
                 view().flex_row().flex_wrap().items_center().gap_2().pt_1().children(actions).into_element()
             }))
     };
 
     view()
-        .child(view().mb_6().child(note(intro)))
+        .child(view().mb_6().gap_2().child(note(intro)).child(offline_sync_note(desk)))
         .child(group_of(
             "Configured roles",
             spaced(

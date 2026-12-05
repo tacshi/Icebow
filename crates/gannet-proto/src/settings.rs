@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub const AGENT_AUTO: &str = "auto";
@@ -366,6 +368,10 @@ pub struct HostSettings {
     /// is turned off on this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_disabled: bool,
+    /// Cross-device LWW sync snapshot for portable user configuration (roles + instructions).
+    /// `None` when talking to an older host that does not support config sync yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_config: Option<SharedConfig>,
 }
 
 /// How far bringing sessions in has come: `done` of `of`.
@@ -1067,6 +1073,141 @@ pub fn optional_role_templates() -> Vec<(String, RoleSpec)> {
     )]
 }
 
+/// One synced `@role` entry with LWW timestamp and tombstone (`spec: None` = deleted).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoleSyncEntry {
+    /// Milliseconds since Unix epoch when this handle was last edited or deleted.
+    /// Built-in seeded defaults start at `0` so any real edit or deletion on another device wins.
+    #[serde(default)]
+    pub updated_ms: u64,
+    /// `Some(spec)` when active, `None` when deleted (tombstone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<RoleSpec>,
+}
+
+/// Synced LWW state of one changeable Gannet instruction piece.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedPiece {
+    /// Milliseconds since Unix epoch when this piece was last changed. `0` means untouched default.
+    #[serde(default)]
+    pub updated_ms: u64,
+    /// The person's replacement words, or `None` when using Gannet's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yours: Option<String>,
+    /// Gannet's words at the time `yours` was written (used for `moved` detection).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+/// Synced LWW text value (used for the person's own global instructions).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedText {
+    /// Milliseconds since Unix epoch when this text was last changed. `0` means untouched default.
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+fn is_default_synced_text(v: &SyncedText) -> bool {
+    v.updated_ms == 0 && v.text.is_empty()
+}
+
+/// Portable cross-device LWW sync snapshot for user settings (roles + instructions).
+///
+/// Merging two `SharedConfig` values is commutative, associative, and idempotent:
+/// newer `updated_ms` wins per key, with a deterministic tie-breaker on equal timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SharedConfig {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, RoleSyncEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instructions: BTreeMap<String, SyncedPiece>,
+    #[serde(default, skip_serializing_if = "is_default_synced_text")]
+    pub own_words: SyncedText,
+}
+
+fn lww_wins<T: Serialize + PartialEq>(current_ms: u64, current: &T, incoming_ms: u64, incoming: &T) -> bool {
+    if current == incoming {
+        return false;
+    }
+    match incoming_ms.cmp(&current_ms) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            // Deterministic tie-breaker so convergence is commutative even on identical timestamps.
+            let a = serde_json::to_string(current).unwrap_or_default();
+            let b = serde_json::to_string(incoming).unwrap_or_default();
+            b > a
+        }
+    }
+}
+
+impl SharedConfig {
+    /// Merges `incoming` into `self` using per-entry LWW rules.
+    /// Returns `true` if `self` changed.
+    pub fn merge(&mut self, incoming: &SharedConfig) -> bool {
+        let mut changed = false;
+
+        for (raw_handle, incoming_entry) in &incoming.roles {
+            let handle = raw_handle.trim().to_ascii_lowercase();
+            if !valid_role_handle(&handle) {
+                continue;
+            }
+            match self.roles.get(&handle) {
+                None => {
+                    if incoming_entry.updated_ms > 0 || incoming_entry.spec.is_some() {
+                        self.roles.insert(handle, incoming_entry.clone());
+                        changed = true;
+                    }
+                }
+                Some(current) => {
+                    if lww_wins(current.updated_ms, current, incoming_entry.updated_ms, incoming_entry) {
+                        self.roles.insert(handle, incoming_entry.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        for (id, incoming_piece) in &incoming.instructions {
+            if id.trim().is_empty() {
+                continue;
+            }
+            match self.instructions.get(id) {
+                None => {
+                    // Only adopt a default/untouched entry if it actually has non-zero timestamp or state.
+                    if incoming_piece.updated_ms > 0
+                        || incoming_piece.yours.is_some()
+                        || incoming_piece.off
+                        || incoming_piece.deleted
+                    {
+                        self.instructions.insert(id.clone(), incoming_piece.clone());
+                        changed = true;
+                    }
+                }
+                Some(current) => {
+                    if lww_wins(current.updated_ms, current, incoming_piece.updated_ms, incoming_piece) {
+                        self.instructions.insert(id.clone(), incoming_piece.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if lww_wins(self.own_words.updated_ms, &self.own_words, incoming.own_words.updated_ms, &incoming.own_words) {
+            self.own_words = incoming.own_words.clone();
+            changed = true;
+        }
+
+        changed
+    }
+}
+
 #[cfg(test)]
 mod role_tests {
     use super::*;
@@ -1097,5 +1238,54 @@ mod role_tests {
             assert!(!spec.system_prompt.is_empty());
             assert!(!spec.default_ask.is_empty());
         }
+    }
+
+    #[test]
+    fn shared_config_lww_merge_is_commutative_idempotent_and_handles_tombstones() {
+        let rev_seed = RoleSpec { label: "Reviewer".into(), ..RoleSpec::default() };
+        let rev_edited = RoleSpec { label: "Strict Reviewer".into(), agent: Some("codex-acp".into()), ..RoleSpec::default() };
+        let sec = RoleSpec { label: "Security".into(), ..RoleSpec::default() };
+
+        let mut mac = SharedConfig::default();
+        mac.roles.insert("reviewer".into(), RoleSyncEntry { updated_ms: 2_000, spec: Some(rev_edited.clone()) });
+        mac.roles.insert("brainstormer".into(), RoleSyncEntry { updated_ms: 3_000, spec: None }); // deleted on Mac
+        mac.roles.insert("security".into(), RoleSyncEntry { updated_ms: 4_000, spec: Some(sec.clone()) });
+        mac.instructions.insert(
+            "tidying".into(),
+            SyncedPiece { updated_ms: 2_500, yours: Some("Keep branches.".into()), from: "orig".into(), off: false, deleted: false },
+        );
+        mac.own_words = SyncedText { updated_ms: 1_500, text: "Answer in French.".into() };
+
+        let mut pc = SharedConfig::default();
+        pc.roles.insert("reviewer".into(), RoleSyncEntry { updated_ms: 0, spec: Some(rev_seed.clone()) });
+        pc.roles.insert("brainstormer".into(), RoleSyncEntry { updated_ms: 0, spec: Some(rev_seed) });
+        pc.instructions.insert(
+            "browsing".into(),
+            SyncedPiece { updated_ms: 5_000, yours: None, from: String::new(), off: true, deleted: false },
+        );
+        pc.own_words = SyncedText { updated_ms: 2_000, text: String::new() }; // cleared later on PC
+
+        let mut mac_then_pc = mac.clone();
+        assert!(mac_then_pc.merge(&pc));
+        assert!(!mac_then_pc.merge(&pc), "merge must be idempotent");
+
+        let mut pc_then_mac = pc.clone();
+        assert!(pc_then_mac.merge(&mac));
+        assert!(!pc_then_mac.merge(&mac), "merge must be idempotent");
+
+        assert_eq!(mac_then_pc, pc_then_mac, "merge must be commutative");
+        assert_eq!(mac_then_pc.roles["reviewer"].spec.as_ref(), Some(&rev_edited));
+        assert_eq!(mac_then_pc.roles["brainstormer"].spec, None, "deletion tombstone must beat seed");
+        assert_eq!(mac_then_pc.roles["security"].spec.as_ref(), Some(&sec));
+        assert_eq!(mac_then_pc.instructions["tidying"].yours.as_deref(), Some("Keep branches."));
+        assert!(mac_then_pc.instructions["browsing"].off);
+        assert_eq!(mac_then_pc.own_words.text, "", "later clearing of own_words must beat earlier text");
+        assert_eq!(mac_then_pc.own_words.updated_ms, 2_000);
+
+        // Restoring brainstormer later (t=6000) beats the earlier tombstone (t=3000).
+        let mut restore = SharedConfig::default();
+        restore.roles.insert("brainstormer".into(), RoleSyncEntry { updated_ms: 6_000, spec: Some(sec.clone()) });
+        assert!(mac_then_pc.merge(&restore));
+        assert_eq!(mac_then_pc.roles["brainstormer"].spec.as_ref(), Some(&sec));
     }
 }

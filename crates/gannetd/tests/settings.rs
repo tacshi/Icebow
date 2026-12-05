@@ -1598,4 +1598,65 @@ mod roles {
         assert_eq!(sidecar.agent, "ReviewerAgent");
         assert!(sidecar.title.contains("Brainstormer"), "{}", sidecar.title);
     }
+
+    #[test]
+    fn sync_config_merges_roles_and_instructions_and_falls_back_when_pinned_provider_is_missing() {
+        let mac_home = home("sync-mac");
+        let pc_home = home("sync-pc");
+        let _mac = role_host(&mac_home);
+        let _pc = role_host(&pc_home);
+        let (mac, mac_updates) = device(&mac_home);
+        let (pc, pc_updates) = device(&pc_home);
+        connected(&mac_updates);
+        connected(&pc_updates);
+
+        // Mac edits @reviewer (pinning an agent not installed on PC), deletes @brainstormer,
+        // customizes an instruction, and sets own-words.
+        assert!(mac.does(Call::SaveRole {
+            handle: "reviewer".into(),
+            role: Some(RoleSpec {
+                label: "Cross-Device Reviewer".into(),
+                agent: Some("only-on-other-box-acp".into()),
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::DiffAndGoal,
+                ..RoleSpec::default()
+            }),
+        }));
+        assert!(mac.does(Call::SaveRole { handle: "brainstormer".into(), role: None }));
+        assert!(mac.does(super::set("instruction:tidying", "Never delete branches.")));
+        assert!(mac.does(super::set("instruction-off:browsing", "true")));
+        assert!(mac.does(super::set("own-words", "Answer concisely.")));
+
+        let mac_settings = super::settings_where(&mac_updates, |s| {
+            s.own_words == "Answer concisely."
+                && s.roles.iter().any(|r| r.handle == "reviewer" && r.label == "Cross-Device Reviewer")
+                && !s.roles.iter().any(|r| r.handle == "brainstormer")
+                && s.instructions.iter().any(|p| p.id == "browsing" && p.off)
+        });
+        let mac_cfg = mac_settings.shared_config.expect("host advertises shared_config");
+
+        // Push Mac's snapshot to PC via config.sync.
+        assert!(pc.does(Call::SyncConfig { config: mac_cfg.clone() }));
+        let pc_settings = super::settings_where(&pc_updates, |s| {
+            s.own_words == "Answer concisely."
+                && s.roles.iter().any(|r| r.handle == "reviewer" && r.label == "Cross-Device Reviewer")
+                && !s.roles.iter().any(|r| r.handle == "brainstormer")
+                && s.instructions.iter().any(|p| p.id == "tidying" && p.yours.as_deref() == Some("Never delete branches."))
+                && s.instructions.iter().any(|p| p.id == "browsing" && p.off)
+        });
+        assert!(pc_settings.shared_config.is_some());
+
+        // Invoking @reviewer on PC falls back cleanly to an installed agent even though
+        // `only-on-other-box-acp` is not installed on PC.
+        assert!(pc.does(Call::InvokeRole(InvokeRole {
+            role: "reviewer".into(),
+            text: "Inspect this".into(),
+            ..InvokeRole::default()
+        })));
+        let child = until(&pc_updates, |u| match u {
+            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            _ => None,
+        });
+        sessions_when(&pc_updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+    }
 }
