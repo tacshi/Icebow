@@ -171,12 +171,22 @@ impl HostBridge for HostPluginBridge {
         roots
     }
 
-    fn enqueue_outbox_event(&self, event: &str, session: Option<&SessionId>, payload: &Value) -> Result<u64> {
-        self.shared.store().enqueue_plugin_event(event, session, payload)
+    fn enqueue_outbox_event(
+        &self,
+        event: &str,
+        session: Option<&SessionId>,
+        payload: &Value,
+        active_plugins: &[String],
+    ) -> Result<u64> {
+        self.shared.store().enqueue_plugin_event(event, session, payload, active_plugins)
     }
 
     fn ensure_outbox_cursor(&self, plugin: &str) -> Result<u64> {
         self.shared.store().ensure_plugin_cursor(plugin)
+    }
+
+    fn reseed_outbox_cursor(&self, plugin: &str) -> Result<u64> {
+        self.shared.store().reseed_plugin_cursor_to_head(plugin)
     }
 
     fn pending_outbox_events(&self, plugin: &str, limit: usize) -> Result<Vec<crate::store::plugins::OutboxEvent>> {
@@ -187,8 +197,20 @@ impl HostBridge for HostPluginBridge {
         self.shared.store().ack_plugin_event(plugin, seq)
     }
 
+    fn record_outbox_failure(&self, plugin: &str, seq: u64) -> Result<u32> {
+        self.shared.store().record_plugin_event_failure(plugin, seq)
+    }
+
     fn delete_outbox_cursor(&self, plugin: &str) -> Result<()> {
         self.shared.store().delete_plugin_cursor(plugin)
+    }
+
+    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
+        self.shared.store().set_session_plugin_origin(session, plugin)
+    }
+
+    fn session_origin(&self, session: &SessionId) -> Result<Option<String>> {
+        self.shared.store().session_plugin_origin(session)
     }
 
     fn session_post_card(&self, session: &SessionId, card: &alton_proto::Item) -> Result<()> {
@@ -249,11 +271,19 @@ impl HostBridge for HostPluginBridge {
         &self,
         plugin: &str,
         schedule_id: &str,
+        expected_scheduled_ms: u64,
         last_run_ms: u64,
         next_run_ms: u64,
         status: &str,
     ) -> Result<()> {
-        self.shared.store().update_plugin_schedule_run(plugin, schedule_id, last_run_ms, next_run_ms, status)
+        self.shared.store().update_plugin_schedule_run(
+            plugin,
+            schedule_id,
+            expected_scheduled_ms,
+            last_run_ms,
+            next_run_ms,
+            status,
+        )
     }
 
     fn schedule_delete(&self, plugin: &str, schedule_id: &str) -> Result<bool> {
@@ -278,7 +308,7 @@ impl HostBridge for HostPluginBridge {
 
     fn report_quota(&self, plugin: &str, agent_id: &str, quota: alton_proto::AgentQuota) -> Result<()> {
         if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
-            mgr.record_provider_quota(plugin, agent_id, quota);
+            mgr.record_provider_quota(plugin, agent_id, quota)?;
         }
         Ok(())
     }
@@ -473,9 +503,24 @@ impl Host {
         });
     }
 
+    /// Returns true if `pid` belongs to an active plugin subprocess or its process group.
+    pub(crate) fn is_plugin_peer_pid(&self, pid: u32) -> bool {
+        self.plugins.is_plugin_peer_pid(pid)
+    }
+
+    /// Gracefully terminates managed plugin subprocesses on daemon exit.
+    pub(crate) async fn shutdown(&self) {
+        self.plugins.shutdown().await;
+    }
+
     /// Answers a call from the host's own screen, or from the device `from` elsewhere.
+    #[allow(dead_code)]
     pub(crate) async fn answer(&self, call: Call, from: Option<&DeviceId>) -> Result<Value> {
         let screen = if from.is_some() { Screen::Elsewhere } else { Screen::Own };
+        self.answer_on(call, from, screen).await
+    }
+
+    pub(crate) async fn answer_on(&self, call: Call, from: Option<&DeviceId>, screen: Screen) -> Result<Value> {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
@@ -581,27 +626,31 @@ impl Host {
                 Ok(json!({ "removed": removed, "plugins": self.plugins.list() }))
             }
             Call::ReloadPlugin { plugin } => {
+                own_screen(screen, "Plugins are reloaded")?;
                 let summary = self.plugins.reload(&plugin).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::SetPluginEnabled { plugin, enabled } => {
+                own_screen(screen, "Plugins are enabled or disabled")?;
                 let summary = self.plugins.set_enabled(&plugin, enabled).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::SetPluginConfig { plugin, key, value } => {
+                own_screen(screen, "Plugin settings are changed")?;
                 let summary = self.plugins.set_config(&plugin, &key, value).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::SetPluginSecret { plugin, key, value } => {
+                own_screen(screen, "Plugin secrets are changed")?;
                 let summary = self.plugins.set_secret(&plugin, &key, value.as_deref())?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::QueryPluginSource { prefix, query, session } => {
-                let items = self.plugins.query_source(&prefix, &query, session.as_ref()).await?;
+                let items = self.plugins.query_source_autocomplete(&prefix, &query, session.as_ref()).await;
                 Ok(json!({ "prefix": prefix, "query": query, "source_items": items }))
             }
             Call::PluginCardAction { session, plugin, card_id, action_id, payload } => {
@@ -609,6 +658,7 @@ impl Host {
                 Ok(json!({ "result": result }))
             }
             Call::PluginCall { plugin, session, canvas, method, params, .. } => {
+                own_screen(screen, "Plugin canvas actions run")?;
                 let result =
                     self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
                 Ok(json!({ "result": result }))
@@ -1095,6 +1145,7 @@ impl Host {
 
     pub(crate) fn settings(&self) -> HostSettings {
         let mut s = self.setup.settings();
+        s.supports_plugins = true;
         s.plugins = self.plugins.list();
         s
     }

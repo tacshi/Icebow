@@ -145,6 +145,7 @@ pub(crate) enum Ask {
         text: String,
         files: Vec<PathBuf>,
         chosen: Vec<(String, String)>,
+        origin_plugin: Option<String>,
     },
     Choose(Vec<(String, String)>),
     Steer {

@@ -384,7 +384,7 @@ impl Sessions {
             let _ = self.asking.end(&child, SessionState::Stopped, &why.to_string());
             why
         };
-        let (turn_of, ask) = self.turn_ask(&child, &asked_for_role, files, of).map_err(fail_back)?;
+        let (turn_of, ask) = self.turn_ask(&child, &asked_for_role, files, of, None).map_err(fail_back)?;
         self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
 
         Ok(json!({

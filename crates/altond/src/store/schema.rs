@@ -186,6 +186,13 @@ CREATE TABLE IF NOT EXISTS plugin_outbox (
 CREATE TABLE IF NOT EXISTS plugin_cursors (
     plugin TEXT PRIMARY KEY,
     last_seq INTEGER NOT NULL DEFAULT 0,
+    failed_seq INTEGER NOT NULL DEFAULT 0,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_plugin_origins (
+    session_id TEXT PRIMARY KEY,
+    plugin TEXT NOT NULL,
     updated_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS session_plugin_links (

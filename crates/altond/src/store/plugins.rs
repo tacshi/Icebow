@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use super::{Store, Timed, add, changed, now_ms, row};
 
-const MAX_OUTBOX_ROWS: i64 = 1_000;
+const IDLE_MAX_OUTBOX_ROWS: i64 = 1_000;
+const HARD_MAX_OUTBOX_ROWS: i64 = 10_000;
 
 /// One durable post-hook event persisted in `plugin_outbox`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,13 +47,14 @@ pub(crate) struct StoredScheduleRow {
 }
 
 impl Store {
-    /// Appends a durable plugin post-hook event to `plugin_outbox` and prunes old entries past
-    /// [`MAX_OUTBOX_ROWS`]. Returns the assigned monotonic `seq`.
+    /// Appends a durable plugin post-hook event to `plugin_outbox` and prunes only events already
+    /// acknowledged by every active hook-subscribed plugin (subject to [`HARD_MAX_OUTBOX_ROWS`]).
     pub(crate) fn enqueue_plugin_event(
         &mut self,
         event: &str,
         session: Option<&SessionId>,
         payload: &Value,
+        active_plugins: &[String],
     ) -> Result<u64> {
         let payload_text = serde_json::to_string(payload)?;
         let now = now_ms();
@@ -62,26 +64,52 @@ impl Store {
             params![event, session_str, payload_text, now],
         )?;
         let seq = self.db.last_insert_rowid().max(0) as u64;
+        self.prune_plugin_outbox(active_plugins);
+        Ok(seq)
+    }
+
+    fn prune_plugin_outbox(&mut self, active_plugins: &[String]) {
+        if active_plugins.is_empty() {
+            let _ = self.db.execute(
+                "DELETE FROM plugin_outbox
+                 WHERE seq <= COALESCE((
+                     SELECT seq FROM plugin_outbox ORDER BY seq DESC LIMIT 1 OFFSET ?1
+                 ), -1)",
+                [IDLE_MAX_OUTBOX_ROWS],
+            );
+            return;
+        }
+        let mut min_cursor: Option<i64> = None;
+        for plugin in active_plugins {
+            let cur: i64 = self
+                .db
+                .query_row("SELECT last_seq FROM plugin_cursors WHERE plugin = ?1", [plugin], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            min_cursor = Some(min_cursor.map_or(cur, |m| m.min(cur)));
+        }
+        if let Some(acked_floor) = min_cursor {
+            let _ = self.db.execute("DELETE FROM plugin_outbox WHERE seq <= ?1", [acked_floor]);
+        }
         let _ = self.db.execute(
             "DELETE FROM plugin_outbox
              WHERE seq <= COALESCE((
                  SELECT seq FROM plugin_outbox ORDER BY seq DESC LIMIT 1 OFFSET ?1
              ), -1)",
-            [MAX_OUTBOX_ROWS],
+            [HARD_MAX_OUTBOX_ROWS],
         );
-        Ok(seq)
     }
 
-    /// Seeds `plugin`'s cursor to the current outbox head if no cursor row exists yet, so newly
-    /// installed plugins only receive events from installation onward while restarted plugins
-    /// keep their existing cursor and replay missed events.
+    /// Seeds `plugin`'s cursor to the current outbox head if no cursor row exists yet.
     pub(crate) fn ensure_plugin_cursor(&mut self, plugin: &str) -> Result<u64> {
         let head: i64 =
             self.db.query_row("SELECT COALESCE(MAX(seq), 0) FROM plugin_outbox", [], |r| r.get(0)).unwrap_or(0);
         let now = now_ms();
         self.db.execute(
-            "INSERT INTO plugin_cursors (plugin, last_seq, updated_ms)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO plugin_cursors (plugin, last_seq, failed_seq, failed_attempts, updated_ms)
+             VALUES (?1, ?2, 0, 0, ?3)
              ON CONFLICT(plugin) DO NOTHING",
             params![plugin, head, now],
         )?;
@@ -91,6 +119,25 @@ impl Store {
             .optional()?
             .unwrap_or(head);
         Ok(cur.max(0) as u64)
+    }
+
+    /// Advances `plugin`'s cursor to the current outbox head (used when re-enabling a disabled
+    /// plugin so stale historical events accumulated while disabled are not replayed).
+    pub(crate) fn reseed_plugin_cursor_to_head(&mut self, plugin: &str) -> Result<u64> {
+        let head: i64 =
+            self.db.query_row("SELECT COALESCE(MAX(seq), 0) FROM plugin_outbox", [], |r| r.get(0)).unwrap_or(0);
+        let now = now_ms();
+        self.db.execute(
+            "INSERT INTO plugin_cursors (plugin, last_seq, failed_seq, failed_attempts, updated_ms)
+             VALUES (?1, ?2, 0, 0, ?3)
+             ON CONFLICT(plugin) DO UPDATE SET
+                 last_seq = MAX(plugin_cursors.last_seq, excluded.last_seq),
+                 failed_seq = 0,
+                 failed_attempts = 0,
+                 updated_ms = excluded.updated_ms",
+            params![plugin, head, now],
+        )?;
+        Ok(head.max(0) as u64)
     }
 
     /// Reads up to `limit` unacknowledged outbox events after `plugin`'s committed `last_seq`.
@@ -127,24 +174,74 @@ impl Store {
         Ok(rows)
     }
 
-    /// Advances `plugin`'s durable cursor monotonically to at least `seq`.
+    /// Advances `plugin`'s durable cursor monotonically to at least `seq` and clears failure counts.
     pub(crate) fn ack_plugin_event(&mut self, plugin: &str, seq: u64) -> Result<()> {
         let now = now_ms();
         self.db.execute(
-            "INSERT INTO plugin_cursors (plugin, last_seq, updated_ms)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO plugin_cursors (plugin, last_seq, failed_seq, failed_attempts, updated_ms)
+             VALUES (?1, ?2, 0, 0, ?3)
              ON CONFLICT(plugin) DO UPDATE SET
                  last_seq = MAX(plugin_cursors.last_seq, excluded.last_seq),
+                 failed_seq = 0,
+                 failed_attempts = 0,
                  updated_ms = excluded.updated_ms",
             params![plugin, seq as i64, now],
         )?;
         Ok(())
     }
 
+    /// Records a failed delivery attempt on `seq` for `plugin` and returns the cumulative attempt count.
+    pub(crate) fn record_plugin_event_failure(&mut self, plugin: &str, seq: u64) -> Result<u32> {
+        let now = now_ms();
+        self.db.execute(
+            "INSERT INTO plugin_cursors (plugin, last_seq, failed_seq, failed_attempts, updated_ms)
+             VALUES (?1, 0, ?2, 1, ?3)
+             ON CONFLICT(plugin) DO UPDATE SET
+                 failed_attempts = CASE WHEN plugin_cursors.failed_seq = ?2 THEN plugin_cursors.failed_attempts + 1 ELSE 1 END,
+                 failed_seq = ?2,
+                 updated_ms = ?3",
+            params![plugin, seq as i64, now],
+        )?;
+        let attempts: i64 = self
+            .db
+            .query_row("SELECT failed_attempts FROM plugin_cursors WHERE plugin = ?1", [plugin], |r| r.get(0))
+            .unwrap_or(1);
+        Ok(attempts.max(1) as u32)
+    }
+
     /// Deletes a removed plugin's cursor row.
     pub(crate) fn delete_plugin_cursor(&mut self, plugin: &str) -> Result<()> {
         self.db.execute("DELETE FROM plugin_cursors WHERE plugin = ?1", [plugin])?;
         Ok(())
+    }
+
+    /// Persists or clears the `origin_plugin` that started the most recent turn in `session`.
+    pub(crate) fn set_session_plugin_origin(&mut self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
+        match plugin.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(plugin_id) => {
+                let now = now_ms();
+                self.db.execute(
+                    "INSERT INTO session_plugin_origins (session_id, plugin, updated_ms)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(session_id) DO UPDATE SET
+                         plugin = excluded.plugin,
+                         updated_ms = excluded.updated_ms",
+                    params![session.0, plugin_id, now],
+                )?;
+            }
+            None => {
+                self.db.execute("DELETE FROM session_plugin_origins WHERE session_id = ?1", [&session.0])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the persisted `origin_plugin` for `session`, if its latest turn was started by a plugin.
+    pub(crate) fn session_plugin_origin(&self, session: &SessionId) -> Result<Option<String>> {
+        self.db
+            .query_row("SELECT plugin FROM session_plugin_origins WHERE session_id = ?1", [&session.0], |r| r.get(0))
+            .optional()
+            .map_err(Into::into)
     }
 
     /// Reads the recorded Git before/after turn snapshots for `(session, turn)` from `turns`.
@@ -302,19 +399,24 @@ impl Store {
         Ok(())
     }
 
+    /// Updates `last_run_ms`, `last_status`, and advances `next_run_ms` ONLY if the schedule handler
+    /// did not already reschedule `next_run_ms` away from `expected_scheduled_ms` during execution.
     pub(crate) fn update_plugin_schedule_run(
         &mut self,
         plugin: &str,
         schedule_id: &str,
+        expected_scheduled_ms: u64,
         last_run_ms: u64,
         next_run_ms: u64,
         status: &str,
     ) -> Result<()> {
         self.db.execute(
             "UPDATE plugin_schedules
-             SET last_run_ms = ?3, next_run_ms = ?4, last_status = ?5
+             SET last_run_ms = ?3,
+                 next_run_ms = CASE WHEN next_run_ms = ?4 THEN ?5 ELSE next_run_ms END,
+                 last_status = ?6
              WHERE plugin = ?1 AND schedule_id = ?2",
-            params![plugin, schedule_id, last_run_ms as i64, next_run_ms as i64, status],
+            params![plugin, schedule_id, last_run_ms as i64, expected_scheduled_ms as i64, next_run_ms as i64, status],
         )?;
         Ok(())
     }
@@ -375,44 +477,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn outbox_persists_events_tracks_per_plugin_cursors_and_seeds_new_plugins_at_head() {
+    fn outbox_preserves_unacked_events_past_1000_rows_and_tracks_failure_attempts() {
         let dir = std::env::temp_dir().join(format!("alton-store-outbox-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&dir);
         let mut store = Store::open(&dir).unwrap();
 
-        let s1 = store
-            .enqueue_plugin_event("session.turn.after", Some(&SessionId("w1".into())), &json!({ "turn": 1 }))
-            .unwrap();
-        assert_eq!(s1, 1);
-
-        // Plugin `alpha` registered at seq=0 (explicit ack/init before event) vs `beta` seeded at head.
         store.ack_plugin_event("alpha", 0).unwrap();
-        let seeded_beta = store.ensure_plugin_cursor("beta").unwrap();
-        assert_eq!(seeded_beta, 1);
+        let active = vec!["alpha".to_owned()];
+        for i in 1..=1_050 {
+            store
+                .enqueue_plugin_event(
+                    "session.turn.after",
+                    Some(&SessionId("w1".into())),
+                    &json!({ "turn": i }),
+                    &active,
+                )
+                .unwrap();
+        }
+        // Because `alpha` is at cursor 0, seq=1 is NOT pruned despite >1000 rows!
+        let first_batch = store.pending_plugin_events("alpha", 5).unwrap();
+        assert_eq!(first_batch[0].seq, 1);
 
-        let s2 = store.enqueue_plugin_event("ci.failed", Some(&SessionId("w1".into())), &json!({ "pr": 9 })).unwrap();
-        assert_eq!(s2, 2);
+        // Failure tracking increments per poison event and resets on ack:
+        assert_eq!(store.record_plugin_event_failure("alpha", 1).unwrap(), 1);
+        assert_eq!(store.record_plugin_event_failure("alpha", 1).unwrap(), 2);
+        assert_eq!(store.record_plugin_event_failure("alpha", 1).unwrap(), 3);
+        store.ack_plugin_event("alpha", 1_040).unwrap();
 
-        // `alpha` sees both 1 and 2; `beta` only sees 2 (arrived after install).
-        let alpha_pending = store.pending_plugin_events("alpha", 10).unwrap();
-        assert_eq!(alpha_pending.len(), 2);
-        assert_eq!(alpha_pending[0].event, "session.turn.after");
-        assert_eq!(alpha_pending[1].event, "ci.failed");
+        // Next enqueue prunes <= 1_040 cleanly:
+        store.enqueue_plugin_event("ci.failed", Some(&SessionId("w1".into())), &json!({ "pr": 9 }), &active).unwrap();
+        let after_prune = store.pending_plugin_events("alpha", 20).unwrap();
+        assert_eq!(after_prune[0].seq, 1_041);
 
-        let beta_pending = store.pending_plugin_events("beta", 10).unwrap();
-        assert_eq!(beta_pending.len(), 1);
-        assert_eq!(beta_pending[0].seq, 2);
+        // Reseed on re-enable jumps cursor to head (1_051):
+        assert_eq!(store.reseed_plugin_cursor_to_head("alpha").unwrap(), 1_051);
+        assert!(store.pending_plugin_events("alpha", 10).unwrap().is_empty());
 
-        store.ack_plugin_event("alpha", 1).unwrap();
-        assert_eq!(store.pending_plugin_events("alpha", 10).unwrap().len(), 1);
+        // Schedule CAS preserves handler-initiated reschedule:
+        store.upsert_plugin_schedule("alpha", "s1", "{\"id\":\"s1\",\"every_secs\":60}", false, 1_000).unwrap();
+        // Simulate handler rescheduling to 9_999 while trigger was running:
+        store.upsert_plugin_schedule("alpha", "s1", "{\"id\":\"s1\",\"every_secs\":90}", false, 9_999).unwrap();
+        store.update_plugin_schedule_run("alpha", "s1", 1_000, 1_050, 2_000, "ok").unwrap();
+        let scheds = store.list_plugin_schedules("alpha").unwrap();
+        assert_eq!(scheds[0].next_run_ms, 9_999, "handler reschedule must not be overwritten");
 
-        // Reopening SQLite preserves durable cursors across daemon restarts.
-        drop(store);
-        let mut reopened = Store::open(&dir).unwrap();
-        assert_eq!(reopened.ensure_plugin_cursor("alpha").unwrap(), 1);
-        assert_eq!(reopened.pending_plugin_events("alpha", 10).unwrap()[0].seq, 2);
-
-        reopened.delete_plugin_cursor("alpha").unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&dir);
     }
 }

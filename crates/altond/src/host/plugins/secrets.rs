@@ -3,12 +3,16 @@
 //! Secret values never appear in [`alton_proto::PluginSummary`] or cross `alton/2` back to UI
 //! clients. Subprocess plugins can read a secret via `secrets.get` only when `"secrets"` is in
 //! `inject` AND the requested key is listed in `permissions.secrets`.
+//!
+//! On macOS, Keychain items are written directly by `altond` via `Security.framework` (`SecItemAdd`
+//! / `SecItemCopyMatching` with `kSecUseAuthenticationUIFail`), so `/usr/bin/security` is never in
+//! the item's trusted-application ACL, and plugin sandboxes additionally block `/usr/bin/security`
+//! and Keychain/Secret-Service IPC.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Mutex,
 };
 
@@ -46,7 +50,7 @@ fn service_name(plugin_id: &str) -> String {
 }
 
 /// Manages configured secret metadata (`index.json`) and secret values in the OS Keychain
-/// (with a `0600` local vault fallback for headless servers and automated tests).
+/// (with a `0600` local vault fallback inside `<ALTON_HOME>/plugins/secrets`, masked from all plugins).
 pub(super) struct SecretVault {
     root: PathBuf,
     configured: Mutex<BTreeMap<String, BTreeSet<String>>>,
@@ -79,7 +83,6 @@ impl SecretVault {
                 if use_file_backend_only(&self.root) || !os_keychain_set(plugin_id, key, secret) {
                     self.write_file_secret(plugin_id, key, Some(secret))?;
                 } else {
-                    // Remove any stale fallback copy if OS Keychain succeeded.
                     let _ = self.write_file_secret(plugin_id, key, None);
                 }
                 let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
@@ -205,69 +208,185 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn escape_security_arg(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+mod macos_keychain {
+    use std::ffi::{CString, c_char, c_void};
+
+    type Ref = *const c_void;
+
+    #[repr(C)]
+    struct Opaque {
+        _private: [u8; 0],
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        static kSecClass: Ref;
+        static kSecClassGenericPassword: Ref;
+        static kSecAttrService: Ref;
+        static kSecAttrAccount: Ref;
+        static kSecValueData: Ref;
+        static kSecReturnData: Ref;
+        static kSecMatchLimit: Ref;
+        static kSecMatchLimitOne: Ref;
+        static kSecUseAuthenticationUI: Ref;
+        static kSecUseAuthenticationUIFail: Ref;
+        fn SecItemAdd(attributes: Ref, result: *mut Ref) -> i32;
+        fn SecItemCopyMatching(query: Ref, result: *mut Ref) -> i32;
+        fn SecItemDelete(query: Ref) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFBooleanTrue: Ref;
+        static kCFTypeDictionaryKeyCallBacks: Opaque;
+        static kCFTypeDictionaryValueCallBacks: Opaque;
+        fn CFRelease(object: Ref);
+        fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
+        fn CFDataCreate(allocator: Ref, bytes: *const u8, length: isize) -> Ref;
+        fn CFDataGetLength(data: Ref) -> isize;
+        fn CFDataGetBytePtr(data: Ref) -> *const u8;
+        fn CFDictionaryCreate(
+            allocator: Ref,
+            keys: *const Ref,
+            values: *const Ref,
+            count: isize,
+            key_callbacks: *const Opaque,
+            value_callbacks: *const Opaque,
+        ) -> Ref;
+    }
+
+    const UTF8: u32 = 0x0800_0100;
+    const ERR_SEC_SUCCESS: i32 = 0;
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+    struct Owned(Ref);
+
+    impl Owned {
+        fn new(object: Ref) -> Option<Self> {
+            (!object.is_null()).then_some(Self(object))
+        }
+    }
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe { CFRelease(self.0) }
+        }
+    }
+
+    fn cf_string(text: &str) -> Option<Owned> {
+        let cstr = CString::new(text).ok()?;
+        Owned::new(unsafe { CFStringCreateWithCString(std::ptr::null(), cstr.as_ptr(), UTF8) })
+    }
+
+    fn cf_data(bytes: &[u8]) -> Option<Owned> {
+        let len = isize::try_from(bytes.len()).ok()?;
+        Owned::new(unsafe { CFDataCreate(std::ptr::null(), bytes.as_ptr(), len) })
+    }
+
+    fn cf_dict(pairs: &[(Ref, Ref)]) -> Option<Owned> {
+        let (keys, values): (Vec<Ref>, Vec<Ref>) = pairs.iter().copied().unzip();
+        let count = isize::try_from(pairs.len()).ok()?;
+        Owned::new(unsafe {
+            CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                count,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks,
+            )
+        })
+    }
+
+    pub(super) fn set(service: &str, account: &str, secret: &str) -> bool {
+        let (Some(svc), Some(acc), Some(val)) = (cf_string(service), cf_string(account), cf_data(secret.as_bytes()))
+        else {
+            return false;
+        };
+        let del_query = unsafe {
+            cf_dict(&[(kSecClass, kSecClassGenericPassword), (kSecAttrService, svc.0), (kSecAttrAccount, acc.0)])
+        };
+        if let Some(q) = del_query {
+            unsafe {
+                let _ = SecItemDelete(q.0);
+            }
+        }
+        let Some(attrs) = (unsafe {
+            cf_dict(&[
+                (kSecClass, kSecClassGenericPassword),
+                (kSecAttrService, svc.0),
+                (kSecAttrAccount, acc.0),
+                (kSecValueData, val.0),
+            ])
+        }) else {
+            return false;
+        };
+        let status = unsafe { SecItemAdd(attrs.0, std::ptr::null_mut()) };
+        status == ERR_SEC_SUCCESS
+    }
+
+    pub(super) fn get(service: &str, account: &str) -> Option<String> {
+        let (Some(svc), Some(acc)) = (cf_string(service), cf_string(account)) else {
+            return None;
+        };
+        let query = unsafe {
+            cf_dict(&[
+                (kSecClass, kSecClassGenericPassword),
+                (kSecAttrService, svc.0),
+                (kSecAttrAccount, acc.0),
+                (kSecReturnData, kCFBooleanTrue),
+                (kSecMatchLimit, kSecMatchLimitOne),
+                (kSecUseAuthenticationUI, kSecUseAuthenticationUIFail),
+            ])
+        }?;
+        let mut found: Ref = std::ptr::null();
+        let status = unsafe { SecItemCopyMatching(query.0, &mut found) };
+        let data = Owned::new(found)?;
+        if status != ERR_SEC_SUCCESS {
+            return None;
+        }
+        let len = usize::try_from(unsafe { CFDataGetLength(data.0) }).ok()?;
+        let ptr = unsafe { CFDataGetBytePtr(data.0) };
+        if ptr.is_null() || len == 0 {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        let text = std::str::from_utf8(slice).ok()?.trim_end_matches(['\r', '\n']).to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
+    pub(super) fn delete(service: &str, account: &str) -> bool {
+        let (Some(svc), Some(acc)) = (cf_string(service), cf_string(account)) else {
+            return false;
+        };
+        let Some(query) = (unsafe {
+            cf_dict(&[(kSecClass, kSecClassGenericPassword), (kSecAttrService, svc.0), (kSecAttrAccount, acc.0)])
+        }) else {
+            return false;
+        };
+        let status = unsafe { SecItemDelete(query.0) };
+        status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn os_keychain_set(plugin_id: &str, key: &str, secret: &str) -> bool {
-    if secret.contains('\n') || secret.contains('\r') {
-        return false;
-    }
-    let service = service_name(plugin_id);
-    // Feed command via `security -i` stdin so the secret value never appears in `ps` argv.
-    let cmd_line = format!(
-        "add-generic-password -U -s {} -a {} -w {}\n",
-        escape_security_arg(&service),
-        escape_security_arg(key),
-        escape_security_arg(secret)
-    );
-    let Ok(mut child) = Command::new("/usr/bin/security")
-        .arg("-i")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cmd_line.as_bytes());
-    }
-    child.wait().is_ok_and(|s| s.success())
+    macos_keychain::set(&service_name(plugin_id), key, secret)
 }
 
 #[cfg(target_os = "macos")]
 fn os_keychain_get(plugin_id: &str, key: &str) -> Option<String> {
-    let service = service_name(plugin_id);
-    let out = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", &service, "-a", key, "-w"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(out.stdout).ok()?;
-    let trimmed = text.trim_end_matches(['\r', '\n']).to_owned();
-    (!trimmed.is_empty()).then_some(trimmed)
+    macos_keychain::get(&service_name(plugin_id), key)
 }
 
 #[cfg(target_os = "macos")]
 fn os_keychain_delete(plugin_id: &str, key: &str) -> bool {
-    let service = service_name(plugin_id);
-    Command::new("/usr/bin/security")
-        .args(["delete-generic-password", "-s", &service, "-a", key])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    macos_keychain::delete(&service_name(plugin_id), key)
 }
 
 #[cfg(target_os = "linux")]
 fn os_keychain_set(plugin_id: &str, key: &str, secret: &str) -> bool {
+    use std::process::{Command, Stdio};
     let service = service_name(plugin_id);
     let label = format!("Alton plugin {plugin_id} ({key})");
     let Ok(mut child) = Command::new("secret-tool")
@@ -287,6 +406,7 @@ fn os_keychain_set(plugin_id: &str, key: &str, secret: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn os_keychain_get(plugin_id: &str, key: &str) -> Option<String> {
+    use std::process::{Command, Stdio};
     let service = service_name(plugin_id);
     let out = Command::new("secret-tool")
         .args(["lookup", "service", &service, "account", key])
@@ -304,6 +424,7 @@ fn os_keychain_get(plugin_id: &str, key: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn os_keychain_delete(plugin_id: &str, key: &str) -> bool {
+    use std::process::{Command, Stdio};
     let service = service_name(plugin_id);
     Command::new("secret-tool")
         .args(["clear", "service", &service, "account", key])

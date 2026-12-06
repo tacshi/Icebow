@@ -10,7 +10,7 @@ use altond::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Alton app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -22,7 +22,7 @@ const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | log
   logs        print a session's conversation log: [--json] <session>
   guardian    turn Guardian auto-review on or off for low-risk commands: <on|off>
   profile     manage Agent Profiles in profiles.json: ls [--json] | set <id> [--extends <base>] [--label <name>] [--env K=V]... [--disable-tool <name>]... [--arg <arg>]... [--notes <text>] | rm <id>
-  plugin      manage host plugins: ls [--json] | add <folder> | reload <id> | enable <id> | disable <id> | rm <id>
+  plugin      manage host plugins: ls [--json] | add <folder> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=KEY]... -- <cmd> [args...] | reload <id> | enable <id> | disable <id> | rm <id>
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes

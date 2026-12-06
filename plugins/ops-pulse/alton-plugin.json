@@ -40,12 +40,20 @@
       "state": {
         "status": "healthy",
         "budget_pct": 100,
-        "target_agent": "claude-agent-acp",
+        "target_agent": "ops-runner",
         "history": [],
         "schedules": [],
         "files": [],
         "patch": ""
       }
+    }
+  ],
+  "providers": [
+    {
+      "id": "ops-runner",
+      "name": "Ops Runner",
+      "description": "Scheduled operations runner with live budget tracking",
+      "command": ["node", "server.mjs", "--acp"]
     }
   ],
   "openers": [
@@ -59,9 +67,9 @@
     {
       "key": "target_agent",
       "label": "Quota Target Agent",
-      "description": "Agent ID receiving live budget quota snapshots.",
+      "description": "Plugin provider ID receiving live budget quota snapshots.",
       "kind": "string",
-      "default_value": "claude-agent-acp"
+      "default_value": "ops-runner"
     },
     {
       "key": "wake_on_degraded",
@@ -83,7 +91,7 @@
       "name": "record_pulse",
       "description": "Records a health pulse, updates the live provider quota bar, and optionally posts an alert card to the session.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {
@@ -110,7 +118,7 @@
       "name": "schedule_check",
       "description": "Registers or updates a durable cron or interval check on the host.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {

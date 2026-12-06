@@ -35,11 +35,11 @@ pub use git::{
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use job::{JobId, JobShell, JobState, JobStatus, JobSync};
 pub use plugin::{
-    MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, PluginCardAction, PluginCardTone, PluginCommandSpec,
-    PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec, PluginProposal,
-    PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus, PluginSourceItem,
-    PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec, decode_plugin_tool_name, encode_plugin_tool_name,
-    valid_plugin_id, valid_plugin_tool_name,
+    MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
+    PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec,
+    PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus,
+    PluginSourceItem, PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec, decode_plugin_tool_name,
+    encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use session::notice;
 pub use session::{

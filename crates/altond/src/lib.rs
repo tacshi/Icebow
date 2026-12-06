@@ -139,9 +139,10 @@ pub async fn serve(config: Config) -> Result<()> {
     let relays = relays_of(config.relays, &host);
     let link = if config.link { Some(link::listen(host.clone(), terminals.clone(), &relays).await?) } else { None };
     let served = tokio::select! {
-        served = server::accept(door, host, terminals) => served,
+        served = server::accept(door, host.clone(), terminals) => served,
         stopped = asked_to_stop() => stopped,
     };
+    host.shutdown().await;
     if let Some(link) = link {
         link.close().await;
     }
@@ -194,9 +195,10 @@ pub fn start(config: Config) -> Result<Running> {
             };
             let _ = ready.send(Ok(()));
             tokio::select! {
-                _ = server::accept(door, host, terminals) => {}
+                _ = server::accept(door, host.clone(), terminals) => {}
                 _ = stopped => {}
             }
+            host.shutdown().await;
             if let Some(link) = link {
                 link.close().await;
             }

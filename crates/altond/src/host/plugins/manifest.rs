@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 use alton_proto::{
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    intercept::is_safe_injected_env_key,
+    intercept::is_valid_manifest_env_key,
     secrets::{SecretVault, valid_secret_key},
     sources::{valid_plugin_command_name, valid_source_prefix},
     triggers::{ScheduleSpec, min_interval_secs},
@@ -94,12 +94,12 @@ impl RuntimeSpec {
     pub(super) fn resolve_child_env(&self, plugin_id: &str, secrets: &SecretVault) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for (k, v) in &self.env {
-            if is_safe_injected_env_key(k) {
+            if is_valid_manifest_env_key(k) {
                 out.insert(k.clone(), v.clone());
             }
         }
         for (env_var, secret_key) in &self.secret_env {
-            if is_safe_injected_env_key(env_var)
+            if is_valid_manifest_env_key(env_var)
                 && let Ok(Some(val)) = secrets.get(plugin_id, secret_key)
                 && !val.is_empty()
             {
@@ -110,22 +110,64 @@ impl RuntimeSpec {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum NetworkPermission {
+    #[default]
+    Blocked,
+    Unrestricted,
+    Invalid(Vec<String>),
+}
+
+impl NetworkPermission {
+    pub(super) fn is_allowed(&self) -> bool {
+        matches!(self, Self::Unrestricted)
+    }
+
+    pub(super) fn validate(&self, plugin_id: &str) -> Result<()> {
+        if let Self::Invalid(items) = self {
+            bail!(
+                "Plugin `{plugin_id}` specifies unsupported `permissions.network` {:?}; OS sandboxes enforce binary network isolation only (use `false`/`[]` to block network or `true`/`[\"*\"]` for unrestricted network).",
+                items
+            );
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for NetworkPermission {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawNet {
+            Bool(bool),
+            List(Vec<String>),
+        }
+        match RawNet::deserialize(deserializer)? {
+            RawNet::Bool(false) => Ok(Self::Blocked),
+            RawNet::Bool(true) => Ok(Self::Unrestricted),
+            RawNet::List(list) if list.is_empty() => Ok(Self::Blocked),
+            RawNet::List(list) if list.len() == 1 && list[0].trim() == "*" => Ok(Self::Unrestricted),
+            RawNet::List(list) => Ok(Self::Invalid(list)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct PermissionsSpec {
     #[serde(default)]
-    pub(super) network: Vec<String>,
+    pub(super) network: NetworkPermission,
     #[serde(default = "default_fs_permission")]
     pub(super) filesystem: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub(super) exec: Vec<String>,
     #[serde(default)]
     pub(super) secrets: Vec<String>,
 }
 
 impl Default for PermissionsSpec {
     fn default() -> Self {
-        Self { network: Vec::new(), filesystem: default_fs_permission(), exec: Vec::new(), secrets: Vec::new() }
+        Self { network: NetworkPermission::Blocked, filesystem: default_fs_permission(), secrets: Vec::new() }
     }
 }
 
@@ -305,6 +347,7 @@ impl PluginManifest {
                 bail!("Plugin `{}` requests unknown `inject` capability `{cap}`.", self.id);
             }
         }
+        self.permissions.network.validate(&self.id)?;
         if !self.permissions.filesystem.is_empty() && !KNOWN_FS_MODES.contains(&self.permissions.filesystem.as_str()) {
             bail!(
                 "Plugin `{}` specifies unknown `permissions.filesystem` `{}` (expected none, worktree_read, worktree_write, or host).",
@@ -328,6 +371,9 @@ impl PluginManifest {
                     bail!("Plugin `{}` (`{:?}`) must specify a non-empty `runtime.command`.", self.id, self.tier);
                 }
             }
+            PluginTier::Unknown => {
+                bail!("Plugin `{}` specifies an unsupported `tier` for this host version.", self.id);
+            }
         }
         if self.tier == PluginTier::Mcp
             && (!self.hooks.is_empty()
@@ -341,7 +387,7 @@ impl PluginManifest {
             );
         }
         for key in self.runtime.env.keys().chain(self.runtime.secret_env.keys()) {
-            if !is_safe_injected_env_key(key) {
+            if !is_valid_manifest_env_key(key) {
                 bail!("Plugin `{}` specifies protected or invalid runtime env key `{key}`.", self.id);
             }
         }
@@ -415,6 +461,9 @@ impl PluginManifest {
             if !seen_cfg.insert(&field.key) {
                 bail!("Plugin `{}` declares duplicate config key `{}`.", self.id, field.key);
             }
+            if field.kind == PluginConfigKind::Unknown {
+                bail!("Plugin `{}` config `{}` specifies an unsupported `kind`.", self.id, field.key);
+            }
             if field.kind == PluginConfigKind::Select && field.options.is_empty() {
                 bail!("Plugin `{}` select config `{}` requires at least one option.", self.id, field.key);
             }
@@ -483,7 +532,7 @@ impl PluginManifest {
                 bail!("Plugin `{}` declares duplicate provider `{}`.", self.id, prov.id);
             }
             for key in prov.env.keys().chain(prov.secret_env.keys()) {
-                if !is_safe_injected_env_key(key) {
+                if !is_valid_manifest_env_key(key) {
                     bail!("Plugin `{}` provider `{}` specifies protected env key `{key}`.", self.id, prov.id);
                 }
             }
@@ -622,43 +671,6 @@ pub(super) fn is_safe_relative(path: &Path) -> bool {
     has_normal
 }
 
-/// Copies a validated plugin directory into `<plugins_root>/<id>`, replacing any prior install.
-pub(super) fn install_plugin_dir(source: &Path, plugins_root: &Path) -> Result<(PathBuf, PluginManifest)> {
-    let manifest = PluginManifest::load(source)?;
-    std::fs::create_dir_all(plugins_root).with_context(|| format!("could not create {}", plugins_root.display()))?;
-    let dst = plugins_root.join(&manifest.id);
-    let staging = plugins_root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
-    if staging.exists() {
-        let _ = std::fs::remove_dir_all(&staging);
-    }
-    copy_tree(source, &staging)?;
-    if dst.exists() {
-        std::fs::remove_dir_all(&dst).with_context(|| format!("could not replace {}", dst.display()))?;
-    }
-    std::fs::rename(&staging, &dst).with_context(|| format!("could not move plugin to {}", dst.display()))?;
-    Ok((dst, manifest))
-}
-
-fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst).with_context(|| format!("could not create {}", dst.display()))?;
-    for entry in std::fs::read_dir(src).with_context(|| format!("could not read {}", src.display()))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".git" || name == "target" {
-            continue;
-        }
-        let meta = entry.metadata()?;
-        let next_src = entry.path();
-        let next_dst = dst.join(&name);
-        if meta.is_dir() {
-            copy_tree(&next_src, &next_dst)?;
-        } else if meta.is_file() {
-            std::fs::copy(&next_src, &next_dst).with_context(|| format!("could not copy {}", next_src.display()))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,6 +699,13 @@ mod tests {
         assert_eq!(loaded.declared_tool_specs()[0].mcp_name, "plugin_preview-tunnel__status");
 
         assert!(read_plugin_asset(&dir, "../outside.html").is_err());
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{ "id": "preview-tunnel", "name": "Bad", "permissions": { "network": ["host"] } }"#,
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err(), "per-host network array must be rejected");
 
         std::fs::write(
             dir.join(MANIFEST_FILE),

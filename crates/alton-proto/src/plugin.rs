@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const RESERVED_PLUGIN_IDS: &[&str] = &["agent", "alton", "host", "auto", "custom", "plugin"];
+const RESERVED_PLUGIN_IDS: &[&str] =
+    &["agent", "alton", "host", "auto", "custom", "plugin", "data", "secrets", "installed"];
 
 pub const MAX_PLUGIN_CARD_ACTIONS: usize = 3;
 pub const MAX_PLUGIN_LINKS_PER_SESSION: usize = 8;
+pub const MAX_SOURCE_ITEM_ID_LEN: usize = 64;
 
 /// Runtime tier of an installed Alton plugin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,9 @@ pub enum PluginTier {
     Subprocess,
     /// Standard stdio MCP server mounted into Alton's `EffectScope`, sandbox, and Scorecard.
     Mcp,
+    /// Unrecognized tier reported by a newer host.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Rolling health, latency percentiles, and circuit-breaker state tracked per plugin by `altond`.
@@ -84,6 +89,8 @@ pub enum PluginConfigKind {
     String,
     Boolean,
     Select,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One selectable option in a `PluginConfigKind::Select` plugin setting.
@@ -131,6 +138,8 @@ pub enum PluginCardTone {
     Success,
     Warning,
     Danger,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One interactive button (up to 3) on an `Item::PluginCard`.
@@ -140,6 +149,8 @@ pub struct PluginCardAction {
     pub label: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub primary: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub open_canvas: String,
 }
 
 /// Bounded external/canvas link attached to a session's Results Tray by a plugin.
@@ -186,6 +197,8 @@ pub enum PluginProposalAction {
     #[default]
     Save,
     Delete,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Agent-authored plugin installation, update, or removal proposal gated behind one-tap approval.
@@ -280,15 +293,35 @@ fn valid_lower_slug(value: &str, max_len: usize) -> bool {
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
 }
 
-/// Validates a plugin identifier (`1..=40` chars, starts with `a-z`, uses `a-z0-9-_`, no `__`,
-/// and not a reserved Alton producer/keyword). Every valid plugin id is also a valid canvas slug.
+fn has_unambiguous_plugin_boundary(id: &str) -> bool {
+    !id.contains("__") && !id.ends_with('_') && !RESERVED_PLUGIN_IDS.contains(&id)
+}
+
+fn valid_source_id_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':')
+}
+
+/// Validates a plugin identifier (`1..=40` chars, starts with `a-z`, uses `a-z0-9-_`, no `__` or
+/// trailing `_`, and not a reserved Alton producer/storage directory).
 pub fn valid_plugin_id(id: &str) -> bool {
-    valid_lower_slug(id, 40) && !id.contains("__") && !RESERVED_PLUGIN_IDS.contains(&id)
+    valid_lower_slug(id, 40) && has_unambiguous_plugin_boundary(id)
 }
 
 /// Validates a plugin-local tool name (`1..=40` chars, starts with `a-z`, uses `a-z0-9-_`).
 pub fn valid_plugin_tool_name(name: &str) -> bool {
     valid_lower_slug(name, 40)
+}
+
+/// Validates a `@prefix:<id>` context source item identifier (`1..=64` ASCII chars, starts and ends
+/// with an ASCII alphanumeric, and avoids Markdown/URI delimiter characters).
+pub fn valid_source_item_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_SOURCE_ITEM_ID_LEN
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && !id.contains("..")
+        && bytes.iter().copied().all(valid_source_id_byte)
 }
 
 /// Encodes `(plugin, tool)` as the unambiguous MCP tool name `plugin_<plugin>__<tool>` (`<= 64` chars).
@@ -320,7 +353,11 @@ mod tests {
         assert!(valid_plugin_id("sqlite_viewer"));
         assert!(!valid_plugin_id("agent"));
         assert!(!valid_plugin_id("alton"));
+        assert!(!valid_plugin_id("data"));
+        assert!(!valid_plugin_id("secrets"));
+        assert!(!valid_plugin_id("installed"));
         assert!(!valid_plugin_id("bad__id"));
+        assert!(!valid_plugin_id("trailing_"));
         assert!(!valid_plugin_id("1starts-digit"));
         assert!(!valid_plugin_id("UpperCase"));
 
@@ -329,5 +366,20 @@ mod tests {
         assert_eq!(decode_plugin_tool_name(&encoded), Some(("preview-tunnel", "open_url")));
         assert_eq!(decode_plugin_tool_name("start_session"), None);
         assert_eq!(decode_plugin_tool_name("plugin_agent__open"), None);
+        assert_eq!(decode_plugin_tool_name("plugin_trailing___open"), None);
+
+        assert!(valid_source_item_id("ENG-412"));
+        assert!(valid_source_item_id("docs/auth-v2"));
+        assert!(!valid_source_item_id("a)b"));
+        assert!(!valid_source_item_id("a[b]"));
+        assert!(!valid_source_item_id("../secret"));
+        assert!(!valid_source_item_id(""));
+
+        let tier: PluginTier = serde_json::from_str("\"wasm_future\"").unwrap();
+        assert_eq!(tier, PluginTier::Unknown);
+        let kind: PluginConfigKind = serde_json::from_str("\"slider\"").unwrap();
+        assert_eq!(kind, PluginConfigKind::Unknown);
+        let tone: PluginCardTone = serde_json::from_str("\"purple\"").unwrap();
+        assert_eq!(tone, PluginCardTone::Unknown);
     }
 }

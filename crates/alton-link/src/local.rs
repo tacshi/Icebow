@@ -171,7 +171,7 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
 }
 
 impl LocalDoor {
-    pub async fn answer(self, speak: impl Fn(Hears, Says) + Send + Sync + 'static) -> Result<()> {
+    pub async fn answer(self, speak: impl Fn(Hears, Says, Option<u32>) + Send + Sync + 'static) -> Result<()> {
         match self.0 {
             #[cfg(unix)]
             Listener::Socket(listener) => {
@@ -184,8 +184,9 @@ impl LocalDoor {
                             continue;
                         }
                     };
+                    let peer_pid = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|p| u32::try_from(p).ok());
                     let (read, write) = stream.into_split();
-                    speak(Box::new(read), Box::new(write));
+                    speak(Box::new(read), Box::new(write), peer_pid);
                 }
             }
             Listener::Loopback(listener, secret) => {
@@ -215,7 +216,7 @@ impl LocalDoor {
                             return;
                         }
                         let (read, write) = stream.into_split();
-                        speak(Box::new(read), Box::new(write));
+                        speak(Box::new(read), Box::new(write), None);
                     });
                 }
             }
@@ -268,7 +269,7 @@ mod tests {
     fn echoing(home: &Path, how: Local) -> tokio::runtime::Runtime {
         let door = open_locally(home, how).unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        runtime.spawn(door.answer(|mut hears, mut says| {
+        runtime.spawn(door.answer(|mut hears, mut says, _| {
             tokio::spawn(async move { drop(tokio::io::copy(&mut hears, &mut says).await) });
         }));
         runtime

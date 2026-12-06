@@ -22,15 +22,18 @@ mod triggers;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use alton_proto::{
-    AgentQuota, CanvasFocus, CanvasScope, Opener, PluginLink, PluginProposal, PluginScheduleSummary,
-    PluginSecretStatus, PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec, SessionId, valid_plugin_id,
+    AgentQuota, CanvasFocus, CanvasScope, Opener, PluginProposal, PluginScheduleSummary, PluginSecretStatus,
+    PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec, SessionId, valid_plugin_id, valid_source_item_id,
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 pub(crate) use self::{
@@ -50,15 +53,23 @@ use self::{
         CLASSIFY_INTERCEPT_TIMEOUT, SPAWN_INTERCEPT_TIMEOUT, TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT,
         WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
     },
-    manifest::{MANIFEST_FILE, PluginManifest, PluginsState, install_plugin_dir, read_plugin_asset},
+    manifest::{MANIFEST_FILE, PluginManifest, PluginsState, ResolvedSeedCanvas, read_plugin_asset},
     mcp_bridge::McpBridgeProcess,
     outbox::OutboxSignal,
-    scope::{EffectScope, PluginStorage},
+    scope::{BreakerToken, EffectScope, PluginStorage},
     secrets::SecretVault,
     sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
-    subprocess::{CALL_TIMEOUT, HOOK_TIMEOUT, HostContext, PluginProcess, sanitize_tray_url},
+    subprocess::{
+        CALL_TIMEOUT, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess, RpcCallError, is_plugin_peer,
+        sanitize_plugin_link,
+    },
     triggers::{ScheduleSpec, StoredSchedule, TriggerSignal, now_unix_ms},
 };
+
+const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
+const PREPARE_TURN_DEADLINE: Duration = Duration::from_millis(2_500);
+
+static INSTALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 enum SlotBackend {
@@ -78,17 +89,72 @@ impl SlotBackend {
     }
 }
 
+/// RAII guard ensuring half-open probe flags are released if a call future is cancelled mid-flight.
+struct CallGuard<'a> {
+    scope: &'a Mutex<EffectScope>,
+    token: Option<BreakerToken>,
+}
+
+impl<'a> CallGuard<'a> {
+    fn acquire(scope: &'a Mutex<EffectScope>) -> Option<Self> {
+        let tok = scope.lock().unwrap_or_else(|p| p.into_inner()).try_acquire_call()?;
+        Some(Self { scope, token: Some(tok) })
+    }
+
+    fn finish_ok(mut self, latency_ms: u64) {
+        if let Some(tok) = self.token.take() {
+            self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(tok, latency_ms);
+        }
+    }
+
+    fn finish_err(mut self, latency_ms: u64, err: &RpcCallError) {
+        if let Some(tok) = self.token.take() {
+            let mut g = self.scope.lock().unwrap_or_else(|p| p.into_inner());
+            match err {
+                RpcCallError::App(msg) => g.record_app_err(tok, latency_ms, msg.clone()),
+                RpcCallError::Transport(msg) => g.record_transport_err(tok, latency_ms, msg.clone()),
+            }
+        }
+    }
+}
+
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tok) = self.token.take() {
+            self.scope.lock().unwrap_or_else(|p| p.into_inner()).abort_call(tok);
+        }
+    }
+}
+
 struct PluginSlot {
     dir: PathBuf,
     manifest: PluginManifest,
     enabled: bool,
+    decommissioned: AtomicBool,
     scope: Arc<Mutex<EffectScope>>,
     storage: Arc<PluginStorage>,
     secrets: Arc<SecretVault>,
+    pgids: PgidRegistry,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
 }
 
 impl PluginSlot {
+    fn should_prewarm(&self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match self.manifest.tier {
+            PluginTier::Mcp => true,
+            PluginTier::Subprocess => {
+                self.manifest.runtime.persistent
+                    || !self.manifest.sources.is_empty()
+                    || !self.manifest.commands.is_empty()
+                    || !self.manifest.interceptors.is_empty()
+            }
+            PluginTier::Declarative | PluginTier::Unknown => false,
+        }
+    }
+
     fn summary(&self, schedules: Vec<PluginScheduleSummary>) -> PluginSummary {
         let (running, sandboxed) = self.backend.try_lock().map_or((false, false), |g| g.status());
         let mut scope = self.scope.lock().unwrap_or_else(|p| p.into_inner());
@@ -136,16 +202,26 @@ impl PluginSlot {
 
     fn build_host_context(&self, bridge: &Arc<dyn HostBridge>, triggers: &Arc<TriggerSignal>) -> Arc<HostContext> {
         let sig = triggers.clone();
+        let declared_tool_policies = self
+            .manifest
+            .tools
+            .iter()
+            .map(|t| (t.name.clone(), (t.auto_allow, t.read_only)))
+            .collect::<HashMap<_, _>>();
+        let declared_providers = self.manifest.providers.iter().map(|p| p.id.clone()).collect::<HashSet<_>>();
         Arc::new(HostContext {
             plugin_id: self.manifest.id.clone(),
             inject: self.manifest.inject.iter().cloned().collect::<HashSet<_>>(),
             allowed_secrets: self.manifest.permissions.secrets.iter().cloned().collect::<HashSet<_>>(),
+            declared_tool_policies,
+            declared_providers,
             config_schema: self.manifest.config.clone(),
             scope: self.scope.clone(),
             storage: self.storage.clone(),
             secrets: self.secrets.clone(),
             bridge: bridge.clone(),
             trigger_nudge: Arc::new(move || sig.nudge()),
+            pgids: self.pgids.clone(),
         })
     }
 
@@ -154,14 +230,20 @@ impl PluginSlot {
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
         triggers: &Arc<TriggerSignal>,
-    ) -> Result<Arc<PluginProcess>> {
-        if !self.enabled {
-            bail!("Plugin `{}` is disabled.", self.manifest.id);
+    ) -> std::result::Result<Arc<PluginProcess>, RpcCallError> {
+        if !self.enabled || self.decommissioned.load(Ordering::SeqCst) {
+            return Err(RpcCallError::App(format!("Plugin `{}` is disabled.", self.manifest.id)));
         }
         if self.manifest.tier != PluginTier::Subprocess {
-            bail!("Plugin `{}` does not run an `alton-plugin/1` subprocess.", self.manifest.id);
+            return Err(RpcCallError::App(format!(
+                "Plugin `{}` does not run an `alton-plugin/1` subprocess.",
+                self.manifest.id
+            )));
         }
         let mut guard = self.backend.lock().await;
+        if self.decommissioned.load(Ordering::SeqCst) {
+            return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
+        }
         if let SlotBackend::Subprocess(existing) = &*guard {
             if existing.is_alive() {
                 return Ok(existing.clone());
@@ -188,14 +270,17 @@ impl PluginSlot {
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
         triggers: &Arc<TriggerSignal>,
-    ) -> Result<Arc<McpBridgeProcess>> {
-        if !self.enabled {
-            bail!("Plugin `{}` is disabled.", self.manifest.id);
+    ) -> std::result::Result<Arc<McpBridgeProcess>, RpcCallError> {
+        if !self.enabled || self.decommissioned.load(Ordering::SeqCst) {
+            return Err(RpcCallError::App(format!("Plugin `{}` is disabled.", self.manifest.id)));
         }
         if self.manifest.tier != PluginTier::Mcp {
-            bail!("Plugin `{}` is not an MCP-tier plugin.", self.manifest.id);
+            return Err(RpcCallError::App(format!("Plugin `{}` is not an MCP-tier plugin.", self.manifest.id)));
         }
         let mut guard = self.backend.lock().await;
+        if self.decommissioned.load(Ordering::SeqCst) {
+            return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
+        }
         if let SlotBackend::Mcp(existing) = &*guard {
             if existing.is_alive() {
                 return Ok(existing.clone());
@@ -210,12 +295,57 @@ impl PluginSlot {
             &self.manifest.runtime.command,
             &child_env,
             &self.manifest.permissions,
-            !self.manifest.strict,
             ctx,
         )
         .await?;
         *guard = SlotBackend::Mcp(spawned.clone());
         Ok(spawned)
+    }
+
+    /// Executes a single deadline-bounded subprocess call (including spawn + handshake), enforcing
+    /// the 5-strike transport circuit breaker and single-flight half-open recovery.
+    async fn call_subprocess_bounded(
+        &self,
+        alton_home: &Path,
+        bridge: &Arc<dyn HostBridge>,
+        triggers: &Arc<TriggerSignal>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let Some(guard) = CallGuard::acquire(&self.scope) else {
+            bail!(
+                "Plugin `{}` circuit breaker is open after repeated transport errors. Run `altond plugin reload {}`.",
+                self.manifest.id,
+                self.manifest.id
+            );
+        };
+        let started = Instant::now();
+        let fut = async {
+            let proc = self.ensure_process(alton_home, bridge, triggers).await?;
+            proc.request(method, params, timeout).await
+        };
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(Ok(val)) => {
+                guard.finish_ok(started.elapsed().as_millis() as u64);
+                Ok(val)
+            }
+            Ok(Err(rpc_err)) => {
+                let msg = rpc_err.to_string();
+                guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
+                Err(anyhow!("{msg}"))
+            }
+            Err(_) => {
+                let err = RpcCallError::Transport(format!(
+                    "Plugin `{}` timed out after {}ms on `{method}`.",
+                    self.manifest.id,
+                    timeout.as_millis()
+                ));
+                let msg = err.to_string();
+                guard.finish_err(started.elapsed().as_millis() as u64, &err);
+                Err(anyhow!("{msg}"))
+            }
+        }
     }
 
     async fn ensure_warm(
@@ -224,21 +354,24 @@ impl PluginSlot {
         bridge: &Arc<dyn HostBridge>,
         triggers: &Arc<TriggerSignal>,
     ) -> Result<()> {
+        if !self.should_prewarm() {
+            return Ok(());
+        }
         match self.manifest.tier {
-            PluginTier::Declarative => Ok(()),
-            PluginTier::Subprocess if self.manifest.runtime.persistent => {
-                let _ = self.ensure_process(alton_home, bridge, triggers).await?;
+            PluginTier::Subprocess => {
+                let _ = self.ensure_process(alton_home, bridge, triggers).await.map_err(|e| anyhow!("{e}"))?;
                 Ok(())
             }
-            PluginTier::Subprocess => Ok(()),
             PluginTier::Mcp => {
-                let _ = self.ensure_mcp_process(alton_home, bridge, triggers).await?;
+                let _ = self.ensure_mcp_process(alton_home, bridge, triggers).await.map_err(|e| anyhow!("{e}"))?;
                 Ok(())
             }
+            PluginTier::Declarative | PluginTier::Unknown => Ok(()),
         }
     }
 
     async fn stop_process(&self) {
+        self.decommissioned.store(true, Ordering::SeqCst);
         let mut guard = self.backend.lock().await;
         match std::mem::take(&mut *guard) {
             SlotBackend::None => {}
@@ -261,33 +394,22 @@ impl PluginSlot {
         payload: &Value,
         timeout: Duration,
     ) -> Result<Option<Value>> {
-        if self.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open() {
+        if self.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
             return Ok(None);
         }
-        let started = Instant::now();
-        let proc = match self.ensure_process(alton_home, bridge, triggers).await {
-            Ok(p) => p,
-            Err(why) => {
-                self.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                return Err(why);
-            }
-        };
-        match proc.request("plugin.intercept", json!({ "interceptor": interceptor, "payload": payload }), timeout).await
+        match self
+            .call_subprocess_bounded(
+                alton_home,
+                bridge,
+                triggers,
+                "plugin.intercept",
+                json!({ "interceptor": interceptor, "payload": payload }),
+                timeout,
+            )
+            .await
         {
-            Ok(val) => {
-                self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(started.elapsed().as_millis() as u64);
-                Ok(Some(val))
-            }
-            Err(why) => {
-                self.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                Err(why)
-            }
+            Ok(val) => Ok(Some(val)),
+            Err(why) => Err(why),
         }
     }
 }
@@ -298,12 +420,14 @@ pub(crate) struct PluginManager {
     data_root: PathBuf,
     secrets: Arc<SecretVault>,
     quotas: Arc<ProviderQuotaStore>,
+    pgids: PgidRegistry,
     bridge: Arc<dyn HostBridge>,
     outbox: Arc<OutboxSignal>,
     triggers: Arc<TriggerSignal>,
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
-    session_origins: Mutex<HashMap<SessionId, String>>,
+    lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    session_origins: Mutex<HashMap<SessionId, Option<String>>>,
 }
 
 impl PluginManager {
@@ -318,18 +442,33 @@ impl PluginManager {
             data_root,
             secrets,
             quotas: Arc::new(ProviderQuotaStore::default()),
+            pgids: Arc::new(Mutex::new(HashSet::new())),
             bridge,
             outbox: Arc::new(OutboxSignal::default()),
             triggers: Arc::new(TriggerSignal::default()),
             state: Mutex::new(state),
             slots: RwLock::new(BTreeMap::new()),
+            lifecycle_locks: Mutex::new(HashMap::new()),
             session_origins: Mutex::new(HashMap::new()),
         });
         mgr.discover_installed();
         Ok(mgr)
     }
 
-    /// Starts persistent/MCP plugins, the durable `Seq` outbox worker, and the durable schedule loop.
+    pub(crate) fn is_plugin_peer_pid(&self, peer_pid: u32) -> bool {
+        is_plugin_peer(&self.pgids, peer_pid)
+    }
+
+    fn lifecycle_lock(&self, plugin_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.lifecycle_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(plugin_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Starts persistent/interactive/MCP plugins, the durable `Seq` outbox worker, and schedules.
     pub(crate) fn begin(self: &Arc<Self>) {
         let weak_outbox = Arc::downgrade(self);
         outbox::spawn_loop(self.outbox.clone(), move || {
@@ -354,11 +493,7 @@ impl PluginManager {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .values()
-            .filter(|s| {
-                s.enabled
-                    && (s.manifest.tier == PluginTier::Mcp
-                        || (s.manifest.tier == PluginTier::Subprocess && s.manifest.runtime.persistent))
-            })
+            .filter(|s| s.should_prewarm())
             .cloned()
             .collect();
         for slot in warm_slots {
@@ -382,66 +517,109 @@ impl PluginManager {
             if !path.is_dir() || !path.join(MANIFEST_FILE).is_file() {
                 continue;
             }
-            if let Err(why) = self.mount_dir(&path) {
-                crate::host_log!("skipping plugin {}: {why:#}", path.display());
+            let enabled = PluginManifest::load(&path)
+                .ok()
+                .is_some_and(|m| self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&m.id));
+            match self.prepare_slot(&path, enabled) {
+                Ok((slot, seeds)) => {
+                    let _ = self.commit_slot_swap(slot, seeds, false);
+                }
+                Err(why) => {
+                    crate::host_log!("skipping plugin {}: {why:#}", path.display());
+                }
             }
         }
     }
 
-    fn mount_dir(&self, dir: &Path) -> Result<Arc<PluginSlot>> {
+    /// Loads and validates a plugin slot and its seed canvas assets without mutating live host state.
+    fn prepare_slot(&self, dir: &Path, enabled: bool) -> Result<(Arc<PluginSlot>, Vec<ResolvedSeedCanvas>)> {
         let manifest = PluginManifest::load(dir)?;
-        let enabled = self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&manifest.id);
         let storage = Arc::new(PluginStorage::open(&self.data_root, &manifest.id)?);
-        let scope = Arc::new(Mutex::new(EffectScope::default()));
+        let seeds = if enabled { manifest.seed_canvases(dir)? } else { Vec::new() };
+        let mut scope_inner = EffectScope::default();
         if enabled {
-            if !manifest.hooks.is_empty() {
-                let _ = self.bridge.ensure_outbox_cursor(&manifest.id);
-            }
-            self.seed_effects(dir, &manifest, &scope)?;
+            scope_inner.seed(manifest.declared_tool_specs(), &manifest.hooks, &manifest.interceptors);
         }
         let slot = Arc::new(PluginSlot {
             dir: dir.to_path_buf(),
             manifest,
             enabled,
-            scope,
+            decommissioned: AtomicBool::new(false),
+            scope: Arc::new(Mutex::new(scope_inner)),
             storage,
             secrets: self.secrets.clone(),
+            pgids: self.pgids.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
         });
-        self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(slot.manifest.id.clone(), slot.clone());
-        crate::agent::sync_plugin_tool_policies(&self.tools());
-        Ok(slot)
+        Ok((slot, seeds))
     }
 
-    fn seed_effects(&self, dir: &Path, manifest: &PluginManifest, scope: &Mutex<EffectScope>) -> Result<()> {
-        let mut guard = scope.lock().unwrap_or_else(|p| p.into_inner());
-        guard.seed(manifest.declared_tool_specs(), &manifest.hooks, &manifest.interceptors);
-        for seed in manifest.seed_canvases(dir)? {
-            let created = self.bridge.canvas_open(CanvasUpsert {
-                scope: &CanvasScope::Host,
-                producer: &manifest.id,
-                id: &seed.id,
-                title: &seed.title,
-                html: &seed.html,
-                state: &seed.state,
-                focus: seed.focus,
-            })?;
-            guard.track_canvas(CanvasScope::Host, created.id);
-        }
-        let now = now_unix_ms();
-        let mut decl_schedules = Vec::with_capacity(manifest.schedules.len());
-        for sched in &manifest.schedules {
-            if let Some(next_ms) = sched.compute_next_ms(now)
-                && let Ok(spec_json) = serde_json::to_string(sched)
-            {
-                decl_schedules.push((sched.id.clone(), spec_json, next_ms));
+    /// Atomically swaps `fresh` into `self.slots`, marks any previous slot decommissioned before
+    /// unwinding its orphaned canvases, and seeds `fresh`'s canvases/schedules/cursors.
+    fn commit_slot_swap(
+        &self,
+        fresh: Arc<PluginSlot>,
+        seeds: Vec<ResolvedSeedCanvas>,
+        reseed_cursor: bool,
+    ) -> Option<Arc<PluginSlot>> {
+        let plugin_id = fresh.manifest.id.clone();
+        if fresh.enabled && !fresh.manifest.hooks.is_empty() {
+            if reseed_cursor {
+                let _ = self.bridge.reseed_outbox_cursor(&plugin_id);
+            } else {
+                let _ = self.bridge.ensure_outbox_cursor(&plugin_id);
             }
         }
-        let _ = self.bridge.schedule_sync_declarative(&manifest.id, &decl_schedules);
-        Ok(())
+
+        let mut new_canvases = HashSet::new();
+        if fresh.enabled {
+            let mut guard = fresh.scope.lock().unwrap_or_else(|p| p.into_inner());
+            for seed in &seeds {
+                if let Ok(created) = self.bridge.canvas_open(CanvasUpsert {
+                    scope: &CanvasScope::Host,
+                    producer: &plugin_id,
+                    id: &seed.id,
+                    title: &seed.title,
+                    html: &seed.html,
+                    state: &seed.state,
+                    focus: seed.focus,
+                }) {
+                    new_canvases.insert((CanvasScope::Host, created.id.clone()));
+                    guard.track_canvas(CanvasScope::Host, created.id);
+                }
+            }
+            let now = now_unix_ms();
+            let mut decl_schedules = Vec::with_capacity(fresh.manifest.schedules.len());
+            for sched in &fresh.manifest.schedules {
+                if let Some(next_ms) = sched.compute_next_ms(now)
+                    && let Ok(spec_json) = serde_json::to_string(sched)
+                {
+                    decl_schedules.push((sched.id.clone(), spec_json, next_ms));
+                }
+            }
+            let _ = self.bridge.schedule_sync_declarative(&plugin_id, &decl_schedules);
+        }
+
+        let prev = self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(plugin_id.clone(), fresh.clone());
+        if let Some(old) = &prev {
+            old.decommissioned.store(true, Ordering::SeqCst);
+            let old_canvases = old.scope.lock().unwrap_or_else(|p| p.into_inner()).tracked_canvases();
+            for (scope, cid) in old_canvases {
+                if !new_canvases.contains(&(scope.clone(), cid.clone())) {
+                    let _ = self.bridge.canvas_close(&scope, &plugin_id, &cid);
+                }
+            }
+        }
+        if !fresh.enabled {
+            let _ = self.bridge.remove_plugin_links(&plugin_id);
+            self.quotas.clear_plugin(&plugin_id);
+        }
+        crate::agent::sync_plugin_tool_policies(&self.tools());
+        prev
     }
 
-    fn unwind_slot(&self, slot: &PluginSlot) {
+    fn unwind_removed_slot(&self, slot: &PluginSlot) {
+        slot.decommissioned.store(true, Ordering::SeqCst);
         let unwound = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).unwind();
         for (scope, canvas_id) in unwound.canvases {
             let _ = self.bridge.canvas_close(&scope, &slot.manifest.id, &canvas_id);
@@ -495,6 +673,7 @@ impl PluginManager {
             .values()
             .filter(|s| {
                 s.enabled
+                    && !s.decommissioned.load(Ordering::SeqCst)
                     && s.manifest.tier == PluginTier::Subprocess
                     && s.scope.lock().unwrap_or_else(|p| p.into_inner()).has_any_hooks()
             })
@@ -509,6 +688,7 @@ impl PluginManager {
             .values()
             .filter(|s| {
                 s.enabled
+                    && !s.decommissioned.load(Ordering::SeqCst)
                     && s.manifest.tier == PluginTier::Subprocess
                     && s.scope.lock().unwrap_or_else(|p| p.into_inner()).intercepts(interceptor)
             })
@@ -550,17 +730,64 @@ impl PluginManager {
 
     pub(crate) async fn add_from_dir(&self, source: &Path) -> Result<PluginSummary> {
         let prelim = PluginManifest::load(source)?;
-        if let Ok(existing) = self.get_slot(&prelim.id) {
-            existing.stop_process().await;
-            self.unwind_slot(&existing);
+        let plugin_id = prelim.id.clone();
+        let lock = self.lifecycle_lock(&plugin_id);
+        let _guard = lock.lock().await;
+
+        std::fs::create_dir_all(&self.plugins_root)
+            .with_context(|| format!("could not create {}", self.plugins_root.display()))?;
+        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = self.plugins_root.join(format!(".installing-{plugin_id}-{}-{seq}", std::process::id()));
+        let backup = self.plugins_root.join(format!(".backup-{plugin_id}-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(&backup);
+
+        // Copy and validate inside staging BEFORE touching any existing installation.
+        if let Err(why) = copy_plugin_source_to_staging(source, &staging) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(why);
         }
-        let (installed_dir, _) = install_plugin_dir(source, &self.plugins_root)?;
+        if let Err(why) = self.prepare_slot(&staging, true) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(why);
+        }
+
+        let dst = self.plugins_root.join(&plugin_id);
+        let had_existing = dst.exists();
+        if had_existing {
+            std::fs::rename(&dst, &backup).with_context(|| format!("could not back up existing {}", dst.display()))?;
+        }
+        if let Err(why) = std::fs::rename(&staging, &dst) {
+            let _ = std::fs::remove_dir_all(&staging);
+            if had_existing {
+                let _ = std::fs::rename(&backup, &dst);
+            }
+            return Err(why).with_context(|| format!("could not move plugin into {}", dst.display()));
+        }
+
+        let prepared = match self.prepare_slot(&dst, true) {
+            Ok(ok) => ok,
+            Err(why) => {
+                let _ = std::fs::remove_dir_all(&dst);
+                if had_existing {
+                    let _ = std::fs::rename(&backup, &dst);
+                }
+                return Err(why);
+            }
+        };
+        let _ = std::fs::remove_dir_all(&backup);
+
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.set_enabled(&prelim.id, true);
+            st.set_enabled(&plugin_id, true);
             st.save(&self.plugins_root)?;
         }
-        let slot = self.mount_dir(&installed_dir)?;
+
+        let (slot, seeds) = prepared;
+        let prev = self.commit_slot_swap(slot.clone(), seeds, false);
+        if let Some(old) = prev {
+            old.stop_process().await;
+        }
         if let Err(why) = slot.ensure_warm(&self.alton_home, &self.bridge, &self.triggers).await {
             slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
         }
@@ -579,7 +806,8 @@ impl PluginManager {
     ) -> Result<PluginSummary> {
         let manifest_text = synthesize_mcp_manifest_json(id, name, command, env, secret_env)?;
         std::fs::create_dir_all(&self.plugins_root)?;
-        let staging = self.plugins_root.join(format!(".mcp-stage-{id}-{}", std::process::id()));
+        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = self.plugins_root.join(format!(".mcp-stage-{id}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
         std::fs::write(staging.join(MANIFEST_FILE), manifest_text)?;
@@ -605,12 +833,15 @@ impl PluginManager {
         if !valid_plugin_id(id) {
             bail!("Invalid plugin id `{id}`.");
         }
+        let lock = self.lifecycle_lock(id);
+        let _guard = lock.lock().await;
+
         let removed_slot = self.slots.write().unwrap_or_else(|p| p.into_inner()).remove(id);
         let Some(slot) = removed_slot else {
             return Ok(false);
         };
+        self.unwind_removed_slot(&slot);
         slot.stop_process().await;
-        self.unwind_slot(&slot);
         self.secrets.forget_plugin(id);
         let _ = self.bridge.delete_outbox_cursor(id);
         let _ = self.bridge.schedule_delete_all(id);
@@ -624,10 +855,16 @@ impl PluginManager {
     }
 
     pub(crate) async fn reload(&self, id: &str) -> Result<PluginSummary> {
-        let prev = self.get_slot(id)?;
-        prev.stop_process().await;
-        self.unwind_slot(&prev);
-        let fresh = self.mount_dir(&prev.dir)?;
+        let id = id.trim();
+        let lock = self.lifecycle_lock(id);
+        let _guard = lock.lock().await;
+
+        let cur = self.get_slot(id)?;
+        let (fresh, seeds) = self.prepare_slot(&cur.dir, cur.enabled)?;
+        let prev = self.commit_slot_swap(fresh.clone(), seeds, false);
+        if let Some(old) = prev {
+            old.stop_process().await;
+        }
         if fresh.enabled {
             fresh.ensure_warm(&self.alton_home, &self.bridge, &self.triggers).await?;
         }
@@ -637,15 +874,22 @@ impl PluginManager {
     }
 
     pub(crate) async fn set_enabled(&self, id: &str, enabled: bool) -> Result<PluginSummary> {
-        let prev = self.get_slot(id)?;
-        prev.stop_process().await;
-        self.unwind_slot(&prev);
+        let id = id.trim();
+        let lock = self.lifecycle_lock(id);
+        let _guard = lock.lock().await;
+
+        let cur = self.get_slot(id)?;
+        let was_disabled = !cur.enabled;
+        let (fresh, seeds) = self.prepare_slot(&cur.dir, enabled)?;
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.set_enabled(&prev.manifest.id, enabled);
+            st.set_enabled(&cur.manifest.id, enabled);
             st.save(&self.plugins_root)?;
         }
-        let fresh = self.mount_dir(&prev.dir)?;
+        let prev = self.commit_slot_swap(fresh.clone(), seeds, was_disabled && enabled);
+        if let Some(old) = prev {
+            old.stop_process().await;
+        }
         if enabled {
             if let Err(why) = fresh.ensure_warm(&self.alton_home, &self.bridge, &self.triggers).await {
                 fresh.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
@@ -680,12 +924,16 @@ impl PluginManager {
         Ok(self.slot_summary(&slot))
     }
 
-    pub(crate) fn record_provider_quota(&self, plugin: &str, agent_id: &str, quota: AgentQuota) {
-        self.quotas.report(plugin, agent_id, quota);
-    }
-
-    pub(crate) fn quota_for(&self, agent_id: &str) -> Option<AgentQuota> {
-        self.quotas.get(agent_id)
+    pub(crate) fn record_provider_quota(&self, plugin: &str, agent_id: &str, quota: AgentQuota) -> Result<()> {
+        let slot = self.get_slot(plugin)?;
+        let clean_agent = agent_id.trim();
+        if !slot.manifest.providers.iter().any(|p| p.id == clean_agent) {
+            bail!(
+                "Plugin `{plugin}` cannot report quota for `{clean_agent}`; only providers declared in its own `manifest.providers` are allowed."
+            );
+        }
+        self.quotas.report(plugin, clean_agent, quota);
+        Ok(())
     }
 
     pub(crate) fn provider_entries(&self, disabled_agents: &HashSet<String>) -> Vec<PluginProviderEntry> {
@@ -700,7 +948,7 @@ impl PluginManager {
         let mut out = Vec::new();
         for slot in slots {
             for prov in &slot.manifest.providers {
-                let quota = self.quotas.get(&prov.id);
+                let quota = self.quotas.get_for_plugin(&slot.manifest.id, &prov.id);
                 let is_disabled = disabled_agents.contains(&prov.id);
                 out.push(build_provider_entry(
                     &slot.manifest.id,
@@ -798,18 +1046,97 @@ impl PluginManager {
         Ok(true)
     }
 
-    pub(crate) fn record_session_origin(&self, session: &SessionId, plugin_id: &str) {
-        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), plugin_id.to_owned());
+    /// Persists the `origin_plugin` (or `None` for human/non-plugin turns) when a session turn begins.
+    pub(crate) fn set_session_turn_origin(&self, session: &SessionId, origin_plugin: Option<&str>) {
+        let normalized = origin_plugin.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let _ = self.bridge.set_session_origin(session, normalized.as_deref());
+        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), normalized);
     }
 
-    pub(crate) fn session_origin(&self, session: &SessionId) -> Option<String> {
-        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).get(session).cloned()
+    /// Returns the `origin_plugin` of the most recent turn in `session` (loading from SQLite on miss).
+    pub(crate) fn last_session_origin(&self, session: &SessionId) -> Option<String> {
+        {
+            let guard = self.session_origins.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = guard.get(session) {
+                return cached.clone();
+            }
+        }
+        let loaded = self.bridge.session_origin(session).ok().flatten();
+        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), loaded.clone());
+        loaded
     }
 
-    pub(crate) fn take_session_origin(&self, session: &SessionId) -> Option<String> {
-        self.session_origins.lock().unwrap_or_else(|p| p.into_inner()).remove(session)
+    fn find_source_slot(&self, prefix_lc: &str) -> Option<Arc<PluginSlot>> {
+        self.slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .find(|s| {
+                s.enabled
+                    && s.manifest.tier == PluginTier::Subprocess
+                    && s.manifest.sources.iter().any(|src| src.prefix == prefix_lc)
+            })
+            .cloned()
     }
 
+    fn parse_source_items(plugin_id: &str, prefix: &str, val: &Value) -> Vec<PluginSourceItem> {
+        let mut out = Vec::new();
+        if let Some(arr) = val["items"].as_array().or_else(|| val.as_array()) {
+            for raw in arr.iter().take(20) {
+                let Some(id) = raw["id"].as_str().map(str::trim).filter(|s| valid_source_item_id(s)) else {
+                    continue;
+                };
+                let Some(title) = raw["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                out.push(PluginSourceItem {
+                    plugin: plugin_id.to_owned(),
+                    prefix: prefix.to_owned(),
+                    id: id.to_owned(),
+                    title: title.chars().take(200).collect(),
+                    subtitle: raw["subtitle"].as_str().unwrap_or_default().trim().chars().take(200).collect(),
+                    url: raw["url"].as_str().unwrap_or_default().trim().chars().take(512).collect(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Non-throwing, non-breaker-tripping autocomplete query used by `Call::QueryPluginSource` so
+    /// fast composer typing never raises `Refused` toasts or trips the plugin's circuit breaker.
+    pub(crate) async fn query_source_autocomplete(
+        &self,
+        prefix: &str,
+        query: &str,
+        session: Option<&SessionId>,
+    ) -> Vec<PluginSourceItem> {
+        let prefix = prefix.trim().to_ascii_lowercase();
+        let Some(slot) = self.find_source_slot(&prefix) else {
+            return Vec::new();
+        };
+        if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
+            return Vec::new();
+        }
+        let fut = async {
+            let proc = slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await?;
+            proc.request(
+                "plugin.source_query",
+                json!({
+                    "prefix": prefix,
+                    "query": query,
+                    "session": session.map(|s| s.0.as_str()),
+                }),
+                AUTOCOMPLETE_TIMEOUT,
+            )
+            .await
+        };
+        match tokio::time::timeout(AUTOCOMPLETE_TIMEOUT, fut).await {
+            Ok(Ok(val)) => Self::parse_source_items(&slot.manifest.id, &prefix, &val),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) async fn query_source(
         &self,
         prefix: &str,
@@ -817,24 +1144,14 @@ impl PluginManager {
         session: Option<&SessionId>,
     ) -> Result<Vec<PluginSourceItem>> {
         let prefix = prefix.trim().to_ascii_lowercase();
-        let slot = self
-            .slots
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .find(|s| {
-                s.enabled
-                    && s.manifest.tier == PluginTier::Subprocess
-                    && s.manifest.sources.iter().any(|src| src.prefix == prefix)
-            })
-            .cloned();
-        let Some(slot) = slot else {
+        let Some(slot) = self.find_source_slot(&prefix) else {
             return Ok(Vec::new());
         };
-        let started = Instant::now();
-        let proc = slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await?;
-        let res = proc
-            .request(
+        let val = slot
+            .call_subprocess_bounded(
+                &self.alton_home,
+                &self.bridge,
+                &self.triggers,
                 "plugin.source_query",
                 json!({
                     "prefix": prefix,
@@ -843,39 +1160,8 @@ impl PluginManager {
                 }),
                 HOOK_TIMEOUT,
             )
-            .await;
-        match res {
-            Ok(val) => {
-                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(started.elapsed().as_millis() as u64);
-                let mut out = Vec::new();
-                if let Some(arr) = val["items"].as_array().or_else(|| val.as_array()) {
-                    for raw in arr.iter().take(20) {
-                        let Some(id) = raw["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                            continue;
-                        };
-                        let Some(title) = raw["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                            continue;
-                        };
-                        out.push(PluginSourceItem {
-                            plugin: slot.manifest.id.clone(),
-                            prefix: prefix.clone(),
-                            id: id.to_owned(),
-                            title: title.to_owned(),
-                            subtitle: raw["subtitle"].as_str().unwrap_or_default().trim().to_owned(),
-                            url: raw["url"].as_str().unwrap_or_default().trim().to_owned(),
-                        });
-                    }
-                }
-                Ok(out)
-            }
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                Err(why)
-            }
-        }
+            .await?;
+        Ok(Self::parse_source_items(&slot.manifest.id, &prefix, &val))
     }
 
     pub(crate) async fn card_action(
@@ -887,49 +1173,42 @@ impl PluginManager {
         payload: Value,
     ) -> Result<Value> {
         let slot = self.get_slot(id)?;
-        let started = Instant::now();
-        let proc = slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await?;
-        let res = proc
-            .request(
-                "plugin.card_action",
-                json!({
-                    "session": session.0,
-                    "card_id": card_id,
-                    "action_id": action_id,
-                    "payload": payload,
-                }),
-                CALL_TIMEOUT,
-            )
-            .await;
-        match res {
-            Ok(val) => {
-                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(started.elapsed().as_millis() as u64);
-                Ok(val)
-            }
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                Err(why)
-            }
-        }
+        slot.call_subprocess_bounded(
+            &self.alton_home,
+            &self.bridge,
+            &self.triggers,
+            "plugin.card_action",
+            json!({
+                "session": session.0,
+                "card_id": card_id,
+                "action_id": action_id,
+                "payload": payload,
+            }),
+            CALL_TIMEOUT,
+        )
+        .await
     }
 
-    /// Expands a leading `/spell` command, resolves any `@<prefix>:<id>` context chips (and
-    /// attaches their Results Tray links), and runs `session.turn.before` interceptors.
+    /// Expands a leading `/spell` command, resolves up to 5 `@<prefix>:<id>` context chips, and
+    /// runs `session.turn.before` interceptors under a hard overall deadline so a hung plugin can
+    /// never stall `Sessions::attend`.
     pub(crate) async fn prepare_turn_prompt(
         &self,
         session: &SessionId,
         turn: u64,
         text: String,
         folders: &[PathBuf],
+        origin_plugin: Option<&str>,
     ) -> String {
-        let expanded = self.expand_leading_spell(session, text).await;
-        let mut patch = self.resolve_source_mentions(session, &expanded).await;
-        let intercept_patch = self.intercept_turn_before(session, turn, &expanded, folders).await;
-        patch.blocks.extend(intercept_patch.blocks);
-        patch.apply_to_prompt(expanded)
+        let fallback = text.clone();
+        let fut = async {
+            let expanded = self.expand_leading_spell(session, text).await;
+            let mut patch = self.resolve_source_mentions(session, &expanded).await;
+            let intercept_patch = self.intercept_turn_before(session, turn, &expanded, folders, origin_plugin).await;
+            patch.blocks.extend(intercept_patch.blocks);
+            patch.apply_to_prompt(expanded)
+        };
+        tokio::time::timeout(PREPARE_TURN_DEADLINE, fut).await.unwrap_or(fallback)
     }
 
     async fn expand_leading_spell(&self, session: &SessionId, text: String) -> String {
@@ -952,25 +1231,22 @@ impl PluginManager {
         if slot.manifest.tier != PluginTier::Subprocess {
             return text;
         }
-        let started = Instant::now();
-        let Ok(proc) = slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await else {
+        if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
             return text;
-        };
-        match proc
-            .request("plugin.command", json!({ "command": cmd_name, "args": args, "session": session.0 }), HOOK_TIMEOUT)
+        }
+        match slot
+            .call_subprocess_bounded(
+                &self.alton_home,
+                &self.bridge,
+                &self.triggers,
+                "plugin.command",
+                json!({ "command": cmd_name, "args": args, "session": session.0 }),
+                TURN_INTERCEPT_TIMEOUT,
+            )
             .await
         {
-            Ok(res) => {
-                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(started.elapsed().as_millis() as u64);
-                res["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()).map_or(text, str::to_owned)
-            }
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                text
-            }
+            Ok(res) => res["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()).map_or(text, str::to_owned),
+            Err(_) => text,
         }
     }
 
@@ -992,49 +1268,33 @@ impl PluginManager {
         let known_prefixes: BTreeSet<String> = prefix_map.keys().cloned().collect();
         for (prefix, item_id) in extract_source_refs(text, &known_prefixes) {
             let Some(slot) = prefix_map.get(&prefix) else { continue };
-            let started = Instant::now();
-            let Ok(proc) = slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await else {
+            if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
                 continue;
-            };
-            let res = proc
-                .request(
+            }
+            let Ok(val) = slot
+                .call_subprocess_bounded(
+                    &self.alton_home,
+                    &self.bridge,
+                    &self.triggers,
                     "plugin.source_resolve",
                     json!({ "prefix": prefix, "id": item_id, "session": session.0 }),
-                    HOOK_TIMEOUT,
+                    TURN_INTERCEPT_TIMEOUT,
                 )
-                .await;
-            match res {
-                Ok(val) => {
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_ok(started.elapsed().as_millis() as u64);
-                    out.merge_response(&slot.manifest.id, &val);
-                    let link_obj = val.get("link").filter(|v| v.is_object()).unwrap_or(&val);
-                    let title = link_obj["title"].as_str().unwrap_or(&item_id).trim().to_owned();
-                    let url = sanitize_tray_url(link_obj["url"].as_str().unwrap_or_default()).unwrap_or_default();
-                    let canvas = link_obj["canvas"].as_str().unwrap_or_default().trim().to_owned();
-                    let kind_label = link_obj["kind_label"].as_str().unwrap_or(&prefix).trim().to_owned();
-                    if !title.is_empty() && (!url.is_empty() || !canvas.is_empty()) {
-                        let _ = self.bridge.session_link_item(
-                            session,
-                            &PluginLink {
-                                plugin: slot.manifest.id.clone(),
-                                id: item_id.clone(),
-                                kind_label,
-                                title,
-                                url,
-                                canvas,
-                            },
-                        );
-                    }
-                }
-                Err(why) => {
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                }
+                .await
+            else {
+                continue;
+            };
+            out.merge_response(&slot.manifest.id, &val);
+            let link_obj = val.get("link").filter(|v| v.is_object()).unwrap_or(&val);
+            let raw_title = link_obj["title"].as_str().unwrap_or(&item_id);
+            let raw_kind = link_obj["kind_label"].as_str().unwrap_or(&prefix);
+            let raw_url = link_obj["url"].as_str().unwrap_or_default();
+            let raw_canvas = link_obj["canvas"].as_str().unwrap_or_default();
+            if let Ok(link) =
+                sanitize_plugin_link(&slot.manifest.id, &item_id, raw_title, raw_kind, raw_url, raw_canvas)
+                && (!link.url.is_empty() || !link.canvas.is_empty())
+            {
+                let _ = self.bridge.session_link_item(session, &link);
             }
         }
         out
@@ -1053,76 +1313,55 @@ impl PluginManager {
         if method.is_empty() {
             bail!("Plugin RPC `method` cannot be empty.");
         }
-        if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open() {
-            bail!("Plugin `{id}` circuit breaker is open after repeated errors. Run `altond plugin reload {id}`.");
-        }
-        let started = Instant::now();
-        let proc = match slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await {
-            Ok(p) => p,
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                return Err(why);
-            }
-        };
-        let rpc_params = json!({
-            "method": method,
-            "params": params,
-            "session": session.map(|s| s.0.as_str()),
-            "canvas": canvas,
-        });
-        match proc.request("plugin.call", rpc_params, CALL_TIMEOUT).await {
-            Ok(res) => {
-                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(started.elapsed().as_millis() as u64);
-                Ok(res)
-            }
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                Err(why)
-            }
-        }
+        slot.call_subprocess_bounded(
+            &self.alton_home,
+            &self.bridge,
+            &self.triggers,
+            "plugin.call",
+            json!({
+                "method": method,
+                "params": params,
+                "session": session.map(|s| s.0.as_str()),
+                "canvas": canvas,
+            }),
+            CALL_TIMEOUT,
+        )
+        .await
     }
 
     pub(crate) async fn call_tool(&self, session: &SessionId, id: &str, tool: &str, arguments: Value) -> Result<Value> {
         let slot = self.get_slot(id)?;
-        if slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open() {
-            bail!("Plugin `{id}` circuit breaker is open after repeated errors.");
-        }
         if slot.manifest.tier == PluginTier::Mcp {
-            let started = Instant::now();
-            let mcp = match slot.ensure_mcp_process(&self.alton_home, &self.bridge, &self.triggers).await {
-                Ok(m) => m,
-                Err(why) => {
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                    return Err(why);
-                }
+            let Some(guard) = CallGuard::acquire(&slot.scope) else {
+                bail!("Plugin `{id}` circuit breaker is open after repeated transport errors.");
             };
-            let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-            if !is_registered {
-                bail!("MCP plugin `{id}` does not expose a tool named `{tool}`.");
-            }
-            return match mcp.call_tool(tool, arguments, CALL_TIMEOUT).await {
-                Ok(res) => {
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_ok(started.elapsed().as_millis() as u64);
+            let started = Instant::now();
+            let fut = async {
+                let mcp = slot.ensure_mcp_process(&self.alton_home, &self.bridge, &self.triggers).await?;
+                let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
+                if !is_registered {
+                    return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
+                }
+                mcp.call_tool(tool, arguments, CALL_TIMEOUT).await
+            };
+            return match tokio::time::timeout(CALL_TIMEOUT, fut).await {
+                Ok(Ok(res)) => {
+                    guard.finish_ok(started.elapsed().as_millis() as u64);
                     Ok(res)
                 }
-                Err(why) => {
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                    Err(why)
+                Ok(Err(rpc_err)) => {
+                    let msg = rpc_err.to_string();
+                    guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
+                    Err(anyhow!("{msg}"))
+                }
+                Err(_) => {
+                    let err = RpcCallError::Transport(format!(
+                        "MCP plugin `{id}` timed out after {}ms on `{tool}`.",
+                        CALL_TIMEOUT.as_millis()
+                    ));
+                    let msg = err.to_string();
+                    guard.finish_err(started.elapsed().as_millis() as u64, &err);
+                    Err(anyhow!("{msg}"))
                 }
             };
         }
@@ -1130,35 +1369,19 @@ impl PluginManager {
         if !is_registered {
             bail!("Plugin `{id}` does not expose a tool named `{tool}`.");
         }
-        let started = Instant::now();
-        let proc = match slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await {
-            Ok(p) => p,
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                return Err(why);
-            }
-        };
-        let rpc_params = json!({
-            "tool": tool,
-            "arguments": arguments,
-            "session": session.0,
-        });
-        match proc.request("plugin.tool_call", rpc_params, CALL_TIMEOUT).await {
-            Ok(res) => {
-                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).record_ok(started.elapsed().as_millis() as u64);
-                Ok(res)
-            }
-            Err(why) => {
-                slot.scope
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .record_err(started.elapsed().as_millis() as u64, format!("{why:#}"));
-                Err(why)
-            }
-        }
+        slot.call_subprocess_bounded(
+            &self.alton_home,
+            &self.bridge,
+            &self.triggers,
+            "plugin.tool_call",
+            json!({
+                "tool": tool,
+                "arguments": arguments,
+                "session": session.0,
+            }),
+            CALL_TIMEOUT,
+        )
+        .await
     }
 
     pub(crate) fn on_canvas_event(
@@ -1177,10 +1400,12 @@ impl PluginManager {
         let bridge = self.bridge.clone();
         let triggers = self.triggers.clone();
         tokio::spawn(async move {
-            let Ok(proc) = slot.ensure_process(&home, &bridge, &triggers).await else { return };
             let session = scope.session_id().map(|s| s.0.clone());
-            let _ = proc
-                .request(
+            let _ = slot
+                .call_subprocess_bounded(
+                    &home,
+                    &bridge,
+                    &triggers,
                     "plugin.canvas_event",
                     json!({
                         "session": session,
@@ -1194,9 +1419,19 @@ impl PluginManager {
         });
     }
 
-    /// Persists a post-hook event to `state.sqlite`'s `plugin_outbox` and wakes the outbox drainer.
-    pub(crate) fn emit_hook(&self, event: &str, session: Option<&SessionId>, payload: Value) {
-        if self.bridge.enqueue_outbox_event(event, session, &payload).is_ok() {
+    /// Persists a post-hook event to `state.sqlite`'s `plugin_outbox` (enriching session-scoped
+    /// events with `origin_plugin` when unset) and wakes the outbox drainer.
+    pub(crate) fn emit_hook(&self, event: &str, session: Option<&SessionId>, mut payload: Value) {
+        if let Some(s) = session
+            && payload.is_object()
+            && payload.get("origin_plugin").is_none_or(Value::is_null)
+            && let Some(origin) = self.last_session_origin(s)
+        {
+            payload["origin_plugin"] = Value::String(origin);
+        }
+        let active_hook_plugins: Vec<String> =
+            self.hook_subscribed_slots().into_iter().map(|s| s.manifest.id.clone()).collect();
+        if self.bridge.enqueue_outbox_event(event, session, &payload, &active_hook_plugins).is_ok() {
             self.outbox.nudge();
         }
     }
@@ -1206,13 +1441,26 @@ impl PluginManager {
             let home = &self.alton_home;
             let bridge = &self.bridge;
             let triggers = &self.triggers;
-            outbox::drain_plugin(&slot.manifest.id, &slot.scope, bridge.as_ref(), |rpc_payload| {
-                let slot = slot.clone();
-                async move {
-                    let proc = slot.ensure_process(home, bridge, triggers).await?;
-                    proc.request("plugin.hook", rpc_payload, HOOK_TIMEOUT).await.map(|_| ())
-                }
-            })
+            outbox::drain_plugin(
+                &slot.manifest.id,
+                &slot.decommissioned,
+                &slot.scope,
+                bridge.as_ref(),
+                |rpc_payload| {
+                    let slot = slot.clone();
+                    async move {
+                        let fut = async {
+                            let proc = slot.ensure_process(home, bridge, triggers).await?;
+                            proc.request("plugin.hook", rpc_payload, HOOK_TIMEOUT).await.map(|_| ())
+                        };
+                        match tokio::time::timeout(HOOK_TIMEOUT, fut).await {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(why)) => Err(anyhow!("{why}")),
+                            Err(_) => bail!("plugin `{}` hook timed out", slot.manifest.id),
+                        }
+                    }
+                },
+            )
             .await;
         }
     }
@@ -1235,12 +1483,17 @@ impl PluginManager {
                 let _ = self.bridge.schedule_delete(&row.plugin, &row.schedule_id);
                 continue;
             };
-            if !slot.enabled || slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open() {
-                let _ =
-                    self.bridge.schedule_update_run(&row.plugin, &row.schedule_id, row.last_run_ms, next_ms, "paused");
+            if !slot.enabled || slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
+                let _ = self.bridge.schedule_update_run(
+                    &row.plugin,
+                    &row.schedule_id,
+                    row.next_run_ms,
+                    row.last_run_ms,
+                    next_ms,
+                    "paused",
+                );
                 continue;
             }
-            let started = Instant::now();
             let outcome: Result<String> = match slot.manifest.tier {
                 PluginTier::Declarative => match &spec.prompt {
                     Some(rel) => match read_plugin_asset(&slot.dir, rel) {
@@ -1262,44 +1515,30 @@ impl PluginManager {
                     },
                     None => Err(anyhow!("missing prompt asset")),
                 },
-                PluginTier::Subprocess => {
-                    match slot.ensure_process(&self.alton_home, &self.bridge, &self.triggers).await {
-                        Ok(proc) => proc
-                            .request(
-                                "plugin.trigger",
-                                json!({
-                                    "id": spec.id,
-                                    "scheduled_ms": row.next_run_ms,
-                                    "fired_ms": now,
-                                    "payload": spec.payload,
-                                }),
-                                CALL_TIMEOUT,
-                            )
-                            .await
-                            .map(|val| val["status"].as_str().unwrap_or("ok").to_owned()),
-                        Err(why) => Err(why),
-                    }
-                }
-                PluginTier::Mcp => Ok("skipped".to_owned()),
+                PluginTier::Subprocess => slot
+                    .call_subprocess_bounded(
+                        &self.alton_home,
+                        &self.bridge,
+                        &self.triggers,
+                        "plugin.trigger",
+                        json!({
+                            "id": spec.id,
+                            "scheduled_ms": row.next_run_ms,
+                            "fired_ms": now,
+                            "payload": spec.payload,
+                        }),
+                        CALL_TIMEOUT,
+                    )
+                    .await
+                    .map(|val| val["status"].as_str().unwrap_or("ok").to_owned()),
+                PluginTier::Mcp | PluginTier::Unknown => Ok("skipped".to_owned()),
             };
             let status = match outcome {
-                Ok(msg) => {
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_ok(started.elapsed().as_millis() as u64);
-                    msg
-                }
-                Err(why) => {
-                    let err_text = format!("{why:#}");
-                    slot.scope
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .record_err(started.elapsed().as_millis() as u64, err_text.clone());
-                    format!("error: {err_text}")
-                }
+                Ok(msg) => msg,
+                Err(why) => format!("error: {why:#}"),
             };
-            let _ = self.bridge.schedule_update_run(&row.plugin, &row.schedule_id, now, next_ms, &status);
+            let _ =
+                self.bridge.schedule_update_run(&row.plugin, &row.schedule_id, row.next_run_ms, now, next_ms, &status);
             changed_any = true;
         }
         if changed_any {
@@ -1434,23 +1673,23 @@ impl PluginManager {
         turn: u64,
         text: &str,
         folders: &[PathBuf],
+        origin_plugin: Option<&str>,
     ) -> TurnInterceptPatch {
         let mut out = TurnInterceptPatch::default();
         let slots = self.interceptor_slots("session.turn.before");
         if slots.is_empty() {
             return out;
         }
-        let origin = self.session_origin(session);
         let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
         let payload = json!({
             "session": session.0,
             "turn": turn,
             "text": text,
             "folders": folders_str,
-            "origin_plugin": origin,
+            "origin_plugin": origin_plugin,
         });
         for slot in slots {
-            if origin.as_deref() == Some(slot.manifest.id.as_str()) {
+            if origin_plugin == Some(slot.manifest.id.as_str()) {
                 continue;
             }
             if let Ok(Some(res)) = slot
@@ -1517,7 +1756,7 @@ impl PluginManager {
         }
     }
 
-    #[cfg(test)]
+    /// Gracefully stops background loops and terminates every plugin subprocess group.
     pub(crate) async fn shutdown(&self) {
         self.outbox.stop();
         self.triggers.stop();
@@ -1535,6 +1774,7 @@ impl Drop for PluginManager {
         self.triggers.stop();
         if let Ok(slots) = self.slots.read() {
             for slot in slots.values() {
+                slot.decommissioned.store(true, Ordering::SeqCst);
                 if let Ok(mut guard) = slot.backend.try_lock() {
                     match std::mem::take(&mut *guard) {
                         SlotBackend::None => {}
@@ -1545,4 +1785,27 @@ impl Drop for PluginManager {
             }
         }
     }
+}
+
+fn copy_plugin_source_to_staging(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst).with_context(|| format!("could not create {}", dst.display()))?;
+    for entry in std::fs::read_dir(src).with_context(|| format!("could not read {}", src.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".git" || name == "target" {
+            continue;
+        }
+        let ftype = entry.file_type()?;
+        if ftype.is_symlink() {
+            bail!("Plugin directory cannot contain symlinks (`{}`).", entry.path().display());
+        }
+        let next_src = entry.path();
+        let next_dst = dst.join(&name);
+        if ftype.is_dir() {
+            copy_plugin_source_to_staging(&next_src, &next_dst)?;
+        } else if ftype.is_file() {
+            std::fs::copy(&next_src, &next_dst).with_context(|| format!("could not copy {}", next_src.display()))?;
+        }
+    }
+    Ok(())
 }

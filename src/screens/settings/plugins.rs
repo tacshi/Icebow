@@ -53,6 +53,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     PluginTier::Subprocess => "Subprocess",
                     PluginTier::Mcp if p.sandboxed => "MCP Bridge (sandboxed)",
                     PluginTier::Mcp => "MCP Bridge",
+                    PluginTier::Unknown => "Plugin",
                 };
                 let state = if !p.enabled {
                     "Disabled"
@@ -171,9 +172,10 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     move || {
                         let one_field = move |field: ReadSignal<PluginConfigField>, _| {
                             let key = field.with_untracked(|f| f.key.clone());
-                            let lbl = field.with_untracked(|f| f.label.clone());
-                            let about = field.with_untracked(|f| f.description.clone());
                             let kind = field.with_untracked(|f| f.kind);
+                            let lbl_reactive = move || field.with(|f| SharedString::from(f.label.clone()));
+                            let about_reactive = move || field.with(|f| SharedString::from(f.description.clone()));
+                            let lbl_initial = field.with_untracked(|f| f.label.clone());
                             let p_id = stored(pid_cfg.get());
                             let key_stored = stored(key.clone());
                             let cur_val = move || {
@@ -181,21 +183,18 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                 plugin.with(|p| p.config_values.get(&k).cloned().unwrap_or(Value::Null))
                             };
                             let control: AnyElement = match kind {
-                                PluginConfigKind::Boolean => {
-                                    let lbl_toggle = lbl.clone();
-                                    toggle(
-                                        lbl_toggle,
-                                        move || cur_val().as_bool().unwrap_or(false),
-                                        move |on| {
-                                            host().command(Call::SetPluginConfig {
-                                                plugin: p_id.get(),
-                                                key: key_stored.get(),
-                                                value: Value::Bool(on),
-                                            });
-                                        },
-                                    )
-                                    .into_element()
-                                }
+                                PluginConfigKind::Boolean => toggle(
+                                    lbl_initial,
+                                    move || cur_val().as_bool().unwrap_or(false),
+                                    move |on| {
+                                        host().command(Call::SetPluginConfig {
+                                            plugin: p_id.get(),
+                                            key: key_stored.get(),
+                                            value: Value::Bool(on),
+                                        });
+                                    },
+                                )
+                                .into_element(),
                                 PluginConfigKind::Select => {
                                     let choices = move || {
                                         field.with(|f| {
@@ -209,9 +208,8 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                                 .collect::<Vec<_>>()
                                         })
                                     };
-                                    let lbl_pick = stored(SharedString::from(lbl.clone()));
                                     pick(
-                                        move || lbl_pick.get(),
+                                        lbl_reactive,
                                         choices,
                                         move || SharedString::from(cur_val().as_str().unwrap_or_default().to_owned()),
                                         move |chosen: &SharedString| {
@@ -224,25 +222,23 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                     )
                                     .into_element()
                                 }
-                                PluginConfigKind::String => {
-                                    let lbl_str = lbl.clone();
-                                    kept_field(
-                                        lbl_str,
-                                        move || SharedString::from(cur_val().as_str().unwrap_or_default().to_owned()),
-                                        "",
-                                        false,
-                                        move |val| {
-                                            host().command(Call::SetPluginConfig {
-                                                plugin: p_id.get(),
-                                                key: key_stored.get(),
-                                                value: Value::String(val),
-                                            });
-                                        },
-                                    )
-                                    .into_element()
-                                }
+                                PluginConfigKind::String => kept_field(
+                                    lbl_initial,
+                                    move || SharedString::from(cur_val().as_str().unwrap_or_default().to_owned()),
+                                    "",
+                                    false,
+                                    move |val| {
+                                        host().command(Call::SetPluginConfig {
+                                            plugin: p_id.get(),
+                                            key: key_stored.get(),
+                                            value: Value::String(val),
+                                        });
+                                    },
+                                )
+                                .into_element(),
+                                PluginConfigKind::Unknown => note("Requires a newer Alton app.").into_element(),
                             };
-                            setting(lbl, about, control)
+                            setting(lbl_reactive, about_reactive, control)
                         };
                         view().gap_2p5().child(each(schema, |f: &PluginConfigField| f.key.clone(), one_field))
                     },
@@ -257,12 +253,13 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     move || {
                         let one_sec = move |sec: ReadSignal<PluginSecretStatus>, _| {
                             let key = sec.with_untracked(|s| s.key.clone());
-                            let lbl = sec.with_untracked(|s| s.label.clone());
-                            let desc = sec.with_untracked(|s| s.description.clone());
+                            let lbl_reactive = move || sec.with(|s| SharedString::from(s.label.clone()));
+                            let desc_reactive = move || sec.with(|s| SharedString::from(s.description.clone()));
+                            let has_sec_desc = move || sec.with(|s| !s.description.is_empty());
                             let p_id = stored(pid_sec.get());
                             let key_stored = stored(key);
                             let field = plugin_secret_field(
-                                SharedString::from(lbl.clone()),
+                                lbl_reactive,
                                 move || sec.with(|s| s.configured),
                                 move |secret_val| {
                                     host().command(Call::SetPluginSecret {
@@ -279,12 +276,10 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                     });
                                 },
                             );
-                            let has_sec_desc = !desc.is_empty();
-                            let sec_desc = SharedString::from(desc);
                             view()
                                 .gap_1()
-                                .child(label(SharedString::from(lbl), Type::Meta).font_weight(STRONG))
-                                .child(when(move || has_sec_desc, move || note(sec_desc.clone())))
+                                .child(label(lbl_reactive, Type::Meta).font_weight(STRONG))
+                                .child(when(has_sec_desc, move || note(desc_reactive)))
                                 .child(field)
                         };
                         view().gap_2p5().child(each(secrets, |s: &PluginSecretStatus| s.key.clone(), one_sec))

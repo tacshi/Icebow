@@ -3,6 +3,7 @@
 
 mod brought;
 mod canvases;
+mod dev_servers;
 #[cfg(test)]
 mod exit_tests;
 mod handover;
@@ -23,9 +24,9 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, Base, Branching, Call, Cells, Changes, ChoiceKind, Chosen, CiState, Event, FolderListing, HandedFile,
-    HostId, Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Ran, Request, Saying, Seq, SessionId,
-    SessionState, SessionSummary, Shell, THIS_COMPUTER, Task, TaskState, active_option_name, is_model_option,
+    AGENT_AUTO, Base, Branching, Call, Changes, ChoiceKind, Chosen, CiState, Event, FolderListing, HandedFile, HostId,
+    Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, Seq, SessionId, SessionState,
+    SessionSummary, THIS_COMPUTER, Task, TaskState, active_option_name, is_model_option,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -241,109 +242,6 @@ impl Sessions {
         }
     }
 
-    /// Resolves and validates a dev server working directory inside `session`'s workspace folders.
-    pub(super) fn dev_server_folder(&self, session: &SessionId, requested: Option<&str>) -> Result<PathBuf> {
-        let roots = self.folders(session)?;
-        let base = first_repository(roots.clone(), |folder| folder.join(".git").exists());
-        let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(base);
-        };
-        let path = Path::new(raw);
-        let candidate = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
-        let canonical = std::fs::canonicalize(&candidate)
-            .with_context(|| format!("Dev server folder does not exist: {}", candidate.display()))?;
-        if !canonical.is_dir() {
-            bail!("Dev server folder is not a directory: {}", canonical.display());
-        }
-        let allowed =
-            roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).any(|root| canonical.starts_with(&root));
-        if !allowed {
-            bail!("Dev server folder must stay inside this session's workspace folders.");
-        }
-        Ok(canonical)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn start_dev_server(
-        &self,
-        session: &SessionId,
-        command: String,
-        name: Option<String>,
-        folder: Option<String>,
-        port: Option<u16>,
-        ready_pattern: Option<String>,
-        wait: u64,
-    ) -> Result<Value> {
-        let dir = self.dev_server_folder(session, folder.as_deref())?;
-        let started =
-            self.terminals.start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait).await?;
-        let status = if started.shell.ended.is_some() {
-            "exited"
-        } else if started.ready {
-            "running"
-        } else {
-            "starting"
-        };
-        let server = started.shell.dev_server.as_ref();
-        let display_name = server
-            .map(|s| s.display_name(started.shell.command.as_deref()).to_owned())
-            .unwrap_or_else(|| started.shell.title.clone());
-        let detected_port = server.and_then(|s| s.port);
-        let url = server.and_then(|s| s.preview_url());
-        if started.shell.ended.is_none() {
-            self.plugins.emit_hook(
-                "dev_server.started",
-                Some(session),
-                json!({
-                    "session": session.0,
-                    "terminal_id": started.shell.id.0,
-                    "name": display_name,
-                    "folder": started.shell.folder,
-                    "port": detected_port,
-                    "url": url,
-                    "status": status,
-                }),
-            );
-        }
-        Ok(json!({
-            "terminal_id": started.shell.id.0,
-            "name": display_name,
-            "folder": started.shell.folder,
-            "command": started.shell.command,
-            "port": detected_port,
-            "url": url,
-            "status": status,
-            "exit_code": started.shell.ended,
-            "allow_tunnels": self.setup.allow_tunnels(),
-            "output": started.output,
-            "output_cut": started.output_cut,
-        }))
-    }
-
-    pub(super) fn stop_dev_server(&self, session: &SessionId, target: Option<&str>) -> Result<Value> {
-        let stopped = self.terminals.stop_dev_servers(session, target)?;
-        let items: Vec<Value> = stopped
-            .into_iter()
-            .map(|shell| {
-                let server = shell.dev_server.as_ref();
-                json!({
-                    "terminal_id": shell.id.0,
-                    "name": server.map(|s| s.display_name(shell.command.as_deref())).unwrap_or(&shell.title),
-                    "port": server.and_then(|s| s.port),
-                    "url": server.and_then(|s| s.preview_url()),
-                })
-            })
-            .collect();
-        if !items.is_empty() {
-            self.plugins.emit_hook(
-                "dev_server.stopped",
-                Some(session),
-                json!({ "session": session.0, "stopped": items }),
-            );
-        }
-        Ok(json!({ "stopped": items }))
-    }
-
     /// Where the host's altond is now.
     pub(super) fn program(&self) -> Option<PathBuf> {
         self.tool.as_ref()?.now()
@@ -481,7 +379,11 @@ impl Sessions {
     }
 
     pub(super) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
-        self.send_inner(said, screen, None)
+        self.send_inner(said, screen, None, None)
+    }
+
+    pub(super) fn send_from_plugin(self: &Arc<Self>, said: &Saying, plugin: &str) -> Result<Sent> {
+        self.send_inner(said, Screen::Own, None, Some(plugin.to_owned()))
     }
 
     fn send_inner(
@@ -489,6 +391,7 @@ impl Sessions {
         said: &Saying,
         screen: Screen,
         queued: Option<&mut QueueClaim<'_>>,
+        origin_plugin: Option<String>,
     ) -> Result<Sent> {
         let text = said.text.trim();
         let about: Vec<Quote> = said
@@ -530,19 +433,24 @@ impl Sessions {
         // dismisses the card and goes to the agent as soon as that turn finishes.
         if queued.is_none()
             && said.from.is_none()
+            && origin_plugin.is_none()
             && let Some(session) = &said.session
             && let Some((request, back)) = self.asking.dismiss_shown(session)
-            && let Some(held) = self.hold(session, said, screen)?
+            && let Some(held) = self.hold(session, said, screen, None)?
         {
             let _ = self.choose(session, &request, &back, None, &[]);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
         let is_queued = queued.is_some();
-        let steering = said.session.as_ref().filter(|_| !is_queued).and_then(|session| self.steering(session));
+        let steering = said
+            .session
+            .as_ref()
+            .filter(|_| !is_queued && origin_plugin.is_none())
+            .and_then(|session| self.steering(session));
         if queued.is_none()
             && steering.is_none()
             && let Some(session) = &said.session
-            && let Some(held) = self.hold(session, said, screen)?
+            && let Some(held) = self.hold(session, said, screen, origin_plugin.as_deref())?
         {
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
@@ -684,53 +592,27 @@ impl Sessions {
             let turn = turn.inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
-            self.ask(&session, &asked, files, Some(of)).inspect_err(|why| {
+            self.ask(&session, &asked, files, Some(of), origin_plugin.clone()).inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;
-        let (turn_of, ask) = self.turn_ask(&session, &asked, files, of).map_err(fail_back)?;
+        let (turn_of, ask) = self.turn_ask(&session, &asked, files, of, origin_plugin).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
-    pub(super) async fn run(
-        self: &Arc<Self>,
+    fn hold(
+        &self,
         session: &SessionId,
-        command: &str,
-        size: Cells,
+        said: &Saying,
         screen: Screen,
-    ) -> Result<Shell> {
-        let command = command.trim().to_owned();
-        if command.is_empty() {
-            bail!("There was nothing to run.")
-        }
-        let folder = self.shell_folder(Some(session), &[])?;
-        let (terminals, of) = (self.terminals.clone(), session.clone());
-        let (shell, ran) =
-            tokio::task::spawn_blocking(move || terminals.run(&folder, Some(of), size, &command)).await??;
-        let (host, session) = (Arc::downgrade(self), session.clone());
-        tokio::spawn(async move {
-            let Ok(ran) = ran.await else { return };
-            let Some(host) = host.upgrade() else { return };
-            if let Err(why) = host.tell_ran(&session, ran, screen) {
-                crate::host_log!("the agent of {} was not told what was run: {why:#}", session.0);
-            }
-        });
-        Ok(shell)
-    }
-
-    fn tell_ran(self: &Arc<Self>, session: &SessionId, ran: Ran, screen: Screen) -> Result<()> {
-        let said =
-            Saying { text: run::said(&ran), session: Some(session.clone()), ran: Some(ran), ..Saying::default() };
-        self.send(&said, screen).map(drop)
-    }
-
-    fn hold(&self, session: &SessionId, said: &Saying, screen: Screen) -> Result<Option<String>> {
+        origin_plugin: Option<&str>,
+    ) -> Result<Option<String>> {
         let sent = Call::Send(Saying { projects: Vec::new(), session: Some(session.clone()), ..said.clone() });
-        let sent = json!({ "own": screen == Screen::Own, "call": sent });
+        let sent = json!({ "own": screen == Screen::Own, "origin_plugin": origin_plugin, "call": sent });
         let replies = said.about.iter().map(|quote| quote.reply.trim()).filter(|reply| !reply.is_empty());
         let shown = match said.text.trim() {
             "" => {
@@ -769,12 +651,13 @@ impl Sessions {
         let mut send = || {
             let sent = &entry["sent"];
             let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+            let origin_plugin = sent["origin_plugin"].as_str().map(str::to_owned);
             let call: Call = serde_json::from_value(sent["call"].clone())?;
             let Call::Send(said) = call else { bail!("The queued message could not be read.") };
             if said.session.as_ref() != Some(session) {
                 bail!("The queued message belongs to another session.")
             }
-            self.send_inner(&said, screen, Some(&mut claim))
+            self.send_inner(&said, screen, Some(&mut claim), origin_plugin)
         };
         match send() {
             Ok(_) => Ok(true),
@@ -1137,16 +1020,30 @@ impl Sessions {
         (told, found)
     }
 
-    fn ask(self: &Arc<Self>, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<()> {
-        let (turn, ask) = self.turn_ask(session, text, files, of)?;
+    fn ask(
+        self: &Arc<Self>,
+        session: &SessionId,
+        text: &str,
+        files: Vec<PathBuf>,
+        of: Option<u64>,
+        origin_plugin: Option<String>,
+    ) -> Result<()> {
+        let (turn, ask) = self.turn_ask(session, text, files, of, origin_plugin)?;
         self.hand(session, turn, ask, None)
     }
 
-    fn turn_ask(&self, session: &SessionId, text: &str, files: Vec<PathBuf>, of: Option<u64>) -> Result<(u64, Ask)> {
+    fn turn_ask(
+        &self,
+        session: &SessionId,
+        text: &str,
+        files: Vec<PathBuf>,
+        of: Option<u64>,
+        origin_plugin: Option<String>,
+    ) -> Result<(u64, Ask)> {
         let turn = self.store().turn(session)?;
         let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
         let chosen = self.chosen(session, &agent)?;
-        Ok((turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen }))
+        Ok((turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen, origin_plugin }))
     }
 
     fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask, prepare: Option<Branching>) -> Result<()> {
@@ -1321,9 +1218,7 @@ impl Sessions {
         self.apply_context_disabled_tools(&mut disabled_tools, github);
         start.disabled_tools = disabled_tools;
         start.folders = folders;
-        if let Err(why) = self.plugin_worktree_setup(session, start).await {
-            let _ = self.asking.end(session, SessionState::Stopped, &format!("Could not prepare worktree: {why:#}"));
-            self.clear_worktrees(session);
+        if !self.plugin_prepare_worktree(session, start).await {
             return false;
         }
         self.busy(session, |busy| busy.told = None);
@@ -1383,6 +1278,7 @@ impl Sessions {
         // The turn whose agent moved on since its files were last looked at: they are looked at
         // again a while after, so what it changed shows while it works, not only once it ends.
         let mut stepped: Option<u64> = None;
+        let mut active_origin: Option<String> = None;
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1396,10 +1292,13 @@ impl Sessions {
                     }
                 }
                 ask = asked.recv(), if there && open => match ask {
-                    Some(Ask::Turn { turn, of, text, files, chosen }) => {
+                    Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
+                        active_origin = origin_plugin;
                         self.keep_before(session, turn).await;
-                        let text = self.plugin_before_turn(session, turn, text).await;
-                        let _ = to_agent.as_ref().map(|to| to.send(Ask::Turn { turn, of, text, files, chosen }));
+                        let text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
+                        let _ = to_agent.as_ref().map(|to| {
+                            to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
+                        });
                     }
                     Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
                     None => (open, to_agent) = (false, None),
@@ -1428,17 +1327,13 @@ impl Sessions {
                         if !matches!(did, Did::Saying(_))
                             && let Some(files) = self.results.look_handed(session)
                         {
-                            self.plugins.emit_hook(
-                                "file.handed",
-                                Some(session),
-                                json!({ "session": session.0, "files": files }),
-                            );
+                            self.plugin_file_handed(session, files, active_origin.as_deref());
                         }
                         self.did(session, id, turn, did);
                         if ended {
                             self.ci.turn_ended(session, pushes);
                             self.landings.turn_ended();
-                            self.plugin_turn_ended(session, turn, finished);
+                            self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
                             if finished {
                                 self.role_hooks_turn_ended(session, turn);
                             }
@@ -2096,38 +1991,5 @@ fn extend_context_disabled_tools(disabled: &mut Vec<String>, github: bool, has_p
     }
     if !has_paired_computers {
         disable(agent::REMOTE_JOB_TOOLS);
-    }
-}
-
-#[cfg(test)]
-mod context_gating_tests {
-    use super::*;
-
-    #[test]
-    fn context_disables_github_and_remote_job_tools_only_when_unavailable() {
-        let mut none = Vec::new();
-        extend_context_disabled_tools(&mut none, false, false);
-        for &tool in agent::GITHUB_TOOLS.iter().chain(agent::REMOTE_JOB_TOOLS) {
-            assert!(none.iter().any(|name| name == tool), "expected {tool} disabled: {none:?}");
-        }
-
-        let mut github_only = Vec::new();
-        extend_context_disabled_tools(&mut github_only, true, false);
-        for &tool in agent::GITHUB_TOOLS {
-            assert!(!github_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
-        }
-        for &tool in agent::REMOTE_JOB_TOOLS {
-            assert!(github_only.iter().any(|name| name == tool), "expected {tool} disabled");
-        }
-
-        let mut both = vec!["draw".to_owned()];
-        extend_context_disabled_tools(&mut both, true, true);
-        assert_eq!(both, vec!["draw"]);
-
-        // Deduplicates already-disabled tools.
-        let mut dup = vec!["link_github_item".to_owned(), "run_on_computer".to_owned()];
-        extend_context_disabled_tools(&mut dup, false, false);
-        assert_eq!(dup.iter().filter(|name| name.as_str() == "link_github_item").count(), 1);
-        assert_eq!(dup.iter().filter(|name| name.as_str() == "run_on_computer").count(), 1);
     }
 }

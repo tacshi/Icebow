@@ -12,8 +12,7 @@
   "inject": ["canvas", "tools", "storage"],
   "permissions": {
     "network": [],
-    "filesystem": "worktree_read",
-    "exec": []
+    "filesystem": "worktree_read"
   },
   "canvases": [
     {
@@ -32,9 +31,9 @@
   "tools": [
     {
       "name": "tables",
-      "description": "Lists tables and views in a SQLite database file (read-only).",
+      "description": "Lists tables and views in a workspace SQLite database file (read-only).",
       "read_only": true,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {
@@ -45,9 +44,9 @@
     },
     {
       "name": "query",
-      "description": "Executes a read-only SELECT/PRAGMA/EXPLAIN query on a SQLite database and updates the Stage Inspector.",
+      "description": "Executes a read-only SELECT/PRAGMA/EXPLAIN query on a workspace SQLite database and updates the Stage Inspector.",
       "read_only": true,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {

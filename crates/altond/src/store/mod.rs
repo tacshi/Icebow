@@ -489,6 +489,8 @@ impl Store {
         {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            let _ = tx.execute("ALTER TABLE plugin_cursors ADD COLUMN failed_seq INTEGER NOT NULL DEFAULT 0", []);
+            let _ = tx.execute("ALTER TABLE plugin_cursors ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0", []);
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new() })

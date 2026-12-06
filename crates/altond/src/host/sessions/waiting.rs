@@ -227,7 +227,7 @@ impl Sessions {
         let said =
             Item::Step { text: format!("{name} can work again, so this goes on where it stopped"), moment: true };
         match self.again(session, said, 0, None) {
-            Ok(_) => self.ask(session, GO_ON, Vec::new(), None),
+            Ok(_) => self.ask(session, GO_ON, Vec::new(), None, None),
             Err(_) => self.keep_paused(session, None),
         }
     }

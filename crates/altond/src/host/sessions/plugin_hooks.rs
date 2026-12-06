@@ -1,11 +1,11 @@
-//! Session-side Phase 2 plugin hooks and interceptors.
-//!
-//! Bridges `Sessions` lifecycle moments (`worktree.setup`/`teardown`, `agent.spawn.before`,
-//! `session.turn.before`, `permission.classify`, and durable `after` events) into [`PluginManager`].
+//! Session-side plugin hooks, interceptors, turn-bound `origin_plugin` propagation, and
+//! Creator Mode (`propose_plugin`) confirmation flow.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use alton_proto::{PluginProposal, PluginProposalAction, Saying, SessionId, valid_plugin_id};
+use alton_proto::{
+    HandedFile, PluginProposal, PluginProposalAction, Saying, SessionId, SessionState, Shell, valid_plugin_id,
+};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ use crate::{
     agent::{AmbiguousClassifier, ClassifierFuture, GuardianVerdict, PluginClassifier, Start},
     host::{
         plugins::{PluginManager, PluginVerdict, build_plugin_delete_request, build_plugin_save_request},
-        shared::{Change, Screen},
+        shared::Change,
     },
 };
 
@@ -42,20 +42,32 @@ impl Sessions {
         Some(PluginClassifier(Arc::new(SessionPluginClassifier { plugins: self.plugins.clone() })))
     }
 
-    /// Runs `worktree.setup` interceptors for newly created worktrees in `session` and merges any
-    /// returned safe environment variables into `start.env`.
-    pub(super) async fn plugin_worktree_setup(&self, session: &SessionId, start: &mut Start) -> Result<()> {
+    /// Runs `worktree.setup` interceptors for newly created worktrees in `session`, stopping and
+    /// cleaning up the session if a strict plugin aborts setup.
+    pub(super) async fn plugin_prepare_worktree(self: &Arc<Self>, session: &SessionId, start: &mut Start) -> bool {
         let worktrees = self.store().worktrees_left(session).unwrap_or_default();
         for wt in worktrees {
-            let patch = self.plugins.intercept_worktree_setup(session, &wt.origin, &wt.at, &wt.branch).await?;
-            for (k, v) in patch.env {
-                start.env.insert(k, v);
+            match self.plugins.intercept_worktree_setup(session, &wt.origin, &wt.at, &wt.branch).await {
+                Ok(patch) => {
+                    for (k, v) in patch.env {
+                        start.env.insert(k, v);
+                    }
+                }
+                Err(why) => {
+                    let _ = self.asking.end(
+                        session,
+                        SessionState::Stopped,
+                        &format!("Could not prepare worktree: {why:#}"),
+                    );
+                    self.clear_worktrees(session);
+                    return false;
+                }
             }
         }
-        Ok(())
+        true
     }
 
-    /// Applies `agent.spawn.before` additive env, instruction, and tool-restriction patches.
+    /// Applies `agent.spawn.before` additive `PLUGIN_*` env, instruction, and tool-restriction patches.
     pub(super) async fn plugin_before_agent_spawn(&self, session: &SessionId, agent: &str, start: &mut Start) {
         let patch = self.plugins.intercept_agent_spawn(session, agent, &start.folders, start.read_only).await;
         for (k, v) in patch.env {
@@ -75,26 +87,87 @@ impl Sessions {
         }
     }
 
-    /// Applies `session.turn.before` context blocks to `text` (skipping `@role` sidecars and
-    /// automatic internal conflict wakes to prevent feedback loops).
-    pub(super) async fn plugin_before_turn(&self, session: &SessionId, turn: u64, text: String) -> String {
+    /// Applies `/spell`, `@prefix:id`, and `session.turn.before` context blocks to `text` under a
+    /// bounded deadline (skipping `@role` sidecars and internal conflict wakes).
+    pub(super) async fn plugin_before_turn(
+        &self,
+        session: &SessionId,
+        turn: u64,
+        text: String,
+        origin_plugin: Option<&str>,
+    ) -> String {
+        self.plugins.set_session_turn_origin(session, origin_plugin);
         let is_sidecar = self.store().summary(session).ok().flatten().is_some_and(|s| s.role.is_some());
         if is_sidecar || self.woken_by_alton(session).unwrap_or(false) {
             return text;
         }
         let folders = self.folders(session).unwrap_or_default();
-        self.plugins.prepare_turn_prompt(session, turn, text, &folders).await
+        self.plugins.prepare_turn_prompt(session, turn, text, &folders, origin_plugin).await
+    }
+
+    pub(super) fn plugin_dev_server_started(
+        &self,
+        session: &SessionId,
+        shell: &Shell,
+        display_name: &str,
+        port: Option<u16>,
+        url: Option<&str>,
+        status: &str,
+    ) {
+        if shell.ended.is_some() {
+            return;
+        }
+        self.plugins.emit_hook(
+            "dev_server.started",
+            Some(session),
+            json!({
+                "session": session.0,
+                "terminal_id": shell.id.0,
+                "name": display_name,
+                "folder": shell.folder,
+                "port": port,
+                "url": url,
+                "status": status,
+            }),
+        );
+    }
+
+    pub(super) fn plugin_dev_server_stopped(&self, session: &SessionId, items: &[Value]) {
+        if !items.is_empty() {
+            self.plugins.emit_hook(
+                "dev_server.stopped",
+                Some(session),
+                json!({ "session": session.0, "stopped": items }),
+            );
+        }
+    }
+
+    pub(super) fn plugin_file_handed(&self, session: &SessionId, files: Vec<HandedFile>, origin_plugin: Option<&str>) {
+        self.plugins.emit_hook(
+            "file.handed",
+            Some(session),
+            json!({
+                "session": session.0,
+                "files": files,
+                "origin_plugin": origin_plugin,
+            }),
+        );
     }
 
     /// Enqueues durable `session.turn.after` (enriched with Git `turns` checkpoints) and
-    /// `session.state.changed` events after a turn finishes.
-    pub(super) fn plugin_turn_ended(&self, session: &SessionId, turn: u64, finished: bool) {
+    /// `session.state.changed` events after a turn finishes, bound to this turn's `origin_plugin`.
+    pub(super) fn plugin_turn_ended(
+        &self,
+        session: &SessionId,
+        turn: u64,
+        finished: bool,
+        origin_plugin: Option<&str>,
+    ) {
         let (summary, checkpoints) = {
             let store = self.store();
             (store.summary(session).ok().flatten(), store.turn_checkpoints(session, turn).unwrap_or_default())
         };
         let Some(summary) = summary else { return };
-        let origin_plugin = self.plugins.take_session_origin(session);
         let total_files: u32 = checkpoints.iter().map(|c| c.files).sum();
         self.plugins.emit_hook(
             "session.turn.after",
@@ -170,7 +243,7 @@ impl Sessions {
     }
 
     /// Starts a new session on behalf of `plugin` (`sessions.create` / declarative schedule),
-    /// tagging `origin_plugin` so `plugin` never re-triggers recursively on its own turn.
+    /// attaching `origin_plugin` directly to the queued `Ask::Turn`.
     pub(in crate::host) fn plugin_wake_create(
         self: &Arc<Self>,
         plugin: &str,
@@ -185,13 +258,12 @@ impl Sessions {
             agent: agent.map(str::to_owned),
             ..Saying::default()
         };
-        let sent = self.send(&said, Screen::Own)?;
-        self.plugins.record_session_origin(&sent.session, plugin);
+        let sent = self.send_from_plugin(&said, plugin)?;
         Ok(sent.session)
     }
 
     /// Sends a follow-up turn to an existing session on behalf of `plugin` (`sessions.send`),
-    /// tagging `origin_plugin` to prevent self-recursive wake loops.
+    /// attaching `origin_plugin` to the turn (or its persisted `held` entry if the session is busy).
     pub(in crate::host) fn plugin_wake_send(
         self: &Arc<Self>,
         plugin: &str,
@@ -201,13 +273,12 @@ impl Sessions {
         if self.store().summary(session)?.is_none() {
             bail!("Session `{}` does not exist on this host.", session.0);
         }
-        self.plugins.record_session_origin(session, plugin);
         let said = Saying {
             session: Some(session.clone()),
             text: format!("[Plugin `{plugin}`]\n\n{}", prompt.trim()),
             ..Saying::default()
         };
-        let sent = self.send(&said, Screen::Own)?;
+        let sent = self.send_from_plugin(&said, plugin)?;
         Ok(sent.session)
     }
 
@@ -242,6 +313,9 @@ impl Sessions {
                 let staged = self.plugins.stage_proposal(&normalized, &folders)?;
                 let req = build_plugin_save_request(&staged, existing.as_ref(), &proposal.summary);
                 (req, Some(staged))
+            }
+            PluginProposalAction::Unknown => {
+                bail!("Unsupported plugin proposal action.");
             }
         };
 

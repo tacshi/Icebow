@@ -22,10 +22,14 @@ fn repo_plugin_dir(name: &str) -> PathBuf {
 fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() {
     // Suppress Node v26 experimental sqlite stderr banner so trouble stays empty on clean runs.
     let home = std::env::temp_dir().join(format!("altond-plugins-it-{}", std::process::id()));
+    let ext_dir = std::env::temp_dir().join(format!("altond-plugins-ext-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&ext_dir);
     std::fs::create_dir_all(&home).unwrap();
+    let ws_dir = ext_dir.join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
 
-    let db_path = home.join("sample.sqlite");
+    let db_path = ws_dir.join("sample.sqlite");
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
@@ -46,6 +50,7 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
         relays: None,
     })
     .unwrap();
+    alton_client::ask_once(&home, Call::AddProject { path: ws_dir.to_string_lossy().into_owned() }).unwrap();
 
     // 1. Install both flagship plugins into the live host over alton/2.
     let sqlite_dir = repo_plugin_dir("sqlite-viewer");
@@ -106,6 +111,22 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
         },
     );
     assert!(write_attempt.is_err(), "sqlite-viewer must reject mutating SQL");
+
+    let outside_ws_attempt = alton_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "sqlite-viewer".into(),
+            session: None,
+            canvas: Some("inspector".into()),
+            call_id: "c2b".into(),
+            method: "query".into(),
+            params: json!({
+                "db": home.join("state.sqlite").to_string_lossy(),
+                "sql": "SELECT 1"
+            }),
+        },
+    );
+    assert!(outside_ws_attempt.is_err(), "sqlite-viewer must reject DB paths outside workspace roots");
 
     // 4. Exercise MCP tool call (`Call::PluginToolCall`) on preview-tunnel (deterministic loopback mode).
     let opened = alton_client::ask_once(
@@ -318,7 +339,7 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     .unwrap();
     assert!(pulse_recorded["result"]["text"].as_str().unwrap().contains("88%"));
 
-    let mock_mcp_js = home.join("live-mcp.mjs");
+    let mock_mcp_js = ext_dir.join("live-mcp.mjs");
     std::fs::write(
         &mock_mcp_js,
         r#"
@@ -339,14 +360,14 @@ rl.on('line', (line) => {
       id: msg.id,
       result: {
         tools: [{
-          name: 'sum_pair',
+          name: 'sumPair',
           description: 'Adds two integers',
           annotations: { readOnlyHint: true },
           inputSchema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } } }
         }]
       }
     }) + '\n');
-  } else if (msg.method === 'tools/call') {
+  } else if (msg.method === 'tools/call' && msg.params?.name === 'sumPair') {
     const { a = 0, b = 0 } = msg.params.arguments || {};
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
@@ -372,14 +393,14 @@ rl.on('line', (line) => {
     .unwrap();
     let mcp_sum: PluginSummary = serde_json::from_value(added_mcp["plugin"].clone()).unwrap();
     assert_eq!(mcp_sum.tier, PluginTier::Mcp);
-    assert_eq!(mcp_sum.tools, vec!["plugin_math-mcp__sum_pair"]);
+    assert_eq!(mcp_sum.tools, vec!["plugin_math-mcp__sumpair"]);
 
     let sum_ans = alton_client::ask_once(
         &home,
         Call::PluginToolCall {
             session: SessionId("w1".into()),
             plugin: "math-mcp".into(),
-            tool: "sum_pair".into(),
+            tool: "sumpair".into(),
             arguments: json!({ "a": 19, "b": 23 }),
         },
     )
@@ -389,7 +410,7 @@ rl.on('line', (line) => {
     // 9. Creator Mode (`Call::ProposePlugin`): start a real session with a dummy echo ACP script,
     //    propose a new declarative plugin, verify one-tap confirmation installs it only on `"allow"`.
     drop(running);
-    let dummy_agent = home.join("dummy-acp.mjs");
+    let dummy_agent = ext_dir.join("dummy-acp.mjs");
     std::fs::write(
         &dummy_agent,
         r#"
@@ -552,4 +573,5 @@ rl.on('line', (line) => {
     drop(client);
     drop(running2);
     let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&ext_dir);
 }

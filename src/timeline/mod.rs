@@ -39,8 +39,16 @@ pub(crate) enum Going {
     Fork { before: Option<u64>, words: Option<SharedString> },
     Rewind(u64),
     Edit(u64, SharedString),
-    Canvas { producer: SharedString, id: SharedString },
-    PluginCardAction { plugin: SharedString, card_id: SharedString, action_id: SharedString },
+    Canvas {
+        producer: SharedString,
+        id: SharedString,
+    },
+    PluginCardAction {
+        plugin: SharedString,
+        card_id: SharedString,
+        action_id: SharedString,
+        open_canvas: SharedString,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

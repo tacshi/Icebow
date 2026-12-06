@@ -143,13 +143,15 @@ fn parts(desk: Desk) -> Vec<Part> {
         workspace,
         "folders add remove repositories github pull requests issues",
     ));
-    parts.push(part(
-        PLUGINS,
-        "Plugins",
-        Icon::Command,
-        workspace,
-        "plugins extensions stage canvas spells @linear @sentry keychain secrets",
-    ));
+    if desk.current().settings().is_some_and(|s| s.supports_plugins) {
+        parts.push(part(
+            PLUGINS,
+            "Plugins",
+            Icon::Command,
+            workspace,
+            "plugins extensions stage canvas spells @linear @sentry keychain secrets",
+        ));
+    }
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
     parts.push(part(
         PAIRED,

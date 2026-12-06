@@ -149,9 +149,30 @@ pub fn role_written(handle: &str) -> String {
     format!("@{handle}")
 }
 
+fn valid_source_prefix_str(prefix: &str) -> bool {
+    let bytes = prefix.as_bytes();
+    bytes.len() >= 2
+        && bytes.len() <= 24
+        && bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
 /// How words name a plugin context source item (`[@linear:ENG-412](plugin://linear/ENG-412)`).
 pub fn source_written(prefix: &str, id: &str) -> String {
-    format!("[@{prefix}:{id}](plugin://{prefix}/{id})")
+    let raw_words = format!("{prefix}:{id}");
+    let mut words = String::with_capacity(raw_words.len() + 2);
+    for letter in raw_words.chars() {
+        if matches!(letter, '\\' | '[' | ']') {
+            words.push('\\');
+        }
+        words.push(letter);
+    }
+    let url = format!("plugin://{prefix}/{id}");
+    if url.chars().any(|letter| letter.is_whitespace() || "()<>".contains(letter)) {
+        let url = url.replace('<', "\\<").replace('>', "\\>");
+        return format!("[@{words}](<{url}>)");
+    }
+    format!("[@{words}]({url})")
 }
 
 /// Parses a `[@<prefix>:<id>](plugin://<prefix>/<id>)` link back into `(prefix, id)`.
@@ -159,10 +180,11 @@ pub fn source_linked(words: &str, goes: &str) -> Option<(String, String)> {
     let _ = words.strip_prefix('@')?;
     let rest = goes.strip_prefix("plugin://")?;
     let (prefix, id) = rest.split_once('/')?;
-    if prefix.trim().is_empty() || id.trim().is_empty() {
+    let (prefix, id) = (prefix.trim(), id.trim());
+    if !valid_source_prefix_str(prefix) || !alton_proto::valid_source_item_id(id) {
         return None;
     }
-    Some((prefix.trim().to_owned(), id.trim().to_owned()))
+    Some((prefix.to_owned(), id.to_owned()))
 }
 
 fn is_role_char(b: u8) -> bool {
@@ -325,5 +347,8 @@ mod tests {
             Some(("linear".to_owned(), "ENG-412".to_owned()))
         );
         assert_eq!(file_linked("@linear:ENG-412", "plugin://linear/ENG-412"), None);
+        assert_eq!(source_linked("@linear:a)b", "plugin://linear/a)b"), None);
+        assert_eq!(source_linked("@x:ENG-412", "plugin://x/ENG-412"), None);
+        assert_eq!(source_written("linear", "a)b"), "[@linear:a)b](<plugin://linear/a)b>)");
     }
 }

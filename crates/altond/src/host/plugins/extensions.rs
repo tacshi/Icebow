@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::{
-    intercept::is_safe_injected_env_key,
+    intercept::is_valid_manifest_env_key,
     manifest::{DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, is_safe_relative},
     secrets::SecretVault,
     triggers::now_unix_ms,
@@ -48,27 +48,31 @@ pub(crate) struct PluginOpenTarget<'a> {
     pub patch_text: &'a str,
 }
 
-/// Thread-safe store of live `AgentQuota` snapshots reported by plugins (`providers.report_quota`).
+/// Thread-safe store of live `AgentQuota` snapshots reported by plugins (`providers.report_quota`),
+/// strictly keyed by `(plugin_id, provider_agent_id)` so a plugin can never spoof another agent's quota.
 #[derive(Default)]
 pub(super) struct ProviderQuotaStore {
-    /// Maps `agent_id -> (reporting_plugin_id, AgentQuota)`.
-    by_agent: Mutex<HashMap<String, (String, AgentQuota)>>,
+    by_plugin_agent: Mutex<HashMap<(String, String), AgentQuota>>,
 }
 
 impl ProviderQuotaStore {
     pub(super) fn report(&self, plugin_id: &str, agent_id: &str, quota: AgentQuota) {
-        self.by_agent
+        self.by_plugin_agent
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(agent_id.trim().to_owned(), (plugin_id.to_owned(), quota));
+            .insert((plugin_id.to_owned(), agent_id.trim().to_owned()), quota);
     }
 
     pub(super) fn clear_plugin(&self, plugin_id: &str) {
-        self.by_agent.lock().unwrap_or_else(|p| p.into_inner()).retain(|_, (owner, _)| owner != plugin_id);
+        self.by_plugin_agent.lock().unwrap_or_else(|p| p.into_inner()).retain(|(owner, _), _| owner != plugin_id);
     }
 
-    pub(super) fn get(&self, agent_id: &str) -> Option<AgentQuota> {
-        self.by_agent.lock().unwrap_or_else(|p| p.into_inner()).get(agent_id).map(|(_, q)| q.clone())
+    pub(super) fn get_for_plugin(&self, plugin_id: &str, agent_id: &str) -> Option<AgentQuota> {
+        self.by_plugin_agent
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(plugin_id.to_owned(), agent_id.to_owned()))
+            .cloned()
     }
 }
 
@@ -82,13 +86,13 @@ pub(super) fn build_provider_entry(
 ) -> PluginProviderEntry {
     let mut env = BTreeMap::new();
     for (k, v) in &prov.env {
-        if is_safe_injected_env_key(k) {
+        if is_valid_manifest_env_key(k) {
             env.insert(k.clone(), v.clone());
         }
     }
     let mut missing_secret = false;
     for (env_var, secret_key) in &prov.secret_env {
-        if is_safe_injected_env_key(env_var) {
+        if is_valid_manifest_env_key(env_var) {
             match secrets.get(plugin_id, secret_key) {
                 Ok(Some(val)) if !val.is_empty() => {
                     env.insert(env_var.clone(), val);
@@ -132,7 +136,7 @@ pub(super) fn opener_entry(plugin_id: &str, opener: &DeclaredOpener, local_scree
     Some(Opener { id: format_plugin_opener_id(plugin_id, &opener.id), name: opener.name.clone() })
 }
 
-/// Launches a desktop command-template opener (`["zed", "{{file}}:{{line}}"]`) with discrete argv
+/// Launches a desktop command-template opener (`["editor", "{{file}}:{{line}}"]`) with discrete argv
 /// arguments (never `sh -c`).
 pub(super) fn execute_command_opener(
     command_tpl: &[String],
@@ -242,6 +246,7 @@ pub(super) fn synthesize_mcp_manifest_json(
         "version": "0.1.0",
         "description": format!("Bridged stdio MCP server (`{}`)", command.join(" ")),
         "tier": "mcp",
+        "strict": true,
         "runtime": {
             "command": command,
             "persistent": true,
@@ -276,6 +281,90 @@ impl Drop for StagedPluginProposal {
     }
 }
 
+fn new_private_proposal_dir(plugins_root: &Path, id: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(plugins_root)?;
+    let seq = PROPOSAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = plugins_root.join(format!(".proposal-{id}-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temp_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(temp_dir)
+}
+
+fn placeholder_manifest(id: &str) -> PluginManifest {
+    PluginManifest {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        version: "0.1.0".into(),
+        description: String::new(),
+        alton: String::new(),
+        tier: PluginTier::Declarative,
+        runtime: Default::default(),
+        inject: Vec::new(),
+        permissions: Default::default(),
+        strict: false,
+        hooks: Vec::new(),
+        interceptors: Vec::new(),
+        canvases: Vec::new(),
+        tools: Vec::new(),
+        commands: Vec::new(),
+        sources: Vec::new(),
+        config: Vec::new(),
+        secrets: Vec::new(),
+        schedules: Vec::new(),
+        openers: Vec::new(),
+        providers: Vec::new(),
+    }
+}
+
+fn copy_bounded_proposal_tree(
+    src_root: &Path,
+    cur: &Path,
+    dst_root: &Path,
+    names: &mut Vec<String>,
+    total_bytes: &mut usize,
+) -> Result<()> {
+    for entry in std::fs::read_dir(cur)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".git" || name == "target" || name == "node_modules" {
+            continue;
+        }
+        let ftype = entry.file_type()?;
+        if ftype.is_symlink() {
+            bail!("Plugin proposal cannot contain symlinks (`{}`).", entry.path().display());
+        }
+        let path = entry.path();
+        if ftype.is_dir() {
+            copy_bounded_proposal_tree(src_root, &path, dst_root, names, total_bytes)?;
+        } else if ftype.is_file() {
+            let rel = path.strip_prefix(src_root).context("proposal file outside root")?;
+            if !is_safe_relative(rel) {
+                bail!("Proposal file path `{}` is invalid.", rel.display());
+            }
+            if names.len() >= MAX_PROPOSAL_FILES {
+                bail!("Plugin proposal exceeds {MAX_PROPOSAL_FILES} files.");
+            }
+            let len = usize::try_from(entry.metadata()?.len()).unwrap_or(usize::MAX);
+            *total_bytes = total_bytes.saturating_add(len);
+            if *total_bytes > MAX_PROPOSAL_TOTAL_BYTES {
+                bail!("Plugin proposal exceeds {} KB.", MAX_PROPOSAL_TOTAL_BYTES / 1024);
+            }
+            let dst = dst_root.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&path, &dst)?;
+            names.push(rel.to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn stage_plugin_proposal(
     proposal: &PluginProposal,
     session_folders: &[PathBuf],
@@ -287,15 +376,28 @@ pub(super) fn stage_plugin_proposal(
     }
     match (&proposal.source_dir, proposal.files.is_empty()) {
         (Some(src_raw), true) => {
+            // Snapshot `source_dir` into a private staging directory BEFORE validating or showing
+            // the approval card so subsequent edits in the session worktree cannot alter what installs.
             let candidate = resolve_session_source_dir(src_raw, session_folders)?;
-            let manifest = PluginManifest::load(&candidate)?;
-            if manifest.id != id {
-                bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", manifest.id);
+            let temp_dir = new_private_proposal_dir(plugins_root, id)?;
+            let mut guard = StagedPluginProposal {
+                dir: temp_dir.clone(),
+                cleanup_dir: Some(temp_dir.clone()),
+                manifest: placeholder_manifest(id),
+                file_names: Vec::new(),
+                manifest_raw: String::new(),
+            };
+            let mut names = Vec::new();
+            let mut total_bytes = 0usize;
+            copy_bounded_proposal_tree(&candidate, &candidate, &temp_dir, &mut names, &mut total_bytes)?;
+            names.sort();
+            guard.manifest = PluginManifest::load(&temp_dir)?;
+            if guard.manifest.id != id {
+                bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", guard.manifest.id);
             }
-            let manifest_raw = std::fs::read_to_string(candidate.join(MANIFEST_FILE)).unwrap_or_default();
-            let mut file_names = collect_relative_files(&candidate, &candidate)?;
-            file_names.sort();
-            Ok(StagedPluginProposal { dir: candidate, cleanup_dir: None, manifest, file_names, manifest_raw })
+            guard.manifest_raw = std::fs::read_to_string(temp_dir.join(MANIFEST_FILE)).unwrap_or_default();
+            guard.file_names = names;
+            Ok(guard)
         }
         (None, false) => {
             if proposal.files.len() > MAX_PROPOSAL_FILES {
@@ -305,37 +407,11 @@ pub(super) fn stage_plugin_proposal(
             if total_bytes > MAX_PROPOSAL_TOTAL_BYTES {
                 bail!("Plugin proposal exceeds {} KB.", MAX_PROPOSAL_TOTAL_BYTES / 1024);
             }
-            std::fs::create_dir_all(plugins_root)?;
-            let seq = PROPOSAL_SEQ.fetch_add(1, Ordering::Relaxed);
-            let temp_dir = plugins_root.join(format!(".proposal-{id}-{}-{seq}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            std::fs::create_dir_all(&temp_dir)?;
+            let temp_dir = new_private_proposal_dir(plugins_root, id)?;
             let mut guard = StagedPluginProposal {
                 dir: temp_dir.clone(),
                 cleanup_dir: Some(temp_dir.clone()),
-                manifest: PluginManifest {
-                    id: id.to_owned(),
-                    name: id.to_owned(),
-                    version: "0.1.0".into(),
-                    description: String::new(),
-                    alton: String::new(),
-                    tier: PluginTier::Declarative,
-                    runtime: Default::default(),
-                    inject: Vec::new(),
-                    permissions: Default::default(),
-                    strict: false,
-                    hooks: Vec::new(),
-                    interceptors: Vec::new(),
-                    canvases: Vec::new(),
-                    tools: Vec::new(),
-                    commands: Vec::new(),
-                    sources: Vec::new(),
-                    config: Vec::new(),
-                    secrets: Vec::new(),
-                    schedules: Vec::new(),
-                    openers: Vec::new(),
-                    providers: Vec::new(),
-                },
+                manifest: placeholder_manifest(id),
                 file_names: Vec::new(),
                 manifest_raw: String::new(),
             };
@@ -389,25 +465,13 @@ fn resolve_session_source_dir(raw: &str, session_folders: &[PathBuf]) -> Result<
     Ok(candidate)
 }
 
-fn collect_relative_files(root: &Path, cur: &Path) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(cur)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".git" || name == "target" || name == "node_modules" {
-            continue;
-        }
-        let path = entry.path();
-        let meta = entry.metadata()?;
-        if meta.is_dir() {
-            out.extend(collect_relative_files(root, &path)?);
-        } else if meta.is_file()
-            && let Ok(rel) = path.strip_prefix(root)
-        {
-            out.push(rel.to_string_lossy().into_owned());
-        }
+fn describe_fs_mode(mode: &str) -> &'static str {
+    match mode {
+        "worktree_read" => "worktree_read (reads system + session worktrees; writes only plugin data + /tmp)",
+        "worktree_write" => "worktree_write (reads/writes session worktrees + plugin data)",
+        "host" => "host (reads/writes host filesystem; ~/.alton and credential dotfiles masked)",
+        _ => "none (reads system/toolchain; worktrees, ~/.alton, and credential dotfiles blocked)",
     }
-    Ok(out)
 }
 
 pub(crate) fn build_plugin_save_request(
@@ -422,6 +486,7 @@ pub(crate) fn build_plugin_save_request(
         PluginTier::Declarative => "Declarative (zero-process)",
         PluginTier::Subprocess => "Subprocess (`alton-plugin/1`)",
         PluginTier::Mcp => "MCP Bridge (stdio)",
+        PluginTier::Unknown => "Unknown tier",
     };
     let mut lines = Vec::new();
     if !summary.trim().is_empty() {
@@ -434,10 +499,59 @@ pub(crate) fn build_plugin_save_request(
     if !m.inject.is_empty() {
         lines.push(format!("Capabilities (`inject`): {}", m.inject.join(", ")));
     }
-    let net = if m.permissions.network.is_empty() { "none".to_owned() } else { m.permissions.network.join(", ") };
-    lines.push(format!("Sandbox permissions: network={net} \u{00b7} filesystem={}", m.permissions.filesystem));
+    let net = if m.permissions.network.is_allowed() { "all outbound/inbound (unfiltered)" } else { "blocked" };
+    lines.push(format!(
+        "Sandbox permissions: network={net} \u{00b7} filesystem={}",
+        describe_fs_mode(&m.permissions.filesystem)
+    ));
     if !m.permissions.secrets.is_empty() {
         lines.push(format!("Secrets requested: {}", m.permissions.secrets.join(", ")));
+    }
+    if !m.tools.is_empty() {
+        let regular: Vec<&str> = m.tools.iter().map(|t| t.name.as_str()).collect();
+        lines.push(format!("Declared tools ({}): {}", regular.len(), regular.join(", ")));
+        let auto_allowed: Vec<&str> = m.tools.iter().filter(|t| t.auto_allow).map(|t| t.name.as_str()).collect();
+        if !auto_allowed.is_empty() {
+            lines.push(format!(
+                "\u{26a0} Auto-allowed tools (run without per-call approval): {}",
+                auto_allowed.join(", ")
+            ));
+        }
+    }
+    if !m.interceptors.is_empty() {
+        lines.push(format!("\u{26a0} Interceptors: {}", m.interceptors.join(", ")));
+        if m.interceptors.iter().any(|ic| ic == "permission.classify") {
+            lines.push("\u{26a0} `permission.classify` can auto-approve ambiguous shell/edit requests.".to_owned());
+        }
+        if m.interceptors.iter().any(|ic| ic == "worktree.setup" || ic == "agent.spawn.before") {
+            lines.push("\u{26a0} Spawn/worktree interceptors can inject `PLUGIN_*` env, instructions, and tool filters into agents.".to_owned());
+        }
+    }
+    if m.inject.iter().any(|c| c == "sessions.wake") {
+        lines.push("\u{26a0} `sessions.wake` can create or message sessions and post timeline cards.".to_owned());
+    }
+    if !m.schedules.is_empty() {
+        let scheds: Vec<&str> = m.schedules.iter().map(|s| s.id.as_str()).collect();
+        lines.push(format!("Background schedules: {}", scheds.join(", ")));
+    }
+    if !m.providers.is_empty() {
+        let provs: Vec<String> =
+            m.providers.iter().map(|p| format!("`{}` (`{}`)", p.id, p.command.join(" "))).collect();
+        lines.push(format!("\u{26a0} Custom agent providers (run unsandboxed on host): {}", provs.join(", ")));
+    }
+    if !m.openers.is_empty() {
+        let cmd_openers: Vec<String> = m
+            .openers
+            .iter()
+            .filter(|o| !o.command.is_empty())
+            .map(|o| format!("`{}` (`{}`)", o.id, o.command.join(" ")))
+            .collect();
+        if !cmd_openers.is_empty() {
+            lines.push(format!(
+                "\u{26a0} Desktop command openers (run unsandboxed on host): {}",
+                cmd_openers.join(", ")
+            ));
+        }
     }
     lines.push(format!("Files ({}): {}", staged.file_names.len(), staged.file_names.join(", ")));
     if m.tier != PluginTier::Declarative {

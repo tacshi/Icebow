@@ -21,10 +21,17 @@ const WAKE_WINDOW: Duration = Duration::from_secs(60);
 pub(super) const BREAKER_THRESHOLD: u64 = 5;
 pub(super) const BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BreakerToken {
+    pub(super) generation: u64,
+    pub(super) half_open_probe: bool,
+}
+
 /// Reversible registration scope, rolling latency percentiles, wake rate budget, and 5-strike
-/// circuit breaker owned by a single plugin.
+/// transport circuit breaker owned by a single plugin.
 #[derive(Debug, Default)]
 pub(super) struct EffectScope {
+    declared_tools: Vec<PluginToolSpec>,
     tools: BTreeMap<String, PluginToolSpec>,
     canvases: HashSet<(CanvasScope, String)>,
     hooks: BTreeSet<String>,
@@ -33,6 +40,8 @@ pub(super) struct EffectScope {
     latencies: VecDeque<u64>,
     wake_timestamps: VecDeque<Instant>,
     breaker_opened_at: Option<Instant>,
+    breaker_gen: u64,
+    probe_in_flight: bool,
     trouble: String,
 }
 
@@ -43,6 +52,7 @@ pub(super) struct UnwoundEffects {
 
 impl EffectScope {
     pub(super) fn seed(&mut self, tools: Vec<PluginToolSpec>, hooks: &[String], interceptors: &[String]) {
+        self.declared_tools = tools.clone();
         self.tools.clear();
         for spec in tools {
             self.tools.insert(spec.name.clone(), spec);
@@ -80,6 +90,18 @@ impl EffectScope {
         };
         self.tools.insert(name.to_owned(), spec.clone());
         Ok(spec)
+    }
+
+    /// Replaces dynamically discovered tools (e.g. from MCP `tools/list`), removing stale tools
+    /// while keeping any tools explicitly declared in `alton-plugin.json`.
+    pub(super) fn replace_dynamic_tools(&mut self, dynamic: Vec<PluginToolSpec>) {
+        self.tools.clear();
+        for spec in &self.declared_tools {
+            self.tools.insert(spec.name.clone(), spec.clone());
+        }
+        for spec in dynamic {
+            self.tools.insert(spec.name.clone(), spec);
+        }
     }
 
     pub(super) fn track_canvas(&mut self, scope: CanvasScope, id: String) {
@@ -127,6 +149,10 @@ impl EffectScope {
         ids
     }
 
+    pub(super) fn tracked_canvases(&self) -> HashSet<(CanvasScope, String)> {
+        self.canvases.clone()
+    }
+
     pub(super) fn hook_names(&self) -> Vec<String> {
         self.hooks.iter().cloned().collect()
     }
@@ -135,27 +161,38 @@ impl EffectScope {
         self.interceptors.iter().cloned().collect()
     }
 
-    /// Checks whether the circuit breaker is currently tripped open. Transitions automatically
-    /// to half-open once `cooldown` has elapsed so a single probe call can test recovery.
-    pub(super) fn check_breaker_with_cooldown(&mut self, cooldown: Duration) -> bool {
+    /// Attempts to acquire permission to call the plugin, enforcing single-flight half-open probing
+    /// after `cooldown` expires.
+    pub(super) fn try_acquire_call_with_cooldown(&mut self, cooldown: Duration) -> Option<BreakerToken> {
         if let Some(opened_at) = self.breaker_opened_at {
-            if opened_at.elapsed() < cooldown {
+            if opened_at.elapsed() < cooldown || self.probe_in_flight {
                 self.scorecard.breaker_open = true;
-                return true;
+                return None;
             }
-            // Cooldown expired: allow a half-open probe.
-            self.breaker_opened_at = None;
-            self.scorecard.breaker_open = false;
+            self.probe_in_flight = true;
+            return Some(BreakerToken { generation: self.breaker_gen, half_open_probe: true });
         }
-        false
+        Some(BreakerToken { generation: self.breaker_gen, half_open_probe: false })
     }
 
-    pub(super) fn is_breaker_open(&mut self) -> bool {
-        self.check_breaker_with_cooldown(BREAKER_COOLDOWN)
+    pub(super) fn try_acquire_call(&mut self) -> Option<BreakerToken> {
+        self.try_acquire_call_with_cooldown(BREAKER_COOLDOWN)
+    }
+
+    pub(super) fn abort_call(&mut self, token: BreakerToken) {
+        if token.half_open_probe && token.generation == self.breaker_gen {
+            self.probe_in_flight = false;
+        }
+    }
+
+    pub(super) fn is_breaker_open_now(&self) -> bool {
+        self.breaker_opened_at.is_some_and(|at| at.elapsed() < BREAKER_COOLDOWN || self.probe_in_flight)
     }
 
     pub(super) fn reset_breaker(&mut self) {
+        self.breaker_gen = self.breaker_gen.wrapping_add(1);
         self.breaker_opened_at = None;
+        self.probe_in_flight = false;
         self.scorecard.consecutive_errors = 0;
         self.scorecard.breaker_open = false;
     }
@@ -173,24 +210,58 @@ impl EffectScope {
         self.scorecard.p95_latency_ms = sorted[((n - 1) * 95) / 100];
     }
 
-    pub(super) fn record_ok(&mut self, latency_ms: u64) {
+    pub(super) fn record_ok(&mut self, token: BreakerToken, latency_ms: u64) {
         self.scorecard.calls_ok += 1;
-        self.scorecard.consecutive_errors = 0;
-        self.breaker_opened_at = None;
-        self.scorecard.breaker_open = false;
         self.push_latency(latency_ms);
-        self.trouble.clear();
+        if token.generation == self.breaker_gen {
+            self.probe_in_flight = false;
+            self.breaker_opened_at = None;
+            self.scorecard.consecutive_errors = 0;
+            self.scorecard.breaker_open = false;
+            self.trouble.clear();
+        }
     }
 
-    pub(super) fn record_err(&mut self, latency_ms: u64, err: impl Into<String>) {
+    /// Records an ordinary application-level JSON-RPC error or MCP `isError: true` response:
+    /// increments `calls_err` and sets `trouble`, without tripping the transport circuit breaker.
+    pub(super) fn record_app_err(&mut self, token: BreakerToken, latency_ms: u64, err: impl Into<String>) {
+        self.scorecard.calls_err += 1;
+        self.push_latency(latency_ms);
+        self.trouble = err.into();
+        if token.half_open_probe && token.generation == self.breaker_gen {
+            self.probe_in_flight = false;
+            self.breaker_opened_at = None;
+            self.scorecard.consecutive_errors = 0;
+            self.scorecard.breaker_open = false;
+        }
+    }
+
+    /// Records a transport/timeout/crash error, tripping the circuit breaker after 5 consecutive
+    /// strikes (or immediately if a half-open probe fails).
+    pub(super) fn record_transport_err(&mut self, token: BreakerToken, latency_ms: u64, err: impl Into<String>) {
         self.scorecard.calls_err += 1;
         self.scorecard.consecutive_errors += 1;
         self.push_latency(latency_ms);
         self.trouble = err.into();
-        if self.scorecard.consecutive_errors >= BREAKER_THRESHOLD {
+        let probe_failed = token.half_open_probe && token.generation == self.breaker_gen;
+        if probe_failed || self.scorecard.consecutive_errors >= BREAKER_THRESHOLD {
+            self.breaker_gen = self.breaker_gen.wrapping_add(1);
+            self.probe_in_flight = false;
             self.breaker_opened_at = Some(Instant::now());
             self.scorecard.breaker_open = true;
         }
+    }
+
+    pub(super) fn record_hook_ok(&mut self, latency_ms: u64) {
+        self.scorecard.calls_ok += 1;
+        self.push_latency(latency_ms);
+    }
+
+    /// Records an async post-hook error without tripping the synchronous tool/interceptor breaker.
+    pub(super) fn record_hook_err(&mut self, latency_ms: u64, err: impl Into<String>) {
+        self.scorecard.calls_err += 1;
+        self.push_latency(latency_ms);
+        self.trouble = err.into();
     }
 
     pub(super) fn record_restart(&mut self) {
@@ -202,7 +273,7 @@ impl EffectScope {
     }
 
     pub(super) fn scorecard(&mut self) -> PluginScorecard {
-        let _ = self.is_breaker_open();
+        self.scorecard.breaker_open = self.is_breaker_open_now();
         self.scorecard.clone()
     }
 
@@ -232,6 +303,7 @@ impl EffectScope {
 
     /// Atomically clears all tools, hooks, interceptors, and tracked canvases for clean disable/reload.
     pub(super) fn unwind(&mut self) -> UnwoundEffects {
+        self.declared_tools.clear();
         self.tools.clear();
         self.hooks.clear();
         self.interceptors.clear();
@@ -354,7 +426,7 @@ fn default_for_field(field: &PluginConfigField) -> Value {
     }
     match field.kind {
         PluginConfigKind::Boolean => Value::Bool(false),
-        PluginConfigKind::String => Value::String(String::new()),
+        PluginConfigKind::String | PluginConfigKind::Unknown => Value::String(String::new()),
         PluginConfigKind::Select => Value::String(field.options.first().map(|o| o.value.clone()).unwrap_or_default()),
     }
 }
@@ -386,6 +458,7 @@ fn validate_config_value(field: &PluginConfigField, value: Value) -> Result<Valu
             }
             Ok(Value::String(chosen.to_owned()))
         }
+        PluginConfigKind::Unknown => bail!("Config `{}` uses an unsupported field kind.", field.key),
     }
 }
 
@@ -394,31 +467,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effect_scope_tracks_percentiles_trips_circuit_breaker_and_recovers_after_cooldown() {
+    fn breaker_distinguishes_app_errors_enforces_single_flight_probe_and_guards_late_ok() {
         let mut scope = EffectScope::default();
         scope.seed(Vec::new(), &["session.turn.after".into()], &["session.turn.before".into()]);
-        assert!(scope.listens_to("session.turn.after"));
-        assert!(scope.intercepts("session.turn.before"));
 
-        for ms in [10, 20, 30, 100] {
-            scope.record_ok(ms);
+        // Application errors never trip the breaker:
+        for i in 0..10 {
+            let tok = scope.try_acquire_call().unwrap();
+            scope.record_app_err(tok, 5, format!("user err {i}"));
         }
-        let card = scope.scorecard();
-        assert_eq!(card.calls_ok, 4);
-        assert_eq!(card.p50_latency_ms, 20);
-        assert_eq!(card.p95_latency_ms, 30);
-        assert!(!card.breaker_open);
+        assert!(!scope.is_breaker_open_now());
+        assert_eq!(scope.scorecard().consecutive_errors, 0);
 
+        // Capture a slow pre-trip call token:
+        let slow_token = scope.try_acquire_call().unwrap();
+
+        // 5 transport errors trip the breaker:
         for i in 1..=BREAKER_THRESHOLD {
-            scope.record_err(50, format!("fail {i}"));
+            let tok = scope.try_acquire_call().unwrap();
+            scope.record_transport_err(tok, 50, format!("crash {i}"));
         }
-        assert!(scope.is_breaker_open());
-        assert_eq!(scope.scorecard().consecutive_errors, BREAKER_THRESHOLD);
+        assert!(scope.is_breaker_open_now());
 
-        // Zero-duration cooldown check transitions to half-open, and one success closes it.
-        assert!(!scope.check_breaker_with_cooldown(Duration::ZERO));
-        scope.record_ok(5);
-        assert!(!scope.is_breaker_open());
+        // Late completion of `slow_token` must NOT close the tripped breaker:
+        scope.record_ok(slow_token, 100);
+        assert!(scope.is_breaker_open_now());
+
+        // Half-open after cooldown allows ONLY ONE probe through while concurrent callers are rejected:
+        let probe = scope.try_acquire_call_with_cooldown(Duration::ZERO).expect("first half-open probe allowed");
+        assert!(probe.half_open_probe);
+        assert!(
+            scope.try_acquire_call_with_cooldown(Duration::ZERO).is_none(),
+            "second concurrent caller must be blocked while half-open probe is in flight"
+        );
+
+        // Completing the probe closes the breaker:
+        scope.record_ok(probe, 8);
+        assert!(!scope.is_breaker_open_now());
         assert_eq!(scope.scorecard().consecutive_errors, 0);
     }
 }

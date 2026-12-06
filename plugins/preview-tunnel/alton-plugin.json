@@ -12,8 +12,7 @@
   "inject": ["canvas", "tools", "storage"],
   "permissions": {
     "network": ["*"],
-    "filesystem": "none",
-    "exec": ["cloudflared", "tailscale"]
+    "filesystem": "none"
   },
   "hooks": ["dev_server.started", "dev_server.stopped", "session.settled"],
   "canvases": [
@@ -34,7 +33,7 @@
       "name": "open",
       "description": "Opens a public HTTPS preview tunnel for a local loopback port (1024..=65535) and updates the Preview Tunnel Stage Canvas.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {
@@ -71,7 +70,7 @@
       "name": "stop",
       "description": "Stops the preview tunnel on `port`, or stops all active preview tunnels when `port` is omitted.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {

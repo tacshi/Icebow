@@ -7,91 +7,34 @@ use nsh_core::prelude::*;
 
 use crate::ui::{
     button::{Size, Variant, button},
-    settings::{danger_row_button, note, row_button},
+    settings::{MaskedFieldCopy, masked_secret_field},
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Corner},
 };
 
 /// Masked write-only secret input for a plugin secret key. Never displays stored secret values.
 pub(crate) fn plugin_secret_field(
-    field_label: SharedString,
+    field_label: impl Fn() -> SharedString + Copy + 'static,
     configured: impl Fn() -> bool + Copy + 'static,
     on_save: impl Fn(String) + Copy + 'static,
     on_clear: impl Fn() + Copy + 'static,
 ) -> View {
-    let editing = signal(false);
-    let typed = signal(String::new());
-    let commit = move || {
-        let secret = typed.get_untracked().trim().to_owned();
-        if secret.is_empty() {
-            return;
-        }
-        typed.set(String::new());
-        editing.set(false);
-        dismiss_keyboard();
-        on_save(secret);
-    };
-
-    let saved_state = when(
-        move || configured() && !editing.get(),
-        move || {
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Success)))
-                .child(note("Stored in host Keychain").flex_1().min_w(px(0.0)))
-                .child(row_button("Replace").on_press(move || editing.set(true)))
-                .child(danger_row_button("Clear").on_press(move || {
-                    editing.set(false);
-                    typed.set(String::new());
-                    on_clear();
-                }))
+    masked_secret_field(
+        field_label,
+        configured,
+        || false,
+        MaskedFieldCopy {
+            saved_note: "Stored in host Keychain",
+            show_dot: true,
+            change_label: "Replace",
+            clear_label: "Clear",
+            placeholder: "Paste secret value\u{2026}",
+            password_autofill: false,
+            trim_input: true,
         },
-    );
-
-    let entry = when(
-        move || !configured() || editing.get(),
-        move || {
-            let lbl = field_label.clone();
-            let field = input()
-                .value(move || typed.get())
-                .on_change(move |text: &str| typed.set(text.to_owned()))
-                .on_submit(move |_: &str| commit())
-                .masked(true)
-                .auto_capitalize(AutoCapitalize::None)
-                .auto_correct(false)
-                .placeholder("Paste secret value\u{2026}")
-                .placeholder_color(|| color(theme().muted_foreground))
-                .caret_color(|| color(theme().ring))
-                .label(lbl)
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(tokens::control()))
-                .px_3()
-                .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
-                .rounded(|| tokens::corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card);
-            let save = button(Variant::Default, Size::Md, "Save")
-                .disabled(move || typed.with(|s| s.trim().is_empty()))
-                .on_press(commit);
-            let cancel = when(
-                move || editing.get(),
-                move || {
-                    row_button("Cancel").on_press(move || {
-                        typed.set(String::new());
-                        editing.set(false);
-                        dismiss_keyboard();
-                    })
-                },
-            );
-            view().flex_row().items_center().gap_2().child(field).child(save).child(cancel)
-        },
-    );
-
-    view().gap_1p5().child(saved_state).child(entry)
+        on_save,
+        on_clear,
+    )
 }
 
 /// Compact scorecard strip summarizing plugin calls, latency percentiles, and circuit breaker state.

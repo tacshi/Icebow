@@ -489,7 +489,6 @@ impl Setup {
                             (label, false, format!("{why:#}"), String::new())
                         }
                     };
-                    let quota = self.plugins.get().and_then(|m| m.quota_for(id));
                     Some(AgentOffer {
                         id: id.clone(),
                         name,
@@ -498,7 +497,7 @@ impl Setup {
                         account,
                         signed_in: found.then_some(true),
                         disabled: disabled.contains(id),
-                        quota,
+                        quota: None,
                         ..AgentOffer::default()
                     })
                 })
@@ -761,7 +760,6 @@ impl Setup {
             let signed_in = offer.signed_in.or(probed);
             let is_disabled = disabled.contains(&offer.id);
             let can_sign_out = offer.found && signed_in != Some(false) && self.agents.can_sign_out(&offer.id);
-            let quota = self.plugins.get().and_then(|m| m.quota_for(&offer.id)).or(offer.quota);
             AgentOffer {
                 options: self.options_of(&offer.name),
                 commands: self.commands_of(&offer.name),
@@ -769,7 +767,6 @@ impl Setup {
                 sign_ins: self.logins(&offer.id).into_iter().map(|login| login.way).collect(),
                 disabled: is_disabled,
                 can_sign_out,
-                quota,
                 ..offer
             }
         });
@@ -813,6 +810,7 @@ impl Setup {
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),
+            supports_plugins: true,
             plugins: self.plugins.get().map(|m| m.list()).unwrap_or_default(),
         }
     }

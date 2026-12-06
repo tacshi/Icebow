@@ -99,7 +99,7 @@
       <div class="row">
         <div>
           <h2>Ops Pulse</h2>
-          <div class="muted" id="target-line">Quota target: claude-agent-acp</div>
+          <div class="muted" id="target-line">Quota target: ops-runner</div>
         </div>
         <span class="pill" id="status-pill" data-status="healthy">healthy</span>
       </div>
@@ -157,7 +157,7 @@
       const pct = typeof s.budget_pct === 'number' ? s.budget_pct : 100;
       statusPill.textContent = status;
       statusPill.dataset.status = status;
-      targetLine.textContent = `Quota target: ${s.target_agent || 'claude-agent-acp'}`;
+      targetLine.textContent = `Quota target: ${s.target_agent || 'ops-runner'}`;
       budgetBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
       budgetLabel.textContent = `Remaining budget: ${pct}%`;
 

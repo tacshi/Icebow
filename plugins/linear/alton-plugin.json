@@ -11,9 +11,8 @@
   },
   "inject": ["canvas", "tools", "sources", "sessions.wake", "storage", "secrets"],
   "permissions": {
-    "network": ["api.linear.app"],
+    "network": true,
     "filesystem": "none",
-    "exec": [],
     "secrets": ["LINEAR_API_KEY"]
   },
   "sources": [
@@ -83,7 +82,7 @@
       "name": "create_issue",
       "description": "Creates a new issue on the Linear Board and updates the Stage Canvas.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {
@@ -98,7 +97,7 @@
       "name": "post_issue_card",
       "description": "Posts an interactive native PluginCard for a Linear issue into the session timeline and Results Tray.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {

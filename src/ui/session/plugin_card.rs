@@ -16,7 +16,7 @@ use crate::{
 
 fn tone_dot_color(tone: PluginCardTone) -> AdaptiveColor {
     match tone {
-        PluginCardTone::Neutral => theme().muted_foreground,
+        PluginCardTone::Neutral | PluginCardTone::Unknown => theme().muted_foreground,
         PluginCardTone::Info => tokens::ink(Ink::Live),
         PluginCardTone::Success => tokens::ink(Ink::Success),
         PluginCardTone::Warning => tokens::ink(Ink::Attention),
@@ -68,11 +68,17 @@ pub(super) fn plugin_card(
     let action_row = when(has_actions, move || {
         let one = move |act: ReadSignal<PluginCardAction>, _| {
             let act_id = act.with_untracked(|a| SharedString::from(a.id.clone()));
-            let lbl = act.with_untracked(|a| SharedString::from(a.label.clone()));
+            let lbl = move || act.with(|a| SharedString::from(a.label.clone()));
             let variant = if act.with_untracked(|a| a.primary) { Variant::Primary } else { Variant::Default };
             button(variant, ButtonSize::Sm, lbl).on_press(move || {
                 let cur = untracked(shown);
-                on_go(Going::PluginCardAction { plugin: cur.plugin, card_id: cur.card_id, action_id: act_id.clone() });
+                let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
+                on_go(Going::PluginCardAction {
+                    plugin: cur.plugin,
+                    card_id: cur.card_id,
+                    action_id: act_id.clone(),
+                    open_canvas,
+                });
             })
         };
         view().flex_row().flex_wrap().items_center().gap_2().pt_1().child(each(

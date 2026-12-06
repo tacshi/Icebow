@@ -1749,7 +1749,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
-            Ask::Turn { turn, of, text, files, chosen } => {
+            Ask::Turn { turn, of, text, files, chosen, .. } => {
                 self.chosen = chosen.into();
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }

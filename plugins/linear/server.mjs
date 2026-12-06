@@ -179,7 +179,7 @@ async function postCardForIssue(session, issue) {
   if (issue.state !== 'Done') {
     actions.push({ id: 'state:Done', label: 'Mark Done', primary: issue.state === 'In Progress' });
   }
-  actions.push({ id: 'open_canvas:board', label: 'Open Board', primary: false });
+  actions.push({ id: 'open_board', label: 'Open Board', primary: false, open_canvas: 'board' });
 
   await hostCall('sessions.post_card', {
     session,

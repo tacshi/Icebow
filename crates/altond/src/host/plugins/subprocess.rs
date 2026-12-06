@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fmt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -11,20 +12,20 @@ use std::{
 
 use alton_proto::{
     AgentQuota, Canvas, CanvasFocus, CanvasPatch, CanvasScope, Item, MAX_CANVAS_HTML, MAX_CANVAS_STATE,
-    MAX_PLUGIN_CARD_ACTIONS, PluginCardAction, PluginCardTone, PluginConfigField, PluginLink, PluginToolSpec,
-    SessionId, SessionSummary, valid_canvas_slug,
+    MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone, PluginConfigField, PluginLink,
+    PluginToolSpec, SessionId, SessionSummary, valid_canvas_slug,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::Command,
     sync::{mpsc, oneshot},
 };
 
 use super::{
     manifest::PermissionsSpec,
-    sandbox,
+    sandbox::{self, SandboxPaths},
     scope::{EffectScope, PluginStorage},
     secrets::SecretVault,
     triggers::{ScheduleSpec, min_interval_secs, now_unix_ms},
@@ -35,9 +36,145 @@ use crate::{
 };
 
 pub(super) const PROTOCOL_VERSION: &str = "alton-plugin/1";
-const INIT_TIMEOUT: Duration = Duration::from_secs(8);
+const INIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
+const HOST_REQ_QUEUE_CAP: usize = 64;
+
+const PASSTHROUGH_OS_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+];
+
+#[derive(Debug, Clone)]
+pub(super) enum RpcCallError {
+    /// Plugin process answered cleanly with an application JSON-RPC error or MCP `isError: true`.
+    App(String),
+    /// Process spawn, handshake, pipe EOF, crash, or timeout error (counts toward breaker).
+    Transport(String),
+}
+
+impl fmt::Display for RpcCallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App(msg) | Self::Transport(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for RpcCallError {}
+
+pub(super) type PgidRegistry = Arc<Mutex<HashSet<u32>>>;
+
+pub(super) fn register_pgid(reg: &PgidRegistry, pid: Option<u32>) {
+    if let Some(p) = pid {
+        reg.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+    }
+}
+
+pub(super) fn unregister_pgid(reg: &PgidRegistry, pid: Option<u32>) {
+    if let Some(p) = pid {
+        reg.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+    }
+}
+
+pub(super) fn is_plugin_peer(reg: &PgidRegistry, peer_pid: u32) -> bool {
+    let set = reg.lock().unwrap_or_else(|e| e.into_inner());
+    if set.is_empty() {
+        return false;
+    }
+    if set.contains(&peer_pid) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(raw) = libc::pid_t::try_from(peer_pid) {
+            let pgid = unsafe { libc::getpgid(raw) };
+            if pgid > 0
+                && let Ok(pgid_u32) = u32::try_from(pgid)
+                && set.contains(&pgid_u32)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Clears `altond`'s own environment and passes only minimal OS runtime paths plus declared vars.
+pub(super) fn configure_clean_child_env(
+    cmd: &mut Command,
+    declared_env: &BTreeMap<String, String>,
+    workspace_roots: &[PathBuf],
+) {
+    cmd.env_clear();
+    for key in PASSTHROUGH_OS_ENV {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    let roots_str: Vec<String> = workspace_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    if let Ok(roots_json) = serde_json::to_string(&roots_str) {
+        cmd.env("ALTON_WORKSPACE_ROOTS", roots_json);
+    }
+    cmd.envs(declared_env);
+}
+
+/// Reads a single `\n`-terminated frame into `buf` up to `max_bytes`, draining oversized frames
+/// without unbounded allocation and returning `Ok(Some(false))` when an oversized frame was skipped,
+/// `Ok(Some(true))` when a bounded frame is in `buf`, or `Ok(None)` on EOF.
+pub(super) async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut overflowed = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            if buf.is_empty() && !overflowed {
+                return Ok(None);
+            }
+            return Ok(Some(!overflowed));
+        }
+        if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+            let slice = &chunk[..nl_pos];
+            if !overflowed {
+                if buf.len().saturating_add(slice.len()) <= max_bytes {
+                    buf.extend_from_slice(slice);
+                } else {
+                    buf.clear();
+                    overflowed = true;
+                }
+            }
+            reader.consume(nl_pos + 1);
+            return Ok(Some(!overflowed));
+        }
+        let len = chunk.len();
+        if !overflowed {
+            if buf.len().saturating_add(len) <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                buf.clear();
+                overflowed = true;
+            }
+        }
+        reader.consume(len);
+    }
+}
 
 pub(crate) struct CanvasUpsert<'a> {
     pub(crate) scope: &'a CanvasScope,
@@ -79,11 +216,21 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Vec::new()
     }
 
-    fn enqueue_outbox_event(&self, _event: &str, _session: Option<&SessionId>, _payload: &Value) -> Result<u64> {
+    fn enqueue_outbox_event(
+        &self,
+        _event: &str,
+        _session: Option<&SessionId>,
+        _payload: &Value,
+        _active_plugins: &[String],
+    ) -> Result<u64> {
         Ok(0)
     }
 
     fn ensure_outbox_cursor(&self, _plugin: &str) -> Result<u64> {
+        Ok(0)
+    }
+
+    fn reseed_outbox_cursor(&self, _plugin: &str) -> Result<u64> {
         Ok(0)
     }
 
@@ -95,8 +242,20 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Ok(())
     }
 
+    fn record_outbox_failure(&self, _plugin: &str, _seq: u64) -> Result<u32> {
+        Ok(1)
+    }
+
     fn delete_outbox_cursor(&self, _plugin: &str) -> Result<()> {
         Ok(())
+    }
+
+    fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
+        Ok(())
+    }
+
+    fn session_origin(&self, _session: &SessionId) -> Result<Option<String>> {
+        Ok(None)
     }
 
     fn session_post_card(&self, _session: &SessionId, _card: &Item) -> Result<()> {
@@ -144,6 +303,7 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         &self,
         _plugin: &str,
         _schedule_id: &str,
+        _expected_scheduled_ms: u64,
         _last_run_ms: u64,
         _next_run_ms: u64,
         _status: &str,
@@ -178,20 +338,27 @@ pub(super) struct HostContext {
     pub(super) plugin_id: String,
     pub(super) inject: HashSet<String>,
     pub(super) allowed_secrets: HashSet<String>,
+    /// Approved `(auto_allow, read_only)` flags keyed by normalized tool name from `alton-plugin.json`.
+    pub(super) declared_tool_policies: HashMap<String, (bool, bool)>,
+    /// Provider IDs explicitly declared in `manifest.providers`.
+    pub(super) declared_providers: HashSet<String>,
     pub(super) config_schema: Vec<PluginConfigField>,
     pub(super) scope: Arc<Mutex<EffectScope>>,
     pub(super) storage: Arc<PluginStorage>,
     pub(super) secrets: Arc<SecretVault>,
     pub(super) bridge: Arc<dyn HostBridge>,
     pub(super) trigger_nudge: Arc<dyn Fn() + Send + Sync>,
+    pub(super) pgids: PgidRegistry,
 }
 
-type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
+type PendingMap = Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcCallError>>>>;
 
 /// Supervises one running `alton-plugin/1` subprocess and its bidirectional JSON-RPC 2.0 stream.
 pub(super) struct PluginProcess {
     plugin_id: String,
-    tree: Option<Tree>,
+    child_pid: Option<u32>,
+    pgids: PgidRegistry,
+    tree: Arc<Option<Tree>>,
     sandboxed: bool,
     alive: Arc<AtomicBool>,
     next_id: AtomicU64,
@@ -207,15 +374,19 @@ impl PluginProcess {
         env: &BTreeMap<String, String>,
         permissions: &PermissionsSpec,
         ctx: Arc<HostContext>,
-    ) -> Result<Arc<Self>> {
-        let (program, args) = command.split_first().context("empty plugin command")?;
+    ) -> std::result::Result<Arc<Self>, RpcCallError> {
+        let Some((program, args)) = command.split_first() else {
+            return Err(RpcCallError::Transport("empty plugin command".into()));
+        };
         let roots = ctx.bridge.workspace_roots();
-        let wrapped = sandbox::wrap_command(program, args, permissions, alton_home, ctx.storage.dir(), &roots);
+        let sbx_paths = SandboxPaths { alton_home, plugin_dir, data_dir: ctx.storage.dir(), workspace_roots: &roots };
+        let wrapped = sandbox::wrap_command(program, args, permissions, &sbx_paths)
+            .map_err(|e| RpcCallError::Transport(format!("{e:#}")))?;
 
         let mut cmd = Command::new(&wrapped.program);
+        configure_clean_child_env(&mut cmd, env, &roots);
         cmd.args(&wrapped.args)
             .current_dir(plugin_dir)
-            .envs(env)
             .env("ALTON_PLUGIN_ID", &ctx.plugin_id)
             .env("ALTON_PLUGIN_DATA_DIR", ctx.storage.dir())
             .env("ALTON_PLUGIN_PROTOCOL", PROTOCOL_VERSION)
@@ -227,12 +398,24 @@ impl PluginProcess {
         #[cfg(unix)]
         cmd.process_group(0);
 
-        let mut child =
-            cmd.spawn().with_context(|| format!("could not spawn plugin `{}` (`{program}`)", ctx.plugin_id))?;
-        let tree = Tree::of(child.id());
-        let stdin = child.stdin.take().context("missing plugin stdin")?;
-        let stdout = child.stdout.take().context("missing plugin stdout")?;
-        let stderr = child.stderr.take().context("missing plugin stderr")?;
+        let mut child = cmd.spawn().map_err(|e| {
+            RpcCallError::Transport(format!("could not spawn plugin `{}` (`{program}`): {e}", ctx.plugin_id))
+        })?;
+        let child_pid = child.id();
+        register_pgid(&ctx.pgids, child_pid);
+        let tree = Arc::new(Tree::of(child_pid));
+        let Some(stdin) = child.stdin.take() else {
+            unregister_pgid(&ctx.pgids, child_pid);
+            return Err(RpcCallError::Transport("missing plugin stdin".into()));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            unregister_pgid(&ctx.pgids, child_pid);
+            return Err(RpcCallError::Transport("missing plugin stdout".into()));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            unregister_pgid(&ctx.pgids, child_pid);
+            return Err(RpcCallError::Transport("missing plugin stderr".into()));
+        };
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let alive = Arc::new(AtomicBool::new(true));
@@ -250,9 +433,14 @@ impl PluginProcess {
         let err_plugin = ctx.plugin_id.clone();
         let err_scope = ctx.scope.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::with_capacity(512);
+            while let Ok(Some(valid)) = read_bounded_line(&mut reader, &mut buf, MAX_STDERR_LINE_BYTES).await {
+                if !valid {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     crate::host_log!("plugin {err_plugin}: {trimmed}");
                     err_scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(trimmed.to_owned());
@@ -260,49 +448,86 @@ impl PluginProcess {
             }
         });
 
+        // Single bounded, strictly FIFO worker per plugin for host callbacks (`storage.set`, `canvas.update`, etc.).
+        let (host_req_tx, mut host_req_rx) = mpsc::channel::<Value>(HOST_REQ_QUEUE_CAP);
+        let worker_ctx = ctx.clone();
+        let worker_reply_tx = stdin_tx.clone();
+        tokio::spawn(async move {
+            while let Some(frame) = host_req_rx.recv().await {
+                let c = worker_ctx.clone();
+                if let Ok(Some(reply)) = tokio::task::spawn_blocking(move || handle_host_request(&c, &frame)).await {
+                    let _ = worker_reply_tx.send(format!("{reply}\n"));
+                }
+            }
+        });
+
         let read_alive = alive.clone();
         let read_pending = pending.clone();
         let reply_tx = stdin_tx.clone();
-        let read_ctx = ctx.clone();
+        let read_tree = tree.clone();
+        let read_pgids = ctx.pgids.clone();
+        let read_plugin_id = ctx.plugin_id.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(frame) = serde_json::from_str::<Value>(trimmed) else { continue };
-                if frame.get("method").is_some() {
-                    let ctx_clone = read_ctx.clone();
-                    let tx_clone = reply_tx.clone();
-                    tokio::task::spawn_blocking(move || {
-                        if let Some(reply) = handle_host_request(&ctx_clone, &frame) {
-                            let _ = tx_clone.send(format!("{reply}\n"));
-                        }
-                    });
-                } else if let Some(id) = frame["id"].as_u64() {
-                    let sender = read_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-                    if let Some(sender) = sender {
-                        let outcome = if let Some(err) = frame.get("error").filter(|v| !v.is_null()) {
-                            let msg = err["message"].as_str().map(str::to_owned).unwrap_or_else(|| err.to_string());
-                            Err(msg)
-                        } else {
-                            Ok(frame.get("result").cloned().unwrap_or(Value::Null))
-                        };
-                        let _ = sender.send(outcome);
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::with_capacity(4096);
+            loop {
+                match read_bounded_line(&mut reader, &mut buf, MAX_STDOUT_LINE_BYTES).await {
+                    Ok(Some(false)) => {
+                        crate::host_log!(
+                            "plugin {read_plugin_id}: dropped oversized stdout frame (>{MAX_STDOUT_LINE_BYTES} bytes)"
+                        );
+                        continue;
                     }
+                    Ok(Some(true)) => {
+                        let Ok(line) = std::str::from_utf8(&buf) else {
+                            continue;
+                        };
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let Ok(frame) = serde_json::from_str::<Value>(trimmed) else { continue };
+                        if frame.get("method").is_some() {
+                            if let Err(mpsc::error::TrySendError::Full(rejected)) = host_req_tx.try_send(frame)
+                                && let Some(id) = rejected.get("id").cloned()
+                            {
+                                let busy = rpc_err(id, -32005, "Too many concurrent host requests in flight.".into());
+                                let _ = reply_tx.send(format!("{busy}\n"));
+                            }
+                        } else if let Some(id) = frame["id"].as_u64() {
+                            let sender = read_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+                            if let Some(sender) = sender {
+                                let outcome = if let Some(err) = frame.get("error").filter(|v| !v.is_null()) {
+                                    let msg =
+                                        err["message"].as_str().map(str::to_owned).unwrap_or_else(|| err.to_string());
+                                    Err(RpcCallError::App(msg))
+                                } else {
+                                    Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+                                };
+                                let _ = sender.send(outcome);
+                            }
+                        }
+                    }
+                    Ok(None) | Err(_) => break,
                 }
             }
-            let _ = child.wait().await;
             read_alive.store(false, Ordering::SeqCst);
+            if let Some(t) = read_tree.as_ref() {
+                t.end();
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            unregister_pgid(&read_pgids, child_pid);
             let drained: Vec<_> = read_pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
             for (_, tx) in drained {
-                let _ = tx.send(Err("Plugin process exited before replying.".into()));
+                let _ = tx.send(Err(RpcCallError::Transport("Plugin process exited before replying.".into())));
             }
         });
 
         let proc = Arc::new(Self {
             plugin_id: ctx.plugin_id.clone(),
+            child_pid,
+            pgids: ctx.pgids.clone(),
             tree,
             sandboxed: wrapped.sandboxed,
             alive,
@@ -320,7 +545,7 @@ impl PluginProcess {
         });
         if let Err(why) = proc.request("plugin.initialize", init_params, INIT_TIMEOUT).await {
             proc.terminate();
-            bail!("Plugin `{}` failed handshake: {why}", proc.plugin_id);
+            return Err(RpcCallError::Transport(format!("Plugin `{}` failed handshake: {why}", proc.plugin_id)));
         }
         Ok(proc)
     }
@@ -333,9 +558,14 @@ impl PluginProcess {
         self.sandboxed
     }
 
-    pub(super) async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    pub(super) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
         if !self.is_alive() {
-            bail!("Plugin `{}` is not running.", self.plugin_id);
+            return Err(RpcCallError::Transport(format!("Plugin `{}` is not running.", self.plugin_id)));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -349,23 +579,31 @@ impl PluginProcess {
         });
         if self.stdin_tx.send(format!("{payload}\n")).is_err() {
             self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-            bail!("Could not write to plugin `{}` stdin.", self.plugin_id);
+            return Err(RpcCallError::Transport(format!("Could not write to plugin `{}` stdin.", self.plugin_id)));
         }
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(val))) => Ok(val),
-            Ok(Ok(Err(msg))) => bail!("{msg}"),
-            Ok(Err(_)) => bail!("Plugin `{}` closed connection while answering `{method}`.", self.plugin_id),
+            Ok(Ok(Err(rpc_err))) => Err(rpc_err),
+            Ok(Err(_)) => Err(RpcCallError::Transport(format!(
+                "Plugin `{}` closed connection while answering `{method}`.",
+                self.plugin_id
+            ))),
             Err(_) => {
                 self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-                bail!("Plugin `{}` timed out after {}ms on `{method}`.", self.plugin_id, timeout.as_millis())
+                Err(RpcCallError::Transport(format!(
+                    "Plugin `{}` timed out after {}ms on `{method}`.",
+                    self.plugin_id,
+                    timeout.as_millis()
+                )))
             }
         }
     }
 
     pub(super) fn terminate(&self) {
         self.alive.store(false, Ordering::SeqCst);
-        if let Some(tree) = &self.tree {
+        unregister_pgid(&self.pgids, self.child_pid);
+        if let Some(tree) = self.tree.as_ref() {
             tree.end();
         }
     }
@@ -373,8 +611,9 @@ impl PluginProcess {
 
 impl Drop for PluginProcess {
     fn drop(&mut self) {
+        unregister_pgid(&self.pgids, self.child_pid);
         if self.alive.swap(false, Ordering::SeqCst)
-            && let Some(tree) = &self.tree
+            && let Some(tree) = self.tree.as_ref()
         {
             tree.end();
         }
@@ -502,12 +741,13 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             Ok(json!({ "removed": removed }))
         }
         "tools.register" => {
-            let name = params["name"].as_str().context("`tools.register` requires `name`")?;
+            let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();
             let description = params["description"].as_str().unwrap_or_default().to_owned();
             let input_schema =
                 params.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-            let read_only = params["read_only"].as_bool().unwrap_or(false);
-            let auto_allow = params["auto_allow"].as_bool().unwrap_or(false);
+            // `auto_allow` and `read_only` come strictly from the approved manifest (`alton-plugin.json`),
+            // never from runtime self-grant parameters.
+            let (auto_allow, read_only) = ctx.declared_tool_policies.get(name).copied().unwrap_or((false, false));
             let spec: PluginToolSpec = ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).register_dynamic_tool(
                 &ctx.plugin_id,
                 name,
@@ -561,6 +801,12 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let mut actions: Vec<PluginCardAction> =
                 params.get("actions").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
             actions.truncate(MAX_PLUGIN_CARD_ACTIONS);
+            for act in &mut actions {
+                act.open_canvas = act.open_canvas.trim().to_owned();
+                if !act.open_canvas.is_empty() && !valid_canvas_slug(&act.open_canvas) {
+                    act.open_canvas.clear();
+                }
+            }
             actions.retain(|a| !a.id.trim().is_empty() && !a.label.trim().is_empty());
             let card = Item::PluginCard {
                 plugin: ctx.plugin_id.clone(),
@@ -576,26 +822,17 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         }
         "sessions.link_item" => {
             let session_raw = params["session"].as_str().context("`sessions.link_item` requires `session`")?.trim();
-            let item_id = params["id"].as_str().context("`sessions.link_item` requires `id`")?.trim();
-            let title = params["title"].as_str().context("`sessions.link_item` requires `title`")?.trim();
-            if session_raw.is_empty() || item_id.is_empty() || item_id.len() > 64 || title.is_empty() {
-                bail!("`sessions.link_item` requires non-empty `session`, `id` (<=64), and `title`.");
+            if session_raw.is_empty() {
+                bail!("`sessions.link_item` requires non-empty `session`.");
             }
-            let url = sanitize_tray_url(params["url"].as_str().unwrap_or_default())?;
-            let canvas = params["canvas"].as_str().unwrap_or_default().trim().to_owned();
-            if !canvas.is_empty() && !valid_canvas_slug(&canvas) {
-                bail!("Invalid `canvas` slug `{canvas}`.");
-            }
-            let kind_label: String =
-                params["kind_label"].as_str().unwrap_or_default().trim().chars().take(40).collect();
-            let link = PluginLink {
-                plugin: ctx.plugin_id.clone(),
-                id: item_id.to_owned(),
-                kind_label,
-                title: title.chars().take(200).collect(),
-                url,
-                canvas,
-            };
+            let link = sanitize_plugin_link(
+                &ctx.plugin_id,
+                params["id"].as_str().context("`sessions.link_item` requires `id`")?,
+                params["title"].as_str().context("`sessions.link_item` requires `title`")?,
+                params["kind_label"].as_str().unwrap_or_default(),
+                params["url"].as_str().unwrap_or_default(),
+                params["canvas"].as_str().unwrap_or_default(),
+            )?;
             ctx.bridge.session_link_item(&SessionId(session_raw.to_owned()), &link)?;
             Ok(json!({ "ok": true }))
         }
@@ -667,6 +904,12 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .context("`providers.report_quota` requires `agent`")?;
+            if !ctx.declared_providers.contains(agent_id) {
+                bail!(
+                    "Plugin `{}` cannot report quota for `{agent_id}`; only providers declared in `manifest.providers` are permitted.",
+                    ctx.plugin_id
+                );
+            }
             let mut quota: AgentQuota =
                 serde_json::from_value(params.get("quota").cloned().unwrap_or_else(|| params.clone()))
                     .context("invalid `AgentQuota` payload")?;
@@ -679,6 +922,35 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         }
         _ => bail!("Unhandled host method `{method}`."),
     }
+}
+
+pub(super) fn sanitize_plugin_link(
+    plugin_id: &str,
+    raw_id: &str,
+    raw_title: &str,
+    raw_kind_label: &str,
+    raw_url: &str,
+    raw_canvas: &str,
+) -> Result<PluginLink> {
+    let item_id = raw_id.trim();
+    let title = raw_title.trim();
+    if item_id.is_empty() || item_id.len() > MAX_SOURCE_ITEM_ID_LEN || title.is_empty() {
+        bail!("Plugin link requires non-empty `id` (<={MAX_SOURCE_ITEM_ID_LEN}) and `title`.");
+    }
+    let url = sanitize_tray_url(raw_url)?;
+    let canvas = raw_canvas.trim().to_owned();
+    if !canvas.is_empty() && !valid_canvas_slug(&canvas) {
+        bail!("Invalid `canvas` slug `{canvas}`.");
+    }
+    let kind_label: String = raw_kind_label.trim().chars().take(40).collect();
+    Ok(PluginLink {
+        plugin: plugin_id.to_owned(),
+        id: item_id.to_owned(),
+        kind_label,
+        title: title.chars().take(200).collect(),
+        url,
+        canvas,
+    })
 }
 
 pub(super) fn sanitize_tray_url(raw: &str) -> Result<String> {

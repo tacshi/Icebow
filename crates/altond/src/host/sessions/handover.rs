@@ -190,7 +190,7 @@ impl Sessions {
             let text = moment.unwrap_or_else(|| format!("Continued with {name}, told what came before"));
             let said = Item::Step { text, moment: true };
             self.again(session, said, 0, None)?;
-            self.ask(session, HANDOVER_GO_ON, Vec::new(), None)
+            self.ask(session, HANDOVER_GO_ON, Vec::new(), None, None)
         } else {
             let text = moment.unwrap_or_else(|| format!("Went on with {name}, told what came before"));
             self.moment(session, &text);

@@ -149,14 +149,17 @@ impl Following {
 
 pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Terminals>) -> Result<()> {
     let errands = Arc::new(Errands::default());
-    door.answer(move |read, write| {
+    door.answer(move |read, write, peer_pid| {
+        let plugin_peer = peer_pid.is_some_and(|pid| host.is_plugin_peer_pid(pid));
         let own = Connection {
             host: host.clone(),
             terminals: terminals.clone(),
             read,
             write,
             device: None,
-            errands: Some(errands.clone()),
+            peer_pid,
+            plugin_peer,
+            errands: if plugin_peer { None } else { Some(errands.clone()) },
             reader: Reader::default(),
             event_parts: false,
             response_parts: false,
@@ -182,6 +185,8 @@ pub(crate) async fn serve(
         read,
         write,
         device: Some(device),
+        peer_pid: None,
+        plugin_peer: false,
         errands: None,
         reader: Reader::default(),
         event_parts: false,
@@ -215,6 +220,8 @@ struct Connection {
     read: Hears,
     write: Says,
     device: Option<DeviceId>,
+    peer_pid: Option<u32>,
+    plugin_peer: bool,
     errands: Option<Arc<Errands>>,
     reader: Reader,
     event_parts: bool,
@@ -444,7 +451,14 @@ impl Connection {
         }
     }
 
+    fn is_plugin_peer(&self) -> bool {
+        self.plugin_peer || self.peer_pid.is_some_and(|pid| self.host.is_plugin_peer_pid(pid))
+    }
+
     fn check_access(&self) -> Result<()> {
+        if self.is_plugin_peer() {
+            bail!("Plugin subprocesses cannot access the host control socket.")
+        }
         if self.device.as_ref().is_some_and(|device| !self.host.trusts(device)) {
             bail!("This device was removed from the host.")
         }
@@ -569,7 +583,7 @@ impl Connection {
                 }
                 on_screen(Act::Look { display, view, width }).await
             }
-            call => host.answer(call, device.as_ref()).await,
+            call => host.answer_on(call, device.as_ref(), screen).await,
         }
     }
 
@@ -603,7 +617,7 @@ impl Connection {
             | Call::CanvasUpdate { .. }
             | Call::CanvasRead { .. }) => {
                 self.errands()?;
-                self.host.answer(call, self.device.as_ref()).await
+                self.host.answer_on(call, self.device.as_ref(), self.screen()).await
             }
             Call::ReleaseClaim { session, what } => {
                 self.errands()?;
@@ -647,7 +661,7 @@ impl Connection {
                 self.following.stop(&terminal);
                 self.terminals.close(&terminal).map(|()| Value::Null)
             }
-            call => self.host.answer(call, self.device.as_ref()).await,
+            call => self.host.answer_on(call, self.device.as_ref(), self.screen()).await,
         }
     }
 
@@ -669,7 +683,7 @@ impl Connection {
     }
 
     fn screen(&self) -> Screen {
-        if self.device.is_some() { Screen::Elsewhere } else { Screen::Own }
+        if self.device.is_some() || self.is_plugin_peer() { Screen::Elsewhere } else { Screen::Own }
     }
 
     fn errands(&self) -> Result<Arc<Errands>> {

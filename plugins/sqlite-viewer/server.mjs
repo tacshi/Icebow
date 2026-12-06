@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -13,6 +15,55 @@ function hostCall(method, params) {
   });
 }
 
+function allowedDatabaseRoots() {
+  const roots = [];
+  try {
+    const parsed = JSON.parse(process.env.ALTON_WORKSPACE_ROOTS || '[]');
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string' && item.trim()) roots.push(item.trim());
+      }
+    }
+  } catch {
+    // Ignore malformed env.
+  }
+  if (process.env.ALTON_PLUGIN_DATA_DIR) {
+    roots.push(process.env.ALTON_PLUGIN_DATA_DIR);
+  }
+  return roots
+    .map((r) => {
+      try {
+        return fs.realpathSync(r);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+function resolveWorkspaceDbPath(rawPath) {
+  const input = String(rawPath || '').trim();
+  if (!input) {
+    throw new Error('Database path `db` is required.');
+  }
+  let resolved;
+  try {
+    resolved = fs.realpathSync(input);
+  } catch {
+    throw new Error(`SQLite file does not exist: ${input}`);
+  }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw new Error(`Database path is not a regular file: ${resolved}`);
+  }
+  const roots = allowedDatabaseRoots();
+  const allowed = roots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+  if (!allowed) {
+    throw new Error('Database path must reside inside an active workspace folder.');
+  }
+  return resolved;
+}
+
 function assertReadOnlySql(sql) {
   const trimmed = String(sql || '').trim();
   if (!trimmed) throw new Error('SQL query cannot be empty.');
@@ -24,20 +75,21 @@ function assertReadOnlySql(sql) {
 }
 
 function listTables(dbPath) {
-  const db = new DatabaseSync(String(dbPath), { open: true, readOnly: true });
+  const safePath = resolveWorkspaceDbPath(dbPath);
+  const db = new DatabaseSync(safePath, { open: true, readOnly: true });
   try {
     const stmt = db.prepare(
       "SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
     );
-    return stmt.all();
+    return { safePath, tables: stmt.all() };
   } finally {
     db.close();
   }
 }
 
-function runQuery(dbPath, rawSql) {
+function runQuery(safePath, rawSql) {
   const sql = assertReadOnlySql(rawSql);
-  const db = new DatabaseSync(String(dbPath), { open: true, readOnly: true });
+  const db = new DatabaseSync(safePath, { open: true, readOnly: true });
   try {
     const stmt = db.prepare(sql);
     const rows = stmt.all().slice(0, MAX_ROWS);
@@ -50,20 +102,20 @@ function runQuery(dbPath, rawSql) {
 
 async function dispatch(method, args) {
   if (method === 'tables') {
-    const tables = listTables(args?.db);
+    const { safePath, tables } = listTables(args?.db);
     await hostCall('canvas.update', {
       id: 'inspector',
-      state: { db: String(args.db), tables },
+      state: { db: safePath, tables },
     });
     return { tables };
   }
   if (method === 'query') {
-    const tables = listTables(args?.db);
-    const result = runQuery(args?.db, args?.sql);
+    const { safePath, tables } = listTables(args?.db);
+    const result = runQuery(safePath, args?.sql);
     await hostCall('canvas.update', {
       id: 'inspector',
       state: {
-        db: String(args.db),
+        db: safePath,
         sql: String(args.sql),
         tables,
         columns: result.columns,

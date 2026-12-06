@@ -1315,15 +1315,15 @@ impl Desk {
             if let Some(typed) = asked
                 && let Some((prefix, sub_query)) = typed.split_once(':')
             {
-                let _ = self.current().source_items(prefix, Some(sub_query));
+                self.current().query_plugin_source(prefix, sub_query);
             }
         }
     }
 
     pub(crate) fn offers(&self) -> Vec<Offered> {
         let Some(typed) = self.asked.get() else { return Vec::new() };
-        if let Some((prefix, _)) = typed.split_once(':')
-            && let Some(items) = self.current().source_items(prefix, None)
+        if let Some((prefix, sub_query)) = typed.split_once(':')
+            && let Some(items) = self.current().read_plugin_source(prefix, sub_query)
         {
             return items.into_iter().take(OFFERED).map(Offered::SourceItem).collect();
         }

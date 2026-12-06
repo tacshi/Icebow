@@ -1053,57 +1053,75 @@ pub fn kept_field(
     view().flex_row().items_center().gap_2().child(field).child(save)
 }
 
-/// A masked password control for pre-saving, changing, or forgetting a computer's Face ID unlock
-/// password in Settings.
-pub fn unlock_password_field(
-    kept: Signal<bool>,
-    saving: Signal<bool>,
+pub(crate) struct MaskedFieldCopy {
+    pub saved_note: &'static str,
+    pub show_dot: bool,
+    pub change_label: &'static str,
+    pub clear_label: &'static str,
+    pub placeholder: &'static str,
+    pub password_autofill: bool,
+    pub trim_input: bool,
+}
+
+/// Shared masked write-only credential control used by Face ID unlock passwords and plugin Keychain secrets.
+pub(crate) fn masked_secret_field(
+    field_label: impl Fn() -> SharedString + Copy + 'static,
+    kept: impl Fn() -> bool + Copy + 'static,
+    busy: impl Fn() -> bool + Copy + 'static,
+    copy: MaskedFieldCopy,
     on_save: impl Fn(String) + Copy + 'static,
-    on_forget: impl Fn() + Copy + 'static,
+    on_clear: impl Fn() + Copy + 'static,
 ) -> View {
     let editing = signal(false);
     let typed = signal(String::new());
+    let trim_input = copy.trim_input;
     let commit = move || {
-        let password = typed.get_untracked();
-        if password.is_empty() || saving.get_untracked() {
+        let raw = typed.get_untracked();
+        let val = if trim_input { raw.trim().to_owned() } else { raw };
+        if val.is_empty() || busy() {
             return;
         }
         typed.set(String::new());
         editing.set(false);
         dismiss_keyboard();
-        on_save(password);
+        on_save(val);
     };
+    let saved_note = copy.saved_note;
+    let show_dot = copy.show_dot;
+    let change_lbl = copy.change_label;
+    let clear_lbl = copy.clear_label;
     let saved = when(
-        move || kept.get() && !editing.get(),
+        move || kept() && !editing.get(),
         move || {
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(note("Password saved for Face ID unlock.").flex_1().min_w(px(0.0)))
-                .child(row_button("Change").on_press(move || editing.set(true)))
-                .child(danger_row_button("Forget").on_press(move || {
+            let mut row = view().flex_row().items_center().gap_2();
+            if show_dot {
+                row = row.child(view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Success)));
+            }
+            row.child(note(saved_note).flex_1().min_w(px(0.0)))
+                .child(row_button(change_lbl).on_press(move || editing.set(true)))
+                .child(danger_row_button(clear_lbl).on_press(move || {
                     editing.set(false);
                     typed.set(String::new());
-                    on_forget();
+                    on_clear();
                 }))
         },
     );
+    let placeholder = copy.placeholder;
+    let autofill = copy.password_autofill;
     let entry = when(
-        move || !kept.get() || editing.get(),
+        move || !kept() || editing.get(),
         move || {
-            let field = input()
+            let mut field = input()
                 .value(move || typed.get())
                 .on_change(move |text: &str| typed.set(text.to_owned()))
                 .on_submit(move |_: &str| commit())
                 .masked(true)
-                .auto_fill(AutoFill::Password)
                 .auto_capitalize(AutoCapitalize::None)
                 .auto_correct(false)
-                .placeholder("Computer password for Face ID unlock")
+                .placeholder(placeholder)
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
-                .label("Face ID unlock password")
+                .label(field_label())
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(tokens::control()))
@@ -1113,8 +1131,11 @@ pub fn unlock_password_field(
                 .border_1()
                 .border_color(|| theme().border)
                 .bg(|| theme().card);
+            if autofill {
+                field = field.auto_fill(AutoFill::Password);
+            }
             let save = button(Variant::Default, Size::Md, "Save")
-                .disabled(move || saving.get() || typed.with(String::is_empty))
+                .disabled(move || busy() || typed.with(|s| if trim_input { s.trim().is_empty() } else { s.is_empty() }))
                 .on_press(commit);
             let cancel = when(
                 move || editing.get(),
@@ -1130,6 +1151,32 @@ pub fn unlock_password_field(
         },
     );
     view().gap_1p5().child(saved).child(entry)
+}
+
+/// A masked password control for pre-saving, changing, or forgetting a computer's Face ID unlock
+/// password in Settings.
+pub fn unlock_password_field(
+    kept: Signal<bool>,
+    saving: Signal<bool>,
+    on_save: impl Fn(String) + Copy + 'static,
+    on_forget: impl Fn() + Copy + 'static,
+) -> View {
+    masked_secret_field(
+        || SharedString::from("Face ID unlock password"),
+        move || kept.get(),
+        move || saving.get(),
+        MaskedFieldCopy {
+            saved_note: "Password saved for Face ID unlock.",
+            show_dot: false,
+            change_label: "Change",
+            clear_label: "Forget",
+            placeholder: "Computer password for Face ID unlock",
+            password_autofill: true,
+            trim_input: false,
+        },
+        on_save,
+        on_forget,
+    )
 }
 
 /// How tall a field of words starts, and how tall it grows before it scrolls.

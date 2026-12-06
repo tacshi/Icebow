@@ -41,6 +41,33 @@ impl Host {
         });
         if !self.ask(Call::OpenIn { session: shown.session, opener: opener.to_owned() }) {
             self.say("The host did not hear that.");
+            return;
+        }
+        self.surface_plugin_opener_canvas(opener);
+    }
+
+    fn surface_plugin_opener_canvas(&self, opener_raw: &str) {
+        let Some(rest) = opener_raw.strip_prefix("plugin:") else { return };
+        let Some((plugin_id, opener_id)) = rest.split_once(':') else { return };
+        let canvas_slug = self.settings.with_untracked(|s| {
+            s.as_ref()?
+                .plugins
+                .iter()
+                .find(|p| p.enabled && p.id == plugin_id)?
+                .openers
+                .iter()
+                .find(|o| o.id == opener_id && !o.canvas.is_empty())
+                .map(|o| o.canvas.clone())
+        });
+        if let Some(slug) = canvas_slug {
+            let rev = self.canvas_arrived.get_untracked().map_or(1, |(_, _, _, _, r)| r.saturating_add(1));
+            self.canvas_arrived.set(Some((
+                alton_proto::CanvasScope::Host,
+                plugin_id.to_owned(),
+                slug,
+                alton_proto::CanvasFocus::Auto,
+                rev,
+            )));
         }
     }
 
@@ -548,7 +575,7 @@ impl Host {
             Going::Rewind(to) => Call::Rewind { session, to, then: None },
             Going::Edit(to, words) => return self.drafts.edit(to, &words),
             Going::Canvas { .. } => return,
-            Going::PluginCardAction { plugin, card_id, action_id } => Call::PluginCardAction {
+            Going::PluginCardAction { plugin, card_id, action_id, .. } => Call::PluginCardAction {
                 session,
                 plugin: plugin.to_string(),
                 card_id: card_id.to_string(),

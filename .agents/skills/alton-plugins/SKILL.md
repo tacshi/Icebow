@@ -60,11 +60,12 @@ Alton plugins install once on the host daemon (`altond` under `<ALTON_HOME>/plug
 
 ### Naming & Safety Rules
 
-- **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__` or reserved names `agent`, `alton`, `host`, `auto`, `custom`, `plugin`).
-- **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `alton`, `host`.
-- **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or external symlinks).
-- **Environment safety:** Protected loader and daemon variables (`PATH`, `HOME`, `ALTON_*`, `DYLD_*`, `LD_*`, `NODE_OPTIONS`, etc.) are stripped/rejected in `runtime.env`, `runtime.secret_env`, and interceptor patches.
-- **Secrets:** Never hardcode tokens in `alton-plugin.json` or Canvas state. Declare keys under `secrets` + `permissions.secrets`, then either inject via `runtime.secret_env` or read on demand via `secrets.get`.
+- **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__`, end with `_`, or match reserved names `agent`, `alton`, `host`, `auto`, `custom`, `plugin`, `data`, `secrets`, `installed`).
+- **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `alton`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
+- **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
+- **Binary network & sandbox isolation:** `permissions.network` accepts `false`/`[]` (network blocked) or `true`/`["*"]` (unrestricted network); per-host lists are rejected. Plugin subprocesses run with `env_clear()` and cannot access `<ALTON_HOME>` (`altond.sock`, `state.sqlite*`, `plugins/secrets`), OS Keychain IPC, or user credential dotfiles.
+- **Agent environment allowlist:** `worktree.setup` and `agent.spawn.before` can only inject `PLUGIN_[A-Z0-9_]+` environment keys into host agents.
+- **Secrets & tool policies:** Never hardcode tokens in `alton-plugin.json` or Canvas state. Declare keys under `secrets` + `permissions.secrets`. `auto_allow` and `read_only` tool flags are honored strictly from the approved `alton-plugin.json` manifest.
 
 ## `alton-plugin/1` Stdio Protocol
 
@@ -97,7 +98,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `"canvas"`: `canvas.open`, `canvas.update`, `canvas.read`, `canvas.close`
 - `"tools"`: `tools.register`
 - `"sessions.read"`: `sessions.list`, `sessions.get`
-- `"sessions.wake"`: `sessions.post_card` (action `"open_canvas:<slug>"` opens Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with automatic self-loop suppression)
+- `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression)
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
 

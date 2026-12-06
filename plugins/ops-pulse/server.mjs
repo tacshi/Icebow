@@ -3,7 +3,7 @@ import readline from 'node:readline';
 let nextRpcId = 1;
 const pending = new Map();
 let currentConfig = {
-  target_agent: 'claude-agent-acp',
+  target_agent: 'ops-runner',
   wake_on_degraded: false,
 };
 
@@ -37,7 +37,7 @@ async function syncCanvas(extra = {}) {
   const statePatch = {
     status: latest.status || 'healthy',
     budget_pct: typeof latest.remaining_pct === 'number' ? latest.remaining_pct : 100,
-    target_agent: String(currentConfig.target_agent || 'claude-agent-acp'),
+    target_agent: String(currentConfig.target_agent || 'ops-runner'),
     history: history.slice(0, 20),
     schedules,
     ...extra,
@@ -48,7 +48,7 @@ async function syncCanvas(extra = {}) {
 
 async function reportQuotaSnapshot(remainingPct) {
   const pct = Math.max(0, Math.min(100, Math.round(Number(remainingPct) || 0)));
-  const agent = String(currentConfig.target_agent || 'claude-agent-acp').trim() || 'claude-agent-acp';
+  const agent = String(currentConfig.target_agent || 'ops-runner').trim() || 'ops-runner';
   const nowMs = Date.now();
   await hostCall('providers.report_quota', {
     agent,
@@ -97,7 +97,7 @@ async function recordEntry({ status, summary, remaining_pct, session, post_card,
       subtitle: `Remaining budget: ${pct}%`,
       body: entry.summary,
       tone,
-      actions: [{ id: 'open_canvas:pulse', label: 'Open Ops Pulse', primary: true }],
+      actions: [{ id: 'open_pulse', label: 'Open Ops Pulse', primary: true, open_canvas: 'pulse' }],
     });
   }
 

@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use alton_proto::valid_plugin_tool_name;
+use alton_proto::{valid_plugin_tool_name, valid_source_item_id};
 
+pub(super) const MAX_SOURCE_REFS_PER_TURN: usize = 5;
 const RESERVED_SOURCE_PREFIXES: &[&str] = &["w", "file", "session", "role", "agent", "alton", "host"];
 
 /// Validates a plugin slash command name (`1..=40` chars, starts with `a-z`, uses `a-z0-9-_`).
@@ -22,7 +23,7 @@ pub(super) fn valid_source_prefix(prefix: &str) -> bool {
 }
 
 fn is_source_id_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/')
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':')
 }
 
 /// Parses a leading `/<command> [args]` from `text`.
@@ -63,10 +64,12 @@ pub(super) fn extract_source_refs(text: &str, known_prefixes: &BTreeSet<String>)
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut push = |prefix: &str, id: &str| {
+        if out.len() >= MAX_SOURCE_REFS_PER_TURN {
+            return;
+        }
         let p = prefix.to_ascii_lowercase();
-        let clean_id = id.trim_end_matches(['.', ',', ';', ')', ']']);
-        if !clean_id.is_empty()
-            && clean_id.len() <= 96
+        let clean_id = id.trim_end_matches(['.', ',', ';', ')', ']', ':']);
+        if valid_source_item_id(clean_id)
             && known_prefixes.contains(&p)
             && seen.insert((p.clone(), clean_id.to_owned()))
         {

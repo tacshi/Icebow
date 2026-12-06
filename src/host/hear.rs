@@ -372,27 +372,27 @@ impl Host {
         }
     }
 
-    fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> bool {
+    fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> (bool, bool) {
         if let Some(existing) = list
             .iter_mut()
             .find(|c| c.scope == incoming.scope && c.producer == incoming.producer && c.id == incoming.id)
         {
+            let became_auto = existing.focus == CanvasFocus::Passive && incoming.focus == CanvasFocus::Auto;
             *existing = incoming.clone();
-            false
+            (false, became_auto)
         } else {
             list.push(incoming.clone());
-            true
+            (true, false)
         }
     }
 
     fn hear_canvas(&self, incoming: Canvas) {
         let mut is_new = false;
+        let mut became_auto = false;
         self.canvases.update(|list| {
-            is_new = Self::upsert_canvas(list, &incoming);
+            (is_new, became_auto) = Self::upsert_canvas(list, &incoming);
         });
-        let plugin_auto =
-            incoming.producer != alton_proto::CANVAS_PRODUCER_AGENT && incoming.focus == CanvasFocus::Auto;
-        if is_new || plugin_auto {
+        if (is_new || became_auto) && incoming.focus == CanvasFocus::Auto {
             self.canvas_arrived.set(Some((
                 incoming.scope,
                 incoming.producer,

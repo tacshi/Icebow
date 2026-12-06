@@ -915,13 +915,13 @@ pub(super) fn opened_feed(
                     ));
                     return;
                 }
-                if let Going::PluginCardAction { ref plugin, ref action_id, .. } = going
-                    && let Some(canvas_slug) = action_id.as_ref().strip_prefix("open_canvas:")
+                if let Going::PluginCardAction { ref plugin, ref open_canvas, .. } = going
+                    && !open_canvas.is_empty()
                 {
                     desk.stage().open(crate::stage::SurfaceId::canvas_scoped(
                         &alton_proto::CanvasScope::Host,
                         plugin.as_ref(),
-                        canvas_slug,
+                        open_canvas.as_ref(),
                     ));
                 }
                 let edits = matches!(going, Going::Edit(..));
