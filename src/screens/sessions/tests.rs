@@ -124,6 +124,15 @@ fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
 }
 
 #[test]
+fn unified_sessions_list_title_clears_when_any_paired_computer_is_connected() {
+    assert_eq!(list_away_for(&[], false), "");
+    assert_eq!(list_away_for(&[Link::Unreachable], false), "Out of reach");
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connected], false), "");
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connecting], false), "Connecting\u{2026}");
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false), "Out of reach");
+}
+
+#[test]
 fn paused_failover_note_includes_reset_countdown_when_known() {
     let paused = alton_proto::Paused {
         agent: "claude".into(),

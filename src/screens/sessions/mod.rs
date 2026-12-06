@@ -407,6 +407,11 @@ fn tools(desk: Desk, terminal_host: Signal<Option<Host>>, field: LineField) -> i
 fn new_session(desk: Desk, field: LineField, composing: Signal<bool>) {
     batch(|| {
         desk.end_glance();
+        if !desk.current().connected()
+            && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
+        {
+            desk.show(&connected);
+        }
         if !panes() && !is_desktop() {
             composing.set(true);
         }
@@ -436,6 +441,36 @@ fn away(desk: Desk) -> SharedString {
         Some(computer) => format!("{computer} \u{00b7} {note}").into(),
         None => note.into(),
     }
+}
+
+/// Pure link-status resolution for the unified multi-computer Sessions list header: empty whenever
+/// at least one paired computer is connected so an offline peer does not hijack the shared title.
+fn list_away_for(links: &[Link], start_failed: bool) -> &'static str {
+    if links.is_empty() || links.iter().any(|link| *link == Link::Connected) {
+        return "";
+    }
+    if links.len() == 1 {
+        return match &links[0] {
+            Link::Connected => "",
+            Link::Connecting => "Connecting\u{2026}",
+            Link::NoHost if !start_failed => "Starting\u{2026}",
+            Link::NoHost => "Not running",
+            Link::Lost(_) => "Disconnected",
+            Link::Unpaired => "Not paired",
+            Link::Unreachable => "Out of reach",
+        };
+    }
+    if links.iter().any(|link| *link == Link::Connecting) {
+        return "Connecting\u{2026}";
+    }
+    "Out of reach"
+}
+
+/// Link notice for the unified multi-computer Sessions list header: empty whenever at least one
+/// paired computer is connected (so another offline computer does not hijack the shared list title).
+fn list_away(desk: Desk) -> SharedString {
+    let links: Vec<Link> = desk.hosts().into_iter().filter(Host::has_host).map(|host| host.link()).collect();
+    list_away_for(&links, desk.start_failed().is_some()).into()
 }
 
 fn back_to_list(host: Host) {

@@ -195,10 +195,14 @@ impl Bars {
 
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
         let desk = self.desk;
-        move || match away(desk) {
-            _ if !desk.current().has_host() => SharedString::default(),
-            away if !away.is_empty() => away,
-            _ => "Sessions".into(),
+        move || {
+            if !desk.hosts().iter().any(Host::has_host) {
+                return SharedString::default();
+            }
+            match super::list_away(desk) {
+                away if !away.is_empty() => away,
+                _ => "Sessions".into(),
+            }
         }
     }
 

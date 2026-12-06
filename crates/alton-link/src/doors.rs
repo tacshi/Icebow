@@ -10,7 +10,9 @@ use iroh::endpoint::Connection;
 use tokio::{net::TcpStream, sync::watch, task::JoinHandle};
 
 use crate::{
-    carrier::{Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, runtime, send_open},
+    carrier::{
+        Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, Transport, classify_addr, classify_connection, runtime, send_open,
+    },
     listen::connect_loopback,
 };
 
@@ -43,7 +45,35 @@ pub async fn probe_local_async(port: u16) -> PortProbe {
     }
 }
 
+#[derive(Clone)]
 pub struct Way(pub(crate) Connection);
+
+impl Way {
+    /// Returns the transport currently carrying this connection (local LAN, Tailscale, direct P2P, or relay).
+    pub fn transport(&self) -> Option<Transport> {
+        classify_connection(&self.0)
+    }
+
+    /// Watches for path changes on this connection and invokes `on_change` whenever the selected
+    /// transport changes (e.g. from Relay to Direct or Tailscale). Ends when the connection closes.
+    pub fn watch_transport(&self, mut on_change: impl FnMut(Transport) + Send + 'static) {
+        let connection = self.0.clone();
+        runtime().spawn(async move {
+            let mut last = classify_connection(&connection);
+            if let Some(transport) = last {
+                on_change(transport);
+            }
+            let mut stream = connection.paths_stream();
+            while let Some(path) =
+                stream.wait_any(|path| path.is_selected() && Some(classify_addr(path.remote_addr())) != last).await
+            {
+                let next = classify_addr(path.remote_addr());
+                last = Some(next);
+                on_change(next);
+            }
+        });
+    }
+}
 
 struct Door {
     local: u16,

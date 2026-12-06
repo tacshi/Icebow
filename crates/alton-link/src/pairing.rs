@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     Code, Given, Relays,
-    carrier::{self, ALPN, Open, address, endpoint, identity, name_of, relays_of, runtime, send_open},
+    carrier::{self, ALPN, Open, endpoint, identity, name_of, relays_of, resolve_address, runtime, send_open},
     dial::keep,
     nearby::{self, Heard},
 };
@@ -380,10 +380,10 @@ async fn ask(
 fn pair_at(folder: &Path, heard: &Heard, name: &str, password: &Password, far: bool) -> Result<(), PairError> {
     let key = identity(&folder.join("device.key")).map_err(|why| PairError::Device(format!("{why:#}")))?;
     let device = DeviceId(name_of(key.public()));
-    let to = address(&heard.host, &heard.reach).map_err(|_| PairError::Unreachable)?;
     let relays = if far { relays_of(&heard.reach) } else { Relays::Off };
     let open = Open::Pair { name: name.to_owned(), far };
     let reach = runtime().block_on(async {
+        let to = resolve_address(&heard.host, &heard.reach).await.map_err(|_| PairError::Unreachable)?;
         let endpoint = endpoint(key, false, &relays, None)
             .await
             .map_err(|why| PairError::Device(format!("it could not open its end of the link: {why:#}")))?;

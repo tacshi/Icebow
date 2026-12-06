@@ -474,6 +474,9 @@ pub struct HostSettings {
     pub relays: String,
     #[serde(default)]
     pub tailnet: Vec<String>,
+    /// Live system Tailscale status detected on this host (installed, running, IPs, MagicDNS name).
+    #[serde(default, skip_serializing_if = "TailscaleStatus::is_empty")]
+    pub tailscale: TailscaleStatus,
     #[serde(default)]
     pub build: String,
     #[serde(default)]
@@ -547,6 +550,36 @@ impl HostSettings {
     /// Whether `Auto` agent source prioritizes globally installed agents on PATH over Alton's managed copy.
     pub fn prefers_global_agents(&self) -> bool {
         !self.prefer_managed_agents
+    }
+}
+
+/// System Tailscale status observed on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TailscaleStatus {
+    /// Whether Tailscale appears to be installed on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installed: bool,
+    /// Whether Tailscale is currently connected and routing traffic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    /// Tailscale IP addresses assigned to this computer (IPv4 `100.64.0.0/10` / IPv6 `fd7a:115c:a1e0::/48`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
+    /// MagicDNS hostname without a trailing dot (e.g. `rockypc.tail1234.ts.net`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_name: Option<String>,
+    /// Tailnet display name (e.g. `example.ts.net`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_name: Option<String>,
+}
+
+impl TailscaleStatus {
+    pub fn is_empty(&self) -> bool {
+        !self.installed
+            && !self.running
+            && self.ips.is_empty()
+            && self.dns_name.is_none()
+            && self.tailnet_name.is_none()
     }
 }
 

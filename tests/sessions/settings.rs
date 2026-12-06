@@ -48,10 +48,11 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
     let card = app.screen().layout("id:settings")?.ok_or("Settings are not laid out")?.bounds;
     assert!(card.origin.x.0 >= 32.0 && card.size.width.0 <= PANES - 64.0, "Settings fill the window: {card:?}");
     app.wait_for("id:settings >> text:/^Workspace$/")?;
-    app.type_text("label:Search settings", "relay")?;
+    app.type_text("label:Search settings", "tailscale")?;
     app.wait_for_gone("id:settings >> text:/^Appearance$/", GONE)?;
     app.press("id:settings >> text:/^Devices$/")?;
     app.wait_for("text:/^Away from home$/")?;
+    app.wait_for("text:/^Through Tailscale$/")?;
     app.clear("label:Search settings")?;
     app.type_text("label:Search settings", "nothing at all")?;
     app.wait_for("Nothing in Settings goes by that.")?;

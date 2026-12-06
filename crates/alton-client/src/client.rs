@@ -254,7 +254,7 @@ impl Client {
         let keeper = Keeper {
             host: host.clone(),
             shared: shared.clone(),
-            hear: Box::new(hear),
+            hear: Arc::new(Mutex::new(Box::new(hear))),
             sessions: Sessions::default(),
             timelines: HashMap::new(),
             dialed: None,
@@ -383,10 +383,16 @@ struct Timeline {
     steps: Vec<Step>,
 }
 
+type Hear = Arc<Mutex<Box<dyn FnMut(Update) + Send>>>;
+
+fn emit(hear: &Hear, update: Update) {
+    (hear.lock().unwrap_or_else(|p| p.into_inner()))(update);
+}
+
 struct Keeper {
     host: Host,
     shared: Arc<Shared>,
-    hear: Box<dyn FnMut(Update) + Send>,
+    hear: Hear,
     sessions: Sessions,
     timelines: HashMap<SessionId, Timeline>,
     dialed: Option<HostId>,
@@ -409,7 +415,7 @@ impl Keeper {
         if let Some(home) = self.kept() {
             alton_link::keep_host_name(home, &name);
         }
-        (self.hear)(Update::Host(name));
+        emit(&self.hear, Update::Host(name));
     }
 
     fn moved(&self, reach: &[String]) {
@@ -420,32 +426,36 @@ impl Keeper {
 
     fn keep(mut self) {
         if let Some(name) = self.kept().and_then(|home| alton_link::host_name(home)) {
-            (self.hear)(Update::Host(name));
+            emit(&self.hear, Update::Host(name));
         }
-        (self.hear)(Update::Link(Link::Connecting));
+        emit(&self.hear, Update::Link(Link::Connecting));
         let mut last = None;
         while !self.closed() {
             let link = self.connection().unwrap_or_else(Link::Lost);
             for (session, timeline) in &mut self.timelines {
                 if std::mem::take(&mut timeline.replaying) {
-                    (self.hear)(Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
+                    emit(&self.hear, Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
                 }
             }
             if let Some(out) = self.shared.out.lock().unwrap_or_else(|p| p.into_inner()).take() {
                 (out.hang_up)();
             }
+            emit(&self.hear, Update::Transport(None));
             let (unsent, dropped_calls) = self.shared.unanswered();
             for said in unsent {
-                (self.hear)(Update::Unsent { said, why: UNANSWERED.to_owned() });
+                emit(&self.hear, Update::Unsent { said, why: UNANSWERED.to_owned() });
             }
             for dropped in dropped_calls {
-                (self.hear)(Update::PluginAnswered {
-                    scope: dropped.scope,
-                    plugin: dropped.plugin,
-                    canvas: dropped.canvas,
-                    call_id: dropped.call_id,
-                    result: Err(UNANSWERED.to_owned()),
-                });
+                emit(
+                    &self.hear,
+                    Update::PluginAnswered {
+                        scope: dropped.scope,
+                        plugin: dropped.plugin,
+                        canvas: dropped.canvas,
+                        call_id: dropped.call_id,
+                        result: Err(UNANSWERED.to_owned()),
+                    },
+                );
             }
             if self.closed() {
                 return;
@@ -453,7 +463,7 @@ impl Keeper {
             let again = self.shared.again.swap(false, Ordering::Relaxed);
             let link = if again { Link::Connecting } else { link };
             if last.as_ref() != Some(&link) {
-                (self.hear)(Update::Link(link.clone()));
+                emit(&self.hear, Update::Link(link.clone()));
                 last = Some(link);
             }
             if !again {
@@ -470,7 +480,7 @@ impl Keeper {
                 if let Some(code) = code {
                     let paired = pair::given(&code).and_then(|given| pair::pair(&given, name, |_| Ok(home.clone())));
                     if let Err(why) = paired {
-                        (self.hear)(Update::Refused(why));
+                        emit(&self.hear, Update::Refused(why));
                     }
                 }
                 let now = alton_link::host_of(home);
@@ -523,14 +533,18 @@ impl Keeper {
         match next(&mut stream, &mut reader) {
             Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
                 if let Some(way) = way {
+                    let hear = self.hear.clone();
+                    way.watch_transport(move |transport| {
+                        (hear.lock().unwrap_or_else(|p| p.into_inner()))(Update::Transport(Some(transport)));
+                    });
                     self.shared.doors.go(way);
                 }
-                (self.hear)(Update::ShowsScreen(theirs.shows_screen()));
-                (self.hear)(Update::ChoosesBranches(theirs.chooses_branches()));
-                (self.hear)(Update::RunsJobs(theirs.runs_jobs()));
+                emit(&self.hear, Update::ShowsScreen(theirs.shows_screen()));
+                emit(&self.hear, Update::ChoosesBranches(theirs.chooses_branches()));
+                emit(&self.hear, Update::RunsJobs(theirs.runs_jobs()));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
-                    (self.hear)(Update::Home(home));
+                    emit(&self.hear, Update::Home(home));
                 }
             }
             Ok(Frame::Bye { reason }) => {
@@ -563,7 +577,7 @@ impl Keeper {
             out.send = Some(send);
         }
         self.shared.heard.fetch_add(1, Ordering::Relaxed);
-        (self.hear)(Update::Link(Link::Connected));
+        emit(&self.hear, Update::Link(Link::Connected));
         self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
         self.shared.act(Call::Devices {});
         self.shared.act(Call::Terminals {});
@@ -597,17 +611,17 @@ impl Keeper {
                                 self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != gone);
                                 self.timelines.remove(&gone);
                             }
-                            (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
+                            emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
-                        Heard::Projects => (self.hear)(Update::Projects(self.sessions.projects().to_vec())),
-                        Heard::Devices(devices) => (self.hear)(Update::Devices(devices)),
+                        Heard::Projects => emit(&self.hear, Update::Projects(self.sessions.projects().to_vec())),
+                        Heard::Devices(devices) => emit(&self.hear, Update::Devices(devices)),
                         Heard::Everything => {
                             let known: std::collections::HashSet<&SessionId> =
                                 self.sessions.list().iter().map(|s| &s.id).collect();
                             self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| known.contains(s));
                             self.timelines.retain(|s, _| known.contains(s));
-                            (self.hear)(Update::Projects(self.sessions.projects().to_vec()));
-                            (self.hear)(Update::Sessions(self.sessions.list().to_vec()));
+                            emit(&self.hear, Update::Projects(self.sessions.projects().to_vec()));
+                            emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
                         Heard::Stale => {}
                         Heard::Gap => {
@@ -622,7 +636,7 @@ impl Keeper {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     timeline.replaying = !finished;
                     if finished {
-                        (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                        emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
                     }
                 }
                 Frame::Item { session, seq, at, item } => {
@@ -652,16 +666,19 @@ impl Keeper {
                                 timeline.steps.push(step(text, if moment { By::Moment } else { By::Agent }));
                             }
                             Item::Withdrawn { held } => {
-                                (self.hear)(Update::Delivery { session, held, turn: None });
+                                emit(&self.hear, Update::Delivery { session, held, turn: None });
                                 continue;
                             }
                             Item::Said { delivery, text, about, from, files } => {
                                 if let Some(delivery) = delivery {
-                                    (self.hear)(Update::Delivery {
-                                        session: session.clone(),
-                                        held: delivery.held,
-                                        turn: Some(delivery.turn),
-                                    });
+                                    emit(
+                                        &self.hear,
+                                        Update::Delivery {
+                                            session: session.clone(),
+                                            held: delivery.held,
+                                            turn: Some(delivery.turn),
+                                        },
+                                    );
                                 }
                                 timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
                             }
@@ -734,7 +751,7 @@ impl Keeper {
                             }
                             Item::Message { text, turn } => {
                                 timeline.steps.push(step(text.clone(), By::Answer));
-                                (self.hear)(Update::Message { session: session.clone(), text, turn });
+                                emit(&self.hear, Update::Message { session: session.clone(), text, turn });
                             }
                             Item::Point { of, point } => {
                                 let said =
@@ -746,26 +763,26 @@ impl Keeper {
                             Item::Unknown => continue,
                         }
                         if !timeline.replaying {
-                            (self.hear)(Update::Steps { session, steps: timeline.steps.clone() });
+                            emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
                         }
                     }
                 }
-                Frame::Saying { session, text } => (self.hear)(Update::Saying { session, text }),
-                Frame::Busy { session, text } => (self.hear)(Update::Busy { session, text }),
+                Frame::Saying { session, text } => emit(&self.hear, Update::Saying { session, text }),
+                Frame::Busy { session, text } => emit(&self.hear, Update::Busy { session, text }),
                 Frame::Res { id, answer } => self.answered(id, answer),
-                Frame::Settings(settings) => (self.hear)(Update::Settings(Box::new(settings))),
+                Frame::Settings(settings) => emit(&self.hear, Update::Settings(Box::new(settings))),
                 Frame::Reach { reach } => self.moved(&reach),
-                Frame::Asking { asking } => (self.hear)(Update::Asking(asking)),
-                Frame::Activity(activity) => (self.hear)(Update::Activity(activity)),
+                Frame::Asking { asking } => emit(&self.hear, Update::Asking(asking)),
+                Frame::Activity(activity) => emit(&self.hear, Update::Activity(activity)),
                 Frame::Output { terminal, data, fresh } => {
-                    (self.hear)(Update::Output { terminal, data: data.0, fresh })
+                    emit(&self.hear, Update::Output { terminal, data: data.0, fresh })
                 }
-                Frame::Copied { terminal, text } => (self.hear)(Update::Copied { terminal, text }),
-                Frame::Terminals { terminals } => (self.hear)(Update::Terminals(terminals)),
-                Frame::Simulators { simulators } => (self.hear)(Update::Simulators(simulators)),
-                Frame::Canvas { canvas } => (self.hear)(Update::Canvas(canvas)),
+                Frame::Copied { terminal, text } => emit(&self.hear, Update::Copied { terminal, text }),
+                Frame::Terminals { terminals } => emit(&self.hear, Update::Terminals(terminals)),
+                Frame::Simulators { simulators } => emit(&self.hear, Update::Simulators(simulators)),
+                Frame::Canvas { canvas } => emit(&self.hear, Update::Canvas(canvas)),
                 Frame::CanvasRemoved { scope, producer, id } => {
-                    (self.hear)(Update::CanvasRemoved { scope, producer, id })
+                    emit(&self.hear, Update::CanvasRemoved { scope, producer, id })
                 }
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
@@ -788,7 +805,10 @@ impl Keeper {
         };
         let reached = resolve();
         if reached.is_none() {
-            (self.hear)(Update::Refused("Could not open a connection to this result. Try opening it again.".into()));
+            emit(
+                &self.hear,
+                Update::Refused("Could not open a connection to this result. Try opening it again.".into()),
+            );
         }
         reached
     }
@@ -799,24 +819,22 @@ impl Keeper {
             Answer::Ok(value) => {
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
                     let result = value.get("result").cloned().unwrap_or(serde_json::Value::Null);
-                    (self.hear)(Update::PluginAnswered { scope, plugin, canvas, call_id, result: Ok(result) });
+                    emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Ok(result) });
                     return;
                 }
                 if asked.asking == Asking::Said {
-                    (self.hear)(Update::Taken(Said(id)));
+                    emit(&self.hear, Update::Taken(Said(id)));
                 }
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
                     let session = SessionId(session.to_owned());
                     self.shared.watch(&session);
-                    (self.hear)(Update::Started(session.clone()));
+                    emit(&self.hear, Update::Started(session.clone()));
                     let (turn, held) = (value["turn"].as_u64(), value["held"].as_str().map(str::to_owned));
                     if turn.is_some() || held.is_some() {
-                        (self.hear)(Update::Sent {
-                            session,
-                            turn,
-                            held,
-                            tracks_delivery: value["tracks_delivery"] == true,
-                        });
+                        emit(
+                            &self.hear,
+                            Update::Sent { session, turn, held, tracks_delivery: value["tracks_delivery"] == true },
+                        );
                     }
                 }
                 if let Some(of) = value["of"].as_str()
@@ -824,37 +842,37 @@ impl Keeper {
                 {
                     let openers = serde_json::from_value(value["openers"].clone()).unwrap_or_default();
                     let opener = value["opener"].as_str().map(str::to_owned);
-                    (self.hear)(Update::Opened { session: SessionId(of.to_owned()), openers, opener });
+                    emit(&self.hear, Update::Opened { session: SessionId(of.to_owned()), openers, opener });
                 }
                 if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
                     self.shared.follow(&shell.id, true);
                     let tag = value["tag"].as_str().map(str::to_owned);
-                    (self.hear)(Update::TerminalOpened { shell, tag });
+                    emit(&self.hear, Update::TerminalOpened { shell, tag });
                 }
                 if let Ok(terminals) = serde_json::from_value(value["terminals"].clone()) {
-                    (self.hear)(Update::Terminals(terminals));
+                    emit(&self.hear, Update::Terminals(terminals));
                 }
                 if let Ok(devices) = serde_json::from_value(value["devices"].clone()) {
-                    (self.hear)(Update::Devices(devices));
+                    emit(&self.hear, Update::Devices(devices));
                 }
                 let code = value["code"].as_str().and_then(Code::parse);
                 let long = value["long"].as_str().and_then(|long| Given::parse(long).ok());
                 if let (Some(code), Some(Given::Far(long))) = (code, long) {
-                    (self.hear)(Update::Invited(Invitation { code, long }));
+                    emit(&self.hear, Update::Invited(Invitation { code, long }));
                 }
                 if let Some(pushes) = value["pushes"].as_bool() {
-                    (self.hear)(Update::Pushes(pushes));
+                    emit(&self.hear, Update::Pushes(pushes));
                 }
                 if let Some(relays) = value["relays"].as_str() {
-                    (self.hear)(Update::Relays(relays.to_owned()));
+                    emit(&self.hear, Update::Relays(relays.to_owned()));
                 }
                 if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
-                    (self.hear)(Update::Settings(Box::new(settings)));
+                    emit(&self.hear, Update::Settings(Box::new(settings)));
                 }
                 if let Some(plugins) = value.get("plugins")
                     && let Ok(plugins) = serde_json::from_value(plugins.clone())
                 {
-                    (self.hear)(Update::Plugins(plugins));
+                    emit(&self.hear, Update::Plugins(plugins));
                 }
                 if let Some(source_items) = value.get("source_items")
                     && let (Some(prefix), Some(query), Ok(items)) = (
@@ -863,83 +881,85 @@ impl Keeper {
                         serde_json::from_value(source_items.clone()),
                     )
                 {
-                    (self.hear)(Update::PluginSourceItems {
-                        prefix: prefix.to_owned(),
-                        query: query.to_owned(),
-                        items,
-                    });
+                    emit(
+                        &self.hear,
+                        Update::PluginSourceItems { prefix: prefix.to_owned(), query: query.to_owned(), items },
+                    );
                 }
                 if let Ok(permissions) = serde_json::from_value(value["permissions"].clone()) {
-                    (self.hear)(Update::Permissions(permissions));
+                    emit(&self.hear, Update::Permissions(permissions));
                 }
                 if let (Ok(host), Ok(reach)) =
                     (serde_json::from_value(value["host"].clone()), serde_json::from_value(value["reach"].clone()))
                 {
-                    (self.hear)(Update::Reach { host, reach, name: value["name"].as_str().map(str::to_owned) });
+                    emit(&self.hear, Update::Reach { host, reach, name: value["name"].as_str().map(str::to_owned) });
                 }
                 if let Ok(screen) = serde_json::from_value(value["screen"].clone()) {
-                    (self.hear)(Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
+                    emit(&self.hear, Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["attached"].clone()))
                     && let Some(from) = self.result_address(from)
                 {
-                    (self.hear)(Update::Attached { session: SessionId(by.to_owned()), from, files });
+                    emit(&self.hear, Update::Attached { session: SessionId(by.to_owned()), from, files });
                 }
                 if let Some(patched) = value.get("patched")
                     && let Ok(patched) = serde_json::from_value(patched.clone())
                 {
-                    (self.hear)(Update::Patched(Box::new(patched)));
+                    emit(&self.hear, Update::Patched(Box::new(patched)));
                 }
                 if let Some(found) = value.get("found")
                     && let Ok(found) = serde_json::from_value(found.clone())
                 {
-                    (self.hear)(Update::Found(found));
+                    emit(&self.hear, Update::Found(found));
                 }
                 if let Some(listing) = value.get("listing")
                     && let Ok(listing) = serde_json::from_value(listing.clone())
                 {
-                    (self.hear)(Update::Folders(listing));
+                    emit(&self.hear, Update::Folders(listing));
                 }
                 if let Some(kept) = value.get("kept")
                     && let Ok(kept) = serde_json::from_value(kept.clone())
                 {
-                    (self.hear)(Update::Kept(kept));
+                    emit(&self.hear, Update::Kept(kept));
                 }
                 if let Some(branches) = value.get("branches")
                     && let Ok(branches) = serde_json::from_value(branches.clone())
                 {
-                    (self.hear)(Update::Branches(branches));
+                    emit(&self.hear, Update::Branches(branches));
                 }
                 if let Some(list) = value.get("list")
                     && let Ok(list) = serde_json::from_value(list.clone())
                 {
-                    (self.hear)(Update::GitHubList(Box::new(list)));
+                    emit(&self.hear, Update::GitHubList(Box::new(list)));
                 }
                 if let Some(detail) = value.get("detail")
                     && let Ok(detail) = serde_json::from_value(detail.clone())
                 {
-                    (self.hear)(Update::GitHubDetail(Box::new(detail)));
+                    emit(&self.hear, Update::GitHubDetail(Box::new(detail)));
                 }
                 if let Some(acted) = value.get("acted")
                     && let Ok(acted) = serde_json::from_value(acted.clone())
                 {
-                    (self.hear)(Update::GitHubActed(Box::new(acted)));
+                    emit(&self.hear, Update::GitHubActed(Box::new(acted)));
                 }
                 let check_log = &value["check_log"];
                 if let (Some(commit), Some(check), Some(log)) =
                     (check_log["commit"].as_str(), check_log["check"].as_str(), check_log["log"].as_str())
                 {
                     if check_log["url"].is_null() {
-                        (self.hear)(Update::Refused("Update the host to load logs for this check.".into()));
+                        emit(&self.hear, Update::Refused("Update the host to load logs for this check.".into()));
                         return;
                     }
-                    (self.hear)(Update::GitHubCheckLog {
-                        commit: commit.to_owned(),
-                        check: check.to_owned(),
-                        url: check_log["url"].as_str().unwrap_or_default().to_owned(),
-                        log: log.to_owned(),
-                    });
+                    emit(
+                        &self.hear,
+                        Update::GitHubCheckLog {
+                            commit: commit.to_owned(),
+                            check: check.to_owned(),
+                            url: check_log["url"].as_str().unwrap_or_default().to_owned(),
+                            log: log.to_owned(),
+                        },
+                    );
                 }
                 let pull_files = &value["pull_files"];
                 if let (Some(repo), Some(number), Ok(files)) = (
@@ -948,34 +968,40 @@ impl Keeper {
                     serde_json::from_value(pull_files["files"].clone()),
                 ) {
                     if pull_files["head"].is_null() {
-                        (self.hear)(Update::Refused("Update the host to load files for this revision.".into()));
+                        emit(&self.hear, Update::Refused("Update the host to load files for this revision.".into()));
                         return;
                     }
-                    (self.hear)(Update::GitHubPullFiles {
-                        repo: repo.to_owned(),
-                        number,
-                        head: pull_files["head"].as_str().unwrap_or_default().to_owned(),
-                        files,
-                    });
+                    emit(
+                        &self.hear,
+                        Update::GitHubPullFiles {
+                            repo: repo.to_owned(),
+                            number,
+                            head: pull_files["head"].as_str().unwrap_or_default().to_owned(),
+                            files,
+                        },
+                    );
                 }
                 if let Some(invoked) = value.get("role_invoked")
                     && let (Some(parent), Some(child), Some(role)) =
                         (invoked["parent"].as_str(), invoked["child"].as_str(), invoked["role"].as_str())
                 {
-                    (self.hear)(Update::RoleInvoked {
-                        parent: SessionId(parent.to_owned()),
-                        child: SessionId(child.to_owned()),
-                        role: role.to_owned(),
-                    });
+                    emit(
+                        &self.hear,
+                        Update::RoleInvoked {
+                            parent: SessionId(parent.to_owned()),
+                            child: SessionId(child.to_owned()),
+                            role: role.to_owned(),
+                        },
+                    );
                 }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
-                    (self.hear)(Update::Computers(computers));
+                    emit(&self.hear, Update::Computers(computers));
                 }
                 if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
-                    (self.hear)(Update::Picture(Box::new(picture)));
+                    emit(&self.hear, Update::Picture(Box::new(picture)));
                 }
                 if let Ok(picture) = serde_json::from_value(value["simulator_picture"].clone()) {
-                    (self.hear)(Update::SimulatorPicture(Box::new(picture)));
+                    emit(&self.hear, Update::SimulatorPicture(Box::new(picture)));
                 }
                 let printed = &value["printed"];
                 if let (Some(session), Some(task), Some(text)) =
@@ -983,44 +1009,46 @@ impl Keeper {
                 {
                     let (session, task, text) = (SessionId(session.to_owned()), task.to_owned(), text.to_owned());
                     let (cut, unseen) = (printed["cut"] == true, printed["unseen"] == true);
-                    (self.hear)(Update::Printed(Printed { session, task, text, cut, unseen }));
+                    emit(&self.hear, Update::Printed(Printed { session, task, text, cut, unseen }));
                 }
                 if let (Some(by), Some(from), Ok(files)) =
                     (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
                     && let Some(from) = self.result_address(from)
                 {
-                    (self.hear)(Update::Files { session: SessionId(by.to_owned()), from, files });
+                    emit(&self.hear, Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
                 if asked.asking == Asking::JobFiles {
                     if let (Some(job), Some(from), Ok(files)) =
                         (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
                         && let Some(from) = self.result_address(from)
                     {
-                        (self.hear)(Update::JobFiles { job: alton_proto::JobId(job.to_owned()), from, files });
+                        emit(&self.hear, Update::JobFiles { job: alton_proto::JobId(job.to_owned()), from, files });
                     }
                 } else if (asked.asking == Asking::StartJob || value.get("handed").is_none())
                     && let Some(job) = value["job"].as_str()
                 {
-                    (self.hear)(Update::JobStarted(alton_proto::JobId(job.to_owned())));
+                    emit(&self.hear, Update::JobStarted(alton_proto::JobId(job.to_owned())));
                 }
                 if let Some(status) = value.get("status")
                     && let Ok(status) = serde_json::from_value::<alton_proto::JobStatus>(status.clone())
                 {
-                    (self.hear)(Update::JobStatus(Box::new(status)));
+                    emit(&self.hear, Update::JobStatus(Box::new(status)));
                 }
                 if let (Some(of), Some(file)) = (value["of"].as_str(), value.get("file"))
                     && let Ok(file) = serde_json::from_value(file.clone())
                 {
-                    (self.hear)(Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file) });
+                    emit(&self.hear, Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file) });
                 }
             }
-            Answer::Error(why) if asked.asking == Asking::Said => (self.hear)(Update::Unsent { said: Said(id), why }),
-            Answer::Error(_) if asked.asking == Asking::Push => (self.hear)(Update::Pushes(false)),
+            Answer::Error(why) if asked.asking == Asking::Said => {
+                emit(&self.hear, Update::Unsent { said: Said(id), why })
+            }
+            Answer::Error(_) if asked.asking == Asking::Push => emit(&self.hear, Update::Pushes(false)),
             Answer::Error(why) => {
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
-                    (self.hear)(Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });
+                    emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });
                 } else {
-                    (self.hear)(Update::Refused(why));
+                    emit(&self.hear, Update::Refused(why));
                 }
             }
         }

@@ -51,13 +51,39 @@ fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_ne
 }
 
 #[test]
-fn a_computer_on_a_tailnet_says_it_is_reached_there_whichever_way_is_chosen() {
-    let only_here = |tailnet: bool| reach_ways(false, tailnet)[1].about.to_string();
-    assert!(only_here(false).ends_with("and not from anywhere else."));
-    assert!(only_here(true).contains("through Tailscale from anywhere else"));
-    assert_eq!(tailnet_says(&[]), None);
-    let says = tailnet_says(&["100.77.132.90".to_owned(), "fd7a:115c:a1e0::1".to_owned()]).unwrap();
-    assert!(says.starts_with("This computer is on a tailnet, at 100.77.132.90."), "{says}");
+fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
+    let absent = TailscaleStatus::default();
+    let stopped = TailscaleStatus { installed: true, running: false, ..TailscaleStatus::default() };
+    let running = TailscaleStatus {
+        installed: true,
+        running: true,
+        ips: vec!["100.77.132.90".to_owned(), "fd7a:115c:a1e0::1".to_owned()],
+        dns_name: Some("rockypc.tail1234.ts.net".to_owned()),
+        tailnet_name: Some("tail1234.ts.net".to_owned()),
+    };
+
+    let ways_running = reach_ways(false, &running);
+    assert_eq!(ways_running.iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["public", "tailscale", "off", "own"]);
+    assert!(ways_running[1].says.contains("Connected"));
+    assert!(ways_running[1].says.contains("100.77.132.90"));
+    assert!(ways_running[1].says.contains("rockypc.tail1234.ts.net"));
+    assert_eq!(reach_ways(false, &stopped)[1].says.as_str(), "Stopped");
+
+    assert_eq!(tailscale_says("public", &absent), None);
+    assert!(tailscale_says("tailscale", &absent).unwrap().contains("not found"));
+    assert!(tailscale_says("tailscale", &stopped).unwrap().contains("but stopped"));
+    let active = tailscale_says("public", &running).unwrap();
+    assert!(active.contains("100.77.132.90 (rockypc.tail1234.ts.net)"), "{active}");
+    assert_eq!(tailscale_says("off", &running), None);
+
+    assert_eq!(
+        computer_state(true, true, true, false, Some(alton_client::Transport::Tailscale)),
+        "Here now \u{00b7} Tailscale"
+    );
+    assert_eq!(
+        computer_state(true, true, true, true, Some(alton_client::Transport::Relay)),
+        "Here now \u{00b7} Relay \u{00b7} sees this computer too"
+    );
 }
 
 #[test]
@@ -301,11 +327,7 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
     app.wait_for("id:uninstall-btn")?;
 
     let heading = app.screen().layout("text:/^Account$/")?.ok_or("missing Account")?.bounds;
-    let note = app
-        .screen()
-        .layout("text:/^Signing in again/")?
-        .ok_or("missing Account note")?
-        .bounds;
+    let note = app.screen().layout("text:/^Signing in again/")?.ok_or("missing Account note")?.bounds;
     let first = app.screen().layout("id:way-claude")?.ok_or("missing way-claude")?.bounds;
     let second = app.screen().layout("id:way-console")?.ok_or("missing way-console")?.bounds;
     let third = app.screen().layout("id:way-sign-out")?.ok_or("missing way-sign-out")?.bounds;
@@ -332,22 +354,14 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
         "Sign out must stay at or below the sign-in row: first={first:?}, third={third:?}"
     );
 
-    let single_note = app
-        .screen()
-        .layout("text:/^Its own sign-in/")?
-        .ok_or("missing single-action note")?
-        .bounds;
+    let single_note = app.screen().layout("text:/^Its own sign-in/")?.ok_or("missing single-action note")?.bounds;
     let terminal_btn = app.screen().layout("id:way-terminal")?.ok_or("missing way-terminal")?.bounds;
     assert!(
         single_note.origin.y.0 + single_note.size.height.0 + 8.0 <= terminal_btn.origin.y.0,
         "wide terminal login button must sit below its note: note={single_note:?}, btn={terminal_btn:?}"
     );
 
-    let uninstall_note = app
-        .screen()
-        .layout("text:/^Version 0\\.115\\.0/")?
-        .ok_or("missing uninstall note")?
-        .bounds;
+    let uninstall_note = app.screen().layout("text:/^Version 0\\.115\\.0/")?.ok_or("missing uninstall note")?.bounds;
     let uninstall_btn = app.screen().layout("id:uninstall-btn")?.ok_or("missing uninstall-btn")?.bounds;
     assert!(
         uninstall_note.origin.y.0 + uninstall_note.size.height.0 + 8.0 <= uninstall_btn.origin.y.0,
@@ -361,11 +375,8 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
     // Tapping Uninstall swaps the action row in-place without moving the version note.
     app.press("id:uninstall-btn")?;
     app.wait_for("id:uninstall-confirm")?;
-    let note_after = app
-        .screen()
-        .layout("text:/^Version 0\\.115\\.0/")?
-        .ok_or("missing uninstall note after press")?
-        .bounds;
+    let note_after =
+        app.screen().layout("text:/^Version 0\\.115\\.0/")?.ok_or("missing uninstall note after press")?.bounds;
     let cancel_btn = app.screen().layout("id:uninstall-cancel")?.ok_or("missing uninstall-cancel")?.bounds;
     let confirm_btn = app.screen().layout("id:uninstall-confirm")?.ok_or("missing uninstall-confirm")?.bounds;
     assert!(

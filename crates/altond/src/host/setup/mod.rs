@@ -188,7 +188,10 @@ impl Setup {
 
     pub(super) fn set_relays(&self, relays: &str) -> Result<()> {
         let chosen = alton_link::Relays::named(relays).map_err(anyhow::Error::msg)?;
-        self.store().set(RELAYS, chosen.name())
+        self.store().set(RELAYS, chosen.name())?;
+        self.pairing.notify_relays_changed();
+        self.tell(Change::Settings);
+        Ok(())
     }
 
     fn called(&self, command: &[String]) -> String {
@@ -810,6 +813,7 @@ impl Setup {
             },
             relays: self.relays().unwrap_or_else(|| alton_link::Relays::Public.name().to_owned()),
             tailnet: self.pairing.tailnet(),
+            tailscale: self.pairing.tailscale(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
             home: self.shared.home().to_string_lossy().into_owned(),

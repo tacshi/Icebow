@@ -4,13 +4,13 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, Mutex, MutexGuard, RwLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId};
+use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, TailscaleStatus};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
@@ -25,10 +25,22 @@ const VOUCHED_FOR: &str = "vouched-for:";
 const REFUSED: &str = "refused:";
 const DISOWN: &str = "disown:";
 const DISOWN_AGAIN: Duration = Duration::from_secs(60);
+const TAILSCALE_TTL: Duration = Duration::from_secs(15);
+const NETWORK_CHANGE_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct TailscaleCache {
+    status: TailscaleStatus,
+    checked_at: Option<Instant>,
+    probing: bool,
+}
 
 pub(super) struct Pairing {
     shared: Arc<Shared>,
-    linked: OnceLock<alton_link::Linked>,
+    linked: RwLock<Option<alton_link::Linked>>,
+    relays_changed: Arc<tokio::sync::Notify>,
+    tailscale: Mutex<TailscaleCache>,
+    last_network_change: Mutex<Option<Instant>>,
     here: Mutex<HashMap<DeviceId, u32>>,
     disowning: AtomicBool,
 }
@@ -37,7 +49,10 @@ impl Pairing {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
         Arc::new(Self {
             shared,
-            linked: OnceLock::new(),
+            linked: RwLock::new(None),
+            relays_changed: Arc::new(tokio::sync::Notify::new()),
+            tailscale: Mutex::new(TailscaleCache::default()),
+            last_network_change: Mutex::new(None),
             here: Mutex::new(HashMap::new()),
             disowning: AtomicBool::new(false),
         })
@@ -51,12 +66,93 @@ impl Pairing {
         self.shared.tell(change);
     }
 
-    pub(super) fn linked(&self, linked: alton_link::Linked) {
-        let _ = self.linked.set(linked);
+    fn linked_ref(&self) -> Option<alton_link::Linked> {
+        self.linked.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
+        let cached_dns = self.tailscale.lock().unwrap_or_else(|e| e.into_inner()).status.dns_name.clone();
+        if cached_dns.is_some() {
+            linked.set_magic_dns(cached_dns);
+        }
+        *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
+        self.refresh_tailscale(true);
+    }
+
+    pub(super) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
+        self.relays_changed.clone()
+    }
+
+    pub(super) fn notify_relays_changed(&self) {
+        self.relays_changed.notify_one();
+    }
+
+    pub(super) fn watch_reach(&self) -> Option<tokio::sync::watch::Receiver<Vec<String>>> {
+        self.linked_ref().map(|linked| linked.watch_reach())
+    }
+
+    pub(super) fn network_change(&self) {
+        let Some(linked) = self.linked_ref() else { return };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let mut last = self.last_network_change.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < NETWORK_CHANGE_COOLDOWN) {
+            return;
+        }
+        *last = Some(Instant::now());
+        drop(last);
+        handle.spawn(async move {
+            linked.network_change().await;
+        });
+    }
+
+    fn refresh_tailscale(self: &Arc<Self>, force: bool) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
+        {
+            let mut cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.probing {
+                return;
+            }
+            if !force && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL) {
+                return;
+            }
+            cache.probing = true;
+        }
+        let this = self.clone();
+        handle.spawn(async move {
+            let detected = tokio::task::spawn_blocking(move || alton_link::detect_tailscale(&endpoint_ips))
+                .await
+                .unwrap_or_default();
+            let dns = detected.dns_name.clone();
+            let changed = {
+                let mut cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = cache.status != detected;
+                cache.status = detected;
+                cache.checked_at = Some(Instant::now());
+                cache.probing = false;
+                changed
+            };
+            if let Some(linked) = this.linked_ref() {
+                linked.set_magic_dns(dns);
+            }
+            if changed {
+                this.tell(Change::Settings);
+            }
+        });
+    }
+
+    pub(super) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
+        let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
+        let status = {
+            let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            alton_link::merge_tailscale_ips(cache.status.clone(), &endpoint_ips)
+        };
+        self.refresh_tailscale(false);
+        status
     }
 
     pub(super) fn tailnet(&self) -> Vec<String> {
-        let linked = self.linked.get().map(alton_link::Linked::tailnet).unwrap_or_default();
+        let linked = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
         linked.iter().map(ToString::to_string).collect()
     }
 
@@ -79,17 +175,17 @@ impl Pairing {
     }
 
     pub(super) async fn reach(&self) -> Result<Value> {
-        let Some(linked) = self.linked.get() else { bail!("This host does not take other devices.") };
+        let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
         Ok(json!({ "host": linked.host, "reach": linked.reach().await, "name": self.shared.name() }))
     }
 
     pub(super) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
-        let linked = self.linked.get()?.clone();
+        let linked = self.linked_ref()?;
         Some(async move { linked.whereabouts().await })
     }
 
     pub(super) fn join(&self, asking: &DeviceId, host: &HostId, reach: &[String], name: &str) -> Result<DeviceId> {
-        if self.linked.get().is_some_and(|linked| linked.host == *host) {
+        if self.linked_ref().is_some_and(|linked| linked.host == *host) {
             bail!("That is this computer itself.")
         }
         if !alton_link::valid_host(host) {
@@ -127,7 +223,7 @@ impl Pairing {
     }
 
     pub(super) async fn invite(&self) -> Result<Value> {
-        let Some(linked) = self.linked.get() else { bail!("This host does not take other devices.") };
+        let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
         let invitation = linked.invite().await;
         Ok(json!({ "code": invitation.code.digits(), "long": invitation.long.to_text() }))
     }
@@ -186,7 +282,7 @@ impl Pairing {
         if !self.store().untrust(device)? {
             bail!("That device is not paired with this host.")
         }
-        if let Some(linked) = self.linked.get() {
+        if let Some(linked) = self.linked_ref() {
             linked.disconnect(device);
         }
         self.forget_vouched(device)?;

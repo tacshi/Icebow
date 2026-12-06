@@ -4,6 +4,7 @@ impl Host {
     pub(super) fn hear(&self, update: Update) {
         match update {
             Update::Link(link) => self.hear_link(link),
+            Update::Transport(transport) => self.transport.set(transport),
             Update::Host(name) => self.host_name.set(Some(name.into())),
             Update::Home(home) => self.home.set(Some(home)),
             Update::ShowsScreen(shows) => self.shows_screen.set(shows),
@@ -85,6 +86,7 @@ impl Host {
         let known = link != Link::Connecting;
         let let_go = link == Link::Unpaired;
         if !back {
+            self.transport.set(None);
             self.reset_transient_on_disconnect();
         }
         self.link.set(link);

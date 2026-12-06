@@ -11,6 +11,7 @@ use std::{
 use alton_proto::{DeviceId, HostId};
 use anyhow::{Context, Result, bail};
 use iroh::{
+    Watcher,
     endpoint::{Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
@@ -55,6 +56,8 @@ pub struct Linked {
     pub host: HostId,
     endpoint: iroh::Endpoint,
     relays: Relays,
+    magic_dns: Arc<Mutex<Option<String>>>,
+    reach_tx: tokio::sync::watch::Sender<Vec<String>>,
     offers: Arc<Offers>,
     connections: Arc<Mutex<HashMap<usize, Connection>>>,
 }
@@ -66,6 +69,10 @@ pub struct Invitation {
 }
 
 impl Linked {
+    pub fn relays(&self) -> &Relays {
+        &self.relays
+    }
+
     pub fn disconnect(&self, device: &DeviceId) {
         let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         for connection in connections.values() {
@@ -75,19 +82,61 @@ impl Linked {
         }
     }
 
+    /// Updates the host's detected Tailscale MagicDNS name and pushes a fresh reach list to any
+    /// subscribers if the advertised addresses changed.
+    pub fn set_magic_dns(&self, dns: Option<String>) {
+        let mut slot = self.magic_dns.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == dns {
+            return;
+        }
+        *slot = dns.clone();
+        drop(slot);
+        let next = carrier::reach(&self.endpoint, &self.relays, dns.as_deref());
+        self.reach_tx.send_if_modified(|current| {
+            if *current != next {
+                *current = next;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Subscribes to live updates of this host's reach list whenever its IPs, Tailscale address,
+    /// or home relay change.
+    pub fn watch_reach(&self) -> tokio::sync::watch::Receiver<Vec<String>> {
+        self.reach_tx.subscribe()
+    }
+
+    /// Nudges iroh to re-probe network interfaces and relay health (e.g. after wake or network change).
+    pub async fn network_change(&self) {
+        self.endpoint.network_change().await;
+    }
+
     pub fn reach(&self) -> Reached {
-        let (endpoint, relays) = (self.endpoint.clone(), self.relays.clone());
+        let (endpoint, relays, magic_dns, reach_tx) =
+            (self.endpoint.clone(), self.relays.clone(), self.magic_dns.clone(), self.reach_tx.clone());
         Box::pin(async move {
-            if relays != Relays::Off {
+            if matches!(relays, Relays::Public | Relays::Own(_)) {
                 let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
             }
-            carrier::reach(&endpoint, &relays)
+            let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next = carrier::reach(&endpoint, &relays, dns.as_deref());
+            reach_tx.send_if_modified(|current| {
+                if *current != next {
+                    *current = next.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+            next
         })
     }
 
     pub async fn whereabouts(&self) -> Option<Vec<String>> {
         let reach = self.reach().await;
-        (self.relays == Relays::Off || carrier::relays_of(&reach) != Relays::Off).then_some(reach)
+        (!reach.is_empty()).then_some(reach)
     }
 
     pub async fn invite(&self) -> Invitation {
@@ -313,13 +362,43 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
         let _ = std::fs::write(&kept, port.to_string());
     }
     let host = HostId(carrier::name_of(endpoint.id()));
+    let magic_dns = Arc::new(Mutex::new(None));
+    let initial_reach = carrier::reach(&endpoint, relays, None);
+    let (reach_tx, _) = tokio::sync::watch::channel(initial_reach);
     let linked = Linked {
         host,
         endpoint: endpoint.clone(),
         relays: relays.clone(),
+        magic_dns: magic_dns.clone(),
+        reach_tx: reach_tx.clone(),
         offers: Arc::default(),
         connections: Arc::default(),
     };
+    let watch_endpoint = endpoint.clone();
+    let watch_relays = relays.clone();
+    tokio::spawn(async move {
+        let mut addr_watch = watch_endpoint.watch_addr();
+        loop {
+            tokio::select! {
+                _ = watch_endpoint.closed() => break,
+                updated = addr_watch.updated() => {
+                    if updated.is_err() {
+                        break;
+                    }
+                    let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let next = carrier::reach(&watch_endpoint, &watch_relays, dns.as_deref());
+                    reach_tx.send_if_modified(|current| {
+                        if *current != next {
+                            *current = next;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+            }
+        }
+    });
     let door =
         Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
     let router = Router::builder(endpoint).accept(ALPN, door).spawn();

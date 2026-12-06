@@ -336,6 +336,8 @@ impl Connection {
         self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
         let (tell, mut told) = tokio::sync::oneshot::channel();
         let mut telling = false;
+        let mut reach_watch = if device.is_some() { host.watch_reach() } else { None };
+        let mut last_sent_reach: Option<Vec<String>> = None;
         if device.is_some()
             && let Some(whereabouts) = host.whereabouts()
         {
@@ -354,8 +356,31 @@ impl Connection {
             tokio::select! {
                 reach = &mut told, if telling => {
                     telling = false;
-                    if let Ok(reach) = reach {
+                    if let Ok(reach) = reach
+                        && !reach.is_empty()
+                        && last_sent_reach.as_ref() != Some(&reach)
+                    {
+                        last_sent_reach = Some(reach.clone());
                         self.send(&Frame::Reach { reach }).await?;
+                    }
+                }
+                changed = async {
+                    match reach_watch.as_mut() {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if reach_watch.is_some() => {
+                    match changed {
+                        Ok(()) => {
+                            let reach = reach_watch.as_ref().map(|rx| rx.borrow().clone()).unwrap_or_default();
+                            if !reach.is_empty() && last_sent_reach.as_ref() != Some(&reach) {
+                                last_sent_reach = Some(reach.clone());
+                                self.send(&Frame::Reach { reach }).await?;
+                            }
+                        }
+                        Err(_) => {
+                            reach_watch = None;
+                        }
                     }
                 }
                 answered = in_flight.join_next(), if !in_flight.is_empty() => {

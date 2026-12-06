@@ -37,9 +37,9 @@ pub use job::{JobId, JobShell, JobState, JobStatus, JobSync};
 pub use plugin::{
     MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
     PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec,
-    PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus,
-    PluginSourceItem, PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec, decode_plugin_tool_name,
-    encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
+    PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus, PluginSourceItem,
+    PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec, decode_plugin_tool_name, encode_plugin_tool_name,
+    valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use session::notice;
 pub use session::{
@@ -52,8 +52,9 @@ pub use settings::{
     Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, OptionChoice, QuotaCredits, QuotaWindow,
     ResetTicket, ResetTickets, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode,
     RoleHook, RoleHookEvent, RoleHookMode, RoleOffer, RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SignIn,
-    SyncedPiece, SyncedText, active_option_name, built_in_role_templates, default_model_name, is_effort_option,
-    is_model_option, match_option_choice, optional_role_templates, resolve_option_display_name, valid_role_handle,
+    SyncedPiece, SyncedText, TailscaleStatus, active_option_name, built_in_role_templates, default_model_name,
+    is_effort_option, is_model_option, match_option_choice, optional_role_templates, resolve_option_display_name,
+    valid_role_handle,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{Bytes, FrameError, Hello, MAX_FRAME, Reader, agree, encode, try_encode};
