@@ -428,6 +428,7 @@ pub(crate) struct PluginAnswerEntry {
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
+    transport: Signal<Option<alton_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
@@ -536,6 +537,7 @@ impl Host {
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
                 link: signal(Link::Connecting),
+                transport: signal(None),
                 sessions: signal(Vec::new()),
                 projects: signal(Vec::new()),
                 chosen: signal(Vec::new()),
@@ -782,6 +784,10 @@ impl Host {
 
     pub(crate) fn link(&self) -> Link {
         self.link.get()
+    }
+
+    pub(crate) fn transport(&self) -> Option<alton_client::Transport> {
+        self.transport.get()
     }
 
     pub(crate) fn connected(&self) -> bool {

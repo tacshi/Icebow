@@ -10,7 +10,7 @@ use altond::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Alton app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -31,9 +31,9 @@ const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | log
               other's sessions
   name        give the host that is running the name its devices know it by. An empty name gives
               its machine's own back
-  relay       choose how devices on other networks reach this host, from its next start: iroh's
-              public relays (the default), a relay of your own by its address as alton-relay
-              prints it, or none
+  relay       choose how devices on other networks reach this host: iroh's public relays (the
+              default), Tailscale (`tailscale`), a relay of your own by its address as alton-relay
+              prints it, or same network only (`off`)
   hello       print the first frame this daemon sends to a device
   --version   print the daemon's version and the protocol it speaks
 
@@ -95,7 +95,7 @@ fn add(folder: &str) -> Result<String, String> {
 
 fn relay(relays: &str) -> Result<String, String> {
     ask(Call::SetRelays { relays: relays.to_owned() }, |update| match update {
-        alton_client::Update::Relays(kept) => Some(format!("Relays: {kept}. Used when the host next starts.")),
+        alton_client::Update::Relays(kept) => Some(format!("Relays: {kept}.")),
         _ => None,
     })
 }

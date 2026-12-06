@@ -100,6 +100,8 @@ fn a_host_says_what_was_chosen_for_it_and_its_own_screen_changes_that() {
     settings_where(&updates, |settings| settings.taking.is_none());
     assert!(own.does(set("agent", AGENT_CUSTOM)));
     settings_where(&updates, |settings| settings.taking.as_deref() == Some("scripted_agent"));
+    assert!(own.does(set("relays", "tailscale")));
+    settings_where(&updates, |settings| settings.relays == "tailscale");
     assert!(own.does(set("relays", "off")));
     settings_where(&updates, |settings| settings.relays == "off");
     assert!(own.does(set("relays", "somewhere")));

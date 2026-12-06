@@ -1009,6 +1009,7 @@ impl Host {
     pub(crate) fn in_front(&self) {
         self.sessions.in_front();
         self.ci.nudge_pr_watch();
+        self.pairing.network_change();
     }
 
     pub(crate) fn snapshot(&self) -> Result<Event> {
@@ -1154,12 +1155,20 @@ impl Host {
         self.setup.relays()
     }
 
+    pub(crate) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
+        self.pairing.relays_changed()
+    }
+
     pub(crate) fn linked(&self, linked: alton_link::Linked) {
         self.pairing.linked(linked);
     }
 
     pub(crate) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
         self.pairing.whereabouts()
+    }
+
+    pub(crate) fn watch_reach(&self) -> Option<tokio::sync::watch::Receiver<Vec<String>>> {
+        self.pairing.watch_reach()
     }
 
     pub(crate) fn present(&self, device: &DeviceId, came: bool) {

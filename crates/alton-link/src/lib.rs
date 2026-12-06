@@ -7,9 +7,10 @@ mod local;
 mod nearby;
 mod pairing;
 mod result;
+mod tailscale;
 mod ticket;
 
-pub use carrier::{Relays, valid_host};
+pub use carrier::{Relays, Transport, valid_host};
 pub use code::Code;
 pub use dial::{
     DialError, Line, device_of, dial, host_name, host_of, keep_host_name, keep_reach, keep_screen, own_host, pair_with,
@@ -20,4 +21,5 @@ pub use listen::{Gate, Hears, Invitation, Linked, Listening, Reached, Says, list
 pub use local::{Local, LocalDoor, home, machine_name, open_locally, other, others, own_program, reach_locally};
 pub use nearby::ask_leave_to_look;
 pub use pairing::{PairError, pair, push_action_tag, push_host_key, verify_push_action};
+pub use tailscale::{detect as detect_tailscale, merge_endpoint_ips as merge_tailscale_ips};
 pub use ticket::{Given, NotACode, Ticket};

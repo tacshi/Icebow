@@ -8,11 +8,15 @@ use alton_proto::{DeviceId, HostId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    carrier::{ALPN, Open, address, endpoint, id_of, identity, relays_of, runtime, send_open},
+    carrier::{
+        ALPN, Open, Relays, endpoint, id_of, identity, public_fallback_addrs, relays_of, resolve_address, runtime,
+        send_open,
+    },
     doors::Way,
 };
 
-const PATIENCE: Duration = Duration::from_secs(8);
+const PATIENCE: Duration = Duration::from_secs(12);
+const FALLBACK_PATIENCE: Duration = Duration::from_secs(7);
 /// Grace window for reverse-paired hosts created via `pair_with` (`Call::Join`), where the remote
 /// computer may not have finished calling `Call::Trust` on its own host yet.
 const JOIN_GRACE: Duration = Duration::from_secs(20);
@@ -172,28 +176,70 @@ impl Write for ToHost {
     }
 }
 
+async fn connect_control(
+    endpoint: &iroh::Endpoint,
+    to: iroh::EndpointAddr,
+) -> anyhow::Result<(iroh::endpoint::Connection, iroh::endpoint::SendStream, iroh::endpoint::RecvStream, bool)> {
+    let connection = endpoint.connect(to, ALPN).await?;
+    let (mut send, mut recv) = connection.open_bi().await?;
+    send_open(&mut send, &Open::Control {}).await?;
+    let mut taken = [0];
+    recv.read_exact(&mut taken).await?;
+    Ok((connection, send, recv, taken[0] == 1))
+}
+
+async fn try_public_fallbacks(
+    endpoint: &iroh::Endpoint,
+    fallbacks: Vec<iroh::EndpointAddr>,
+) -> Option<(iroh::endpoint::Connection, iroh::endpoint::SendStream, iroh::endpoint::RecvStream, bool)> {
+    if fallbacks.is_empty() {
+        return None;
+    }
+    let mut race = tokio::task::JoinSet::new();
+    for addr in fallbacks {
+        let ep = endpoint.clone();
+        race.spawn(async move { connect_control(&ep, addr).await });
+    }
+    let winner = tokio::time::timeout(FALLBACK_PATIENCE, async {
+        while let Some(joined) = race.join_next().await {
+            if let Ok(Ok(found)) = joined {
+                return Some(found);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+    race.abort_all();
+    winner
+}
+
 pub fn dial(home: &Path) -> Result<Line, DialError> {
     let kept_host = std::fs::read(kept(home)).map_err(|_| DialError::Unpaired)?;
     let Paired { host, reach, joining_until_ms } =
         serde_json::from_slice(&kept_host).map_err(|_| DialError::Unpaired)?;
     let key = identity(&home.join("device.key")).map_err(|why| DialError::Device(format!("{why:#}")))?;
-    let to = address(&host, &reach).map_err(|_| DialError::Unpaired)?;
+    let relays = relays_of(&reach);
     let home_owned = home.to_path_buf();
     let host_for_clear = host.clone();
     let reach_for_clear = reach.clone();
     runtime().block_on(async move {
-        let endpoint = endpoint(key, false, &relays_of(&reach), None)
+        let to = resolve_address(&host, &reach).await.map_err(|_| DialError::Unpaired)?;
+        let endpoint = endpoint(key, false, &relays, None)
             .await
             .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
-        let reached = async {
-            let connection = endpoint.connect(to, ALPN).await?;
-            let (mut send, mut recv) = connection.open_bi().await?;
-            send_open(&mut send, &Open::Control {}).await?;
-            let mut taken = [0];
-            recv.read_exact(&mut taken).await?;
-            anyhow::Ok((connection, send, recv, taken[0] == 1))
+        let primary = tokio::time::timeout(PATIENCE, connect_control(&endpoint, to.clone())).await;
+        let connected = match primary {
+            Ok(Ok(found)) => Some(found),
+            _ if relays == Relays::Public => {
+                // An older paired host that does not publish to n0 DNS/Pkarr yet may have moved
+                // to a different default n0 relay since its last connection.
+                try_public_fallbacks(&endpoint, public_fallback_addrs(&to)).await
+            }
+            _ => None,
         };
-        let Ok(Ok((connection, mut send, mut recv, taken))) = tokio::time::timeout(PATIENCE, reached).await else {
+        let Some((connection, mut send, mut recv, taken)) = connected else {
             endpoint.close().await;
             return Err(DialError::Unreachable);
         };

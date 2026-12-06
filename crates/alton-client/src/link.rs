@@ -111,6 +111,8 @@ pub struct Said(pub(crate) u64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     Link(Link),
+    /// The active network transport carrying this remote connection (LAN, Tailscale, direct P2P, or relay).
+    Transport(Option<alton_link::Transport>),
     Host(String),
     Home(String),
     ShowsScreen(bool),

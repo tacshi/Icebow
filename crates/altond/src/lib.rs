@@ -120,6 +120,63 @@ async fn asked_to_stop() -> Result<()> {
     Ok(tokio::signal::ctrl_c().await?)
 }
 
+struct LinkSupervisor {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LinkSupervisor {
+    async fn close(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        let _ = self.task.await;
+    }
+}
+
+fn supervise_link(
+    host: Arc<host::Host>,
+    terminals: Arc<Terminals>,
+    fixed_relays: Option<alton_link::Relays>,
+    initial: Option<alton_link::Listening>,
+) -> LinkSupervisor {
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    let changed = host.relays_changed();
+    let task = tokio::spawn(async move {
+        let mut current = initial;
+        loop {
+            tokio::select! {
+                _ = &mut stopped => break,
+                () = changed.notified() => {
+                    if fixed_relays.is_some() {
+                        continue;
+                    }
+                    let next = relays_of(None, &host);
+                    if current.as_ref().is_some_and(|listening| *listening.linked().relays() == next) {
+                        continue;
+                    }
+                    if let Some(previous) = current.take() {
+                        previous.close().await;
+                    }
+                    match link::listen(host.clone(), terminals.clone(), &next).await {
+                        Ok(listening) => {
+                            current = Some(listening);
+                            host_log!("link switched relay mode to {}", next.name());
+                        }
+                        Err(why) => {
+                            host_log!("link could not re-listen with {}: {why:#}", next.name());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(listening) = current {
+            listening.close().await;
+        }
+    });
+    LinkSupervisor { stop: Some(stop), task }
+}
+
 pub async fn serve(config: Config) -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     machine::service::raise_open_file_limit();
@@ -136,8 +193,14 @@ pub async fn serve(config: Config) -> Result<()> {
         terminals.clone(),
     )?;
     host.begin();
+    let fixed_relays = config.relays.clone();
     let relays = relays_of(config.relays, &host);
-    let link = if config.link { Some(link::listen(host.clone(), terminals.clone(), &relays).await?) } else { None };
+    let link = if config.link {
+        let initial = link::listen(host.clone(), terminals.clone(), &relays).await?;
+        Some(supervise_link(host.clone(), terminals.clone(), fixed_relays, Some(initial)))
+    } else {
+        None
+    };
     let served = tokio::select! {
         served = server::accept(door, host.clone(), terminals) => served,
         stopped = asked_to_stop() => stopped,
@@ -183,13 +246,16 @@ pub fn start(config: Config) -> Result<Running> {
             };
             host.begin();
             let link = if config.link {
-                match link::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await {
-                    Ok(listening) => Some(listening),
-                    Err(why) => {
-                        host_log!("link could not listen: {why:#}");
-                        None
-                    }
-                }
+                let fixed_relays = config.relays.clone();
+                let initial =
+                    match link::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await {
+                        Ok(listening) => Some(listening),
+                        Err(why) => {
+                            host_log!("link could not listen: {why:#}");
+                            None
+                        }
+                    };
+                Some(supervise_link(host.clone(), terminals.clone(), fixed_relays, initial))
             } else {
                 None
             };
