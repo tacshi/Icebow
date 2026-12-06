@@ -216,11 +216,16 @@ pub(super) struct Results {
     shared: Arc<Shared>,
     editors: Vec<Editor>,
     handed: Mutex<HashMap<SessionId, router::Door>>,
+    plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
 }
 
 impl Results {
     pub(super) fn new(shared: Arc<Shared>, editors: Vec<Editor>) -> Arc<Self> {
-        Arc::new(Self { shared, editors, handed: Mutex::new(HashMap::new()) })
+        Arc::new(Self { shared, editors, handed: Mutex::new(HashMap::new()), plugins: std::sync::OnceLock::new() })
+    }
+
+    pub(super) fn attach_plugins(&self, plugins: Arc<super::plugins::PluginManager>) {
+        let _ = self.plugins.set(plugins);
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -273,11 +278,13 @@ impl Results {
         self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
     }
 
-    pub(super) fn look_handed(&self, session: &SessionId) {
+    pub(super) fn look_handed(&self, session: &SessionId) -> Option<Vec<HandedFile>> {
         let files = self.handed_files(session);
         if let Ok(Some(event)) = self.store().handed(session, &files) {
             self.tell(Change::Shell(event));
+            return Some(files);
         }
+        None
     }
 
     /// The file kept beside `session` at `at` by `name`: a picture it shows, or one another
@@ -355,10 +362,15 @@ impl Results {
     }
 
     pub(super) fn openers(&self, screen: Screen) -> Vec<Opener> {
-        if screen == Screen::Elsewhere {
-            return Vec::new();
+        let mut out: Vec<Opener> = if screen == Screen::Elsewhere {
+            Vec::new()
+        } else {
+            self.editors.iter().map(|editor| Opener { id: editor.id.clone(), name: editor.name.clone() }).collect()
+        };
+        if let Some(plugins) = self.plugins.get() {
+            out.extend(plugins.openers(screen != Screen::Elsewhere));
         }
-        self.editors.iter().map(|editor| Opener { id: editor.id.clone(), name: editor.name.clone() }).collect()
+        out
     }
 
     pub(super) fn opener(&self, screen: Screen) -> Option<String> {
@@ -470,15 +482,47 @@ impl Results {
             bail!("This host cannot open things there.")
         }
         self.store().set(OPEN_IN, opener)?;
-        let Some(editor) = self.editors.iter().find(|editor| editor.id == opener) else { return Ok(()) };
         let kept = self.store().kept(session, None)?;
         let Some(latest) = kept.first().map(|(turn, _)| *turn) else { bail!("That session has changed no files.") };
+        let is_plugin_opener = opener.starts_with("plugin:");
+        let editor = if is_plugin_opener { None } else { Some(self.editors.iter().find(|editor| editor.id == opener)) };
         for (_, repository) in kept.into_iter().filter(|(turn, _)| *turn == latest) {
             let Some(after) = repository.after.as_deref() else { continue };
             let changed = files::changed(&repository.path, &repository.before, after)?;
             let still_there = changed.iter().filter(|file| file.how != How::Removed).take(MOST_OPENED);
             let landings: Vec<_> = still_there.map(|file| Self::landing(&repository, after, &file.path)).collect();
-            editor.open(&repository.path, &landings)?;
+            if is_plugin_opener {
+                if let Some(plugins) = self.plugins.get() {
+                    let changed_files: Vec<(String, Option<u32>, FileChangeKind)> = changed
+                        .iter()
+                        .map(|item| {
+                            let kind = match item.how {
+                                How::Added => FileChangeKind::Added,
+                                How::Changed => FileChangeKind::Changed,
+                                How::Removed => FileChangeKind::Removed,
+                            };
+                            let line = landings.iter().find(|(p, _)| p.ends_with(&item.path)).and_then(|(_, l)| *l);
+                            (item.path.clone(), line, kind)
+                        })
+                        .collect();
+                    let patch_text = files::patch(&repository.path, &repository.before, after)
+                        .map(|(txt, _)| txt)
+                        .unwrap_or_default();
+                    plugins.open_in(
+                        opener,
+                        screen != Screen::Elsewhere,
+                        super::plugins::PluginOpenTarget {
+                            session,
+                            worktree: &repository.path,
+                            landings: &landings,
+                            changed_files: &changed_files,
+                            patch_text: &patch_text,
+                        },
+                    )?;
+                }
+            } else if let Some(Some(ed)) = editor {
+                ed.open(&repository.path, &landings)?;
+            }
         }
         Ok(())
     }

@@ -364,6 +364,8 @@ pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     };
     let known = |offered: &Offered| match offered {
         Offered::Role(role) => format!("role {}", role.handle),
+        Offered::SourceTrigger(src) => format!("srctrig {}", src.prefix),
+        Offered::SourceItem(item) => format!("srcitem {}:{}", item.prefix, item.id),
         Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
         Offered::File(file) => format!("file {}", file.path),
     };
@@ -386,6 +388,27 @@ pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                         glyph: Icon::At,
                         title: format!("@{}", role.handle).into(),
                         under: format!("{} \u{00b7} {who} \u{00b7} {access}", role.label).into(),
+                    }
+                }
+                Offered::SourceTrigger(src) => {
+                    let hint = if src.placeholder.is_empty() {
+                        src.label
+                    } else {
+                        format!("{} \u{00b7} {}", src.label, src.placeholder)
+                    };
+                    Offer { key, glyph: Icon::Command, title: format!("@{}:", src.prefix).into(), under: hint.into() }
+                }
+                Offered::SourceItem(item) => {
+                    let under = if item.subtitle.is_empty() {
+                        item.title
+                    } else {
+                        format!("{} \u{00b7} {}", item.title, item.subtitle)
+                    };
+                    Offer {
+                        key,
+                        glyph: Icon::Command,
+                        title: format!("@{}:{}", item.prefix, item.id).into(),
+                        under: under.into(),
                     }
                 }
                 Offered::Session(listed) => {
@@ -678,6 +701,8 @@ pub(super) fn dock(desk: Desk) -> impl IntoElement {
 pub(super) fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     let inserted = match offered {
         Offered::Role(role) => field.insert_role(&role.handle),
+        Offered::SourceTrigger(src) => field.insert_source_prefix(&src.prefix),
+        Offered::SourceItem(item) => field.insert_source(&item.prefix, &item.id),
         Offered::Session(listed) => {
             let on = desk.session_on(listed);
             field.insert_session(&listed.session.id.0, on.as_deref())

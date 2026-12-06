@@ -12,13 +12,14 @@ use super::{
         spawned_notice,
     },
     pictures,
+    plugin_card::plugin_card,
     prose::{Held, kept_lines, numbered_code_blocks, quotable, runnable},
     words,
 };
 use crate::{
     timeline::{
-        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, Reply, RoleCard, Said, SpawnedCard,
-        Stands, Visual, Work, ago, is_video, lasted,
+        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, PluginCardData, Reply, RoleCard, Said,
+        SpawnedCard, Stands, Visual, Work, ago, is_video, lasted,
     },
     ui::{
         button::{Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
@@ -657,6 +658,7 @@ enum Shape {
     Answer,
     Visual,
     Canvas,
+    PluginCard,
     Role,
     Spawned,
     RoleOffer,
@@ -679,6 +681,7 @@ fn shape(block: &Block) -> Shape {
         Block::Answer(_) => Shape::Answer,
         Block::Visual(_) => Shape::Visual,
         Block::Canvas(_) => Shape::Canvas,
+        Block::PluginCard(_) => Shape::PluginCard,
         Block::Role(_) => Shape::Role,
         Block::Spawned(_) => Shape::Spawned,
         Block::RoleOffer(_) => Shape::RoleOffer,
@@ -707,7 +710,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
-            Block::Canvas(_) | Block::Role(_) | Block::Spawned(_) | Block::RoleOffer(_) => {}
+            Block::Canvas(_) | Block::PluginCard(_) | Block::Role(_) | Block::Spawned(_) | Block::RoleOffer(_) => {}
         }
     }
     all
@@ -809,6 +812,15 @@ pub fn history(
                     })
                 };
                 canvas_card(shown, on_go).into_element()
+            }
+            Shape::PluginCard => {
+                let shown = move || {
+                    block.with(|(_, block)| match block {
+                        Block::PluginCard(card) => card.clone(),
+                        _ => PluginCardData::default(),
+                    })
+                };
+                plugin_card(shown, on_go).into_element()
             }
             Shape::Role => {
                 let shown = move || {

@@ -1,0 +1,60 @@
+{
+  "id": "sqlite-viewer",
+  "name": "SQLite Stage Inspector",
+  "version": "0.1.0",
+  "description": "Read-only SQLite schema and query inspector hosted in Alton's Right Stage.",
+  "alton": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "--no-warnings", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["canvas", "tools", "storage"],
+  "permissions": {
+    "network": [],
+    "filesystem": "worktree_read"
+  },
+  "canvases": [
+    {
+      "id": "inspector",
+      "title": "SQLite Inspector",
+      "file": "ui/viewer.html",
+      "focus": "passive",
+      "state": {
+        "db": "",
+        "tables": [],
+        "columns": [],
+        "rows": []
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "tables",
+      "description": "Lists tables and views in a workspace SQLite database file (read-only).",
+      "read_only": true,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "db": { "type": "string", "description": "Absolute path to the SQLite database file." }
+        },
+        "required": ["db"]
+      }
+    },
+    {
+      "name": "query",
+      "description": "Executes a read-only SELECT/PRAGMA/EXPLAIN query on a workspace SQLite database and updates the Stage Inspector.",
+      "read_only": true,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "db": { "type": "string", "description": "Absolute path to the SQLite database file." },
+          "sql": { "type": "string", "description": "Read-only SQL query (SELECT, PRAGMA, or EXPLAIN)." }
+        },
+        "required": ["db", "sql"]
+      }
+    }
+  ]
+}

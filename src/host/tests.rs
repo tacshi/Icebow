@@ -105,6 +105,7 @@ fn pending_start(shown: bool) -> PendingStart {
             worktree_branch: None,
             claims: Vec::new(),
             links: Vec::new(),
+            plugin_links: Vec::new(),
             pr_watch: None,
             paused: None,
             from: None,

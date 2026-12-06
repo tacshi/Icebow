@@ -47,13 +47,13 @@ use crate::{
         PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleAgentChoice, RoleCardStatus, RoleCards,
         RoleRouteBar, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating,
         Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact,
-        corner, file_size, fingers, following,
-        following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home,
-        home_around_line, label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice,
-        offer_card, offer_list, pairing, panes, path_line, picked_tile_row, picture, pictures, place_mark, project_mark,
-        quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, row, row_button, rule, search_field, side_list,
-        side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast, todos_card, tunnels_card,
-        unfolded, update_button, waiting, waiting_list, way_button, where_chip, where_chip_group, worktree_check,
+        corner, file_size, fingers, following, following_in_stage, foot_icon_button, for_form, frame,
+        frame_with_swipes, glyph_tile, history, home, home_around_line, label, leave_room_underneath, list_head,
+        listed as named_row, listing_with, note, notice, offer_card, offer_list, pairing, panes, path_line,
+        picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
+        resolve_glow, row, row_button, rule, search_field, side_list, side_search, small_icon_button, stack, stacked,
+        steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list,
+        way_button, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -911,6 +911,15 @@ pub(super) fn opened_feed(
                         canvas_id.as_ref(),
                     ));
                     return;
+                }
+                if let Going::PluginCardAction { ref plugin, ref open_canvas, .. } = going
+                    && !open_canvas.is_empty()
+                {
+                    desk.stage().open(crate::stage::SurfaceId::canvas_scoped(
+                        &alton_proto::CanvasScope::Host,
+                        plugin.as_ref(),
+                        open_canvas.as_ref(),
+                    ));
                 }
                 let edits = matches!(going, Going::Edit(..));
                 host.go_back(going);

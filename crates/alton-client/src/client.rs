@@ -11,12 +11,12 @@ use std::{
 
 use alton_link::{Code, DialError, Doors, Given, Invitation, Line, PortProbe};
 use alton_proto::{
-    Answer, Call, Event, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
-    try_encode,
+    Answer, Call, CanvasScope, Event, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree,
+    encode, try_encode,
 };
 
 use crate::{
-    link::{By, CanvasRef, Link, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update},
+    link::{By, CanvasRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -55,13 +55,20 @@ struct Shared {
     again: AtomicBool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DroppedPluginCall {
+    scope: CanvasScope,
+    plugin: String,
+    canvas: String,
+    call_id: String,
+}
 /// A call the host is to answer on this connection, and what it is.
 struct Asked {
     id: u64,
     asking: Asking,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Asking {
     /// It carries what the person said.
     Said,
@@ -70,6 +77,12 @@ enum Asking {
     Push,
     JobFiles,
     StartJob,
+    PluginCall {
+        scope: CanvasScope,
+        plugin: String,
+        canvas: String,
+        call_id: String,
+    },
     Other,
 }
 
@@ -112,6 +125,17 @@ impl Shared {
             Call::Push { .. } | Call::Unpush {} => Asking::Push,
             Call::JobFiles { .. } => Asking::JobFiles,
             Call::StartJob { .. } => Asking::StartJob,
+            Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
+                Asking::PluginCall {
+                    scope: match session {
+                        Some(s) => CanvasScope::session(s.clone()),
+                        None => CanvasScope::Host,
+                    },
+                    plugin: plugin.clone(),
+                    canvas: canvas.clone(),
+                    call_id: call_id.clone(),
+                }
+            }
             _ => Asking::Other,
         };
         self.awaited(call, asking).is_some()
@@ -140,9 +164,20 @@ impl Shared {
         Some(asked.swap_remove(at))
     }
 
-    /// What the person said that the host had not answered when the connection went: it never will.
-    fn unanswered(&self) -> Vec<Said> {
-        self.asked().drain(..).filter(|asked| asked.asking == Asking::Said).map(|asked| Said(asked.id)).collect()
+    /// What the person said or a Canvas asked that the host had not answered when the connection went.
+    fn unanswered(&self) -> (Vec<Said>, Vec<DroppedPluginCall>) {
+        let mut said = Vec::new();
+        let mut plugin_calls = Vec::new();
+        for asked in self.asked().drain(..) {
+            match asked.asking {
+                Asking::Said => said.push(Said(asked.id)),
+                Asking::PluginCall { scope, plugin, canvas, call_id } => {
+                    plugin_calls.push(DroppedPluginCall { scope, plugin, canvas, call_id });
+                }
+                _ => {}
+            }
+        }
+        (said, plugin_calls)
     }
 
     fn follow(&self, terminal: &TerminalId, following: bool) {
@@ -399,8 +434,18 @@ impl Keeper {
             if let Some(out) = self.shared.out.lock().unwrap_or_else(|p| p.into_inner()).take() {
                 (out.hang_up)();
             }
-            for said in self.shared.unanswered() {
+            let (unsent, dropped_calls) = self.shared.unanswered();
+            for said in unsent {
                 (self.hear)(Update::Unsent { said, why: UNANSWERED.to_owned() });
+            }
+            for dropped in dropped_calls {
+                (self.hear)(Update::PluginAnswered {
+                    scope: dropped.scope,
+                    plugin: dropped.plugin,
+                    canvas: dropped.canvas,
+                    call_id: dropped.call_id,
+                    result: Err(UNANSWERED.to_owned()),
+                });
             }
             if self.closed() {
                 return;
@@ -591,6 +636,7 @@ impl Keeper {
                             from: None,
                             drawn: None,
                             canvas: None,
+                            plugin_card: None,
                             role: None,
                             spawned: None,
                             offer: None,
@@ -631,6 +677,27 @@ impl Keeper {
                                     canvas: Some(CanvasRef { producer, id, rev }),
                                     ..step(title, By::Canvas)
                                 });
+                            }
+                            Item::PluginCard { plugin, card_id, title, subtitle, body, tone, actions } => {
+                                if let Some(existing) = timeline.steps.iter_mut().find(|s| {
+                                    s.plugin_card.as_ref().is_some_and(|c| c.plugin == plugin && c.card_id == card_id)
+                                }) {
+                                    existing.text = title;
+                                    existing.plugin_card =
+                                        Some(PluginCardRef { plugin, card_id, subtitle, body, tone, actions });
+                                } else {
+                                    timeline.steps.push(Step {
+                                        plugin_card: Some(PluginCardRef {
+                                            plugin,
+                                            card_id,
+                                            subtitle,
+                                            body,
+                                            tone,
+                                            actions,
+                                        }),
+                                        ..step(title, By::PluginCard)
+                                    });
+                                }
                             }
                             Item::Role { handle, label, agent, child, asked } => {
                                 timeline.steps.push(Step {
@@ -730,6 +797,11 @@ impl Keeper {
         let Some(asked) = self.shared.answered(id) else { return };
         match answer {
             Answer::Ok(value) => {
+                if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
+                    let result = value.get("result").cloned().unwrap_or(serde_json::Value::Null);
+                    (self.hear)(Update::PluginAnswered { scope, plugin, canvas, call_id, result: Ok(result) });
+                    return;
+                }
                 if asked.asking == Asking::Said {
                     (self.hear)(Update::Taken(Said(id)));
                 }
@@ -778,6 +850,24 @@ impl Keeper {
                 }
                 if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
                     (self.hear)(Update::Settings(Box::new(settings)));
+                }
+                if let Some(plugins) = value.get("plugins")
+                    && let Ok(plugins) = serde_json::from_value(plugins.clone())
+                {
+                    (self.hear)(Update::Plugins(plugins));
+                }
+                if let Some(source_items) = value.get("source_items")
+                    && let (Some(prefix), Some(query), Ok(items)) = (
+                        value["prefix"].as_str(),
+                        value["query"].as_str(),
+                        serde_json::from_value(source_items.clone()),
+                    )
+                {
+                    (self.hear)(Update::PluginSourceItems {
+                        prefix: prefix.to_owned(),
+                        query: query.to_owned(),
+                        items,
+                    });
                 }
                 if let Ok(permissions) = serde_json::from_value(value["permissions"].clone()) {
                     (self.hear)(Update::Permissions(permissions));
@@ -926,7 +1016,13 @@ impl Keeper {
             }
             Answer::Error(why) if asked.asking == Asking::Said => (self.hear)(Update::Unsent { said: Said(id), why }),
             Answer::Error(_) if asked.asking == Asking::Push => (self.hear)(Update::Pushes(false)),
-            Answer::Error(why) => (self.hear)(Update::Refused(why)),
+            Answer::Error(why) => {
+                if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
+                    (self.hear)(Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });
+                } else {
+                    (self.hear)(Update::Refused(why));
+                }
+            }
         }
     }
 }

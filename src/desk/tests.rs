@@ -61,6 +61,7 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
         worktree_branch: None,
         claims: Vec::new(),
         links: Vec::new(),
+        plugin_links: Vec::new(),
         pr_watch: None,
         paused: None,
         from: None,

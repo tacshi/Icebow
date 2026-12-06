@@ -47,6 +47,19 @@ impl Host {
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Canvas(canvas) => self.hear_canvas(*canvas),
             Update::CanvasRemoved { scope, producer, id } => self.hear_canvas_removed(scope, producer, id),
+            Update::PluginAnswered { scope, plugin, canvas, call_id, result } => {
+                self.hear_plugin_answered(scope, plugin, canvas, call_id, result)
+            }
+            Update::Plugins(plugins) => {
+                self.settings.update(|cur| {
+                    if let Some(st) = cur {
+                        st.plugins = plugins;
+                    }
+                });
+            }
+            Update::PluginSourceItems { prefix, query, items } => {
+                self.source_items.set(Some((prefix, query, items)));
+            }
             Update::RoleInvoked { parent, child, role } => self.hear_role_invoked(parent, child, role),
             Update::Reach { .. }
             | Update::Joined { .. }
@@ -359,25 +372,27 @@ impl Host {
         }
     }
 
-    fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> bool {
+    fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> (bool, bool) {
         if let Some(existing) = list
             .iter_mut()
             .find(|c| c.scope == incoming.scope && c.producer == incoming.producer && c.id == incoming.id)
         {
+            let became_auto = existing.focus == CanvasFocus::Passive && incoming.focus == CanvasFocus::Auto;
             *existing = incoming.clone();
-            false
+            (false, became_auto)
         } else {
             list.push(incoming.clone());
-            true
+            (true, false)
         }
     }
 
     fn hear_canvas(&self, incoming: Canvas) {
         let mut is_new = false;
+        let mut became_auto = false;
         self.canvases.update(|list| {
-            is_new = Self::upsert_canvas(list, &incoming);
+            (is_new, became_auto) = Self::upsert_canvas(list, &incoming);
         });
-        if is_new {
+        if (is_new || became_auto) && incoming.focus == CanvasFocus::Auto {
             self.canvas_arrived.set(Some((
                 incoming.scope,
                 incoming.producer,
@@ -391,6 +406,23 @@ impl Host {
     fn hear_canvas_removed(&self, scope: CanvasScope, producer: String, id: String) {
         self.canvases.update(|list| {
             list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
+        });
+    }
+
+    fn hear_plugin_answered(
+        &self,
+        scope: CanvasScope,
+        plugin: String,
+        canvas: String,
+        call_id: String,
+        result: Result<serde_json::Value, String>,
+    ) {
+        self.plugin_answers.update(|list| {
+            let seq = list.last().map_or(1, |item| item.seq + 1);
+            if list.len() >= 64 {
+                list.drain(..list.len() - 63);
+            }
+            list.push(PluginAnswerEntry { seq, scope, plugin, canvas, call_id, result });
         });
     }
 

@@ -297,6 +297,8 @@ fn most_recent_first<T>(mut all: Vec<(T, Project, u64)>) -> Vec<(T, Project, u64
 #[derive(Clone, PartialEq)]
 pub(crate) enum Offered {
     Role(RoleOffer),
+    SourceTrigger(alton_proto::PluginSourceSpec),
+    SourceItem(alton_proto::PluginSourceItem),
     Session(Box<Listed>),
     File(FoundFile),
 }
@@ -1573,12 +1575,22 @@ impl Desk {
 
     pub(crate) fn set_asked(&self, asked: Option<String>) {
         if self.asked.get_untracked() != asked {
-            self.asked.set(asked);
+            self.asked.set(asked.clone());
+            if let Some(typed) = asked
+                && let Some((prefix, sub_query)) = typed.split_once(':')
+            {
+                self.current().query_plugin_source(prefix, sub_query);
+            }
         }
     }
 
     pub(crate) fn offers(&self) -> Vec<Offered> {
         let Some(typed) = self.asked.get() else { return Vec::new() };
+        if let Some((prefix, sub_query)) = typed.split_once(':')
+            && let Some(items) = self.current().read_plugin_source(prefix, sub_query)
+        {
+            return items.into_iter().take(OFFERED).map(Offered::SourceItem).collect();
+        }
         let draft = self.draft().get();
         let asked = typed.to_lowercase();
         let roles: Vec<Offered> = self
@@ -1592,6 +1604,21 @@ impl Desk {
             })
             .map(Offered::Role)
             .collect();
+        let source_triggers: Vec<Offered> = self
+            .current()
+            .settings()
+            .into_iter()
+            .flat_map(|s| s.plugins)
+            .filter(|p| p.enabled)
+            .flat_map(|p| p.sources)
+            .filter(|src| {
+                asked.is_empty()
+                    || src.prefix.to_lowercase().contains(&asked)
+                    || src.label.to_lowercase().contains(&asked)
+            })
+            .map(Offered::SourceTrigger)
+            .collect();
+        let leading: Vec<Offered> = roles.into_iter().chain(source_triggers).collect();
         let pointed = self.pointed_in(&draft, self.current());
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
@@ -1607,24 +1634,26 @@ impl Desk {
         sessions.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
         let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
         let files = self.current().found(&typed).into_iter();
-        let room = OFFERED.saturating_sub(roles.len());
+        let room = OFFERED.saturating_sub(leading.len());
         if asked.is_empty() {
             let files: Vec<Offered> = files.take(room / 2).map(Offered::File).collect();
             let sessions =
                 sessions.take(room.saturating_sub(files.len())).map(|(_, listed)| Offered::Session(Box::new(listed)));
-            return roles.into_iter().chain(sessions).chain(files).collect();
+            return leading.into_iter().chain(sessions).chain(files).collect();
         }
         let mut all: Vec<(u8, Offered)> = sessions
             .map(|(rank, listed)| (rank, Offered::Session(Box::new(listed))))
             .chain(files.map(|file| (file.rank, Offered::File(file))))
             .collect();
         all.sort_by_key(|(rank, _)| *rank);
-        roles.into_iter().chain(all.into_iter().map(|(_, offered)| offered).take(room)).collect()
+        leading.into_iter().chain(all.into_iter().map(|(_, offered)| offered).take(room)).collect()
     }
 
     pub(crate) fn take(&self, offered: &Offered) {
         match offered {
             Offered::Role(role) => self.write_in(&naming::role_written(&role.handle)),
+            Offered::SourceTrigger(src) => self.write_in(&format!("@{}:", src.prefix)),
+            Offered::SourceItem(item) => self.write_in(&naming::source_written(&item.prefix, &item.id)),
             Offered::Session(listed) => self.point_at(listed),
             Offered::File(file) => self.write_in(&naming::file_written(&file.name, &file.path)),
         }

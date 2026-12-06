@@ -28,11 +28,12 @@ pub(crate) use browser::Browser;
 pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login, parse_rfc3339_ms};
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
+pub(crate) use guardian::{AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict};
 pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
-pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS};
+pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS, sync_plugin_tool_policies};
 
 pub(crate) async fn run(
     command: Option<Vec<String>>,
@@ -130,6 +131,8 @@ pub(crate) struct Start {
     pub env: BTreeMap<String, String>,
     /// Alton MCP tool names hidden and blocked for this session (e.g. from an Agent Profile).
     pub disabled_tools: Vec<String>,
+    /// Optional plugin-backed classifier for Guardian Layer 3 (`Ambiguous`) tool calls.
+    pub classifier: Option<PluginClassifier>,
     /// Shared buffer of the agent's uncommitted words in the current turn.
     pub words: Words,
 }
@@ -142,6 +145,7 @@ pub(crate) enum Ask {
         text: String,
         files: Vec<PathBuf>,
         chosen: Vec<(String, String)>,
+        origin_plugin: Option<String>,
     },
     Choose(Vec<(String, String)>),
     Steer {

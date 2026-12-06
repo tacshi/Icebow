@@ -1,3 +1,5 @@
+mod plugin_mcp;
+
 use std::{
     io::{BufRead, Write},
     path::Path,
@@ -10,6 +12,8 @@ use alton_proto::{
     RoleOptionChoice, SessionId, SessionState, Shell, TerminalId,
 };
 use serde_json::{Value, json};
+
+pub(crate) use plugin_mcp::sync_plugin_tool_policies;
 
 pub(super) const SERVER: &str = "alton";
 pub(super) const DISABLED_TOOLS_ENV: &str = "ALTON_DISABLED_TOOLS";
@@ -40,13 +44,14 @@ const LIST_ROLES: &str = "list_roles";
 const READ_ROLE_RESULT: &str = "read_role_result";
 const LIST_ROLE_CONFIGS: &str = "list_role_configs";
 const CONFIGURE_ROLE: &str = "configure_role";
+const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
 pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 26] = [
+const BUSY: [(&str, &str); 27] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -73,13 +78,21 @@ const BUSY: [(&str, &str); 26] = [
     (READ_ROLE_RESULT, "Reading role result\u{2026}"),
     (LIST_ROLE_CONFIGS, "Reading role configurations\u{2026}"),
     (CONFIGURE_ROLE, "Asking to configure a role\u{2026}"),
+    (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
 ];
 
 fn busy(tool: &str) -> Option<&'static str> {
-    BUSY.iter().find(|(name, _)| *name == tool).map(|(_, busy)| *busy)
+    plugin_mcp::busy_for(tool).or_else(|| BUSY.iter().find(|(name, _)| *name == tool).map(|(_, busy)| *busy))
+}
+
+fn auto_allow_lookup(tool: &str) -> Option<&'static str> {
+    plugin_mcp::auto_allow_for(tool).or_else(|| BUSY.iter().find(|(name, _)| *name == tool).map(|(_, busy)| *busy))
 }
 
 fn read_only_busy(tool: &str) -> Option<&'static str> {
+    if let Some(found) = plugin_mcp::read_only_for(tool) {
+        return Some(found);
+    }
     matches!(
         tool,
         LIST | LIST_AGENTS | CI_LOGS | LIST_ROLES | READ_ROLE_RESULT | LIST_ROLE_CONFIGS | CANVAS_READ | DRAW
@@ -126,7 +139,7 @@ pub(super) fn own(call: &Value) -> Option<&'static str> {
 }
 
 pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
-    own_inner(call, true, busy)
+    own_inner(call, true, auto_allow_lookup)
 }
 
 pub(super) fn auto_allow_read_only(call: &Value) -> Option<&'static str> {
@@ -618,7 +631,7 @@ fn tools() -> Value {
     Value::Array(list)
 }
 
-fn role_config_tools() -> [Value; 2] {
+fn role_config_tools() -> [Value; 3] {
     [
         json!({
             "name": LIST_ROLE_CONFIGS,
@@ -717,6 +730,7 @@ fn role_config_tools() -> [Value; 2] {
                 "required": ["action", "handle"]
             }
         }),
+        plugin_mcp::propose_plugin_schema(),
     ]
 }
 
@@ -1287,6 +1301,7 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let told = answer["told"].as_str().unwrap_or("Done.").to_owned();
             Ok((told, None))
         }
+        PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),
         LINK_GITHUB => {
             let kind = match text("kind")?.as_str() {
                 "pull_request" => GitHubKind::PullRequest,
@@ -1459,7 +1474,7 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let answer = alton_client::ask_once(home, call)?;
             Ok((told_dev_server_stopped(&answer), None))
         }
-        other => Err(format!("Alton has no tool called {other}.")),
+        other => plugin_mcp::invoke(home, session, other, given),
     }
 }
 
@@ -1473,12 +1488,13 @@ fn disabled_from_env() -> std::collections::HashSet<String> {
         .collect()
 }
 
-fn filtered_tools(disabled: &std::collections::HashSet<String>) -> Value {
+fn filtered_tools(disabled: &std::collections::HashSet<String>, extra: Vec<Value>) -> Value {
     let mut list = tools();
-    if !disabled.is_empty()
-        && let Some(items) = list.as_array_mut()
-    {
-        items.retain(|item| item["name"].as_str().is_none_or(|name| !disabled.contains(name)));
+    if let Some(items) = list.as_array_mut() {
+        items.extend(extra);
+        if !disabled.is_empty() {
+            items.retain(|item| item["name"].as_str().is_none_or(|name| !disabled.contains(name)));
+        }
     }
     list
 }
@@ -1488,9 +1504,19 @@ fn answer(message: &Value, call: impl Fn(&Value) -> Result<(String, Option<Erran
     answer_with_disabled(message, &std::collections::HashSet::new(), call)
 }
 
+#[cfg(test)]
 fn answer_with_disabled(
     message: &Value,
     disabled: &std::collections::HashSet<String>,
+    call: impl Fn(&Value) -> Result<(String, Option<Errand>), String>,
+) -> Option<Value> {
+    answer_with_plugins(message, disabled, Vec::new, call)
+}
+
+fn answer_with_plugins(
+    message: &Value,
+    disabled: &std::collections::HashSet<String>,
+    extra_tools: impl FnOnce() -> Vec<Value>,
     call: impl Fn(&Value) -> Result<(String, Option<Errand>), String>,
 ) -> Option<Value> {
     let method = message["method"].as_str()?;
@@ -1502,7 +1528,7 @@ fn answer_with_disabled(
             "serverInfo": { "name": SERVER, "title": "Alton", "version": env!("CARGO_PKG_VERSION") }
         }),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": filtered_tools(disabled) }),
+        "tools/list" => json!({ "tools": filtered_tools(disabled, extra_tools()) }),
         "tools/call" => {
             let called_name = message["params"]["name"].as_str().unwrap_or("");
             let outcome = if disabled.contains(called_name) {
@@ -1530,7 +1556,12 @@ pub fn serve_tools(home: &Path, session: &str) {
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-        if let Some(reply) = answer_with_disabled(&message, &disabled, |params| call(home, &session, params)) {
+        if let Some(reply) = answer_with_plugins(
+            &message,
+            &disabled,
+            || plugin_mcp::fetch_mcp_tools(home),
+            |params| call(home, &session, params),
+        ) {
             let mut out = std::io::stdout().lock();
             if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
                 return;
@@ -1779,6 +1810,7 @@ mod tests {
             worktree_branch: None,
             claims: Vec::new(),
             links: Vec::new(),
+            plugin_links: Vec::new(),
             pr_watch: None,
             paused: None,
             from: None,

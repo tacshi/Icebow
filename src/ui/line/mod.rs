@@ -12,7 +12,7 @@ pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, went_along};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
-pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip};
+pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use picker::{Computer, Place, WherePicker};
 pub use role::{RoleAgentChoice, RoleRouteBar};
 

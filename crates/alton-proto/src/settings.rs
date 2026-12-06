@@ -519,6 +519,12 @@ pub struct HostSettings {
     /// Configured `@role` sidecars advertised by this host (seeded with Reviewer and Brainstormer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleOffer>,
+    /// Whether this host supports the plugin system (`false` when talking to an older host).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_plugins: bool,
+    /// Installed host plugins and their commands, context sources, config schemas, and scorecards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<crate::PluginSummary>,
     /// Whether GitHub integration (sidebar entry, PR/CI chips, background polling, and GitHub agent prompts)
     /// is turned off on this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

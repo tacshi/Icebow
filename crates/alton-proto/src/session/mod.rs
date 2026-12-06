@@ -235,6 +235,8 @@ pub struct SessionSummary {
     pub claims: Vec<Claim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<GitHubLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_links: Vec<crate::PluginLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_watch: Option<PrWatchState>,
     /// Its agent could not work, as it said when its turn stopped: the session goes on by itself

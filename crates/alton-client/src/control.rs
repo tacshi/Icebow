@@ -480,6 +480,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::Moment => "moment",
         By::Visual => "visual",
         By::Canvas => "canvas",
+        By::PluginCard => "plugin card",
         By::Role => "role",
         By::Spawned => "spawned",
         By::RoleOffer => "role offer",

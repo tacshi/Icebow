@@ -107,6 +107,7 @@ pub(super) struct Setup {
     wake: WakeLock,
     /// How far bringing sessions in from the agents' own apps has come, while it does.
     bringing: Mutex<Option<alton_proto::Bringing>>,
+    plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
 }
 
 impl Setup {
@@ -128,9 +129,14 @@ impl Setup {
             signed: Notify::new(),
             wake: WakeLock::new(),
             bringing: Mutex::new(None),
+            plugins: std::sync::OnceLock::new(),
         });
         setup.sync_agent_prefs();
         setup
+    }
+
+    pub(super) fn attach_plugins(&self, plugins: Arc<super::plugins::PluginManager>) {
+        let _ = self.plugins.set(plugins);
     }
 
     fn prefer_global_agents(&self) -> bool {
@@ -247,8 +253,26 @@ impl Setup {
     }
 
     pub(super) fn profile(&self, id: &str) -> Option<agent::profiles::ResolvedProfile> {
-        let file = agent::profiles::load(self.shared.home()).ok()?;
-        file.resolve(id, |base| self.agents.start(base)).ok().flatten()
+        if let Some(resolved) = agent::profiles::load(self.shared.home())
+            .ok()
+            .and_then(|file| file.resolve(id, |base| self.agents.start(base)).ok().flatten())
+        {
+            return Some(resolved);
+        }
+        let plugins = self.plugins.get()?;
+        let disabled = self.disabled_agents();
+        plugins.provider_entries(&disabled).into_iter().find(|p| p.offer.id == id).map(|entry| {
+            agent::profiles::ResolvedProfile {
+                id: entry.offer.id,
+                name: entry.offer.name,
+                base_agent: None,
+                command: entry.command,
+                env: entry.env,
+                options: std::collections::BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                notes: None,
+            }
+        })
     }
 
     pub(super) fn profile_for(&self, session: &SessionId) -> Option<agent::profiles::ResolvedProfile> {
@@ -460,41 +484,53 @@ impl Setup {
     }
 
     fn profile_offers(&self) -> Vec<AgentOffer> {
-        let Ok(file) = agent::profiles::load(self.shared.home()) else { return Vec::new() };
         let disabled = self.disabled_agents();
-        file.profiles
-            .keys()
-            .filter_map(|id| {
-                let resolved = file.resolve(id, |base| self.agents.start(base));
-                let (name, found, trouble, account) = match resolved {
-                    Ok(Some(profile)) => {
-                        let note = profile.notes.unwrap_or_else(|| {
-                            profile
-                                .base_agent
-                                .as_deref()
-                                .map(|base| format!("Profile extending {base}"))
-                                .unwrap_or_else(|| "Custom profile".to_owned())
-                        });
-                        (profile.name, true, String::new(), note)
-                    }
-                    Ok(None) => return None,
-                    Err(why) => {
-                        let label = file.profiles[id].label.clone().unwrap_or_else(|| id.clone());
-                        (label, false, format!("{why:#}"), String::new())
-                    }
-                };
-                Some(AgentOffer {
-                    id: id.clone(),
-                    name,
-                    found,
-                    trouble,
-                    account,
-                    signed_in: found.then_some(true),
-                    disabled: disabled.contains(id),
-                    ..AgentOffer::default()
+        let mut out: Vec<AgentOffer> = match agent::profiles::load(self.shared.home()) {
+            Ok(file) => file
+                .profiles
+                .keys()
+                .filter_map(|id| {
+                    let resolved = file.resolve(id, |base| self.agents.start(base));
+                    let (name, found, trouble, account) = match resolved {
+                        Ok(Some(profile)) => {
+                            let note = profile.notes.unwrap_or_else(|| {
+                                profile
+                                    .base_agent
+                                    .as_deref()
+                                    .map(|base| format!("Profile extending {base}"))
+                                    .unwrap_or_else(|| "Custom profile".to_owned())
+                            });
+                            (profile.name, true, String::new(), note)
+                        }
+                        Ok(None) => return None,
+                        Err(why) => {
+                            let label = file.profiles[id].label.clone().unwrap_or_else(|| id.clone());
+                            (label, false, format!("{why:#}"), String::new())
+                        }
+                    };
+                    Some(AgentOffer {
+                        id: id.clone(),
+                        name,
+                        found,
+                        trouble,
+                        account,
+                        signed_in: found.then_some(true),
+                        disabled: disabled.contains(id),
+                        quota: None,
+                        ..AgentOffer::default()
+                    })
                 })
-            })
-            .collect()
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        if let Some(plugins) = self.plugins.get() {
+            for entry in plugins.provider_entries(&disabled) {
+                if !out.iter().any(|existing| existing.id == entry.offer.id) {
+                    out.push(entry.offer);
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
@@ -793,6 +829,8 @@ impl Setup {
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),
+            supports_plugins: true,
+            plugins: self.plugins.get().map(|m| m.list()).unwrap_or_default(),
         }
     }
 

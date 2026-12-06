@@ -45,7 +45,7 @@ pub(super) const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
 ];
 /// Alton MCP tools always hidden from every `@role` sidecar (including `Workspace` roles)
 /// so a sidecar cannot alter its own or sibling roles' prompts or permissions.
-pub(super) const ROLE_SIDECAR_DISABLED_TOOLS: &[&str] = &["configure_role"];
+pub(super) const ROLE_SIDECAR_DISABLED_TOOLS: &[&str] = &["configure_role", "propose_plugin"];
 
 static ROLE_CONFIG_APPROVALS: AtomicU64 = AtomicU64::new(1);
 const DEFAULT_ROLE_APPROVAL_WAIT: u64 = 50;
@@ -389,7 +389,7 @@ impl Sessions {
         if using_pinned {
             self.apply_role_options(&child, &agent_name, &spec).map_err(fail_back)?;
         }
-        let (turn_of, ask) = self.turn_ask(&child, &asked_for_role, files, of).map_err(fail_back)?;
+        let (turn_of, ask) = self.turn_ask(&child, &asked_for_role, files, of, None).map_err(fail_back)?;
         self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
 
         Ok(json!({
@@ -417,20 +417,16 @@ impl Sessions {
             let Some(opt) = option else { continue };
             let prev = current_prefs.iter().find(|c| c.id == opt.id).map(|c| c.value.as_str());
             match wanted.and_then(|w| match_option_choice(opt, w)) {
-                Some(choice) => {
-                    if prev != Some(choice.value.as_str()) {
-                        self.prefer(child, &opt.id, &choice.value)?;
+                Some(choice) if prev != Some(choice.value.as_str()) => {
+                    self.prefer(child, &opt.id, &choice.value)?;
+                }
+                None if wanted.is_none() && prev.is_some() => {
+                    self.prefer(child, &opt.id, "")?;
+                    if opt.chosen.is_empty() && !opt.current.is_empty() {
+                        revert_live.push((opt.id.clone(), opt.current.clone()));
                     }
                 }
-                None if wanted.is_none() => {
-                    if prev.is_some() {
-                        self.prefer(child, &opt.id, "")?;
-                        if opt.chosen.is_empty() && !opt.current.is_empty() {
-                            revert_live.push((opt.id.clone(), opt.current.clone()));
-                        }
-                    }
-                }
-                None => {}
+                _ => {}
             }
         }
         if !revert_live.is_empty()

@@ -38,21 +38,29 @@ enum Kind {
     Background,
     Attached,
     Canvas { producer: String, id: String },
+    PluginLink { plugin: String, id: String, kind_label: String, url: String, canvas: String },
 }
 
 impl Kind {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> SharedString {
         match self {
-            Kind::DevServer { .. } => "Dev server",
-            Kind::Changes => "Changes",
-            Kind::Files => "Files",
-            Kind::Checks => "Checks",
-            Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue",
-            Kind::GitHubLink(..) => "Pull request",
-            Kind::PrAutoWake => "PR auto-wake",
-            Kind::Background => "Background",
-            Kind::Attached => "Attached",
-            Kind::Canvas { .. } => "Canvas",
+            Kind::DevServer { .. } => "Dev server".into(),
+            Kind::Changes => "Changes".into(),
+            Kind::Files => "Files".into(),
+            Kind::Checks => "Checks".into(),
+            Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue".into(),
+            Kind::GitHubLink(..) => "Pull request".into(),
+            Kind::PrAutoWake => "PR auto-wake".into(),
+            Kind::Background => "Background".into(),
+            Kind::Attached => "Attached".into(),
+            Kind::Canvas { .. } => "Canvas".into(),
+            Kind::PluginLink { kind_label, plugin, .. } => {
+                if kind_label.is_empty() {
+                    SharedString::from(plugin.clone())
+                } else {
+                    SharedString::from(kind_label.clone())
+                }
+            }
         }
     }
 
@@ -68,12 +76,21 @@ impl Kind {
             Kind::Background => Icon::Terminal,
             Kind::Attached => Icon::Attach,
             Kind::Canvas { .. } => Icon::Canvas,
+            Kind::PluginLink { canvas, .. } => {
+                if canvas.is_empty() {
+                    Icon::External
+                } else {
+                    Icon::Canvas
+                }
+            }
         }
     }
 
-    /// Checks and desktop dev-server previews open in the browser; the rest open in Alton.
+    /// Checks, external plugin links, and desktop dev-server previews open in the browser; the rest open in Alton.
     fn leaves(&self) -> bool {
-        matches!(self, Kind::Checks) || (is_desktop() && matches!(self, Kind::DevServer { url: Some(_), .. }))
+        matches!(self, Kind::Checks)
+            || matches!(self, Kind::PluginLink { canvas, url, .. } if canvas.is_empty() && !url.is_empty())
+            || (is_desktop() && matches!(self, Kind::DevServer { url: Some(_), .. }))
     }
 }
 
@@ -179,12 +196,35 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
             }
         })
         .collect();
+    let plugin_links: Vec<Row> = session
+        .plugin_links
+        .iter()
+        .map(|link| {
+            let says = if link.title.contains(&link.id) {
+                link.title.clone()
+            } else {
+                format!("{} \u{b7} {}", link.id, link.title)
+            };
+            row(
+                Kind::PluginLink {
+                    plugin: link.plugin.clone(),
+                    id: link.id.clone(),
+                    kind_label: link.kind_label.clone(),
+                    url: link.url.clone(),
+                    canvas: link.canvas.clone(),
+                },
+                says,
+                false,
+            )
+        })
+        .collect();
     let pr_watch = session.pr_watch.as_ref().map(|watch| row(Kind::PrAutoWake, pr_watch_says(watch), watch.auto_wake));
     let live = session.tasks.iter().any(timeline::live);
     let background = tasks_say(&session.tasks).map(|says| row(Kind::Background, says, live));
     let attached = session.attached.as_ref().map(|attached| row(Kind::Attached, file_count(attached.files), false));
     let mut all: Vec<Row> = [changes, handed, checks].into_iter().flatten().collect();
     all.extend(links);
+    all.extend(plugin_links);
     all.extend([pr_watch, background, attached].into_iter().flatten());
     all
 }
@@ -326,6 +366,15 @@ fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSum
                 stage.open(SurfaceId::canvas_scoped(&scope, producer, id));
             }
         }
+        Kind::PluginLink { plugin, url, canvas, .. } => {
+            if !canvas.is_empty() {
+                if let Some(stage) = stage {
+                    stage.open(SurfaceId::canvas_scoped(&alton_proto::CanvasScope::Host, plugin, canvas));
+                }
+            } else if !url.is_empty() {
+                drop(open_url(url));
+            }
+        }
     }
 }
 
@@ -370,6 +419,7 @@ fn lines(
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
         let end = view().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
         let kind_label = kind.name();
+        let a11y_label = kind_label.clone();
         let kind_glyph = kind.glyph();
         let kind_press = kind.clone();
         let primary = crate::ui::pressable()
@@ -377,7 +427,7 @@ fn lines(
             .min_w(px(0.0))
             .rounded(|| corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
-            .accessibility_label(move || Some(SharedString::from(format!("{kind_label}, {}", says()))))
+            .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
             .on_press(move || {
                 if let Some(session) = untracked(session) {
                     let is_live = row.with_untracked(|r| r.live);
@@ -764,6 +814,7 @@ mod tests {
             worktree_branch: None,
             claims: Vec::new(),
             links: Vec::new(),
+            plugin_links: Vec::new(),
             pr_watch: None,
             paused: None,
             from: None,
@@ -792,16 +843,16 @@ mod tests {
         session.ci = Some(ci(CiState::Passed, Some(12)));
         session.handed = Some(Handed { files: 2, bytes: 10 });
         session.changes = Some(Changes { turn: 3, files: 4, projects: vec!["tide-tables".into()] });
-        let said: Vec<(&str, String, bool)> =
-            rows(&session).into_iter().map(|row| (row.kind.name(), row.says, row.live)).collect();
+        let said: Vec<(String, String, bool)> =
+            rows(&session).into_iter().map(|row| (row.kind.name().to_string(), row.says, row.live)).collect();
         assert_eq!(
             said,
             [
-                ("Changes", "4 files".to_owned(), false),
-                ("Files", "2 files to save".to_owned(), false),
-                ("Checks", "PR #12 \u{b7} Passed".to_owned(), false),
-                ("Background", "1 running \u{b7} 1 ended".to_owned(), true),
-                ("Attached", "1 file".to_owned(), false),
+                ("Changes".to_owned(), "4 files".to_owned(), false),
+                ("Files".to_owned(), "2 files to save".to_owned(), false),
+                ("Checks".to_owned(), "PR #12 \u{b7} Passed".to_owned(), false),
+                ("Background".to_owned(), "1 running \u{b7} 1 ended".to_owned(), true),
+                ("Attached".to_owned(), "1 file".to_owned(), false),
             ]
         );
     }

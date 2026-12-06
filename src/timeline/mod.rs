@@ -1,7 +1,9 @@
 pub(crate) mod naming;
 
 use alton_client::{By, Step};
-use alton_proto::{HandedFile, Mention, Quote, SessionId, SessionSummary, Task, TaskState, Todo};
+use alton_proto::{
+    HandedFile, Mention, PluginCardAction, PluginCardTone, Quote, SessionId, SessionSummary, Task, TaskState, Todo,
+};
 use nsh_core::prelude::SharedString;
 
 pub(crate) fn live(task: &Task) -> bool {
@@ -37,7 +39,16 @@ pub(crate) enum Going {
     Fork { before: Option<u64>, words: Option<SharedString> },
     Rewind(u64),
     Edit(u64, SharedString),
-    Canvas { producer: SharedString, id: SharedString },
+    Canvas {
+        producer: SharedString,
+        id: SharedString,
+    },
+    PluginCardAction {
+        plugin: SharedString,
+        card_id: SharedString,
+        action_id: SharedString,
+        open_canvas: SharedString,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +216,17 @@ pub(crate) struct CanvasCard {
     pub rev: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PluginCardData {
+    pub plugin: SharedString,
+    pub card_id: SharedString,
+    pub title: SharedString,
+    pub subtitle: SharedString,
+    pub body: SharedString,
+    pub tone: PluginCardTone,
+    pub actions: Vec<PluginCardAction>,
+}
+
 impl Visual {
     pub(crate) fn proportion(&self) -> Option<f32> {
         let at = self.svg.find("viewBox=")?;
@@ -280,6 +302,7 @@ pub(crate) enum Block {
     Answer(Answer),
     Visual(Visual),
     Canvas(CanvasCard),
+    PluginCard(PluginCardData),
     Role(RoleCard),
     Spawned(SpawnedCard),
     RoleOffer(RoleOfferCard),
@@ -641,6 +664,21 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
             }
             built.mark(step.at);
         }
+        By::PluginCard => {
+            built.close(step.at, Stands::Done);
+            if let Some(card) = &step.plugin_card {
+                built.blocks.push(Block::PluginCard(PluginCardData {
+                    plugin: card.plugin.clone().into(),
+                    card_id: card.card_id.clone().into(),
+                    title: step.text.clone().into(),
+                    subtitle: card.subtitle.clone().into(),
+                    body: card.body.clone().into(),
+                    tone: card.tone,
+                    actions: card.actions.clone(),
+                }));
+            }
+            built.mark(step.at);
+        }
         By::Role => {
             built.close(step.at, Stands::Done);
             if let Some(role) = &step.role {
@@ -730,6 +768,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
             | Block::Work(_)
             | Block::Visual(_)
             | Block::Canvas(_)
+            | Block::PluginCard(_)
             | Block::Role(_)
             | Block::Spawned(_)
             | Block::RoleOffer(_) => {}
@@ -752,6 +791,7 @@ mod tests {
             from: None,
             drawn: None,
             canvas: None,
+            plugin_card: None,
             role: None,
             spawned: None,
             files: Vec::new(),
@@ -900,6 +940,7 @@ mod tests {
                 Block::Answer(_) => "answer",
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
+                Block::PluginCard(_) => "plugin card",
                 Block::Role(_) => "role",
                 Block::Spawned(_) => "spawned",
                 Block::RoleOffer(_) => "role offer",
@@ -959,6 +1000,7 @@ mod tests {
                 Block::Answer(_) => "answer",
                 Block::Visual(_) => "visual",
                 Block::Canvas(_) => "canvas",
+                Block::PluginCard(_) => "plugin card",
                 Block::Role(_) => "role",
                 Block::Spawned(_) => "spawned",
                 Block::RoleOffer(_) => "role offer",

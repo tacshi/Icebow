@@ -15,6 +15,7 @@ use crate::{files::Worktree, projects::Folder};
 
 mod canvases;
 pub(crate) mod github;
+pub(crate) mod plugins;
 pub(crate) mod pushes;
 pub(crate) mod roles;
 mod schema;
@@ -267,7 +268,12 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0), pinned
+    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0), pinned,
+    (SELECT json_group_array(json_object(
+            'plugin', plugin, 'id', item_id, 'kind_label', kind_label,
+            'title', title, 'url', url, 'canvas', canvas))
+        FROM (SELECT plugin, item_id, kind_label, title, url, canvas
+              FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms))
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -334,6 +340,10 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         worktree_branch: row.get(23)?,
         claims: row.get::<_, Option<String>>(24)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         links: row.get::<_, Option<String>>(25)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+        plugin_links: row
+            .get::<_, Option<String>>(33)?
+            .and_then(|kept| serde_json::from_str(&kept).ok())
+            .unwrap_or_default(),
         pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
@@ -479,6 +489,8 @@ impl Store {
         {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            let _ = tx.execute("ALTER TABLE plugin_cursors ADD COLUMN failed_seq INTEGER NOT NULL DEFAULT 0", []);
+            let _ = tx.execute("ALTER TABLE plugin_cursors ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0", []);
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new() })

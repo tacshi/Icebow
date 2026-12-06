@@ -9,6 +9,7 @@ mod git;
 mod github;
 mod jobs;
 mod pairing;
+pub(in crate::host) mod plugins;
 mod pushes;
 mod results;
 mod sessions;
@@ -40,6 +41,7 @@ use self::{
     github::GitHub,
     jobs::{Jobs, StartRequest},
     pairing::Pairing,
+    plugins::{CanvasMutation, CanvasUpsert, HostBridge, PluginManager},
     pushes::Pushes,
     results::Results,
     sessions::Sessions,
@@ -58,9 +60,280 @@ use crate::{
     store::Timed,
 };
 
+struct HostPluginBridge {
+    shared: Arc<Shared>,
+    plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
+    sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
+}
+
+impl HostBridge for HostPluginBridge {
+    fn canvas_open(&self, req: CanvasUpsert<'_>) -> Result<alton_proto::Canvas> {
+        let mut store = self.shared.store();
+        let (canvas, created) =
+            store.upsert_canvas(req.scope, req.producer, req.id, req.title, req.html, req.state, req.focus)?;
+        if created
+            && let alton_proto::CanvasScope::Session { session } = req.scope
+            && let Ok(Some((timed, event))) = store.append_any(
+                session,
+                &alton_proto::Item::Canvas {
+                    producer: canvas.producer.clone(),
+                    id: canvas.id.clone(),
+                    title: canvas.title.clone(),
+                    rev: canvas.rev,
+                },
+            )
+        {
+            drop(store);
+            self.shared.tell(Change::Item { session: session.clone(), timed });
+            self.shared.tell(Change::Shell(event));
+        } else {
+            drop(store);
+        }
+        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        Ok(canvas)
+    }
+
+    fn canvas_update(&self, req: CanvasMutation<'_>) -> Result<alton_proto::Canvas> {
+        let canvas = self.shared.store().update_canvas(
+            req.scope,
+            req.producer,
+            req.id,
+            req.title,
+            req.html,
+            req.patches,
+            req.state,
+        )?;
+        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        Ok(canvas)
+    }
+
+    fn canvas_read(
+        &self,
+        scope: &alton_proto::CanvasScope,
+        producer: &str,
+        id: &str,
+        include_html: bool,
+    ) -> Result<Value> {
+        let store = self.shared.store();
+        let canvas = store
+            .canvas(scope, producer, id)?
+            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
+        let events = store.canvas_events(scope, &canvas.producer, &canvas.id, 50)?;
+        let mut out = json!({
+            "id": canvas.id,
+            "producer": canvas.producer,
+            "title": canvas.title,
+            "rev": canvas.rev,
+            "state": canvas.state,
+            "events": events,
+            "updated_at": canvas.updated_at,
+        });
+        if include_html {
+            out["html"] = Value::String(canvas.html);
+        }
+        Ok(out)
+    }
+
+    fn canvas_close(&self, scope: &alton_proto::CanvasScope, producer: &str, id: &str) -> Result<bool> {
+        let removed = self.shared.store().delete_canvas(scope, producer, id)?;
+        if removed {
+            self.shared.tell(Change::CanvasRemoved {
+                scope: scope.clone(),
+                producer: producer.to_owned(),
+                id: id.to_owned(),
+            });
+        }
+        Ok(removed)
+    }
+
+    fn sessions_list(&self) -> Result<Vec<SessionSummary>> {
+        match self.shared.store().snapshot()? {
+            Event::Snapshot { sessions, .. } => Ok(sessions),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn session_get(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
+        self.shared.store().summary(session)
+    }
+
+    fn on_tools_changed(&self) {
+        if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
+            crate::agent::sync_plugin_tool_policies(&mgr.tools());
+        }
+    }
+
+    fn workspace_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.shared.home().join("worktrees")];
+        if let Ok(projects) = self.shared.store().projects() {
+            roots.extend(projects.into_iter().map(|p| PathBuf::from(p.path)));
+        }
+        roots
+    }
+
+    fn enqueue_outbox_event(
+        &self,
+        event: &str,
+        session: Option<&SessionId>,
+        payload: &Value,
+        active_plugins: &[String],
+    ) -> Result<u64> {
+        self.shared.store().enqueue_plugin_event(event, session, payload, active_plugins)
+    }
+
+    fn ensure_outbox_cursor(&self, plugin: &str) -> Result<u64> {
+        self.shared.store().ensure_plugin_cursor(plugin)
+    }
+
+    fn reseed_outbox_cursor(&self, plugin: &str) -> Result<u64> {
+        self.shared.store().reseed_plugin_cursor_to_head(plugin)
+    }
+
+    fn pending_outbox_events(&self, plugin: &str, limit: usize) -> Result<Vec<crate::store::plugins::OutboxEvent>> {
+        self.shared.store().pending_plugin_events(plugin, limit)
+    }
+
+    fn ack_outbox_event(&self, plugin: &str, seq: u64) -> Result<()> {
+        self.shared.store().ack_plugin_event(plugin, seq)
+    }
+
+    fn record_outbox_failure(&self, plugin: &str, seq: u64) -> Result<u32> {
+        self.shared.store().record_plugin_event_failure(plugin, seq)
+    }
+
+    fn delete_outbox_cursor(&self, plugin: &str) -> Result<()> {
+        self.shared.store().delete_plugin_cursor(plugin)
+    }
+
+    fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
+        self.shared.store().set_session_plugin_origin(session, plugin)
+    }
+
+    fn session_origin(&self, session: &SessionId) -> Result<Option<String>> {
+        self.shared.store().session_plugin_origin(session)
+    }
+
+    fn session_post_card(&self, session: &SessionId, card: &alton_proto::Item) -> Result<()> {
+        let (timed, event) = self.shared.store().append_plugin_card(session, card)?;
+        self.shared.tell(Change::Item { session: session.clone(), timed });
+        self.shared.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    fn session_link_item(&self, session: &SessionId, link: &alton_proto::PluginLink) -> Result<()> {
+        let event = self.shared.store().upsert_plugin_link(session, link)?;
+        self.shared.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    fn remove_plugin_links(&self, plugin: &str) -> Result<()> {
+        let events = self.shared.store().remove_plugin_links_for_plugin(plugin)?;
+        for ev in events {
+            self.shared.tell(Change::Shell(ev));
+        }
+        Ok(())
+    }
+
+    fn session_create(&self, plugin: &str, prompt: &str, folders: &[String], agent: Option<&str>) -> Result<SessionId> {
+        let sessions = self
+            .sessions
+            .get()
+            .and_then(|w| w.upgrade())
+            .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
+        sessions.plugin_wake_create(plugin, prompt, folders, agent)
+    }
+
+    fn session_send(&self, plugin: &str, session: &SessionId, prompt: &str) -> Result<SessionId> {
+        let sessions = self
+            .sessions
+            .get()
+            .and_then(|w| w.upgrade())
+            .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
+        sessions.plugin_wake_send(plugin, session, prompt)
+    }
+
+    fn schedule_upsert(
+        &self,
+        plugin: &str,
+        schedule_id: &str,
+        spec_json: &str,
+        declarative: bool,
+        next_run_ms: u64,
+    ) -> Result<()> {
+        self.shared.store().upsert_plugin_schedule(plugin, schedule_id, spec_json, declarative, next_run_ms)
+    }
+
+    fn schedule_sync_declarative(&self, plugin: &str, entries: &[(String, String, u64)]) -> Result<()> {
+        self.shared.store().sync_declarative_schedules(plugin, entries)
+    }
+
+    fn schedule_update_run(
+        &self,
+        plugin: &str,
+        schedule_id: &str,
+        expected_scheduled_ms: u64,
+        last_run_ms: u64,
+        next_run_ms: u64,
+        status: &str,
+    ) -> Result<()> {
+        self.shared.store().update_plugin_schedule_run(
+            plugin,
+            schedule_id,
+            expected_scheduled_ms,
+            last_run_ms,
+            next_run_ms,
+            status,
+        )
+    }
+
+    fn schedule_delete(&self, plugin: &str, schedule_id: &str) -> Result<bool> {
+        self.shared.store().delete_plugin_schedule(plugin, schedule_id)
+    }
+
+    fn schedule_delete_all(&self, plugin: &str) -> Result<()> {
+        self.shared.store().delete_plugin_schedules_for_plugin(plugin)
+    }
+
+    fn schedules_list(&self, plugin: &str) -> Result<Vec<crate::store::plugins::StoredScheduleRow>> {
+        self.shared.store().list_plugin_schedules(plugin)
+    }
+
+    fn schedules_due(&self, now_ms: u64) -> Result<Vec<crate::store::plugins::StoredScheduleRow>> {
+        self.shared.store().due_plugin_schedules(now_ms)
+    }
+
+    fn on_settings_changed(&self) {
+        self.shared.tell(Change::Settings);
+    }
+
+    fn report_quota(&self, plugin: &str, agent_id: &str, quota: alton_proto::AgentQuota) -> Result<()> {
+        if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
+            mgr.record_provider_quota(plugin, agent_id, quota)?;
+        }
+        Ok(())
+    }
+}
+
+fn open_plugins_with_bridge(home: &Path, shared: &Arc<Shared>) -> Result<(Arc<PluginManager>, Arc<HostPluginBridge>)> {
+    let bridge = Arc::new(HostPluginBridge {
+        shared: shared.clone(),
+        plugins: std::sync::OnceLock::new(),
+        sessions: std::sync::OnceLock::new(),
+    });
+    let plugins = PluginManager::open(home, bridge.clone())?;
+    let _ = bridge.plugins.set(Arc::downgrade(&plugins));
+    Ok((plugins, bridge))
+}
+
+#[cfg(test)]
+pub(in crate::host) fn open_plugins(home: &Path, shared: &Arc<Shared>) -> Result<Arc<PluginManager>> {
+    open_plugins_with_bridge(home, shared).map(|(p, _)| p)
+}
+
 pub(crate) struct Host {
     shared: Arc<Shared>,
     sessions: Arc<Sessions>,
+    plugins: Arc<PluginManager>,
     pairing: Arc<Pairing>,
     setup: Arc<Setup>,
     results: Arc<Results>,
@@ -99,8 +372,20 @@ impl Host {
         let ci = CiWatch::new(shared.clone());
         let github = GitHub::new(shared.clone());
         let simulators = Simulators::new(shared.clone());
-        let sessions =
-            Sessions::open(shared.clone(), setup.clone(), results.clone(), ci.clone(), pace, tool, terminals)?;
+        let (plugins, plugin_bridge) = open_plugins_with_bridge(home, &shared)?;
+        setup.attach_plugins(plugins.clone());
+        results.attach_plugins(plugins.clone());
+        let sessions = Sessions::open(
+            shared.clone(),
+            setup.clone(),
+            results.clone(),
+            ci.clone(),
+            plugins.clone(),
+            pace,
+            tool,
+            terminals,
+        )?;
+        let _ = plugin_bridge.sessions.set(Arc::downgrade(&sessions));
         let claims = Claims::new(shared.clone(), sessions.clone());
         let activity = Activity::new(shared.clone());
         let pushes = Pushes::new(shared.clone(), pushes::service());
@@ -108,6 +393,7 @@ impl Host {
         Ok(Arc::new(Self {
             shared,
             sessions,
+            plugins,
             pairing,
             setup,
             results,
@@ -127,6 +413,7 @@ impl Host {
     /// prompts, for changes that landed, for CI and for branches switched in its projects.
     pub(crate) fn begin(self: &Arc<Self>) {
         self.setup.keep_agents_up_to_date();
+        self.plugins.begin();
         self.watch_wake();
         self.pushes.watch();
         self.pairing.disown_later();
@@ -151,6 +438,13 @@ impl Host {
             },
             move |failure| {
                 if let Some(sessions) = ci_fail_sessions.upgrade() {
+                    sessions.plugin_ci_failed(
+                        &failure.session,
+                        failure.pr,
+                        &failure.failed,
+                        &failure.url,
+                        &failure.head_sha,
+                    );
                     sessions.role_hooks_ci_failed(
                         failure.session,
                         failure.pr,
@@ -209,9 +503,24 @@ impl Host {
         });
     }
 
+    /// Returns true if `pid` belongs to an active plugin subprocess or its process group.
+    pub(crate) fn is_plugin_peer_pid(&self, pid: u32) -> bool {
+        self.plugins.is_plugin_peer_pid(pid)
+    }
+
+    /// Gracefully terminates managed plugin subprocesses on daemon exit.
+    pub(crate) async fn shutdown(&self) {
+        self.plugins.shutdown().await;
+    }
+
     /// Answers a call from the host's own screen, or from the device `from` elsewhere.
+    #[allow(dead_code)]
     pub(crate) async fn answer(&self, call: Call, from: Option<&DeviceId>) -> Result<Value> {
         let screen = if from.is_some() { Screen::Elsewhere } else { Screen::Own };
+        self.answer_on(call, from, screen).await
+    }
+
+    pub(crate) async fn answer_on(&self, call: Call, from: Option<&DeviceId>, screen: Screen) -> Result<Value> {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
@@ -292,6 +601,79 @@ impl Host {
                 sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
             }
             Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
+            Call::ListPlugins {} => Ok(json!({ "plugins": self.plugins.list() })),
+            Call::AddPlugin { path } => {
+                own_screen(screen, "Plugins are installed")?;
+                let summary = self.plugins.add_from_dir(Path::new(&path)).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::AddMcpPlugin { id, name, command, env, secret_env } => {
+                own_screen(screen, "MCP plugins are installed")?;
+                let summary = self.plugins.add_mcp_plugin(&id, name.as_deref(), &command, &env, &secret_env).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::ProposePlugin { session, proposal, wait } => {
+                self.reject_if_read_only_role(&session, "propose_plugin")?;
+                let told = sessions.propose_plugin(&session, proposal, wait).await?;
+                Ok(json!({ "told": told }))
+            }
+            Call::RemovePlugin { plugin } => {
+                own_screen(screen, "Plugins are removed")?;
+                let removed = self.plugins.remove(&plugin).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "removed": removed, "plugins": self.plugins.list() }))
+            }
+            Call::ReloadPlugin { plugin } => {
+                own_screen(screen, "Plugins are reloaded")?;
+                let summary = self.plugins.reload(&plugin).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::SetPluginEnabled { plugin, enabled } => {
+                own_screen(screen, "Plugins are enabled or disabled")?;
+                let summary = self.plugins.set_enabled(&plugin, enabled).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::SetPluginConfig { plugin, key, value } => {
+                own_screen(screen, "Plugin settings are changed")?;
+                let summary = self.plugins.set_config(&plugin, &key, value).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::SetPluginSecret { plugin, key, value } => {
+                own_screen(screen, "Plugin secrets are changed")?;
+                let summary = self.plugins.set_secret(&plugin, &key, value.as_deref())?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::QueryPluginSource { prefix, query, session } => {
+                let items = self.plugins.query_source_autocomplete(&prefix, &query, session.as_ref()).await;
+                Ok(json!({ "prefix": prefix, "query": query, "source_items": items }))
+            }
+            Call::PluginCardAction { session, plugin, card_id, action_id, payload } => {
+                let result = self.plugins.card_action(&session, &plugin, &card_id, &action_id, payload).await?;
+                Ok(json!({ "result": result }))
+            }
+            Call::PluginCall { plugin, session, canvas, method, params, .. } => {
+                own_screen(screen, "Plugin canvas actions run")?;
+                let result =
+                    self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
+                Ok(json!({ "result": result }))
+            }
+            Call::ListPluginTools {} => Ok(json!({ "tools": self.plugins.tools() })),
+            Call::PluginToolCall { session, plugin, tool, arguments } => {
+                let mcp_name = alton_proto::encode_plugin_tool_name(&plugin, &tool)
+                    .unwrap_or_else(|| format!("plugin_{plugin}__{tool}"));
+                let is_read_only = self.plugins.tool_policy(&mcp_name).is_some_and(|(_, ro)| ro);
+                if !is_read_only {
+                    self.reject_if_read_only_role(&session, &mcp_name)?;
+                }
+                let result = self.plugins.call_tool(&session, &plugin, &tool, arguments).await?;
+                Ok(json!({ "result": result }))
+            }
             Call::StartDevServer { session, command, name, folder, port, ready_pattern, wait } => {
                 self.reject_if_read_only_role(&session, "start_dev_server")?;
                 sessions.start_dev_server(&session, command, name, folder, port, ready_pattern, wait).await
@@ -335,6 +717,17 @@ impl Host {
                 if linked.kind == alton_proto::GitHubKind::PullRequest
                     && let Ok(folder) = self.github.session_folder(&session)
                 {
+                    self.plugins.emit_hook(
+                        "pr.event",
+                        Some(&session),
+                        json!({
+                            "session": session.0,
+                            "kind": "opened",
+                            "pr": linked.number,
+                            "url": linked.url,
+                            "head_sha": linked.head_sha,
+                        }),
+                    );
                     self.ci.attach_pr_for_session(
                         &session,
                         linked.number,
@@ -357,6 +750,16 @@ impl Host {
                 }
                 for s in &to_settle {
                     self.ci.landed(s);
+                    self.plugins.emit_hook(
+                        "pr.event",
+                        Some(s),
+                        json!({
+                            "session": s.0,
+                            "kind": "merged",
+                            "pr": number,
+                            "head_sha": expected_head_sha,
+                        }),
+                    );
                 }
                 if !to_settle.is_empty() {
                     sessions.settle_and_tidy(&to_settle).await;
@@ -472,7 +875,7 @@ impl Host {
             }
             Call::Settings {} => {
                 setup.look_for_agents();
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::CheckAgents {} => {
                 setup.check_agents();
@@ -487,30 +890,30 @@ impl Host {
                 } else if let Some(id) = key.strip_prefix("agent-source:").or_else(|| key.strip_prefix("agent-path:")) {
                     setup.refresh_agent(id);
                 }
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::InstallAgent { agent } => {
                 own_screen(screen, "Agents are installed")?;
                 setup.install_agent(&agent)?;
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::UninstallAgent { agent } => {
                 own_screen(screen, "Agents are uninstalled")?;
                 setup.uninstall_agent(&agent).await?;
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::SignOutAgent { agent } => {
                 setup.sign_out_agent(&agent).await?;
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::UseResetTicket { agent, ticket_id } => {
                 setup.use_reset_ticket(&agent, ticket_id.as_deref()).await?;
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::UpdateAgents {} => {
                 own_screen(screen, "Agents are updated")?;
                 setup.update_agents();
-                Ok(json!({ "settings": setup.settings() }))
+                Ok(json!({ "settings": self.settings() }))
             }
             Call::SetRelays { relays } => {
                 own_screen(screen, "A host's settings are changed")?;
@@ -617,7 +1020,9 @@ impl Host {
     }
 
     pub(crate) fn look_handed(&self, session: &SessionId) {
-        self.results.look_handed(session);
+        if let Some(files) = self.results.look_handed(session) {
+            self.plugins.emit_hook("file.handed", Some(session), json!({ "session": session.0, "files": files }));
+        }
     }
 
     pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<alton_proto::Seq>) -> Result<Vec<Timed>> {
@@ -739,7 +1144,10 @@ impl Host {
     }
 
     pub(crate) fn settings(&self) -> HostSettings {
-        self.setup.settings()
+        let mut s = self.setup.settings();
+        s.supports_plugins = true;
+        s.plugins = self.plugins.list();
+        s
     }
 
     pub(crate) fn relays(&self) -> Option<String> {

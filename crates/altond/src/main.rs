@@ -10,7 +10,7 @@ use altond::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
+const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|off|address> | hello | --version]
 
   serve       run the host: answer this machine's Alton app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -22,6 +22,7 @@ const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | log
   logs        print a session's conversation log: [--json] <session>
   guardian    turn Guardian auto-review on or off for low-risk commands: <on|off>
   profile     manage Agent Profiles in profiles.json: ls [--json] | set <id> [--extends <base>] [--label <name>] [--env K=V]... [--disable-tool <name>]... [--arg <arg>]... [--notes <text>] | rm <id>
+  plugin      manage host plugins: ls [--json] | add <folder> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=KEY]... -- <cmd> [args...] | reload <id> | enable <id> | disable <id> | rm <id>
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes
@@ -685,6 +686,152 @@ fn role_cmd(args: &[String]) -> Result<String, String> {
     }
 }
 
+fn plugin_cmd(args: &[String]) -> Result<String, String> {
+    let home = alton_link::home();
+    match args {
+        [] => plugin_cmd(&["ls".to_owned()]),
+        [sub, rest @ ..] if sub == "ls" || sub == "list" => {
+            let json_out = match rest {
+                [] => false,
+                [flag] if flag == "--json" => true,
+                _ => return Err("usage: altond plugin ls [--json]".into()),
+            };
+            let ans = alton_client::ask_once(&home, Call::ListPlugins {})?;
+            if json_out {
+                return serde_json::to_string_pretty(&ans["plugins"]).map_err(|e| e.to_string());
+            }
+            let list: Vec<alton_proto::PluginSummary> =
+                serde_json::from_value(ans["plugins"].clone()).unwrap_or_default();
+            if list.is_empty() {
+                return Ok("No plugins installed.".into());
+            }
+            Ok(list
+                .iter()
+                .map(|p| {
+                    let state = if !p.enabled {
+                        "disabled"
+                    } else if p.running {
+                        "running"
+                    } else {
+                        "enabled"
+                    };
+                    format!(
+                        "{:<22} v{:<8} {:<10} tools={} canvases={}",
+                        p.id,
+                        p.version,
+                        state,
+                        p.tools.len(),
+                        p.canvases.len()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        [sub, folder] if sub == "add" => {
+            let abs = std::path::absolute(folder).map_err(|e| format!("{folder}: {e}"))?;
+            let ans = alton_client::ask_once(&home, Call::AddPlugin { path: abs.to_string_lossy().into_owned() })?;
+            let p: alton_proto::PluginSummary =
+                serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
+            Ok(format!("Installed plugin `{}` ({}) v{}.", p.id, p.name, p.version))
+        }
+        [sub, rest @ ..] if sub == "add-mcp" => {
+            let parsed = parse_add_mcp(rest)?;
+            let ans = alton_client::ask_once(
+                &home,
+                Call::AddMcpPlugin {
+                    id: parsed.id,
+                    name: parsed.name,
+                    command: parsed.command,
+                    env: parsed.env,
+                    secret_env: parsed.secret_env,
+                },
+            )?;
+            let p: alton_proto::PluginSummary =
+                serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
+            Ok(format!("Mounted MCP server `{}` ({}) with {} tool(s).", p.id, p.name, p.tools.len()))
+        }
+        [sub, id] if sub == "reload" => {
+            let ans = alton_client::ask_once(&home, Call::ReloadPlugin { plugin: id.clone() })?;
+            let p: alton_proto::PluginSummary =
+                serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
+            Ok(format!("Reloaded plugin `{}` (v{}).", p.id, p.version))
+        }
+        [sub, id] if sub == "enable" || sub == "disable" => {
+            let enabled = sub == "enable";
+            let ans = alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: id.clone(), enabled })?;
+            let p: alton_proto::PluginSummary =
+                serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
+            Ok(format!("Plugin `{}` is now {}.", p.id, if p.enabled { "enabled" } else { "disabled" }))
+        }
+        [sub, id] if sub == "rm" || sub == "remove" => {
+            let ans = alton_client::ask_once(&home, Call::RemovePlugin { plugin: id.clone() })?;
+            if ans["removed"].as_bool() == Some(true) {
+                Ok(format!("Removed plugin `{id}`."))
+            } else {
+                Err(format!("No plugin called `{id}` is installed."))
+            }
+        }
+        _ => Err(
+            "usage: altond plugin <ls [--json] | add <folder> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...> | reload <id> | enable <id> | disable <id> | rm <id>>"
+                .into(),
+        ),
+    }
+}
+
+struct ParsedAddMcp {
+    id: String,
+    name: Option<String>,
+    env: std::collections::BTreeMap<String, String>,
+    secret_env: std::collections::BTreeMap<String, String>,
+    command: Vec<String>,
+}
+
+fn parse_add_mcp(args: &[String]) -> Result<ParsedAddMcp, String> {
+    let usage =
+        "usage: altond plugin add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...>";
+    let Some(id) = args.first().filter(|s| !s.starts_with('-')).cloned() else {
+        return Err(usage.into());
+    };
+    let mut name = None;
+    let mut env = std::collections::BTreeMap::new();
+    let mut secret_env = std::collections::BTreeMap::new();
+    let mut command = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" => {
+                name = Some(args.get(i + 1).ok_or("missing label after --name")?.clone());
+                i += 2;
+            }
+            "--env" => {
+                let raw = args.get(i + 1).ok_or("missing K=V after --env")?;
+                let (k, v) = raw.split_once('=').ok_or("--env expects KEY=VALUE")?;
+                env.insert(k.trim().to_owned(), v.to_owned());
+                i += 2;
+            }
+            "--secret-env" => {
+                let raw = args.get(i + 1).ok_or("missing ENV=SECRET after --secret-env")?;
+                let (k, v) = raw.split_once('=').ok_or("--secret-env expects ENV_VAR=SECRET_KEY")?;
+                secret_env.insert(k.trim().to_owned(), v.trim().to_owned());
+                i += 2;
+            }
+            "--" => {
+                command.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            other if !other.starts_with('-') => {
+                command.extend(args[i..].iter().cloned());
+                break;
+            }
+            flag => return Err(format!("unknown add-mcp flag `{flag}`\n{usage}")),
+        }
+    }
+    if command.is_empty() {
+        return Err(usage.into());
+    }
+    Ok(ParsedAddMcp { id, name, env, secret_env, command })
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     altond::keep_own_bundle();
@@ -705,6 +852,10 @@ async fn main() -> std::process::ExitCode {
         [command, state] if command == "guardian" => Some(guardian_cmd(state)),
         [command, rest @ ..] if command == "profile" => Some(profile_cmd(rest)),
         [command, rest @ ..] if command == "role" => Some(role_cmd(rest)),
+        [command, rest @ ..] if command == "plugin" => {
+            let owned = rest.to_vec();
+            Some(tokio::task::spawn_blocking(move || plugin_cmd(&owned)).await.unwrap_or_else(|e| Err(e.to_string())))
+        }
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {

@@ -72,6 +72,7 @@ pub(crate) use tokens::{
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::open::open_in;
+pub(crate) use widgets::plugins::{plugin_install_bar, plugin_scorecard_strip, plugin_secret_field};
 pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
     quota_subtitle,

@@ -12,6 +12,7 @@
 use std::{
     path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -25,8 +26,24 @@ const CLASSIFIER_ENV: &str = "ALTON_GUARDIAN_CMD";
 const CLASSIFIER_TIMEOUT: Duration = Duration::from_secs(8);
 const SUMMARY_MAX: usize = 96;
 
+pub(crate) type ClassifierFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<Verdict>> + Send + 'a>>;
+
+pub(crate) trait AmbiguousClassifier: Send + Sync + 'static {
+    fn classify<'a>(&'a self, params: &'a Value, allowed_roots: &'a [PathBuf]) -> ClassifierFuture<'a>;
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginClassifier(pub Arc<dyn AmbiguousClassifier>);
+
+impl std::fmt::Debug for PluginClassifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginClassifier(..)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Verdict {
+pub(crate) enum Verdict {
     Allow(String),
     Ask,
     Deny(String),
@@ -263,23 +280,52 @@ pub(super) fn review_auto_file_tool(params: &Value, allowed_roots: &[PathBuf]) -
 }
 
 /// Evaluates an ACP permission request using the layered Guardian policy.
-pub(super) async fn review(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
+pub(super) async fn review(
+    params: &Value,
+    allowed_roots: &[PathBuf],
+    plugin_classifier: Option<&PluginClassifier>,
+) -> Verdict {
     let reviewer = std::env::var(CLASSIFIER_ENV).ok().filter(|cmd| !cmd.trim().is_empty());
-    review_with_classifier(params, allowed_roots, reviewer.as_deref()).await
+    review_with_plugins(params, allowed_roots, reviewer.as_deref(), plugin_classifier).await
 }
 
+#[cfg(test)]
 pub(super) async fn review_with_classifier(
     params: &Value,
     allowed_roots: &[PathBuf],
     reviewer_cmd: Option<&str>,
 ) -> Verdict {
+    review_with_plugins(params, allowed_roots, reviewer_cmd, None).await
+}
+
+pub(super) async fn review_with_plugins(
+    params: &Value,
+    allowed_roots: &[PathBuf],
+    reviewer_cmd: Option<&str>,
+    plugin_classifier: Option<&PluginClassifier>,
+) -> Verdict {
     match classify(params, allowed_roots) {
         Classification::Safe(summary) => Verdict::Allow(summary),
+        // Layer 1 HardGate is immutable: plugins and external classifiers never override it.
         Classification::HardGate => Verdict::Ask,
-        Classification::Ambiguous => match reviewer_cmd {
-            Some(cmd) => run_classifier(cmd, params, allowed_roots).await,
-            None => Verdict::Ask,
-        },
+        Classification::Ambiguous => {
+            if let Some(plugin) = plugin_classifier
+                && let Some(verdict) = plugin.0.classify(params, allowed_roots).await
+            {
+                match verdict {
+                    Verdict::Deny(reason) => return Verdict::Deny(reason),
+                    Verdict::Ask => return Verdict::Ask,
+                    Verdict::Allow(summary) => match reviewer_cmd {
+                        Some(cmd) => return run_classifier(cmd, params, allowed_roots).await,
+                        None => return Verdict::Allow(summary),
+                    },
+                }
+            }
+            match reviewer_cmd {
+                Some(cmd) => run_classifier(cmd, params, allowed_roots).await,
+                None => Verdict::Ask,
+            }
+        }
     }
 }
 
@@ -1114,6 +1160,46 @@ mod tests {
                 "external classifier must never override HardGate"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn plugin_classifier_judges_ambiguous_and_never_overrides_hard_gates() {
+        struct StubPlugin(Option<Verdict>);
+        impl AmbiguousClassifier for StubPlugin {
+            fn classify<'a>(&'a self, _params: &'a Value, _allowed_roots: &'a [PathBuf]) -> ClassifierFuture<'a> {
+                let out = self.0.clone();
+                Box::pin(async move { out })
+            }
+        }
+
+        let roots = vec![PathBuf::from("/tmp/repo")];
+        let allow_plugin = PluginClassifier(Arc::new(StubPlugin(Some(Verdict::Allow("[policy] ok".into())))));
+        let deny_plugin = PluginClassifier(Arc::new(StubPlugin(Some(Verdict::Deny("[policy] blocked".into())))));
+        let broken_plugin = PluginClassifier(Arc::new(StubPlugin(None)));
+
+        assert_eq!(
+            review_with_plugins(&exec_req("curl -s http://localhost:3000/health"), &roots, None, Some(&allow_plugin))
+                .await,
+            Verdict::Allow("[policy] ok".into())
+        );
+        assert_eq!(
+            review_with_plugins(&exec_req("python3 scripts/x.py"), &roots, None, Some(&deny_plugin)).await,
+            Verdict::Deny("[policy] blocked".into())
+        );
+        assert_eq!(
+            review_with_plugins(&exec_req("python3 scripts/x.py"), &roots, None, Some(&broken_plugin)).await,
+            Verdict::Ask
+        );
+        assert_eq!(
+            review_with_plugins(&exec_req("rm -rf target"), &roots, None, Some(&allow_plugin)).await,
+            Verdict::Ask,
+            "plugin classifier must never override Layer 1 HardGate"
+        );
+        assert_eq!(
+            review_with_plugins(&exec_req("gh pr merge 42 --squash"), &roots, None, Some(&allow_plugin)).await,
+            Verdict::Ask,
+            "plugin classifier must never override PR merge HardGate"
+        );
     }
 
     #[test]

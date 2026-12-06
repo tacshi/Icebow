@@ -279,6 +279,18 @@ impl Sessions {
             }
         }
 
+        let mut teardown_blocked = std::collections::HashSet::new();
+        for wt in &left {
+            if let Some(reason) = host
+                .plugins
+                .intercept_worktree_teardown(&session, &wt.origin, &wt.at, &wt.branch, landed.contains_key(&wt.at))
+                .await
+            {
+                crate::host_log!("plugin worktree teardown blocked {}: {reason}", wt.at.display());
+                teardown_blocked.insert(wt.at.clone());
+            }
+        }
+
         let bg_host = host.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -290,6 +302,9 @@ impl Sessions {
             for worktree in &current {
                 if host.live().contains_key(&session) {
                     return;
+                }
+                if teardown_blocked.contains(&worktree.at) {
+                    continue;
                 }
                 let landed_branch = landed.get(&worktree.at);
                 if !worktree.remove_settled(landed_branch.is_some()) {

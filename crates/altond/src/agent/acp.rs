@@ -1534,7 +1534,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             roots.push(self.start.outbox.clone());
             roots.push(self.start.inbox.clone());
             roots.push(self.start.attached.clone());
-            match guardian::review(params, &roots).await {
+            match guardian::review(params, &roots, self.start.classifier.as_ref()).await {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
                         (self.did)(self.last, Did::Step(format!("Guardian allowed: {summary}")));
@@ -1829,7 +1829,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
-            Ask::Turn { turn, of, text, files, chosen } => {
+            Ask::Turn { turn, of, text, files, chosen, .. } => {
                 self.chosen = chosen.into();
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }

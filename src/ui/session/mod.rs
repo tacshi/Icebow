@@ -12,6 +12,7 @@ mod glance;
 mod mention;
 mod notice;
 mod pictures;
+mod plugin_card;
 pub(super) mod prose;
 mod tile;
 pub(super) mod todos;

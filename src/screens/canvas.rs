@@ -206,6 +206,8 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
         r#"(function() {{
   const stateListeners = new Set();
   const themeListeners = new Set();
+  let nextCallId = 0;
+  const pendingCalls = new Map();
   function applyThemeVars(t) {{
     if (!t || typeof t !== 'object') return;
     const root = document.documentElement;
@@ -251,8 +253,37 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
         window.nsh.postMessage(JSON.stringify({{ type: 'state', patch: patch === undefined ? null : patch }}));
       }}
     }},
+    call(method, params) {{
+      return new Promise((resolve, reject) => {{
+        if (!window.nsh || typeof window.nsh.postMessage !== 'function') {{
+          reject(new Error('Alton bridge is unavailable'));
+          return;
+        }}
+        const callId = 'c' + (++nextCallId);
+        const timer = setTimeout(() => {{
+          if (pendingCalls.delete(callId)) {{
+            reject(new Error('Plugin call timed out: ' + String(method || '')));
+          }}
+        }}, 30000);
+        pendingCalls.set(callId, {{ resolve, reject, timer }});
+        window.nsh.postMessage(JSON.stringify({{
+          type: 'call',
+          callId,
+          method: String(method || ''),
+          params: params === undefined ? null : params,
+        }}));
+      }});
+    }},
   }};
   window.alton = alton;
+  window.__altonResolveCall = function(callId, ok, payload) {{
+    const entry = pendingCalls.get(callId);
+    if (!entry) return;
+    pendingCalls.delete(callId);
+    clearTimeout(entry.timer);
+    if (ok) entry.resolve(payload);
+    else entry.reject(new Error(typeof payload === 'string' ? payload : JSON.stringify(payload)));
+  }};
   window.__altonInit = function(nextState, nextTheme) {{
     if (nextState !== undefined) alton.state = nextState;
     if (nextTheme && typeof nextTheme === 'object') {{
@@ -425,6 +456,37 @@ impl Surface for CanvasSurface {
             }
         });
 
+        // Route host plugin RPC responses back to pending `window.alton.call(...)` promises.
+        let reply_scope = scope.clone();
+        let reply_producer = producer.clone();
+        let reply_id = id.clone();
+        let last_answer_seq = stored(RefCell::new(host.latest_plugin_answer_seq()));
+        effect(move || {
+            let answers = host.plugin_answers();
+            let seen = last_answer_seq.with(|cell| *cell.borrow());
+            let mut newest = seen;
+            for entry in answers.iter().filter(|e| e.seq > seen) {
+                newest = newest.max(entry.seq);
+                if entry.scope == reply_scope && entry.plugin == reply_producer && entry.canvas == reply_id {
+                    let call_id_js = js_json(&Value::String(entry.call_id.clone()));
+                    let js = match &entry.result {
+                        Ok(val) => format!(
+                            "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, true, {});",
+                            js_json(val)
+                        ),
+                        Err(why) => format!(
+                            "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, false, {});",
+                            js_json(&Value::String(why.clone()))
+                        ),
+                    };
+                    web_ref.inject_java_script(js);
+                }
+            }
+            if newest > seen {
+                last_answer_seq.with(|cell| *cell.borrow_mut() = newest);
+            }
+        });
+
         let load_scope = scope.clone();
         let load_producer = producer.clone();
         let load_id = id.clone();
@@ -498,6 +560,29 @@ impl Surface for CanvasSurface {
                             id: msg_id.clone(),
                             patch,
                         });
+                    }
+                    Some("call") => {
+                        let call_id = parsed["callId"].as_str().unwrap_or_default().to_owned();
+                        let method = parsed["method"].as_str().unwrap_or_default().to_owned();
+                        if !call_id.is_empty() && !method.is_empty() {
+                            let params = parsed.get("params").cloned().unwrap_or(Value::Null);
+                            let sent = host.ask(Call::PluginCall {
+                                plugin: msg_producer.clone(),
+                                session,
+                                canvas: Some(msg_id.clone()),
+                                call_id: call_id.clone(),
+                                method,
+                                params,
+                            });
+                            if !sent {
+                                let js = format!(
+                                    "window.__altonResolveCall && window.__altonResolveCall({}, false, {});",
+                                    js_json(&Value::String(call_id)),
+                                    js_json(&Value::String("Not connected to the Alton host.".to_owned())),
+                                );
+                                web_ref.inject_java_script(js);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -729,5 +814,7 @@ mod tests {
     fn bridge_script_exposes_init_hook() {
         let script = bridge_script(&json!({}), &json!({ "dark": true }));
         assert!(script.contains("window.__altonInit = function(nextState, nextTheme)"));
+        assert!(script.contains("call(method, params)"));
+        assert!(script.contains("window.__altonResolveCall = function(callId, ok, payload)"));
     }
 }

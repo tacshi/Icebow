@@ -1,0 +1,180 @@
+<!doctype html>
+<html>
+<head>
+  <title>SQLite Inspector</title>
+  <style>
+    body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+    }
+    input, textarea {
+      background: var(--alton-bg);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      width: 100%;
+    }
+    button {
+      background: var(--alton-accent);
+      color: var(--alton-accent-fg);
+      border: none;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .chips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--alton-muted);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      cursor: pointer;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--alton-border);
+      border-radius: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--alton-border);
+    }
+    th {
+      background: var(--alton-muted);
+      font-weight: 600;
+    }
+    .meta {
+      font-size: 12px;
+      color: var(--alton-muted-fg);
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <input id="dbPath" type="text" placeholder="/path/to/database.sqlite">
+      <button id="loadBtn" type="button">Tables</button>
+    </div>
+    <div class="chips" id="tables"></div>
+    <div class="row">
+      <textarea id="sqlInput" rows="2" placeholder="SELECT * FROM ... LIMIT 50"></textarea>
+      <button id="runBtn" type="button">Run</button>
+    </div>
+    <div id="err" class="meta"></div>
+  </div>
+
+  <div class="table-wrap" id="results"></div>
+
+  <script>
+    const dbPathEl = document.getElementById('dbPath');
+    const sqlInputEl = document.getElementById('sqlInput');
+    const errEl = document.getElementById('err');
+
+    document.getElementById('loadBtn').onclick = async () => {
+      errEl.textContent = '';
+      try {
+        await window.alton.call('tables', { db: dbPathEl.value.trim() });
+      } catch (e) {
+        errEl.textContent = e.message || String(e);
+      }
+    };
+
+    document.getElementById('runBtn').onclick = async () => {
+      errEl.textContent = '';
+      try {
+        await window.alton.call('query', { db: dbPathEl.value.trim(), sql: sqlInputEl.value });
+      } catch (e) {
+        errEl.textContent = e.message || String(e);
+      }
+    };
+
+    function render(state) {
+      const s = state || {};
+      if (s.db && !dbPathEl.value) dbPathEl.value = s.db;
+      if (s.sql && !sqlInputEl.value) sqlInputEl.value = s.sql;
+
+      const tablesEl = document.getElementById('tables');
+      tablesEl.innerHTML = '';
+      for (const t of Array.isArray(s.tables) ? s.tables : []) {
+        const btn = document.createElement('button');
+        btn.className = 'chip';
+        btn.textContent = t.name;
+        btn.onclick = () => {
+          sqlInputEl.value = `SELECT * FROM "${t.name.replace(/"/g, '""')}" LIMIT 50`;
+          document.getElementById('runBtn').click();
+        };
+        tablesEl.appendChild(btn);
+      }
+
+      const wrap = document.getElementById('results');
+      const cols = Array.isArray(s.columns) ? s.columns : [];
+      const rows = Array.isArray(s.rows) ? s.rows : [];
+      if (cols.length === 0) {
+        wrap.innerHTML = '';
+        return;
+      }
+      const table = document.createElement('table');
+      const thead = document.createElement('thead');
+      const trHead = document.createElement('tr');
+      for (const c of cols) {
+        const th = document.createElement('th');
+        th.textContent = c;
+        trHead.appendChild(th);
+      }
+      thead.appendChild(trHead);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      for (const r of rows) {
+        const tr = document.createElement('tr');
+        for (const c of cols) {
+          const td = document.createElement('td');
+          const v = r[c];
+          td.textContent = v === null || v === undefined ? 'NULL' : String(v);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.innerHTML = '';
+      wrap.appendChild(table);
+    }
+
+    render(window.alton.state);
+    window.alton.onState(render);
+  </script>
+</body>
+</html>
