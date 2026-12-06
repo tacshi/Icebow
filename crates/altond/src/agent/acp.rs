@@ -3,6 +3,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -10,7 +11,7 @@ use alton_proto::{AgentCommand, AgentOption, Point, SignIn};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::mpsc::UnboundedReceiver,
 };
@@ -34,6 +35,10 @@ const THOUGHT: Duration = Duration::from_secs(5);
 const HELLO: Duration = Duration::from_secs(60);
 const OPEN: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(15 * 60);
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+const STDERR_CAP: usize = 4096;
+const STDERR_HINT: usize = 240;
 
 struct Wire {
     _child: Child,
@@ -41,6 +46,7 @@ struct Wire {
     _tree: Option<crate::machine::terminals::job::Tree>,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
+    stderr: Arc<Mutex<String>>,
     next_id: u64,
     log: Option<std::fs::File>,
     dialect: Dialect,
@@ -182,7 +188,7 @@ impl Wire {
             .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(unix)]
         child.process_group(0);
@@ -194,6 +200,28 @@ impl Wire {
         let tree = crate::machine::terminals::job::Tree::of(child.id());
         let stdin = child.stdin.take().context("the agent has no input")?;
         let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
+        let stderr = Arc::new(Mutex::new(String::new()));
+        if let Some(mut err) = child.stderr.take() {
+            let buf = Arc::clone(&stderr);
+            tokio::spawn(async move {
+                let mut chunk = [0u8; 1024];
+                while let Ok(n) = err.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.push_str(&text);
+                    if guard.len() > STDERR_CAP {
+                        let mut cut = guard.len() - STDERR_CAP;
+                        while cut < guard.len() && !guard.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        guard.drain(..cut);
+                    }
+                }
+            });
+        }
         let log = std::env::var_os("ALTON_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
         Ok(Self {
@@ -202,11 +230,22 @@ impl Wire {
             _tree: tree,
             stdin,
             lines,
+            stderr,
             next_id: 1,
             log,
             dialect: Dialect::default(),
             strays: VecDeque::new(),
         })
+    }
+
+    fn stderr_hint(&self) -> Option<String> {
+        let guard = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
+        let lines: Vec<&str> = guard.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        if lines.is_empty() {
+            return None;
+        }
+        let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
+        Some(trim_tail(&tail, STDERR_HINT))
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -241,7 +280,15 @@ impl Wire {
 
     async fn read(&mut self) -> Result<Heard> {
         loop {
-            let Some(line) = self.lines.next_line().await? else { bail!("The agent stopped unexpectedly.") };
+            let Some(line) = self.lines.next_line().await? else {
+                if self.stderr_hint().is_none() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                match self.stderr_hint() {
+                    Some(detail) => bail!("The agent stopped unexpectedly: {detail}"),
+                    None => bail!("The agent stopped unexpectedly."),
+                }
+            };
             self.note("<-", &line);
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
             let Some(method) = message["method"].as_str() else {
@@ -299,16 +346,80 @@ impl Wire {
                 }
             }
         };
-        tokio::time::timeout(limit, answer)
-            .await
-            .with_context(|| format!("The agent took too long to answer {method}."))?
+        let out = tokio::time::timeout(limit, answer).await;
+        match out {
+            Ok(result) => result,
+            Err(_) => match self.stderr_hint() {
+                Some(detail) => bail!("The agent took too long to answer {method}: {detail}"),
+                None => bail!("The agent took too long to answer {method}."),
+            },
+        }
     }
+}
+
+/// Notifications an ACP agent can emit while `session/new` or `session/load` is still in flight.
+#[derive(Default)]
+struct EarlyUpdates {
+    options: Vec<AgentOption>,
+    commands: Vec<AgentCommand>,
+    mode: Option<String>,
+    name: Option<String>,
+}
+
+impl EarlyUpdates {
+    fn hear(&mut self, update: &Value) {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        if kind == "config_option_update" {
+            let now = shape::options(update);
+            if !now.is_empty() {
+                self.options = now;
+            }
+        }
+        if let Some(mode) = shape::current_mode_update(update) {
+            self.mode = Some(mode);
+        }
+        if kind == "available_commands_update" {
+            self.commands = shape::commands(update);
+        }
+        if let Some(name) = shape::session_name(update) {
+            self.name = Some(name);
+        }
+    }
+}
+
+fn is_mode_option(options: &[AgentOption], id: &str) -> bool {
+    options.iter().find(|option| option.id == id).map_or_else(
+        || id.eq_ignore_ascii_case("mode"),
+        |option| option.id == "mode" || option.category.eq_ignore_ascii_case("mode"),
+    )
+}
+
+fn is_model_option(options: &[AgentOption], id: &str) -> bool {
+    options.iter().find(|option| option.id == id).map_or_else(
+        || id.eq_ignore_ascii_case("model"),
+        |option| option.id == "model" || option.category.eq_ignore_ascii_case("model"),
+    )
+}
+
+/// Applies a `current_mode_update` mode id to the mode option in `options`, returning its option id
+/// and whether its active value actually changed.
+fn apply_mode_update(options: &mut [AgentOption], mode_id: &str) -> Option<(String, bool)> {
+    let option = options
+        .iter_mut()
+        .find(|option| option.id.eq_ignore_ascii_case("mode") || option.category.eq_ignore_ascii_case("mode"))?;
+    let changed = option.current != mode_id;
+    option.current = mode_id.to_owned();
+    Some((option.id.clone(), changed))
 }
 
 struct Opened {
     wire: Wire,
     id: String,
     options: Vec<AgentOption>,
+    commands: Vec<AgentCommand>,
+    name: Option<String>,
+    legacy_modes: bool,
+    legacy_models: bool,
     over: Option<String>,
     forks: bool,
     replayed: Vec<(String, Point)>,
@@ -350,31 +461,40 @@ pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
     let agent = wire.greet(hello()).await?;
     let logins = terminal_logins(&agent);
     let place = json!({ "cwd": folder, "mcpServers": [] });
-    let session = match wire.call("session/new", place, OPEN).await {
+    let mut early = EarlyUpdates::default();
+    let session = match wire.call_hearing("session/new", place, OPEN, |update| early.hear(update)).await {
         Ok(session) => session,
         Err(why) if matches!(unable(&why), Some((Out::Refused, _))) => {
             return Ok(Probed { options: Vec::new(), commands: Vec::new(), logins, signed_in: false });
         }
         Err(why) => return Err(why.context("The agent could not open its own session")),
     };
-    let options = shape::options(&session);
-    let mut commands = Vec::new();
-    let heard = async {
-        loop {
-            match wire.hear().await? {
-                Heard::Told { method, params }
-                    if method == "session/update"
-                        && params["update"]["sessionUpdate"] == "available_commands_update" =>
-                {
-                    return anyhow::Ok(shape::commands(&params["update"]));
+    let mut options = shape::options(&session);
+    if options.is_empty() {
+        options = early.options;
+    }
+    if let Some(mode) = early.mode.as_deref() {
+        apply_mode_update(&mut options, mode);
+    }
+    let mut commands = early.commands;
+    if commands.is_empty() {
+        let heard = async {
+            loop {
+                match wire.hear().await? {
+                    Heard::Told { method, params }
+                        if method == "session/update"
+                            && params["update"]["sessionUpdate"] == "available_commands_update" =>
+                    {
+                        return anyhow::Ok(shape::commands(&params["update"]));
+                    }
+                    Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                    Heard::Answer { .. } | Heard::Told { .. } => {}
                 }
-                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
-                Heard::Answer { .. } | Heard::Told { .. } => {}
             }
+        };
+        if let Ok(Ok(said)) = tokio::time::timeout(LISTEN, heard).await {
+            commands = said;
         }
-    };
-    if let Ok(Ok(said)) = tokio::time::timeout(LISTEN, heard).await {
-        commands = said;
     }
     Ok(Probed { options, commands, logins, signed_in: true })
 }
@@ -415,21 +535,70 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         let mut again = place.clone();
         again["sessionId"] = json!(session);
         let mut replay = shape::Replay::default();
-        if let Ok(resumed) = wire.call_hearing(method, again, OPEN, |update| replay.hear(update)).await {
-            let (options, replayed) = (shape::options(&resumed), replay.points(PREDICT));
-            return Ok(Opened { wire, id: session.clone(), options, over: None, forks, replayed });
+        let mut early = EarlyUpdates::default();
+        if let Ok(resumed) = wire
+            .call_hearing(method, again, OPEN, |update| {
+                replay.hear(update);
+                early.hear(update);
+            })
+            .await
+        {
+            let (legacy_modes, legacy_models) = shape::legacy_option_kinds(&resumed);
+            let mut options = shape::options(&resumed);
+            if options.is_empty() {
+                options = early.options;
+            }
+            if let Some(mode) = early.mode.as_deref() {
+                apply_mode_update(&mut options, mode);
+            }
+            let replayed = replay.points(PREDICT);
+            return Ok(Opened {
+                wire,
+                id: session.clone(),
+                options,
+                commands: early.commands,
+                name: early.name,
+                legacy_modes,
+                legacy_models,
+                over: None,
+                forks,
+                replayed,
+            });
         }
         over = Some("The agent could not pick up its earlier session, so it is starting over".to_owned());
     }
     wire.apply_system_prompt(&mut place, &start.told);
-    let session = wire.call("session/new", place, OPEN).await.context("The agent could not open its own session")?;
+    let mut early = EarlyUpdates::default();
+    let session = wire
+        .call_hearing("session/new", place, OPEN, |update| early.hear(update))
+        .await
+        .context("The agent could not open its own session")?;
     let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
+    let (legacy_modes, legacy_models) = shape::legacy_option_kinds(&session);
+    let mut options = shape::options(&session);
+    if options.is_empty() {
+        options = early.options;
+    }
+    if let Some(mode) = early.mode.as_deref() {
+        apply_mode_update(&mut options, mode);
+    }
     if let Ok(mode) = std::env::var("ALTON_MODE")
         && !start.read_only
     {
         let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
     }
-    Ok(Opened { wire, id, options: shape::options(&session), over, forks, replayed: Vec::new() })
+    Ok(Opened {
+        wire,
+        id,
+        options,
+        commands: early.commands,
+        name: early.name,
+        legacy_modes,
+        legacy_models,
+        over,
+        forks,
+        replayed: Vec::new(),
+    })
 }
 
 pub(super) async fn fork(command: &[String], folder: &Path, session: &str, cursor: Option<&str>) -> Result<String> {
@@ -460,6 +629,7 @@ struct Choosing {
     asked: u64,
     option: String,
     value: String,
+    deadline: tokio::time::Instant,
 }
 
 /// Whether to ask the agent's session for `value`: one it offers and does not have yet, or any,
@@ -769,6 +939,8 @@ struct Runner<F> {
     did: F,
     session: Option<Session>,
     options: Vec<AgentOption>,
+    legacy_modes: bool,
+    legacy_models: bool,
     /// What the person chose of the agent's options and its session does not have yet, in order.
     chosen: VecDeque<(String, String)>,
     choosing: Option<Choosing>,
@@ -786,9 +958,8 @@ struct Runner<F> {
     asked_for: u32,
     /// What the person let the agent run without asking, for the rest of the session.
     allowed: Allowed,
-    /// Whether Alton asked the agent to stop the turn it is in: a turn the agent ends as stopped
-    /// on its own, as Claude does when the person keeps it planning, has simply ended.
-    stopping: bool,
+    /// Deadline while Alton waits for an in-flight `session/cancel` to unwind the running turn.
+    stopping: Option<tokio::time::Instant>,
     /// Whether the person allowed all the agent asks while it plans, until it is done planning.
     allowed_while_planning: bool,
     /// What came before in the session, told with what the person says first to an agent that
@@ -825,6 +996,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet,
                 Doing::Idle | Doing::Guessing { .. } => None,
             };
+            let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
+            let cancel_at = self.stopping;
             tokio::select! {
                 heard = heard(&mut self.session) => match heard {
                     Ok(heard) => self.heard(heard).await?,
@@ -849,6 +1022,19 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         speaking.quieted(*turn, &self.did);
                     }
                 }
+                () = tokio::time::sleep_until(choosing_at.unwrap_or_else(tokio::time::Instant::now)), if choosing_at.is_some() => {
+                    if let Some(choosing) = self.choosing.take() {
+                        crate::host_log!(
+                            "agent timed out applying option {}={}; continuing",
+                            choosing.option,
+                            choosing.value
+                        );
+                        self.choose().await;
+                    }
+                }
+                () = tokio::time::sleep_until(cancel_at.unwrap_or_else(tokio::time::Instant::now)), if cancel_at.is_some() => {
+                    self.finish_stop(true);
+                }
             }
         }
     }
@@ -857,10 +1043,38 @@ impl<F: Fn(u64, Did)> Runner<F> {
         matches!(self.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })
     }
 
+    fn is_stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
+    fn finish_stop(&mut self, timed_out: bool) {
+        self.stopping = None;
+        if let Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } =
+            std::mem::replace(&mut self.doing, Doing::Idle)
+        {
+            if let Some(plan) = speaking.proposed.take() {
+                (self.did)(turn, Did::Proposal(plan));
+            }
+            self.start.words.clear();
+            (self.did)(turn, Did::Stopped);
+            self.follow.clear();
+            self.steering.clear();
+        }
+        if timed_out {
+            crate::host_log!(
+                "agent did not acknowledge session/cancel within {:?}; resetting connection",
+                CANCEL_GRACE
+            );
+            self.lost();
+        }
+    }
+
     fn lost(&mut self) {
         self.session = None;
         self.choosing = None;
-        self.stopping = false;
+        self.stopping = None;
+        self.legacy_modes = false;
+        self.legacy_models = false;
         self.doing = Doing::Idle;
         self.pending.clear();
         self.steering.clear();
@@ -881,7 +1095,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if !self.waiting.is_empty() || !self.pending.is_empty() || waiting_on_plan {
             return Doing::Idle;
         }
-        let aside = self.aside();
+        let guessing = self.session.as_ref().map_or(Guessing::Off, |session| session.wire.dialect.guessing);
+        if guessing == Guessing::Off {
+            return Doing::Idle;
+        }
+        let aside = guessing == Guessing::Aside;
         if aside && self.last_replied.trim().is_empty() {
             return Doing::Idle;
         }
@@ -947,9 +1165,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(turn, Did::Replayed(opened.replayed));
         }
         // Nothing said of its options is not that it offers none: what is known of them is kept.
+        self.legacy_modes = opened.legacy_modes;
+        self.legacy_models = opened.legacy_models;
         if !opened.options.is_empty() {
             self.offered(opened.options);
             (self.did)(turn, Did::Offers(self.options.clone()));
+        }
+        if !opened.commands.is_empty() {
+            (self.did)(turn, Did::Commands(opened.commands));
+        }
+        if let Some(name) = opened.name {
+            (self.did)(turn, Did::Named(name));
         }
         (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
         self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
@@ -1001,9 +1227,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
             if !wanted(&self.options, &option, &value) {
                 continue;
             }
-            let params = json!({ "sessionId": session.id, "configId": option, "value": value });
-            if let Ok(asked) = session.wire.request("session/set_config_option", params).await {
-                self.choosing = Some(Choosing { asked, option, value });
+            let (method, params) = if self.legacy_modes && is_mode_option(&self.options, &option) {
+                ("session/set_mode", json!({ "sessionId": session.id, "modeId": value }))
+            } else if self.legacy_models && is_model_option(&self.options, &option) {
+                ("session/set_model", json!({ "sessionId": session.id, "modelId": value }))
+            } else {
+                ("session/set_config_option", json!({ "sessionId": session.id, "configId": option, "value": value }))
+            };
+            if let Ok(asked) = session.wire.request(method, params).await {
+                self.choosing =
+                    Some(Choosing { asked, option, value, deadline: tokio::time::Instant::now() + CONFIG_TIMEOUT });
             }
             return;
         }
@@ -1053,7 +1286,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let asked = session.wire.say(&session.id, &said).await?;
         self.answering = said.of;
-        self.stopping = false;
+        self.stopping = None;
         self.start.words.clear();
         self.doing =
             Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::new(self.start.words.clone()) };
@@ -1162,6 +1395,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(self.last, Did::Offers(now));
             for (option, value) in own {
                 (self.did)(self.last, Did::Switched { option, value });
+            }
+        }
+        if let Some(mode_id) = shape::current_mode_update(update)
+            && let Some((option, changed)) = apply_mode_update(&mut self.options, &mode_id)
+        {
+            self.allowed_while_planning &= shape::planning(&self.options).is_some();
+            (self.did)(self.last, Did::Offers(self.options.clone()));
+            if changed && self.choosing.is_none() {
+                (self.did)(self.last, Did::Switched { option, value: mode_id });
             }
         }
         if kind == "available_commands_update" {
@@ -1366,26 +1608,19 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             match self.doing {
                 Doing::Prompted { .. } => self.follow.push_back(said),
-                Doing::OnItsOwn { .. } if !self.stopping => return self.steer_on_its_own(said).await,
+                Doing::OnItsOwn { .. } if !self.is_stopping() => return self.steer_on_its_own(said).await,
                 _ => self.queue(said).await?,
             }
             return self.go_on().await;
         }
         let aside = self.aside();
         match &mut self.doing {
-            Doing::Prompted { turn, asked, speaking } if *asked == Some(id) => {
-                let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
-                if ended["stopReason"] == "cancelled" && std::mem::take(&mut self.stopping) {
-                    if let Some(plan) = speaking.proposed.take() {
-                        (self.did)(*turn, Did::Proposal(plan));
-                    }
-                    self.start.words.clear();
-                    (self.did)(*turn, Did::Stopped);
-                    self.follow.clear();
-                    self.steering.clear();
-                    self.doing = Doing::Idle;
+            Doing::Prompted { asked, .. } if *asked == Some(id) => {
+                if self.stopping.take().is_some() {
+                    self.finish_stop(false);
                     return Ok(());
                 }
+                let _ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
                 *asked = None;
                 return self.go_on().await;
             }
@@ -1406,14 +1641,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Doing::Guessing { turn, state: Guess::Asked(asked), seen } if *asked == id => {
                 let Ok(ended) = result else {
-                    if aside {
-                        if let Some(session) = self.session.as_mut() {
-                            session.guesser = None;
-                        }
-                        self.doing = Doing::Idle;
-                    } else {
-                        self.lost();
+                    if aside && let Some(session) = self.session.as_mut() {
+                        session.guesser = None;
                     }
+                    self.doing = Doing::Idle;
                     return Ok(());
                 };
                 let message = seen.message();
@@ -1462,6 +1693,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return;
         };
         match guessing {
+            Guessing::Off => {
+                self.doing = Doing::Idle;
+            }
             Guessing::InSession => {
                 let Some(session) = self.session.as_mut() else {
                     self.doing = Doing::Idle;
@@ -1474,7 +1708,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                             *state = Guess::Asked(id);
                         }
                     }
-                    Err(_) => self.lost(),
+                    Err(_) => self.doing = Doing::Idle,
                 }
             }
             Guessing::Aside => {
@@ -1533,9 +1767,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Ask::Steer { turn, text, files } => {
                 let said = Said { turn, of: None, text, files, wakes: true };
                 let steering = self.session.as_ref().map(|session| session.wire.dialect.steering);
+                let stopping = self.is_stopping();
                 match (&mut self.doing, steering) {
                     (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
-                        if !self.stopping && self.pending.is_empty() =>
+                        if !stopping && self.pending.is_empty() =>
                     {
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
@@ -1549,7 +1784,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         Ok(())
                     }
                     (Doing::Prompted { turn, asked: asked @ Some(_), speaking }, Some(Steering::Prompt))
-                        if !self.stopping && self.pending.is_empty() =>
+                        if !stopping && self.pending.is_empty() =>
                     {
                         if let Some(before) = speaking.seen.said() {
                             (self.did)(*turn, did_of(before));
@@ -1564,14 +1799,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         *asked = Some(session.wire.say(&session.id, &said).await?);
                         Ok(())
                     }
-                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !self.stopping && self.pending.is_empty() => {
+                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !stopping && self.pending.is_empty() => {
                         self.steer_on_its_own(said).await
                     }
-                    (Doing::Prompted { asked: Some(_), .. }, _) if !self.stopping && !self.pending.is_empty() => {
+                    (Doing::Prompted { asked: Some(_), .. }, _) if !stopping && !self.pending.is_empty() => {
                         self.follow.push_back(said);
                         Ok(())
                     }
-                    (Doing::Prompted { asked: None, .. }, _) if !self.stopping => {
+                    (Doing::Prompted { asked: None, .. }, _) if !stopping => {
                         self.follow.push_back(said);
                         self.go_on().await
                     }
@@ -1656,19 +1891,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
-        match &mut self.doing {
-            Doing::OnItsOwn { turn, speaking } | Doing::Prompted { turn, asked: None, speaking } => {
-                let turn = *turn;
-                if let Some(plan) = speaking.proposed.take() {
-                    (self.did)(turn, Did::Proposal(plan));
-                }
-                self.start.words.clear();
-                (self.did)(turn, Did::Stopped);
-                self.follow.clear();
-                self.steering.clear();
-                self.doing = Doing::Idle;
-            }
-            _ => self.stopping = true,
+        match &self.doing {
+            Doing::OnItsOwn { .. } | Doing::Prompted { asked: None, .. } => self.finish_stop(false),
+            _ => self.stopping = Some(tokio::time::Instant::now() + CANCEL_GRACE),
         }
         Ok(())
     }
@@ -1687,6 +1912,8 @@ pub(super) async fn run(
         did,
         session: None,
         options: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
         chosen: VecDeque::new(),
         choosing: None,
         tasks: Tasks::default(),
@@ -1701,7 +1928,7 @@ pub(super) async fn run(
         pending: Vec::new(),
         asked_for: 0,
         allowed,
-        stopping: false,
+        stopping: None,
         allowed_while_planning: false,
         before: None,
         last_said: String::new(),
@@ -1866,5 +2093,32 @@ mod tests {
         assert_eq!(auto_file_allow(&file_req("edit", &wt_file), &mode_opt("auto"), true, false, &roots), None);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn early_updates_capture_commands_options_mode_and_title_during_session_open() {
+        let mut early = EarlyUpdates::default();
+        early.hear(&json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{ "name": "/review", "description": "Review changes" }]
+        }));
+        early.hear(&json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{
+                "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": "plan",
+                "options": [{ "value": "plan", "name": "Plan" }, { "value": "code", "name": "Code" }]
+            }]
+        }));
+        early.hear(&json!({ "sessionUpdate": "current_mode_update", "currentModeId": "code" }));
+        early.hear(&json!({ "sessionUpdate": "session_info_update", "title": "Fix ACP quirks" }));
+
+        assert_eq!(early.commands.len(), 1);
+        assert_eq!(early.commands[0].name, "review");
+        assert_eq!(early.name.as_deref(), Some("Fix ACP quirks"));
+        let mut opts = early.options;
+        assert_eq!(apply_mode_update(&mut opts, early.mode.as_deref().unwrap()), Some(("mode".to_owned(), true)));
+        assert_eq!(opts[0].current, "code");
+        assert_eq!(apply_mode_update(&mut opts, "code"), Some(("mode".to_owned(), false)));
     }
 }

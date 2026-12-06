@@ -48,6 +48,10 @@ pub enum Icon {
     Gemini,
     Copilot,
     Pi,
+    FactoryDroid,
+    Amp,
+    Trae,
+    Omp,
     About,
     Shield,
     Attach,
@@ -94,13 +98,12 @@ nsh_core::static_reactive!(Icon: Icon);
 impl Icon {
     pub fn of_agent(called: &str) -> Icon {
         let called = called.to_lowercase();
+        let has_word = |needle: &str| called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == needle);
         if called.contains("claude") {
             Icon::Claude
         } else if called.contains("codex") {
             Icon::OpenAi
-        } else if called.contains("antigravity")
-            || called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == "agy")
-        {
+        } else if called.contains("antigravity") || has_word("agy") {
             Icon::Antigravity
         } else if called.contains("opencode") {
             Icon::OpenCode
@@ -108,8 +111,16 @@ impl Icon {
             Icon::Gemini
         } else if called.contains("copilot") {
             Icon::Copilot
-        } else if called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == "pi") {
+        } else if called.contains("oh-my-pi") || called.contains("oh my pi") || has_word("omp") {
+            Icon::Omp
+        } else if has_word("pi") {
             Icon::Pi
+        } else if called.contains("droid") {
+            Icon::FactoryDroid
+        } else if has_word("amp") {
+            Icon::Amp
+        } else if called.contains("trae") {
+            Icon::Trae
         } else {
             Icon::Agent
         }
@@ -196,7 +207,7 @@ impl Icon {
                 r#"<path stroke="none" fill="currentColor" fill-rule="evenodd" d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/>"#
             }
             Icon::Antigravity => {
-                r#"<path stroke="none" fill="currentColor" d="M20.57 21.01C21.74 21.89 23.5 21.3 21.89 19.69C17.05 15 18.08 2.11 12.07 2.11C6.07 2.11 7.09 15 2.26 19.69C0.5 21.45 2.4 21.89 3.58 21.01C8.12 17.93 7.82 12.51 12.07 12.51C16.32 12.51 16.03 17.93 20.57 21.01Z"/>"#
+                r##"<defs><mask id="ag-m" maskUnits="userSpaceOnUse" x="0" y="1" width="24" height="23"><path stroke="none" fill="#fff" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></mask><filter id="ag-f1" x="-3.288" y="-11.917" width="19.838" height="17.587" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="1.117"/></filter><filter id="ag-f2" x="4.251" y="-13.493" width="38.9" height="38.565" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5.4"/></filter><filter id="ag-f3" x="-21.889" y="-10.592" width="40.955" height="36.517" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4.591"/></filter><filter id="ag-f4" x="-19.099" y="-10.278" width="36.632" height="36.595" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4.591"/></filter><filter id="ag-f5" x=".981" y="8.758" width="33.533" height="34.087" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4.363"/></filter><filter id="ag-f6" x="-6.143" y="-21.659" width="35.978" height="35.276" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.954"/></filter><filter id="ag-f7" x="-11.96" y="-.46" width="45.114" height="46.523" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.531"/></filter><filter id="ag-f8" x="10.485" y=".58" width="25.094" height="24.054" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.159"/></filter><filter id="ag-f9" x="5.833" y="-12.467" width="33.508" height="30.007" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2.669"/></filter><filter id="ag-f10" x="-8.355" y="-8.876" width="22.194" height="26.151" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.303"/></filter></defs><path stroke="none" fill="#3186FF" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/><g stroke="none" mask="url(#ag-m)"><g filter="url(#ag-f1)"><path d="M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z" fill="#FFE432"/></g><g filter="url(#ag-f2)"><path d="M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z" fill="#FC413D"/></g><g filter="url(#ag-f3)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"/></g><g filter="url(#ag-f3)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"/></g><g filter="url(#ag-f4)"><path d="M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z" fill="#00B95C"/></g><g filter="url(#ag-f5)"><path d="M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z" fill="#3186FF"/></g><g filter="url(#ag-f6)"><path d="M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z" fill="#FBBC04"/></g><g filter="url(#ag-f7)"><path d="M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z" fill="#3186FF"/></g><g filter="url(#ag-f8)"><path d="M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z" fill="#749BFF"/></g><g filter="url(#ag-f9)"><path d="M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z" fill="#FC413D"/></g><g filter="url(#ag-f10)"><path d="M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z" fill="#FFEE48"/></g></g>"##
             }
             Icon::OpenCode => {
                 r#"<path stroke="none" fill="currentColor" fill-opacity="0.45" d="M8 12h8v6H8z"/><path stroke="none" fill="currentColor" fill-rule="evenodd" d="M4 2h16v20H4zM8 6v12h8V6z"/>"#
@@ -209,6 +220,18 @@ impl Icon {
             }
             Icon::Pi => {
                 r#"<path stroke-width="2.25" d="M4 7h16"/><path stroke-width="2.25" d="M9 7v11"/><path stroke-width="2.25" d="M15 7v8a3 3 0 0 0 3 3"/>"#
+            }
+            Icon::FactoryDroid => {
+                r#"<g transform="scale(0.0266667)"><path stroke="none" fill="currentColor" d="M622.037 192.524a10.58 10.58 0 0 1-4.056-2.001 10.573 10.573 0 0 1-3.98-7.89 10.595 10.595 0 0 1 .804-4.452c20.214-49.194 29.134-88.555 14.74-105.033-38.123-43.716-191.004 43.219-239.75 72.663a10.596 10.596 0 0 1-10.841.041 10.576 10.576 0 0 1-4.396-5.07c-20.491-49.089-42.031-83.233-63.865-84.714-57.871-3.96-104.516 165.624-118.17 220.895a10.574 10.574 0 0 1-1.993 4.057 10.572 10.572 0 0 1-7.884 3.977 10.586 10.586 0 0 1-4.447-.802c-49.194-20.215-88.572-29.134-105.033-14.74-43.717 38.123 43.202 191.005 72.644 239.75a10.553 10.553 0 0 1 1.454 4.279 10.573 10.573 0 0 1-6.481 10.958c-49.072 20.491-83.216 42.031-84.715 63.864-3.944 57.871 165.624 104.516 220.913 118.171a10.566 10.566 0 0 1 5.658 3.601 10.57 10.57 0 0 1 2.355 6.281 10.58 10.58 0 0 1-.799 4.442c-20.214 49.194-29.134 88.572-14.739 105.033 38.121 43.717 191.021-43.202 239.767-72.644a10.566 10.566 0 0 1 15.238 5.027c20.489 49.072 42.013 83.216 63.862 84.715 57.871 3.944 104.516-165.624 118.153-220.913a10.603 10.603 0 0 1 9.895-8.021 10.566 10.566 0 0 1 4.449.808c49.193 20.214 88.553 29.116 105.032 14.738 43.718-38.121-43.219-191.022-72.663-239.767a10.602 10.602 0 0 1 1.326-12.655 10.604 10.604 0 0 1 3.703-2.582c49.089-20.49 83.233-42.031 84.714-63.863 3.96-57.871-165.624-104.516-220.895-118.153Zm-66.394-55.478c11.123 19.938-46.196 152.797-88.83 245.724a8.36 8.36 0 0 1-8.239 4.855 8.374 8.374 0 0 1-7.412-6.043c-17.219-60.42-36.899-131.411-57.957-191.675a10.557 10.557 0 0 1 4.924-12.759c52.586-28.721 142.568-66.86 157.514-40.102ZM303.635 153.49c21.953 6.233 75.365 140.709 110.92 236.564a8.364 8.364 0 0 1-2.394 9.249 8.364 8.364 0 0 1-9.504.978c-54.943-30.493-119.013-66.824-176.522-94.546a10.565 10.565 0 0 1-5.528-12.501c16.926-57.44 53.532-148.095 83.028-139.744ZM137.064 343.322c19.921-11.123 152.795 46.197 245.707 88.83a8.369 8.369 0 0 1-1.189 15.652c-60.401 17.219-131.411 36.899-191.675 57.957a10.552 10.552 0 0 1-12.742-4.925c-28.668-52.584-66.876-142.568-40.101-157.514Zm16.443 252.009c6.217-21.953 140.709-75.365 236.564-110.921a8.368 8.368 0 0 1 10.227 11.898c-30.511 54.945-66.842 119.014-94.563 176.507a10.548 10.548 0 0 1-5.229 5.075 10.544 10.544 0 0 1-7.271.468c-57.441-16.822-148.095-53.531-139.728-83.027ZM343.34 761.902c-11.14-19.922 46.197-152.796 88.829-245.707a8.383 8.383 0 0 1 5.713-4.66 8.38 8.38 0 0 1 7.182 1.664 8.371 8.371 0 0 1 2.758 4.184c17.217 60.403 36.898 131.412 57.957 191.675a10.558 10.558 0 0 1-4.942 12.743c-52.568 28.668-142.568 66.875-157.445 40.101h-.052Zm252.009-16.443c-21.971-6.216-75.383-140.709-110.939-236.564a8.37 8.37 0 0 1 11.916-10.228c54.926 30.494 119.014 66.842 176.506 94.563a10.538 10.538 0 0 1 5.527 12.502c-16.909 57.526-53.515 148.094-83.01 139.727Zm166.57-189.834c-19.938 11.141-152.796-46.197-245.724-88.83a8.367 8.367 0 0 1-2.993-12.892 8.378 8.378 0 0 1 4.182-2.759c60.419-17.218 131.41-36.899 191.675-57.958a10.577 10.577 0 0 1 12.758 4.943c28.652 52.568 66.86 142.569 40.102 157.496Zm-16.444-252.009c-6.232 21.971-140.709 75.383-236.562 110.94a8.371 8.371 0 0 1-10.229-11.917c30.495-54.926 66.825-119.012 94.547-176.505a10.555 10.555 0 0 1 12.5-5.528c57.441 16.909 148.096 53.516 139.744 83.01Z"/></g>"#
+            }
+            Icon::Amp => {
+                r#"<g transform="scale(0.857143)"><path stroke="none" fill="currentColor" d="M13.9197 13.61L17.3816 26.566L14.242 27.4049L11.2645 16.2643L0.119926 13.2906L0.957817 10.15L13.9197 13.61Z"/><path stroke="none" fill="currentColor" d="M13.7391 16.0892L4.88169 24.9056L2.58872 22.6019L11.4461 13.7865L13.7391 16.0892Z"/><path stroke="none" fill="currentColor" d="M18.9386 8.58315L22.4005 21.5392L19.2609 22.3781L16.2833 11.2374L5.13879 8.26381L5.97668 5.12318L18.9386 8.58315Z"/><path stroke="none" fill="currentColor" d="M23.9803 3.55632L27.4422 16.5124L24.3025 17.3512L21.325 6.21062L10.1805 3.23698L11.0183 0.0963593L23.9803 3.55632Z"/></g>"#
+            }
+            Icon::Trae => {
+                r##"<path stroke="none" fill="#32F08C" d="M24 20.541H3.428v-3.426H0V3.4h24V20.54zM3.428 17.115h17.144V6.827H3.428v10.288zm8.573-5.196l-2.425 2.424-2.424-2.424 2.424-2.424 2.425 2.424zm6.857-.001l-2.424 2.423-2.425-2.423 2.425-2.425 2.424 2.425z"/>"##
+            }
+            Icon::Omp => {
+                r##"<defs><linearGradient id="omp-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f84fcc"/><stop offset=".5" stop-color="#9362f4"/><stop offset="1" stop-color="#00dbe4"/></linearGradient></defs><g transform="translate(-2.444 -3.556) scale(0.444444)"><path stroke="none" fill="url(#omp-g)" d="M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z"/></g>"##
             }
             Icon::About => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#,
             Icon::Shield => {
@@ -360,9 +383,34 @@ mod tests {
         assert_eq!(Icon::of_agent("GitHub Copilot"), Icon::Copilot);
         assert_eq!(Icon::of_agent("copilot --acp"), Icon::Copilot);
         assert_eq!(Icon::of_agent("Pi"), Icon::Pi);
-        assert_eq!(Icon::of_agent("pi --acp"), Icon::Pi);
+        assert_eq!(Icon::of_agent("pi-acp"), Icon::Pi);
+        assert_eq!(Icon::of_agent("Factory Droid"), Icon::FactoryDroid);
+        assert_eq!(Icon::of_agent("droid exec --output-format acp-daemon"), Icon::FactoryDroid);
+        assert_eq!(Icon::of_agent("Amp"), Icon::Amp);
+        assert_eq!(Icon::of_agent("amp-acp"), Icon::Amp);
+        assert_eq!(Icon::of_agent("Trae"), Icon::Trae);
+        assert_eq!(Icon::of_agent("traecli acp serve"), Icon::Trae);
+        assert_eq!(Icon::of_agent("OMP"), Icon::Omp);
+        assert_eq!(Icon::of_agent("omp acp"), Icon::Omp);
+        assert_eq!(Icon::of_agent("Oh My Pi"), Icon::Omp);
+        assert_eq!(Icon::of_agent("/usr/bin/example-acp"), Icon::Agent);
+        assert_eq!(Icon::of_agent("/usr/bin/composer-acp"), Icon::Agent);
         assert_eq!(Icon::of_agent("/usr/bin/pip-acp"), Icon::Agent);
         assert_eq!(Icon::of_agent("node /path/to/agent.js"), Icon::Agent);
         assert_eq!(Icon::of_agent("/Users/agyeman/bin/quill-acp"), Icon::Agent);
+    }
+
+    #[test]
+    fn brand_agent_logos_use_official_color_fills_without_outer_stroke() {
+        for (icon, expected_color) in [(Icon::Trae, "#32F08C"), (Icon::Omp, "#f84fcc"), (Icon::Antigravity, "#3186FF")]
+        {
+            let body = icon.body();
+            assert!(body.contains(r#"stroke="none""#), "{icon:?} must suppress outer stroke");
+            assert!(body.contains(expected_color), "{icon:?} missing brand color {expected_color}");
+            assert!(!body.contains("currentColor"), "{icon:?} should use brand colors, not currentColor");
+            let url = icon.source();
+            assert!(url.starts_with("data:image/svg+xml,"), "{icon:?} source must be an SVG data URL");
+            assert!(url.contains("viewBox%3D%220%200%2024%2024%22"), "{icon:?} must preserve 24x24 viewBox");
+        }
     }
 }

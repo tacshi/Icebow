@@ -1,9 +1,9 @@
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
-use nsh_core::{ModalPresentation, SheetDetent, prelude::*};
+use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
 
 use crate::ui::{
-    button::{BarButton, TILE, focus_ring, glyph_tile, tile_row},
-    icons::{Icon, icon},
+    button::{BarButton, TILE, focus_ring, glyph_tile, hint_on, tile_row},
+    icons::{Icon, icon, icon_of},
     layout::{PageBar, keyed_search, stack, stacked},
     motion,
     settings::{FolderBrowser, Listing},
@@ -54,9 +54,12 @@ impl Entry {
     }
 }
 
-pub struct WherePicker<Computers, Choose, Toggle, Add, Said, Open, Take> {
+pub struct WherePicker<Computers, Choose, Pick, Toggle, Add, Said, Open, Take> {
     pub computers: Computers,
     pub on_choose: Choose,
+    /// Replaces the chosen folders with just this one (and switches to its device if needed).
+    pub on_pick: Pick,
+    /// Adds or removes this folder on the active device without closing the picker.
     pub on_toggle: Toggle,
     pub on_add: Add,
     pub browser: FolderBrowser<Said, Open, Take>,
@@ -242,13 +245,59 @@ fn spoken_entry(name: SharedString, device: Option<&SharedString>, chosen: bool)
     }
 }
 
-/// A folder in the list; `focused` while the arrow keys are on it, when it scrolls into view.
+fn add_shortcut() -> &'static str {
+    if os() == Os::MacOs { "\u{2318}\u{21B5}" } else { "Ctrl+\u{21B5}" }
+}
+
+/// A compact removable chip for a chosen folder shown above the list when multiple folders are
+/// selected or when search hides an active selection.
+fn selected_pill(
+    item: ReadSignal<(SharedString, Place)>,
+    on_toggle: impl Fn(&SharedString, &SharedString) + Copy + 'static,
+) -> ButtonElement {
+    let (computer_key, place_key) = item.with_untracked(|(c, p)| (c.clone(), p.key.clone()));
+    let name = move || item.with(|(_, p)| p.name.clone());
+    let unselect = move || SharedString::from(format!("Unselect {}", name()));
+    let desktop = is_desktop();
+    let scale = motion::press_scale(false);
+    let mut pill = nsh_base::button()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted.opacity(0.75))
+        .border_1()
+        .border_color(|| theme().border.opacity(0.75))
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).border_color(|| theme().border))
+        .active(move |s| s.scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(unselect()))
+        .on_press(move || on_toggle(&computer_key, &place_key))
+        .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Live)))
+        .child(label(name, Type::Micro).font_weight(STRONG).number_of_lines(1).max_w(px(140.0)))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Close, 11.0)));
+    if desktop {
+        pill = pill.h(px(24.0)).pl_2().pr_1p5().child(hint_on(unselect, Placement::Top));
+    } else {
+        pill = pill.min_h(px(32.0)).pl_2p5().pr_2();
+    }
+    pill
+}
+
+/// A folder in the list: one unified surface where pressing the row switches to only this folder
+/// and closes, while the inlaid trailing `+` / `✓` button adds or removes it without closing.
 fn entry_row(
     entry: ReadSignal<Entry>,
     other_device: bool,
     focused: impl Fn() -> bool + Copy + 'static,
+    has_active_chosen: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString, &SharedString) + Copy + 'static,
     on_toggle: impl Fn(&SharedString, &SharedString) + Copy + 'static,
-) -> ButtonElement {
+) -> View {
     let (computer_key, place_key, place_name, computer_name) = entry.with_untracked(|entry| {
         (entry.computer_key.clone(), entry.place.key.clone(), entry.place.name.clone(), entry.computer_name.clone())
     });
@@ -257,34 +306,115 @@ fn entry_row(
     let mark = project_mark(&place_name, TILE);
     let path = path_line(move || entry.with(|entry| entry.place.path.clone()));
     let spoken_device = other_device.then(|| computer_name.clone());
-    let end = if other_device {
-        view()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1p5()
-            .child(device_badge(computer_name))
-            .child(tick(ticked))
-    } else {
-        tick(ticked)
-    };
     let reach = element_ref();
     effect(move || {
         if focused() {
             reach.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
         }
     });
-    tile_row(mark, name, path, end)
-        .element_ref(&reach)
-        .style_when(focused, |s| s.bg(|| theme().muted))
+
+    let pick_computer = computer_key.clone();
+    let pick_place = place_key.clone();
+    let desktop = is_desktop();
+    let mut main = nsh_base::button()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .p_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .focus_visible(focus_ring)
+        .selected(ticked)
         .accessibility_label(move || spoken_entry(name(), spoken_device.as_ref(), ticked()))
-        .on_press(move || on_toggle(&computer_key, &place_key))
+        .on_press(move || on_pick(&pick_computer, &pick_place))
+        .child(mark)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
+                .child(path),
+        );
+    if !desktop {
+        main = main.min_h(px(tokens::touch_target()));
+    }
+    if other_device {
+        main = main.child(device_badge(computer_name));
+    }
+
+    let accessory = (!other_device).then(move || {
+        let show = move || ticked() || has_active_chosen();
+        when(show, move || {
+            let toggle_computer = computer_key.clone();
+            let toggle_place = place_key.clone();
+            let spoken_action = move || {
+                let n = name();
+                SharedString::from(if ticked() { format!("Unselect {n}") } else { format!("Also work in {n}") })
+            };
+            let tip = move || {
+                let n = name();
+                SharedString::from(if ticked() {
+                    format!("Unselect {n}")
+                } else {
+                    format!("Also work in {n} ({})", add_shortcut())
+                })
+            };
+            let scale = motion::press_scale(true);
+            let glyph_size = if desktop { 15.0 } else { 18.0 };
+            let mut btn = nsh_base::button()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| tokens::corner(Corner::Small))
+                .text_color(
+                    move || {
+                        if ticked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.65) }
+                    },
+                )
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(move |s| {
+                    s.bg(|| theme().card.opacity(0.85))
+                        .text_color(move || if ticked() { tokens::ink(Ink::Live) } else { theme().foreground })
+                })
+                .active(move |s| s.scale(scale))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(spoken_action()))
+                .on_press(move || on_toggle(&toggle_computer, &toggle_place))
+                .child(icon_of(move || if ticked() { Icon::Check } else { Icon::Plus }, glyph_size));
+            if desktop {
+                btn = btn.size(px(28.0)).mr_1().child(hint_on(tip, Placement::Top));
+            } else {
+                btn = btn.size(px(tokens::touch_target()));
+            }
+            btn
+        })
+    });
+
+    view()
+        .element_ref(&reach)
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .style_when(move || !focused() && ticked(), |s| s.bg(|| theme().muted.opacity(0.55)))
+        .style_when(focused, |s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(|| theme().muted))
+        .child(main)
+        .child(accessory)
 }
 
-impl<Computers, Choose, Toggle, Add, Said, Open, Take> WherePicker<Computers, Choose, Toggle, Add, Said, Open, Take>
+impl<Computers, Choose, Pick, Toggle, Add, Said, Open, Take>
+    WherePicker<Computers, Choose, Pick, Toggle, Add, Said, Open, Take>
 where
     Computers: Fn() -> Vec<Computer> + Copy + 'static,
     Choose: Fn(&SharedString) + Copy + 'static,
+    Pick: Fn(&SharedString, &SharedString) + Copy + 'static,
     Toggle: Fn(&SharedString, &SharedString) + Copy + 'static,
     Add: Fn() + Copy + 'static,
     Said: Fn() -> Option<Listing> + Copy + 'static,
@@ -292,7 +422,7 @@ where
     Take: Fn(SharedString) + Copy + 'static,
 {
     pub fn build(self, button: ButtonElement) -> AnyElement {
-        let Self { computers, on_choose, on_toggle, on_add, browser, listed } = self;
+        let Self { computers, on_choose, on_pick, on_toggle, on_add, browser, listed } = self;
         let mode = signal(Mode::Folders);
         let query = signal(String::new());
         let highlighted = signal(0usize);
@@ -304,6 +434,15 @@ where
             let list = computers();
             active_computer(&list).cloned()
         };
+        let chosen_places = computed(move || {
+            chosen()
+                .map(|c| {
+                    let ckey = c.key;
+                    c.places.into_iter().filter(|p| p.chosen).map(|p| (ckey.clone(), p)).collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        let has_active_chosen = move || chosen_places.with(|list| !list.is_empty());
         let filtered = computed(move || {
             let list = computers();
             query.with(|query| visible_entries(&list, query))
@@ -318,18 +457,26 @@ where
             mode.set(Mode::Folders);
             clear_search();
         };
+        let close = move || {
+            listed.set(false);
+            reset();
+        };
         let searching = move || !query.with(String::is_empty);
         // The highlight shows once something is typed or the arrow keys moved it; Enter takes it
         // only then.
         let show_highlight = move || searching() || navigated.get();
-        // A folder on another device makes that device the chosen one, which moves the folder up to
-        // the first section: the highlight goes with it.
+        let pick = move |computer: &SharedString, place: &SharedString| {
+            on_pick(computer, place);
+            close();
+        };
         let toggle = move |computer: &SharedString, place: &SharedString| {
             on_toggle(computer, place);
             let id = format!("{computer}:{place}");
             let at = filtered
                 .with_untracked(|(active, other)| active.iter().chain(other).position(|e| e.id().as_str() == id));
-            highlighted.set(at.unwrap_or(0));
+            if let Some(at) = at {
+                highlighted.set(at);
+            }
         };
         let add = move || match chosen() {
             Some(computer) if computer.browsed => {
@@ -339,6 +486,36 @@ where
             Some(_) => on_add(),
             None => {}
         };
+        if is_desktop() {
+            let folders_open = computed(move || listed.get() && mode.get() == Mode::Folders);
+            effect(move || {
+                if folders_open.get() {
+                    untracked(|| {
+                        let options = KeyOptions { when: When::Always, ..KeyOptions::default() };
+                        on_key_with("mod+enter", options, move |_| {
+                            if !show_highlight() {
+                                return;
+                            }
+                            let at = highlighted.get_untracked();
+                            let picked = filtered.with_untracked(|(active, other)| {
+                                if at < active.len() {
+                                    Some((active[at].clone(), false))
+                                } else {
+                                    other.get(at - active.len()).cloned().map(|e| (e, true))
+                                }
+                            });
+                            if let Some((entry, other_device)) = picked {
+                                if other_device {
+                                    pick(&entry.computer_key, &entry.place.key);
+                                } else {
+                                    toggle(&entry.computer_key, &entry.place.key);
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+        }
         let on_key = move |key: &str| match key {
             "ArrowDown" | "ArrowUp" => {
                 let len = total_len();
@@ -359,7 +536,7 @@ where
                 let at = highlighted.get_untracked();
                 let picked = filtered.with_untracked(|(active, other)| active.iter().chain(other).nth(at).cloned());
                 if let Some(entry) = picked {
-                    toggle(&entry.computer_key, &entry.place.key);
+                    pick(&entry.computer_key, &entry.place.key);
                 }
             }
             "Escape" if searching() => {
@@ -414,11 +591,46 @@ where
                 ))
             });
 
+            let show_selected_strip = move || {
+                let q = query.get();
+                let filtering = !q.trim().is_empty();
+                chosen_places.with(|list| {
+                    list.len() > 1 || (filtering && list.iter().any(|(_, place)| !matches_place(place, &q)))
+                })
+            };
+            let selected_strip = when(show_selected_strip, move || {
+                view()
+                    .gap_1()
+                    .child(
+                        view()
+                            .test_id("where-selected")
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .pt_0p5()
+                            .child(each(
+                                move || chosen_places.get(),
+                                |(ckey, place): &(SharedString, Place)| format!("{ckey}:{}", place.key),
+                                move |item: ReadSignal<(SharedString, Place)>, _| selected_pill(item, toggle),
+                            )),
+                    )
+                    .child(rule())
+            });
+
             let active_list = each(
                 active_entries,
                 |entry: &Entry| entry.id(),
                 move |entry: ReadSignal<Entry>, at: ReadSignal<usize>| {
-                    entry_row(entry, false, move || show_highlight() && highlighted.get() == at.get(), toggle)
+                    entry_row(
+                        entry,
+                        false,
+                        move || show_highlight() && highlighted.get() == at.get(),
+                        has_active_chosen,
+                        pick,
+                        toggle,
+                    )
                 },
             );
             let other_section = when(
@@ -433,7 +645,7 @@ where
                             |entry: &Entry| entry.id(),
                             move |entry: ReadSignal<Entry>, at: ReadSignal<usize>| {
                                 let focused = move || show_highlight() && highlighted.get() == active_len() + at.get();
-                                entry_row(entry, true, focused, toggle)
+                                entry_row(entry, true, focused, has_active_chosen, pick, toggle)
                             },
                         ))
                 },
@@ -456,6 +668,7 @@ where
                 .gap_0p5()
                 .child(header)
                 .child(search_bar)
+                .child(selected_strip)
                 .child(empty)
                 .child(
                     scroll()
@@ -717,6 +930,18 @@ mod tests {
                 }
             });
         };
+        let on_pick = move |computer_key: &SharedString, place_key: &SharedString| {
+            let ckey = computer_key.clone();
+            let pkey = place_key.clone();
+            computers.update(|list| {
+                for c in list.iter_mut() {
+                    c.chosen = c.key == ckey;
+                    for p in c.places.iter_mut() {
+                        p.chosen = c.key == ckey && p.key == pkey;
+                    }
+                }
+            });
+        };
         let on_toggle = move |computer_key: &SharedString, place_key: &SharedString| {
             let ckey = computer_key.clone();
             let pkey = place_key.clone();
@@ -737,14 +962,21 @@ mod tests {
         let content = move || {
             let trigger = nsh_base::button().test_id("open-where").child(text(move || {
                 computers.with(|list| {
-                    let active = active_computer(list).map(|c| c.name.as_str()).unwrap_or("");
-                    SharedString::from(format!("Where: {active}"))
+                    let active = active_computer(list);
+                    let device = active.map(|c| c.name.as_str()).unwrap_or("");
+                    let picked = active
+                        .map(|c| {
+                            c.places.iter().filter(|p| p.chosen).map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+                        })
+                        .unwrap_or_default();
+                    SharedString::from(format!("Where: {device} [{picked}]"))
                 })
             }));
 
             let picker = WherePicker {
                 computers: move || computers.get(),
                 on_choose,
+                on_pick,
                 on_toggle,
                 on_add: || {},
                 browser: FolderBrowser { listing: || None, on_open: |_| {}, on_take: |_| {} },
@@ -773,20 +1005,22 @@ mod tests {
         app.wait_for("label:MirrorPhone").unwrap();
         assert_eq!(app.screen().count("label:Leaflet").unwrap(), 0);
 
-        // Cross-device search finds Leaflet on ROCKYPC while viewing This Mac.
+        // Cross-device search finds Leaflet on ROCKYPC while viewing This Mac; other-device rows
+        // have no `+` button since a session runs on one computer.
         app.type_text("label:Search folders", "leaf").unwrap();
         app.wait_for("text:Other devices").unwrap();
         app.wait_for("label:Leaflet, ROCKYPC").unwrap();
+        assert_eq!(app.screen().count("label:Also work in Leaflet").unwrap(), 0);
 
-        // Clicking it switches to ROCKYPC and toggles Leaflet on.
+        // Clicking it switches to ROCKYPC, replaces selection with only Leaflet, and closes.
         app.press("label:Leaflet, ROCKYPC").unwrap();
-        app.wait_for("label:Leaflet, chosen").unwrap();
-        app.wait_for("text:Where: ROCKYPC").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
+        app.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
 
-        // Clear search returns to ROCKYPC's full list.
-        app.press("label:Stop searching").unwrap();
-        app.wait_for("label:Alton, chosen").unwrap();
+        // Reopening shows only Leaflet chosen (Alton was replaced).
+        app.press("id:open-where").unwrap();
         app.wait_for("label:Leaflet, chosen").unwrap();
+        assert_eq!(app.screen().count("label:Alton, chosen").unwrap(), 0);
     }
 
     fn bench() -> nsh_testing::Headless {
@@ -804,24 +1038,101 @@ mod tests {
     }
 
     #[test]
-    fn where_picker_enter_takes_only_the_highlighted_folder() {
+    fn where_picker_search_shows_hidden_selection_and_row_click_switches() {
         let mut app = bench();
 
-        // Nothing is highlighted before anything is typed, so Enter leaves the folders as they are.
+        // When only Alton is chosen and visible, no selected strip is needed.
+        assert_eq!(app.screen().count("id:where-selected").unwrap(), 0);
+
+        // Searching "leaf" filters out Alton, so the Selected strip keeps Alton visible.
+        app.type_text("label:Search folders", "leaf").unwrap();
+        app.wait_for("id:where-selected").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+
+        // Pressing Leaflet's row switches directly to Leaflet and closes the popover.
+        app.press("label:Leaflet").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
+        app.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn where_picker_plus_adds_without_closing_and_selected_strip_unselects() {
+        let mut app = bench();
+
+        // Clicking `+` on Leaflet adds it alongside Alton and keeps the popover open.
+        app.wait_for("label:Also work in Leaflet").unwrap();
+        app.press("label:Also work in Leaflet").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Alton, Leaflet]").unwrap();
+        app.wait_for("label:Alton, chosen").unwrap();
+        app.wait_for("label:Leaflet, chosen").unwrap();
+
+        // With 2 folders chosen, the Selected strip shows both as removable chips.
+        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Leaflet").unwrap();
+
+        // Removing Alton from the Selected strip leaves only Leaflet and hides the strip again.
+        app.press("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
+        app.wait_for_gone("id:where-selected", std::time::Duration::from_secs(2)).unwrap();
+        app.wait_for("label:Also work in Alton").unwrap();
+    }
+
+    #[test]
+    fn where_picker_enter_switches_and_closes_while_unhighlighted_enter_does_nothing() {
+        let mut app = bench();
+
+        // Nothing is highlighted before anything is typed, so Enter leaves the folders as they are
+        // and keeps the popover open.
         app.submit("label:Search folders").unwrap();
         app.wait_for("label:Alton, chosen").unwrap();
         app.wait_for("label:Leaflet").unwrap();
 
-        // Typing highlights the first match, MirrorPhone on This Mac: Enter takes it and makes This
-        // Mac the chosen device; the field keeps the keyboard, and the highlight follows the folder,
-        // so Enter again lets it go.
+        // Typing highlights the first match, MirrorPhone on This Mac: Enter switches to it and
+        // closes the popover.
         app.type_text("label:Search folders", "mirror").unwrap();
         app.wait_for("label:MirrorPhone, This Mac").unwrap();
         app.submit("label:Search folders").unwrap();
-        app.wait_for("text:Where: This Mac").unwrap();
-        app.wait_for("label:MirrorPhone, chosen").unwrap();
-        app.submit("label:Search folders").unwrap();
-        app.wait_for("label:MirrorPhone").unwrap();
-        assert_eq!(app.screen().count("label:MirrorPhone, chosen").unwrap(), 0);
+        app.wait_for("text:Where: This Mac [MirrorPhone]").unwrap();
+        app.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn where_picker_mod_enter_adds_active_device_folder_without_closing() {
+        let mut app = bench();
+
+        // Typing "leaf" highlights Leaflet on the active device; Cmd+Enter adds it without closing.
+        app.type_text("label:Search folders", "leaf").unwrap();
+        app.wait_for("label:Leaflet").unwrap();
+        app.press_key("cmd+enter").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Alton, Leaflet]").unwrap();
+        app.wait_for("label:Leaflet, chosen").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Leaflet").unwrap();
+    }
+
+    #[test]
+    fn where_picker_mobile_sheet_plus_stays_open_and_row_switches_and_dismisses() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<PickerBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size { width: px(390.0), height: px(844.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("id:open-where").unwrap();
+        app.press("id:open-where").unwrap();
+        app.wait_for("label:Alton, chosen").unwrap();
+
+        // Tapping `+` adds Leaflet without dismissing the sheet and reveals the Selected strip.
+        app.press("label:Also work in Leaflet").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Alton, Leaflet]").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("id:done-choosing").unwrap();
+
+        // Tapping a row replaces the selection with only Leaflet and dismisses the sheet.
+        app.press("label:Leaflet, chosen").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
+        app.wait_for_gone("id:done-choosing", std::time::Duration::from_secs(2)).unwrap();
     }
 }

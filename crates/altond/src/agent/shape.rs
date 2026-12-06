@@ -852,7 +852,97 @@ pub(super) fn options(said: &Value) -> Vec<AgentOption> {
             chosen: String::new(),
         })
     };
-    said["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(option).collect()
+    let mut all: Vec<AgentOption> =
+        said["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(option).collect();
+    let has_category = |all: &[AgentOption], kind: &str| {
+        all.iter().any(|opt| opt.id.eq_ignore_ascii_case(kind) || opt.category.eq_ignore_ascii_case(kind))
+    };
+    if !has_category(&all, "model")
+        && let Some(models) = legacy_models(&said["models"])
+    {
+        all.push(models);
+    }
+    if !has_category(&all, "mode")
+        && let Some(modes) = legacy_modes(&said["modes"])
+    {
+        all.push(modes);
+    }
+    all
+}
+
+/// Whether `said` fell back to legacy ACP v1 `modes` / `models` blocks (rather than `configOptions`),
+/// so the client knows whether to use `session/set_mode` / `session/set_model`.
+pub(super) fn legacy_option_kinds(said: &Value) -> (bool, bool) {
+    let config = said["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let has_config = |kind: &str| {
+        config.iter().any(|declared| {
+            declared["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(kind))
+                || declared["category"].as_str().is_some_and(|cat| cat.eq_ignore_ascii_case(kind))
+        })
+    };
+    let modes = !has_config("mode") && legacy_modes(&said["modes"]).is_some();
+    let models = !has_config("model") && legacy_models(&said["models"]).is_some();
+    (modes, models)
+}
+
+fn legacy_modes(modes: &Value) -> Option<AgentOption> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let available = modes["availableModes"].as_array()?;
+    let choices: Vec<OptionChoice> = available
+        .iter()
+        .filter_map(|entry| {
+            let value = entry["id"].as_str().or_else(|| entry["value"].as_str())?.trim();
+            (!value.is_empty()).then(|| OptionChoice {
+                name: Some(text(&entry["name"])).filter(|n| !n.is_empty()).unwrap_or_else(|| value.to_owned()),
+                about: text(&entry["description"]),
+                value: value.to_owned(),
+            })
+        })
+        .collect();
+    (!choices.is_empty()).then(|| AgentOption {
+        id: "mode".to_owned(),
+        name: "Mode".to_owned(),
+        about: String::new(),
+        category: "mode".to_owned(),
+        choices,
+        current: text(&modes["currentModeId"]),
+        chosen: String::new(),
+    })
+}
+
+fn legacy_models(models: &Value) -> Option<AgentOption> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let available = models["availableModels"].as_array()?;
+    let choices: Vec<OptionChoice> = available
+        .iter()
+        .filter_map(|entry| {
+            let value =
+                entry["modelId"].as_str().or_else(|| entry["id"].as_str()).or_else(|| entry["value"].as_str())?.trim();
+            (!value.is_empty()).then(|| OptionChoice {
+                name: Some(text(&entry["name"])).filter(|n| !n.is_empty()).unwrap_or_else(|| value.to_owned()),
+                about: text(&entry["description"]),
+                value: value.to_owned(),
+            })
+        })
+        .collect();
+    (!choices.is_empty()).then(|| AgentOption {
+        id: "model".to_owned(),
+        name: "Model".to_owned(),
+        about: String::new(),
+        category: "model".to_owned(),
+        choices,
+        current: text(&models["currentModelId"]),
+        chosen: String::new(),
+    })
+}
+
+/// The active mode id carried by a `current_mode_update` session notification.
+pub(super) fn current_mode_update(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "current_mode_update" {
+        return None;
+    }
+    let id = update["currentModeId"].as_str().or_else(|| update["modeId"].as_str())?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 const LONGEST_NAME: usize = 80;
@@ -1646,5 +1736,62 @@ mod tests {
         let empty = json!({ "toolCall": { "title": "Approve Plan", "rawInput": { "plan": "  " } }, "options": [] });
         let asked = request(&empty, 3);
         assert_eq!((asked.plan, asked.title.as_str(), asked.what.as_deref()), (None, ASKS, Some("Approve Plan")));
+    }
+
+    #[test]
+    fn legacy_modes_models_and_current_mode_update_parse_cleanly() {
+        let legacy = json!({
+            "modes": {
+                "currentModeId": "plan",
+                "availableModes": [
+                    { "id": "ask", "name": "Ask", "description": "Ask before acting" },
+                    { "id": "plan", "name": "Plan" }
+                ]
+            },
+            "models": {
+                "currentModelId": "gpt-5",
+                "availableModels": [
+                    { "modelId": "gpt-5", "name": "GPT-5" },
+                    { "modelId": "sonnet", "name": "Sonnet" }
+                ]
+            }
+        });
+        let parsed = options(&legacy);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!((parsed[0].id.as_str(), parsed[0].current.as_str()), ("model", "gpt-5"));
+        assert_eq!((parsed[1].id.as_str(), parsed[1].current.as_str()), ("mode", "plan"));
+        assert_eq!(legacy_option_kinds(&legacy), (true, true));
+
+        // configOptions take precedence over legacy modes/models when both exist.
+        let both = json!({
+            "configOptions": [{
+                "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": "auto",
+                "options": [{ "value": "auto", "name": "Auto" }]
+            }],
+            "modes": {
+                "currentModeId": "plan",
+                "availableModes": [{ "id": "plan", "name": "Plan" }]
+            },
+            "models": {
+                "currentModelId": "sonnet",
+                "availableModels": [{ "modelId": "sonnet", "name": "Sonnet" }]
+            }
+        });
+        let parsed_both = options(&both);
+        assert_eq!(parsed_both.len(), 2);
+        assert_eq!(parsed_both[0].current, "auto");
+        assert_eq!(parsed_both[1].id, "model");
+        assert_eq!(legacy_option_kinds(&both), (false, true));
+
+        assert_eq!(
+            current_mode_update(&json!({ "sessionUpdate": "current_mode_update", "currentModeId": "code" })),
+            Some("code".to_owned())
+        );
+        assert_eq!(
+            current_mode_update(&json!({ "sessionUpdate": "current_mode_update", "modeId": "ask" })),
+            Some("ask".to_owned())
+        );
+        assert_eq!(current_mode_update(&json!({ "sessionUpdate": "config_option_update" })), None);
     }
 }

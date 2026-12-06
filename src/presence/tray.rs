@@ -153,7 +153,7 @@ fn quota_summary(agent: &AgentOffer, now_ms: f64) -> Option<TrayQuota> {
         } else {
             "0%".to_owned()
         }
-    } else if let Some(window) = quota.summary_windows().into_iter().next().or_else(|| quota.binding_window()) {
+    } else if let Some(window) = quota.summary_window() {
         if window.resets_at_ms > 0 {
             let left = timeline::resets_in(now_ms, window.resets_at_ms);
             if left == "now" {

@@ -196,7 +196,7 @@ fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_ar
         Update::Started(session) => Some(session.clone()),
         _ => None,
     });
-    let branch = format!("alton/{}", session.0);
+    let branch = format!("wt/{}", session.0);
     let offered = when(&updates, &session, |known| known.ci.as_ref().is_some_and(|ci| ci.state == CiState::PrOffered));
     assert_eq!(offered.ci.unwrap().branch, branch, "a branch of its own pushed offers a pull request, not its CI");
 

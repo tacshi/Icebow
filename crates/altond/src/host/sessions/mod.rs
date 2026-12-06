@@ -1203,8 +1203,13 @@ impl Sessions {
         } else {
             None
         };
+        let mut env = self.setup.agent_env_for(session);
         let profile = self.setup.profile_for(session);
-        let (env, mut disabled_tools) = profile.map(|p| (p.env, p.disabled_tools)).unwrap_or_default();
+        let mut disabled_tools = Vec::new();
+        if let Some(p) = profile {
+            env.extend(p.env);
+            disabled_tools = p.disabled_tools;
+        }
         if let Some(role) = &role_meta {
             let (role_extra, role_disabled) = self.role_system_prompt(role);
             told.push_str(&role_extra);

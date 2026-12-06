@@ -73,6 +73,12 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 desk.work_on(&host);
             }
         },
+        on_pick: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                let id = project(place);
+                desk.start_in(&host, &id);
+            }
+        },
         on_toggle: move |computer: &SharedString, place: &SharedString| {
             if let Some(host) = host_of(computer) {
                 let id = project(place);
@@ -708,95 +714,71 @@ pub(super) fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     }
 }
 
-/// Subtle inline switcher shown above the Line when the draft begins with `@role`, showing which
+/// Quiet inline routing bar shown above the Line when the draft begins with `@role`, showing which
 /// agent will run the right-side role (auto-picking another installed agent when none is pinned)
 /// and letting the person switch it right there before sending.
 pub(super) fn role_route_pill(desk: Desk) -> impl IntoElement {
     let route = computed(move || {
         let role = desk.leading_role_in_draft()?;
-        let resolved = desk.resolved_role_agent(&role).map(|(agent, is_auto)| (agent.id, is_auto));
+        let resolved = desk.resolved_role_agent(&role).map(|(agent, is_auto)| (agent.id, agent.name, is_auto));
         Some((role.handle, resolved))
     });
     when(
         move || route.with(Option::is_some),
         move || {
-            let has_agent = computed(move || route.with(|r| r.as_ref().and_then(|(_, a)| a.as_ref()).is_some()));
-            dynamic(move || {
-                if !has_agent.get() {
-                    let handle = route.with(|r| r.as_ref().map(|(h, _)| h.clone()).unwrap_or_default());
-                    if handle.is_empty() {
-                        return view().into_element();
-                    }
-                    return view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_2p5()
-                        .py_1()
-                        .self_start()
-                        .rounded(|| corner(Corner::Small))
-                        .bg(|| theme().muted)
-                        .test_id("role-route-pill")
-                        .child(
-                            label(SharedString::from(format!("No agent installed for @{handle}")), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
-                        )
-                        .child(button(Variant::Default, Size::Sm, "Open Settings").on_press(move || {
-                            desk.request_settings(Some("agents"));
-                        }))
-                        .into_element();
-                }
-                let handle = move || route.with(|r| r.as_ref().map(|(h, _)| h.clone()).unwrap_or_default());
-                let chosen_id = move || {
-                    route.with(|r| {
-                        r.as_ref()
-                            .and_then(|(_, a)| a.as_ref().map(|(id, _)| SharedString::from(id.clone())))
-                            .unwrap_or_default()
-                    })
-                };
-                let hint = move || -> SharedString {
-                    let is_auto = route
-                        .with(|r| r.as_ref().and_then(|(_, a)| a.as_ref().map(|(_, auto)| *auto)).unwrap_or(false));
-                    if is_auto { "Auto \u{00b7} right pane".into() } else { "Right pane".into() }
-                };
-                let choices = computed(move || {
-                    desk.current()
-                        .agents()
-                        .into_iter()
-                        .filter(|a| a.found && !a.disabled)
-                        .map(|a| Pick {
+            let handle =
+                move || route.with(|r| r.as_ref().map(|(h, _)| SharedString::from(h.clone())).unwrap_or_default());
+            let agent = move || {
+                route.with(|r| {
+                    r.as_ref().and_then(|(_, a)| a.as_ref().map(|(_, name, _)| SharedString::from(name.clone())))
+                })
+            };
+            let is_auto = move || {
+                route.with(|r| r.as_ref().and_then(|(_, a)| a.as_ref().map(|(_, _, auto)| *auto)).unwrap_or(false))
+            };
+            let choices = computed(move || {
+                let host = desk.current();
+                let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
+                let (chosen_id, auto) = route.with(|r| {
+                    r.as_ref()
+                        .and_then(|(_, a)| a.as_ref().map(|(id, _, auto)| (id.clone(), *auto)))
+                        .unwrap_or_default()
+                });
+                host.agents()
+                    .into_iter()
+                    .filter(|a| a.found && !a.disabled)
+                    .map(|a| {
+                        let chosen = a.id == chosen_id;
+                        let note = if chosen && auto {
+                            SharedString::from("Auto")
+                        } else if !main_agent.is_empty() && a.name == main_agent {
+                            SharedString::from("Main")
+                        } else {
+                            SharedString::default()
+                        };
+                        RoleAgentChoice {
                             key: SharedString::from(a.id),
                             name: SharedString::from(a.name),
-                            about: SharedString::default(),
-                        })
-                        .collect::<Vec<_>>()
-                });
-                let dropdown = pick(
-                    move || SharedString::from(format!("Agent for @{}", handle())),
-                    move || choices.get(),
-                    chosen_id,
-                    move |value: &SharedString| {
-                        let h = untracked(handle);
-                        if !h.is_empty() {
-                            desk.set_role_agent_override(&h, Some(value));
+                            note,
+                            chosen,
                         }
-                    },
-                );
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .self_start()
-                    .test_id("role-route-pill")
-                    .child(
-                        label(move || SharedString::from(format!("@{} via", handle())), Type::Micro)
-                            .font_weight(STRONG)
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(dropdown)
-                    .child(label(hint, Type::Micro).text_color(|| theme().muted_foreground))
-                    .into_element()
-            })
+                    })
+                    .collect::<Vec<_>>()
+            });
+            RoleRouteBar {
+                handle,
+                agent,
+                is_auto,
+                choices: move || choices.get(),
+                on_pick: move |value: &SharedString| {
+                    let h = untracked(handle);
+                    if !h.is_empty() {
+                        desk.set_role_agent_override(&h, Some(value));
+                    }
+                },
+                on_open_settings: move || desk.request_settings(Some("agents")),
+            }
+            .build()
         },
     )
 }

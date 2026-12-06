@@ -379,6 +379,7 @@ pub(super) fn face(
             state: shown_state(&session),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             id: session.id.0.clone().into(),
+            worktree_branch: session.worktree_branch.clone().filter(|b| !b.is_empty()).map(SharedString::from),
             from,
             title: session.title.clone().into(),
             computer,

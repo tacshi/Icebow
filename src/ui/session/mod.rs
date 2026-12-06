@@ -48,6 +48,8 @@ pub struct Face {
     pub folders: Vec<SharedString>,
     /// Its id on its computer (`w4`), as agents and its worktree's branch name it.
     pub id: SharedString,
+    /// The git branch checked out in its worktree, when the session runs apart from the folder.
+    pub worktree_branch: Option<SharedString>,
     /// The session whose agent started this one, if created via `start_session`.
     pub from: Option<Origin>,
     pub title: SharedString,
@@ -82,15 +84,29 @@ fn project_line(folders: &[SharedString]) -> SharedString {
     }
 }
 
-/// What a row says to a screen reader: its title, its project and id, and its state, as the row
-/// shows them, rather than every word on it run together.
+/// Whether `branch` is this session's own auto-created worktree branch (`wt/<id>` or legacy
+/// `alton/<id>`).
+fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
+    !id.is_empty() && branch.strip_prefix("wt/").or_else(|| branch.strip_prefix("alton/")) == Some(id)
+}
+
+/// A custom or switched worktree branch that differs from the session's own auto-created branch.
+pub(super) fn custom_worktree_branch(face: &Face) -> Option<SharedString> {
+    let branch = face.worktree_branch.as_ref()?;
+    (!is_own_worktree_branch(&face.id, branch)).then(|| branch.clone())
+}
+
+/// What a row says to a screen reader: its title, its project and id, its worktree branch, and its
+/// state, as the row shows them, rather than every word on it run together.
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
+    let branch = face.worktree_branch.as_deref().map(|b| format!("branch {b}")).unwrap_or_default();
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
     let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
-    let parts = [face.title.as_str(), project.trim(), from, spoken(face.state), pinned, beside, muted];
+    let parts =
+        [face.title.as_str(), project.trim(), branch.as_str(), from, spoken(face.state), pinned, beside, muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -182,6 +198,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .number_of_lines(1_u32);
         let (computer, agents) =
             (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
+        let branch = move || face.with(custom_worktree_branch);
         let holds = move || face.with(|face| face.holds.clone());
 
         let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
@@ -204,7 +221,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .on_press(on_press)
                 .child(top)
                 .child(name)
-                .child(place(computer, holds, agents, small).mt_1());
+                .child(place(computer, branch, holds, agents, small).mt_1());
             let settle = when(settles, move || {
                 small_icon_button(Icon::Settle, || "Settle".into())
                     .absolute()
@@ -371,7 +388,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .on_press(on_row_press)
             .child(top)
             .child(name)
-            .child(place(computer, holds, agents, small).mt_1());
+            .child(place(computer, branch, holds, agents, small).mt_1());
 
         let foreground = view()
             .bind_translate_x(&clamped_x)
@@ -481,10 +498,18 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .number_of_lines(1_u32)
         .flex_shrink(1.0)
         .min_w(px(0.0));
-    let id = label(move || face.with(|face| face.id.clone()), small)
+    let own_worktree = move || {
+        face.with(|face| face.worktree_branch.as_deref().is_some_and(|b| is_own_worktree_branch(&face.id, b)))
+    };
+    let id_branch = when(own_worktree, || icon(Icon::Branch, 11.0).flex_shrink_0());
+    let id = view()
+        .flex_row()
         .flex_shrink_0()
-        .tabular_nums()
-        .text_color(|| theme().muted_foreground.opacity(0.7));
+        .items_center()
+        .gap_0p5()
+        .text_color(|| theme().muted_foreground.opacity(0.7))
+        .child(id_branch)
+        .child(label(move || face.with(|face| face.id.clone()), small).tabular_nums());
     let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
     let origin = when(
         move || from_id().is_some(),
@@ -612,13 +637,34 @@ fn spoken_agents(agents: &[SharedString]) -> Option<String> {
     }
 }
 
-/// Where a session runs: its computer and what it holds there, and its agent(s) at the end.
+/// Where a session runs: its computer, any custom worktree branch and what it holds there, and its
+/// agent(s) at the end.
 fn place(
     computer: impl Fn() -> SharedString + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
     holds: impl Fn() -> SharedString + Copy + 'static,
     agents: impl Fn() -> Vec<SharedString> + Copy + 'static,
     size: Type,
 ) -> View {
+    let on_branch = when(
+        move || branch().is_some(),
+        move || {
+            view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .child(label("\u{00b7}", size).flex_shrink_0())
+                .child(icon(Icon::Branch, 11.0).flex_shrink_0())
+                .child(
+                    label(move || branch().unwrap_or_default(), size)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+        },
+    );
     let held = when(
         move || !holds().is_empty(),
         move || {
@@ -632,8 +678,9 @@ fn place(
         .min_w(px(0.0))
         .items_center()
         .gap_1p5()
-        .child(icon(Icon::Computer, 14.0))
+        .child(icon(Icon::Computer, 14.0).flex_shrink_0())
         .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+        .child(on_branch)
         .child(held);
     let marks = computed(move || agent_icons(&agents()));
     let by = dynamic(move || {
@@ -642,6 +689,9 @@ fn place(
     });
     let spoken = move || {
         let mut said = computer().to_string();
+        if let Some(branch) = branch() {
+            said.push_str(&format!(", branch {branch}"));
+        }
         if !holds().is_empty() {
             said.push_str(&format!(", holds {}", holds()));
         }
@@ -953,6 +1003,7 @@ mod tests {
             state: SessionState::Running,
             folders: vec!["Alton".into()],
             id: id.into(),
+            worktree_branch: None,
             from,
             title: title.into(),
             computer: "This Mac".into(),
@@ -993,6 +1044,7 @@ mod tests {
                 state: SessionState::Running,
                 folders: vec!["Alton".into()],
                 id: "w115".into(),
+                worktree_branch: None,
                 from: Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
                 title: "Composer caret fix verification".into(),
                 computer: "This Mac".into(),
@@ -1009,6 +1061,7 @@ mod tests {
                 state: SessionState::Running,
                 folders: vec!["Alton".into()],
                 id: "w114".into(),
+                worktree_branch: None,
                 from: None,
                 title: "Onboarding experience design".into(),
                 computer: "This Mac".into(),
@@ -1040,5 +1093,116 @@ mod tests {
         app.wait_for("id:session-w114").unwrap();
         app.wait_for("\u{2190} w65").unwrap();
         assert_eq!(app.screen().count("\u{2190} w65").unwrap(), 1);
+    }
+
+    #[test]
+    fn session_row_distinguishes_own_worktree_from_custom_branch() {
+        assert!(is_own_worktree_branch("w1187", "wt/w1187"));
+        assert!(is_own_worktree_branch("w1187", "alton/w1187"));
+        assert!(!is_own_worktree_branch("w1187", "wt/w1188"));
+        assert!(!is_own_worktree_branch("w1187", "fix/oauth"));
+        assert!(!is_own_worktree_branch("", "wt/"));
+
+        let mk = |id: &'static str, worktree_branch: Option<&'static str>| Face {
+            state: SessionState::Done,
+            folders: vec!["Homepage".into()],
+            id: id.into(),
+            worktree_branch: worktree_branch.map(SharedString::from),
+            from: None,
+            title: "Refine hero spacing".into(),
+            computer: "MacBook".into(),
+            agents: vec!["Antigravity".into()],
+            when: "2m".into(),
+            settles: false,
+            recedes: false,
+            holds: SharedString::default(),
+            muted: false,
+            pinned: false,
+            beside: false,
+        };
+
+        let own = mk("w1187", Some("wt/w1187"));
+        let legacy = mk("w1186", Some("alton/w1186"));
+        let custom = mk("w1185", Some("fix/oauth"));
+        let direct = mk("w1184", None);
+
+        assert_eq!(custom_worktree_branch(&own), None);
+        assert_eq!(custom_worktree_branch(&legacy), None);
+        assert_eq!(custom_worktree_branch(&custom), Some("fix/oauth".into()));
+        assert_eq!(custom_worktree_branch(&direct), None);
+
+        assert_eq!(row_name(&own), "Refine hero spacing, Homepage w1187, branch wt/w1187, Done");
+        assert_eq!(row_name(&custom), "Refine hero spacing, Homepage w1185, branch fix/oauth, Done");
+        assert_eq!(row_name(&direct), "Refine hero spacing, Homepage w1184, Done");
+
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn BranchRowHarness() -> impl IntoElement {
+            let mk_face = |id: &'static str, title: &'static str, worktree_branch: Option<&'static str>| {
+                move || Face {
+                    state: SessionState::Done,
+                    folders: vec!["Homepage".into()],
+                    id: id.into(),
+                    worktree_branch: worktree_branch.map(SharedString::from),
+                    from: None,
+                    title: title.into(),
+                    computer: "MacBook".into(),
+                    agents: vec!["Antigravity".into()],
+                    when: "2m".into(),
+                    settles: false,
+                    recedes: false,
+                    holds: SharedString::default(),
+                    muted: false,
+                    pinned: false,
+                    beside: false,
+                }
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .w(px(300.0))
+                    .p_2()
+                    .gap_2()
+                    .child(SessionRow(mk_face("w1187", "Own worktree", Some("wt/w1187"))).listed(
+                        "session-w1187",
+                        || false,
+                        || {},
+                        || {},
+                    ))
+                    .child(SessionRow(mk_face("w1185", "Custom branch", Some("fix/oauth"))).listed(
+                        "session-w1185",
+                        || false,
+                        || {},
+                        || {},
+                    ))
+                    .child(SessionRow(mk_face("w1184", "Direct folder", None)).listed(
+                        "session-w1184",
+                        || false,
+                        || {},
+                        || {},
+                    ))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<BranchRowHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w1187").unwrap();
+        app.wait_for("id:session-w1185").unwrap();
+        app.wait_for("id:session-w1184").unwrap();
+        app.wait_for("text:/^fix\\/oauth$/").unwrap();
+        assert_eq!(app.screen().count("text:/^wt\\/w1187$/").unwrap(), 0, "own branch shows icon + id, not wt/ prefix");
+        let custom_branch = app.screen().layout("text:/^fix\\/oauth$/").unwrap().expect("custom branch has layout");
+        let custom_row = app.screen().layout("id:session-w1185").unwrap().expect("custom row has layout");
+        assert!(custom_branch.bounds.size.width.0 > 0.0, "custom branch has positive width");
+        assert!(
+            custom_branch.bounds.origin.x.0 + custom_branch.bounds.size.width.0
+                <= custom_row.bounds.origin.x.0 + custom_row.bounds.size.width.0,
+            "custom branch stays within the 300px sidebar row"
+        );
     }
 }

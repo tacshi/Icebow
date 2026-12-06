@@ -5,6 +5,7 @@ mod composer;
 mod mention;
 mod menu;
 mod picker;
+mod role;
 mod spell;
 
 pub use agent::{AgentMenu, Choosable, Taker};
@@ -13,6 +14,7 @@ pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use picker::{Computer, Place, WherePicker};
+pub use role::{RoleAgentChoice, RoleRouteBar};
 
 use std::{path::PathBuf, rc::Rc};
 

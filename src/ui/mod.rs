@@ -40,7 +40,8 @@ pub(crate) use layout::{
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
-    Place, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list, quotes_going,
+    Place, RoleAgentChoice, RoleRouteBar, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list,
+    quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{

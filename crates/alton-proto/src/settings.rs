@@ -167,22 +167,21 @@ impl AgentQuota {
         })
     }
 
-    /// Windows to surface in the collapsed quota strip:
-    /// all 5-hour windows (`window_mins == 300`) when any exist, otherwise
-    /// all weekly windows (`window_mins == 10_080`) when any exist, otherwise
-    /// the single binding window (if any).
-    pub fn summary_windows(&self) -> Vec<&QuotaWindow> {
-        let five_hour: Vec<&QuotaWindow> =
-            self.windows.iter().filter(|window| window.window_mins == FIVE_HOUR_MINS).collect();
-        if !five_hour.is_empty() {
-            return five_hour;
-        }
-        let weekly: Vec<&QuotaWindow> =
-            self.windows.iter().filter(|window| window.window_mins == WEEKLY_MINS).collect();
-        if !weekly.is_empty() {
-            return weekly;
-        }
-        self.binding_window().into_iter().collect()
+    /// The single window to surface in the collapsed quota strip and tray summary:
+    /// prefers a 5-hour window (`window_mins == 300`, preferring Gemini when an agent exposes
+    /// multiple model pools such as Antigravity), otherwise a weekly window
+    /// (`window_mins == 10_080`, same preference), otherwise the single binding window.
+    pub fn summary_window(&self) -> Option<&QuotaWindow> {
+        let pick = |mins: u64| {
+            let mut matching = self.windows.iter().filter(|window| window.window_mins == mins);
+            let first = matching.next()?;
+            if is_gemini_window(first) {
+                Some(first)
+            } else {
+                matching.find(|window| is_gemini_window(window)).or(Some(first))
+            }
+        };
+        pick(FIVE_HOUR_MINS).or_else(|| pick(WEEKLY_MINS)).or_else(|| self.binding_window())
     }
 
     /// The one window a compact glance shows for an agent running `model`. It comes from the pool
@@ -216,6 +215,16 @@ impl AgentQuota {
 
 const FIVE_HOUR_MINS: u64 = 300;
 const WEEKLY_MINS: u64 = 10_080;
+
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn is_gemini_window(window: &QuotaWindow) -> bool {
+    window.pool.eq_ignore_ascii_case("gemini")
+        || starts_with_ignore_ascii_case(&window.id, "gemini")
+        || starts_with_ignore_ascii_case(&window.label, "gemini")
+}
 
 /// One rolling or fixed quota window, normalized to remaining percentage (0..=100).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -691,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_windows_prefers_all_five_hour_then_weekly_then_binding() {
+    fn summary_window_prefers_gemini_five_hour_then_weekly_then_binding() {
         let single_5h = AgentQuota {
             windows: vec![
                 QuotaWindow {
@@ -713,7 +722,7 @@ mod tests {
             ],
             ..AgentQuota::default()
         };
-        assert_eq!(single_5h.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec!["5h"]);
+        assert_eq!(single_5h.summary_window().map(|w| w.id.as_str()), Some("5h"));
 
         let multi_5h = AgentQuota {
             windows: vec![
@@ -752,10 +761,30 @@ mod tests {
             ],
             ..AgentQuota::default()
         };
-        assert_eq!(
-            multi_5h.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
-            vec!["gemini-5h", "claude-5h"]
-        );
+        assert_eq!(multi_5h.summary_window().map(|w| w.id.as_str()), Some("gemini-5h"));
+
+        let claude_first = AgentQuota {
+            windows: vec![
+                QuotaWindow {
+                    id: "3p-5h".into(),
+                    label: "Claude/GPT · 5-hour".into(),
+                    remaining_pct: 100,
+                    window_mins: 300,
+                    pool: "Claude/GPT".into(),
+                    ..Default::default()
+                },
+                QuotaWindow {
+                    id: "gemini-5h".into(),
+                    label: "Gemini · 5-hour".into(),
+                    remaining_pct: 91,
+                    window_mins: 300,
+                    pool: "Gemini".into(),
+                    ..Default::default()
+                },
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(claude_first.summary_window().map(|w| w.id.as_str()), Some("gemini-5h"));
 
         let weekly_only = AgentQuota {
             windows: vec![QuotaWindow {
@@ -768,7 +797,7 @@ mod tests {
             }],
             ..AgentQuota::default()
         };
-        assert_eq!(weekly_only.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), vec!["7d"]);
+        assert_eq!(weekly_only.summary_window().map(|w| w.id.as_str()), Some("7d"));
 
         let session_fallback = AgentQuota {
             windows: vec![QuotaWindow {
@@ -782,10 +811,7 @@ mod tests {
             spent: true,
             ..AgentQuota::default()
         };
-        assert_eq!(
-            session_fallback.summary_windows().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
-            vec!["session"]
-        );
+        assert_eq!(session_fallback.summary_window().map(|w| w.id.as_str()), Some("session"));
     }
 
     fn window(id: &str, pool: &str, models: &[&str], remaining_pct: u8, window_mins: u64) -> QuotaWindow {

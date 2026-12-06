@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -42,21 +42,32 @@ impl KnownAgent {
             packed: "antigravity".to_owned(),
             args: vec!["acp".to_owned()],
         };
-        let known = |id: &str, name: &str, command: &[&str], listed: Listing| KnownAgent {
+        let known = |id: &str, name: &str, command: &[&str], listed: Option<Listing>| KnownAgent {
             id: id.to_owned(),
             name: name.to_owned(),
             command: command.iter().map(|part| (*part).to_owned()).collect(),
             found: command.first().is_some_and(|program| on_path(program).is_some()),
-            listed: Some(listed),
+            listed,
         };
+        let listed = |id: &str, name: &str, command: &[&str], listing: Listing| known(id, name, command, Some(listing));
+        let local = |id: &str, name: &str, command: &[&str]| known(id, name, command, None);
         vec![
-            known("claude-agent-acp", "Claude Code", &["claude-agent-acp"], registry("claude-acp")),
-            known("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
-            known("agy", "Antigravity", &["agy", "acp"], agy),
-            known("opencode", "OpenCode", &["opencode", "acp"], registry("opencode")),
-            known("gemini", "Gemini CLI", &["gemini", "--acp"], registry("gemini")),
-            known("copilot", "GitHub Copilot", &["copilot", "--acp"], registry("github-copilot")),
-            known("pi", "Pi", &["pi", "--acp"], registry("pi")),
+            listed("claude-agent-acp", "Claude Code", &["claude-agent-acp"], registry("claude-acp")),
+            listed("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
+            listed("agy", "Antigravity", &["agy", "acp"], agy),
+            listed("opencode", "OpenCode", &["opencode", "acp"], registry("opencode")),
+            listed("gemini", "Gemini CLI", &["gemini", "--acp"], registry("gemini")),
+            listed("copilot", "GitHub Copilot", &["copilot", "--acp"], registry("github-copilot-cli")),
+            listed("pi-acp", "Pi", &["pi-acp"], registry("pi-acp")),
+            listed(
+                "droid",
+                "Factory Droid",
+                &["droid", "exec", "--output-format", "acp-daemon"],
+                registry("factory-droid"),
+            ),
+            listed("amp-acp", "Amp", &["amp-acp"], registry("amp-acp")),
+            local("traecli", "Trae", &["traecli", "acp", "serve"]),
+            local("omp", "OMP", &["omp", "acp"]),
         ]
     }
 }
@@ -104,6 +115,7 @@ impl Default for AgentPrefs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedStart {
     command: Vec<String>,
+    env: BTreeMap<String, String>,
     active_source: AgentSource,
     active_path: String,
     prefer_global_cli: bool,
@@ -173,36 +185,41 @@ fn resolve_agent(
     prefs: &AgentPrefs,
 ) -> (Option<(String, Vec<String>)>, Option<ResolvedStart>) {
     let global = resolve_global(agent);
-    let managed = installed.map(|i| (i.command.first().cloned().unwrap_or_default(), i.command.clone()));
+    let managed = installed.map(|i| (i.command.first().cloned().unwrap_or_default(), i.command.clone(), i.env.clone()));
     let configured = prefs.sources.get(&agent.id).copied().unwrap_or(AgentSource::Auto);
-    let make = |active_source: AgentSource, (active_path, command): (String, Vec<String>)| ResolvedStart {
-        command,
-        active_source,
-        active_path,
-        prefer_global_cli: match active_source {
-            AgentSource::Global | AgentSource::Custom => true,
-            AgentSource::Managed => false,
-            AgentSource::Auto => prefs.prefer_global,
-        },
+    let make = |active_source: AgentSource,
+                (active_path, command, env): (String, Vec<String>, BTreeMap<String, String>)| {
+        ResolvedStart {
+            command,
+            env,
+            active_source,
+            active_path,
+            prefer_global_cli: match active_source {
+                AgentSource::Global | AgentSource::Custom => true,
+                AgentSource::Managed => false,
+                AgentSource::Auto => prefs.prefer_global,
+            },
+        }
     };
+    let with_empty = |(path, command): (String, Vec<String>)| (path, command, BTreeMap::new());
     let resolved = match configured {
         AgentSource::Auto => {
             if prefs.prefer_global {
                 global
                     .clone()
-                    .map(|g| make(AgentSource::Global, g))
+                    .map(|g| make(AgentSource::Global, with_empty(g)))
                     .or_else(|| managed.map(|m| make(AgentSource::Managed, m)))
             } else {
                 managed
                     .map(|m| make(AgentSource::Managed, m))
-                    .or_else(|| global.clone().map(|g| make(AgentSource::Global, g)))
+                    .or_else(|| global.clone().map(|g| make(AgentSource::Global, with_empty(g))))
             }
         }
-        AgentSource::Global => global.clone().map(|g| make(AgentSource::Global, g)),
+        AgentSource::Global => global.clone().map(|g| make(AgentSource::Global, with_empty(g))),
         AgentSource::Managed => managed.map(|m| make(AgentSource::Managed, m)),
         AgentSource::Custom => {
             let raw = prefs.custom_paths.get(&agent.id).map(String::as_str).unwrap_or_default();
-            resolve_custom(agent, raw).map(|c| make(AgentSource::Custom, c))
+            resolve_custom(agent, raw).map(|c| make(AgentSource::Custom, with_empty(c)))
         }
     };
     (global, resolved)
@@ -296,6 +313,23 @@ impl Agents {
 
     pub(crate) fn first_enabled(&self, disabled: &HashSet<String>) -> Option<(String, Vec<String>)> {
         self.known.iter().filter(|agent| !disabled.contains(&agent.id)).find_map(|agent| self.started(agent))
+    }
+
+    pub(crate) fn first_enabled_id(&self, disabled: &HashSet<String>) -> Option<String> {
+        self.known
+            .iter()
+            .filter(|agent| !disabled.contains(&agent.id))
+            .find(|agent| self.resolve(agent).is_some())
+            .map(|agent| agent.id.clone())
+    }
+
+    pub(crate) fn env_of(&self, id: &str) -> BTreeMap<String, String> {
+        self.known
+            .iter()
+            .find(|agent| agent.id == id)
+            .and_then(|agent| self.resolve(agent))
+            .map(|resolved| resolved.env)
+            .unwrap_or_default()
     }
 
     pub(crate) fn can_sign_out(&self, id: &str) -> bool {
@@ -743,7 +777,11 @@ mod tests {
                 ("OpenCode", "opencode acp".to_owned()),
                 ("Gemini CLI", "gemini --acp".to_owned()),
                 ("GitHub Copilot", "copilot --acp".to_owned()),
-                ("Pi", "pi --acp".to_owned()),
+                ("Pi", "pi-acp".to_owned()),
+                ("Factory Droid", "droid exec --output-format acp-daemon".to_owned()),
+                ("Amp", "amp-acp".to_owned()),
+                ("Trae", "traecli acp serve".to_owned()),
+                ("OMP", "omp acp".to_owned()),
             ]
         );
         let registry = |id: &str| Some(Listing::Registry { registry: ACP_REGISTRY.to_owned(), id: id.to_owned() });
@@ -758,8 +796,12 @@ mod tests {
         );
         assert_eq!(known[3].listed, registry("opencode"));
         assert_eq!(known[4].listed, registry("gemini"));
-        assert_eq!(known[5].listed, registry("github-copilot"));
-        assert_eq!(known[6].listed, registry("pi"));
+        assert_eq!(known[5].listed, registry("github-copilot-cli"));
+        assert_eq!(known[6].listed, registry("pi-acp"));
+        assert_eq!(known[7].listed, registry("factory-droid"));
+        assert_eq!(known[8].listed, registry("amp-acp"));
+        assert_eq!(known[9].listed, None);
+        assert_eq!(known[10].listed, None);
     }
 
     #[test]
@@ -771,6 +813,10 @@ mod tests {
         assert_eq!(called("/opt/homebrew/bin/agy acp --add-dir /code/api").as_deref(), Some("Antigravity"));
         assert_eq!(called("npx @agentclientprotocol/codex-acp@2.12.1").as_deref(), Some("Codex"));
         assert_eq!(called("/opt/claude-agent-acp/claude-agent-acp").as_deref(), Some("Claude Code"));
+        assert_eq!(called("droid exec --output-format acp-daemon").as_deref(), Some("Factory Droid"));
+        assert_eq!(called("/usr/local/bin/amp-acp").as_deref(), Some("Amp"));
+        assert_eq!(called("traecli acp serve").as_deref(), Some("Trae"));
+        assert_eq!(called("omp acp").as_deref(), Some("OMP"));
         assert_eq!(called("/Users/agyeman/bin/quill-acp"), None);
         assert_eq!(called("legacy-acp"), None);
     }
@@ -799,6 +845,7 @@ mod tests {
         let managed = Installed {
             version: "1.5.22".into(),
             command: vec!["/home/user/.alton/agents/agy/1.5.22/agy".into(), "acp".into()],
+            env: BTreeMap::from([("AGY_MANAGED".into(), "1".into())]),
         };
 
         // Default: prefer_global = true -> picks global over managed.
