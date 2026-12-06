@@ -310,8 +310,67 @@ pub fn agent_spoken(
     }
 }
 
+/// The agent powering a leading `@role` in the Line, styled as a quiet borderless inline chip
+/// matching [`agent_chip`], with `· Auto` tucked inline when auto-selected.
+pub fn role_agent_chip(
+    handle: impl Fn() -> SharedString + Copy + 'static,
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    is_auto: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let spoken = role_agent_spoken(handle, agent, is_auto);
+    let scale = motion::press_scale(false);
+    let auto_badge = when(is_auto, move || {
+        view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(label("\u{00b7}", Type::Meta).text_color(|| theme().muted_foreground.opacity(0.65)))
+            .child(label("Auto", Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground))
+    });
+    let body = view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .child(
+            label(agent, Type::Step)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(|| theme().foreground),
+        )
+        .child(auto_badge);
+    menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), body, spoken)
+        .pl_1p5()
+        .pr_1p5()
+        .max_w(px(ROLE_AGENT_MOST))
+        .active(move |s| s.bg(|| theme().border.opacity(0.45)).text_color(|| theme().foreground).scale(scale))
+        .selected(open)
+        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+}
+
+pub fn role_agent_spoken(
+    handle: impl Fn() -> SharedString + Copy + 'static,
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    is_auto: impl Fn() -> bool + Copy + 'static,
+) -> impl Fn() -> SharedString + Copy + 'static {
+    move || {
+        let (handle, agent) = (handle(), agent());
+        if is_auto() {
+            format!("Agent for @{handle}: {agent} (Auto)").into()
+        } else {
+            format!("Agent for @{handle}: {agent}").into()
+        }
+    }
+}
+
 const LEAST_AGENT: f32 = 92.0;
 const AGENT_MOST: f32 = 340.0;
+const ROLE_AGENT_MOST: f32 = 260.0;
 const WHERE_MOST: f32 = 360.0;
 
 const BACKED: f32 = 0.88;
@@ -576,5 +635,13 @@ mod tests {
         assert_eq!(chosen(&[]), "Just chat");
         assert_eq!(chosen(&["Alton".into()]), "Alton");
         assert_eq!(chosen(&["Alton".into(), "aSnap".into()]), "Alton +1");
+    }
+
+    #[test]
+    fn role_agent_spoken_names_role_agent_and_auto_state() {
+        let auto = role_agent_spoken(|| "reviewer".into(), || "Claude Code".into(), || true);
+        assert_eq!(auto(), "Agent for @reviewer: Claude Code (Auto)");
+        let pinned = role_agent_spoken(|| "reviewer".into(), || "Codex".into(), || false);
+        assert_eq!(pinned(), "Agent for @reviewer: Codex");
     }
 }

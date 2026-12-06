@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use alton_proto::{Quote, RoleHookEvent, SessionId, SessionState};
-use nsh_base::{text_view, theme};
+use nsh_base::{ButtonElement, text_view, theme};
 use nsh_core::prelude::*;
 
 use super::{
@@ -11,7 +11,7 @@ use super::{
 use crate::{
     timeline::{RoleCard, RoleOfferCard, SpawnedCard},
     ui::{
-        button::focus_ring,
+        button::{Size, focus_ring, sized_button},
         icons::{Icon, icon, icon_of},
         line::Fill,
         motion,
@@ -33,6 +33,27 @@ pub(super) enum Tone {
     Quiet,
 }
 
+/// Semantic action shown on the trailing button of an [`AutomatedNotice`] card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CardAction {
+    /// Opens the sidecar or child session in the Right Stage.
+    Open,
+    /// Currently open beside the conversation in the Right Stage.
+    Viewing,
+    /// Runs an offered role hook.
+    Run,
+}
+
+impl CardAction {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            CardAction::Open => "Open",
+            CardAction::Viewing => "Viewing",
+            CardAction::Run => "Run",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AutomatedNotice {
     /// Short source name, e.g. `"PR Watch"`.
@@ -49,8 +70,8 @@ pub(super) struct AutomatedNotice {
     /// What leads the header, and the word at its end: PR Watch's eye and "Auto-woke".
     pub icon: Icon,
     pub tag: SharedString,
-    /// The word on the card's button when pressing it opens what the card is about.
-    pub opens: Option<SharedString>,
+    /// Action button shown in the header when pressing it runs or opens what the card is about.
+    pub action: Option<CardAction>,
 }
 
 impl AutomatedNotice {
@@ -65,7 +86,7 @@ impl AutomatedNotice {
             tone,
             icon: Icon::Eye,
             tag: SharedString::from("Auto-woke"),
-            opens: None,
+            action: None,
         }
     }
 }
@@ -114,7 +135,7 @@ pub(super) fn role_offer_notice(card: &RoleOfferCard, ran: bool) -> AutomatedNot
         prompt: card.ask.clone(),
         icon: Icon::At,
         tag: SharedString::from(if ran { "Ran" } else { "Offered" }),
-        opens: Some(SharedString::from(if ran { "Open" } else { "Run" })),
+        action: Some(if ran { CardAction::Open } else { CardAction::Run }),
         ..AutomatedNotice::new(if ran { Tone::Quiet } else { Tone::Live })
     }
 }
@@ -139,7 +160,7 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> A
         prompt: card.asked.clone(),
         icon: Icon::At,
         tag: SharedString::from(if read_only { "Read-only" } else { "" }),
-        opens: Some(SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" })),
+        action: Some(if status.is_some_and(|status| status.viewing) { CardAction::Viewing } else { CardAction::Open }),
         ..AutomatedNotice::new(tone)
     }
 }
@@ -176,9 +197,11 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
         SharedString::default()
     };
     let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
-    let opens = card
-        .here
-        .then(|| SharedString::from(if status.is_some_and(|status| status.viewing) { "Viewing" } else { "Open" }));
+    let action = card.here.then_some(if status.is_some_and(|status| status.viewing) {
+        CardAction::Viewing
+    } else {
+        CardAction::Open
+    });
     let icon = if card.agent.is_empty() { Icon::Agent } else { Icon::of_agent(&card.agent) };
     AutomatedNotice {
         source,
@@ -188,7 +211,7 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
         prompt: card.asked.clone(),
         icon,
         tag,
-        opens,
+        action,
         ..AutomatedNotice::new(tone)
     }
 }
@@ -364,6 +387,84 @@ fn badge_fg(tone: Tone) -> AdaptiveColor {
     }
 }
 
+/// Header action button for role, offer, and spawned-session cards.
+///
+/// Built on [`Size::Xs`] geometry so touch targets reach 44pt/48dp via hit-slop without stretching
+/// the header row into a tall block, with distinct visual and accessibility states for
+/// [`CardAction::Open`], [`CardAction::Viewing`], and [`CardAction::Run`].
+fn card_action_button(
+    action: impl Fn() -> CardAction + Copy + 'static,
+    source: impl Fn() -> SharedString + Copy + 'static,
+    open_it: Rc<dyn Fn()>,
+) -> ButtonElement {
+    let scale = motion::press_scale(false);
+    let viewing = move || action() == CardAction::Viewing;
+    let lead = when(
+        move || matches!(action(), CardAction::Viewing | CardAction::Run),
+        move || {
+            let glyph = move || match action() {
+                CardAction::Run => Icon::Run,
+                CardAction::Viewing | CardAction::Open => Icon::SideBySide,
+            };
+            icon_of(glyph, 12.0)
+        },
+    );
+    let trail = when(
+        move || action() == CardAction::Open,
+        || view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 12.0)),
+    );
+    sized_button(Size::Xs)
+        .border_1()
+        .style_when(move || action() == CardAction::Open, |s| s.pr_2())
+        .style_when(move || action() != CardAction::Open, |s| s.gap_1p5())
+        .bg(move || match action() {
+            CardAction::Open => theme().card,
+            CardAction::Viewing => tokens::ink(Ink::LiveWash),
+            CardAction::Run => theme().primary,
+        })
+        .border_color(move || match action() {
+            CardAction::Open => theme().border,
+            CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.20),
+            CardAction::Run => theme().primary,
+        })
+        .text_color(move || match action() {
+            CardAction::Open => theme().foreground,
+            CardAction::Viewing => tokens::ink(Ink::Live),
+            CardAction::Run => theme().primary_foreground,
+        })
+        .hover(move |s| {
+            s.bg(move || match action() {
+                CardAction::Open => theme().muted,
+                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.18),
+                CardAction::Run => tokens::ink(Ink::PrimaryHover),
+            })
+            .border_color(move || match action() {
+                CardAction::Open => theme().border,
+                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.28),
+                CardAction::Run => tokens::ink(Ink::PrimaryHover),
+            })
+        })
+        .active(move |s| {
+            s.bg(move || match action() {
+                CardAction::Open => theme().border,
+                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.26),
+                CardAction::Run => tokens::ink(Ink::PrimaryHover),
+            })
+            .scale(scale)
+        })
+        .selected(viewing)
+        .test_id(&format!("open-{}", untracked(source).trim_start_matches('@')))
+        .accessibility_label(move || Some(SharedString::from(format!("{} {}", action().label(), source()))))
+        .on_press(move || open_it())
+        .child(lead)
+        .child(
+            label(move || SharedString::from(action().label()), Type::Meta).number_of_lines(1).style_with(move |s| {
+                s.font_weight(if action() == CardAction::Open { FontWeight::MEDIUM } else { STRONG })
+            }),
+        )
+        .child(trail)
+}
+
 /// Option A + D: Left-aligned System Event Card for automated Alton wakes, with a semantic accent
 /// stripe, structured header + summary, and a collapsible prompt toggle.
 pub(super) fn automated_card(
@@ -381,7 +482,7 @@ pub(super) fn automated_card(
     let summary = move || notice().summary;
     let prompt = move || notice().prompt;
     let tag = move || notice().tag;
-    let opens = move || notice().opens.unwrap_or_default();
+    let action = move || notice().action.unwrap_or(CardAction::Open);
 
     let badge_view = when(
         move || badge().is_some(),
@@ -444,26 +545,11 @@ pub(super) fn automated_card(
                 .items_center()
                 .gap_2()
                 .flex_shrink_0()
-                .child(label(tag, Type::Micro).text_color(|| theme().muted_foreground))
-                .child(open_it.map(|open_it| {
-                    nsh_base::button()
-                        .flex_row()
-                        .items_center()
-                        .gap_0p5()
-                        .px_2()
-                        .py_0p5()
-                        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .bg(|| theme().muted)
-                        .text_color(|| theme().foreground)
-                        .hover(|s| s.bg(|| theme().accent))
-                        .focus_visible(focus_ring)
-                        .test_id(&format!("open-{}", untracked(source).trim_start_matches('@')))
-                        .accessibility_label(move || Some(SharedString::from(format!("{} {}", opens(), source()))))
-                        .on_press(move || open_it())
-                        .child(label(opens, Type::Micro).font_weight(STRONG))
-                        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 11.0)))
-                })),
+                .child(when(
+                    move || !tag().is_empty(),
+                    move || label(tag, Type::Micro).text_color(|| theme().muted_foreground),
+                ))
+                .child(open_it.map(|open_it| card_action_button(action, source, open_it))),
         );
 
     let toggle = nsh_base::button()
@@ -621,12 +707,12 @@ mod tests {
         assert_eq!(working.summary.as_ref(), "Reading store.rs");
         assert_eq!(working.prompt.as_ref(), "Review the changes");
         assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::At));
-        assert_eq!(working.opens.as_deref(), Some("Open"));
+        assert_eq!(working.action, Some(CardAction::Open));
 
         let done = role_notice(&card, Some(&status(SessionState::Done, "", true)));
         assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
         assert_eq!(done.summary.as_ref(), "Review the changes");
-        assert_eq!(done.opens.as_deref(), Some("Viewing"));
+        assert_eq!(done.action, Some(CardAction::Viewing));
     }
 
     #[test]
@@ -645,12 +731,12 @@ mod tests {
         assert_eq!(offered.summary.as_ref(), "Turn 2 changed 2 files (5 lines)");
         assert_eq!(offered.prompt.as_ref(), "Review the latest changes.");
         assert_eq!(
-            (offered.tag.as_ref(), offered.opens.as_deref(), offered.tone),
-            ("Offered", Some("Run"), Tone::Live)
+            (offered.tag.as_ref(), offered.action, offered.tone),
+            ("Offered", Some(CardAction::Run), Tone::Live)
         );
         let ran = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnPlanProposal, ..card.clone() }, true);
         assert_eq!(ran.subject.as_deref(), Some("On a plan"));
-        assert_eq!((ran.tag.as_ref(), ran.opens.as_deref(), ran.tone), ("Ran", Some("Open"), Tone::Quiet));
+        assert_eq!((ran.tag.as_ref(), ran.action, ran.tone), ("Ran", Some(CardAction::Open), Tone::Quiet));
         let ci = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnCiFail, ..card }, false);
         assert_eq!(ci.subject.as_deref(), Some("On CI fail"));
     }
@@ -680,7 +766,7 @@ mod tests {
         assert_eq!(working.tone, Tone::Live);
         assert_eq!(working.tag.as_ref(), "Swapped from Opus 4.6");
         assert_eq!(working.summary.as_ref(), "Reading errand/mod.rs");
-        assert_eq!(working.opens.as_deref(), Some("Open"));
+        assert_eq!(working.action, Some(CardAction::Open));
         assert_eq!(working.icon, Icon::Claude);
     }
 
@@ -690,5 +776,78 @@ mod tests {
         assert!(parse_automated("(note)\nPlease check this").is_none());
         assert!(parse_automated("(Alton PR Watch)").is_none());
         assert!(parse_automated("(Alton PR Watch)\n   ").is_none());
+    }
+
+    #[component]
+    fn NoticeHarness() -> impl IntoElement {
+        let body = || {
+            let action = signal(CardAction::Open);
+            let notice_card = move || AutomatedNotice {
+                source: SharedString::from("@reviewer"),
+                subject: Some(SharedString::from("Antigravity")),
+                summary: SharedString::from("Done."),
+                prompt: SharedString::from("Review the current changes."),
+                icon: Icon::At,
+                tag: SharedString::from("Read-only"),
+                action: Some(action.get()),
+                ..AutomatedNotice::new(Tone::Quiet)
+            };
+            let open_it: Rc<dyn Fn()> = Rc::new(move || {
+                action.update(|current| {
+                    *current = match *current {
+                        CardAction::Open => CardAction::Viewing,
+                        CardAction::Viewing => CardAction::Run,
+                        CardAction::Run => CardAction::Open,
+                    };
+                });
+            });
+            view().w(px(420.0)).child(automated_card(notice_card, |_| {}, view(), signal(false), Some(open_it)))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    #[test]
+    fn card_action_button_stays_compact_with_full_mobile_hit_targets_and_selected_viewing_state() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::button::mobile_hit_slop;
+
+        for (os, width, expected_h, min_hit) in
+            [(Os::MacOs, 900.0, 24.0, 24.0), (Os::Ios, 1024.0, 28.0, 44.0), (Os::Android, 400.0, 28.0, 48.0)]
+        {
+            let mut config = EngineConfig::new(Root::of::<NoticeHarness>());
+            config.environment.os = os;
+            config.viewport = nsh_core::Size::new(Points(width), Points(600.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:open-reviewer").unwrap();
+
+            for (expected_label, expected_selected) in [("Open", false), ("Viewing", true), ("Run", false)] {
+                app.wait_for(expected_label).unwrap();
+                let size = app.screen().layout("id:open-reviewer").unwrap().unwrap().bounds.size;
+                assert!(
+                    (size.height.0 - expected_h).abs() < 0.5,
+                    "{os:?} {expected_label} visual height should be {expected_h}, got {}",
+                    size.height.0
+                );
+                if os != Os::MacOs {
+                    let slop = mobile_hit_slop(size.height.0, min_hit);
+                    let hit_w = size.width.0 + slop.left.0 + slop.right.0;
+                    let hit_h = size.height.0 + slop.top.0 + slop.bottom.0;
+                    assert!(
+                        hit_w >= min_hit && hit_h >= min_hit,
+                        "{os:?} {expected_label} hit target should be >= {min_hit}, got {hit_w}x{hit_h}"
+                    );
+                }
+                assert!(app.screen().matches(&format!("label:{expected_label} @reviewer")).unwrap());
+                assert_eq!(app.screen().selected("id:open-reviewer").unwrap(), expected_selected);
+                app.press("id:open-reviewer").unwrap();
+            }
+        }
     }
 }
