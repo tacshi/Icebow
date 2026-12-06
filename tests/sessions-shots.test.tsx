@@ -104,6 +104,8 @@ for (const size of sizes) {
       await app.press("label:Where: Just chat");
       await app.waitFor("label:tide-tables");
       await app.press("label:tide-tables");
+      await app.waitFor("label:Where: tide-tables");
+      await app.press("label:Where: tide-tables");
       await app.waitFor("label:tide-tables, chosen");
       await app.screenshot(`out/sessions-${name}-picker.png`);
       await app.press("label:Where: tide-tables");
@@ -184,7 +186,7 @@ for (const shot of [
     await app.press("label:Where: Just chat");
     await app.waitFor("label:tide-tables");
     await app.press("label:tide-tables");
-    await app.press("label:Where: tide-tables");
+    await app.waitFor("label:Where: tide-tables");
     await app.type(line, "Please note it: Wednesday's high water, and Tuesday's corrected.");
     await app.press("label:Send");
     await app.waitFor("id:open-results");
@@ -211,7 +213,7 @@ for (const colorScheme of schemes) {
     await app.press("label:Where: Just chat");
     await app.waitFor("label:tide-tables");
     await app.press("label:tide-tables");
-    await app.press("label:Where: tide-tables, branch main");
+    await app.waitFor("label:Where: tide-tables, branch main");
     await app.type(line, "Please note it and deliver the build");
     await app.press("label:Send");
     await app.waitFor("id:open-results");
@@ -243,7 +245,7 @@ test("a request, computer, light", async () => {
   await app.press("label:Where: Just chat");
   await app.waitFor("label:tide-tables");
   await app.press("label:tide-tables");
-  await app.press("label:Where: tide-tables");
+  await app.waitFor("label:Where: tide-tables");
   await app.type(line, "Add Thursday to tides.csv: high 06:40, low 12:55.");
   await app.press("label:Send");
   await eventually(app, "text:/^Yes$/");

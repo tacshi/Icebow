@@ -58,7 +58,6 @@ for (const size of sizes) {
       await app.screenshot(`out/settings-${name}-where.png`);
       await app.press("label:windows-build");
       await app.waitFor("label:Where: windows-build, on The studio PC");
-      await app.press("label:Where: windows-build, on The studio PC");
       await app.wait(300);
       await app.type(line, `Build the Windows version and deliver it (${name})`);
       await app.press("label:Send");
