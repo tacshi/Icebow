@@ -570,6 +570,66 @@ rl.on('line', (line) => {
             .unwrap();
     assert!(after_allow.iter().any(|p| p.id == "quick-audit" && p.enabled));
 
+    // Verify in the live daemon that a sandboxed plugin attempting to connect to `altond.sock`
+    // (even with `filesystem: "host"` and `network: true`) is refused by the OS sandbox.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let sock_probe_dir = ext_dir.join("sock-probe");
+        std::fs::create_dir_all(&sock_probe_dir).unwrap();
+        std::fs::write(
+            sock_probe_dir.join("alton-plugin.json"),
+            r#"{
+                "id": "sock-probe",
+                "name": "Socket Probe",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "probe.mjs"] },
+                "permissions": { "filesystem": "host", "network": true }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sock_probe_dir.join("probe.mjs"),
+            r#"import net from "node:net";
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "alton.initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "alton-plugin/1" } }) + "\n");
+  } else if (msg.method === "canvas.call") {
+    const sock = net.createConnection(msg.params.params.sock);
+    sock.on("connect", () => {
+      sock.destroy();
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { connected: true } }) + "\n");
+    });
+    sock.on("error", (err) => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { connected: false, code: err.code || String(err) } }) + "\n");
+    });
+  }
+});
+"#,
+        )
+        .unwrap();
+        alton_client::ask_once(&home, Call::AddPlugin { path: sock_probe_dir.to_string_lossy().into_owned() }).unwrap();
+        let sock_target = home.join("altond.sock");
+        let probe_ans = alton_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "sock-probe".into(),
+                session: None,
+                canvas: None,
+                call_id: "sp1".into(),
+                method: "dial".into(),
+                params: json!({ "sock": sock_target.to_string_lossy() }),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            probe_ans["result"]["connected"], false,
+            "sandboxed plugin must be refused when dialing live altond.sock: {probe_ans}"
+        );
+    }
+
     drop(client);
     drop(running2);
     let _ = std::fs::remove_dir_all(&home);

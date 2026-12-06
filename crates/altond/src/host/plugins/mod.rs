@@ -195,7 +195,13 @@ impl PluginSlot {
             } else {
                 Vec::new()
             },
-            trouble: scope.trouble().to_owned(),
+            trouble: if !scope.trouble().is_empty() {
+                scope.trouble().to_owned()
+            } else if self.enabled && matches!(self.manifest.tier, PluginTier::Subprocess | PluginTier::Mcp) {
+                sandbox::availability_trouble().unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            },
             scorecard: scope.scorecard(),
         }
     }

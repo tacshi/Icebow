@@ -99,6 +99,41 @@ pub(super) fn sandbox_disabled_by_env() -> bool {
 
 /// Wraps `(program, args)` in an OS sandbox matching `permissions`. Fails closed unless the host
 /// operator explicitly opted into unsandboxed execution via `ALTON_PLUGIN_SANDBOX=off`.
+///
+/// The OS sandbox socket/path deny is the primary guard protecting `altond.sock`; Unix peer-cred
+/// PGID matching in `LocalDoor` acts as defense-in-depth.
+pub(super) fn availability_trouble() -> Option<&'static str> {
+    if sandbox_disabled_by_env() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if macos_seatbelt_available() {
+            None
+        } else {
+            Some(
+                "Plugin OS sandbox (`sandbox-exec`) is unavailable; set `ALTON_PLUGIN_SANDBOX=off` to allow unsandboxed subprocess and MCP plugins.",
+            )
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if linux_bwrap_path().is_some() {
+            None
+        } else {
+            Some(
+                "Plugin OS sandbox (`bwrap`) is unavailable; install bubblewrap or set `ALTON_PLUGIN_SANDBOX=off` to allow unsandboxed subprocess and MCP plugins.",
+            )
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Some(
+            "Subprocess and MCP plugins require an OS sandbox, which is unavailable on Windows; set `ALTON_PLUGIN_SANDBOX=off` on this host to allow them to run unsandboxed.",
+        )
+    }
+}
+
 pub(super) fn wrap_command(
     program: &str,
     args: &[String],
@@ -530,6 +565,16 @@ mod tests {
             .output()
             .unwrap();
         assert!(!denied_sec.status.success(), "sandboxed plugin must not execute /usr/bin/security");
+
+        // Connecting to altond.sock inside alton_home is denied even with network: true:
+        let sock_path = alton_home.join("altond.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+        let denied_sock = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/usr/bin/nc", "-U", "-G", "1", "-z"])
+            .arg(&sock_path)
+            .output()
+            .unwrap();
+        assert!(!denied_sock.status.success(), "sandboxed plugin must be refused when connecting to altond.sock");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
