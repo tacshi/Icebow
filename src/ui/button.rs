@@ -185,6 +185,17 @@ pub fn icon_text_button(
     dressed(variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
 }
 
+pub fn icon_text_button_of(
+    variant: Variant,
+    size: Size,
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    content: impl IntoReactive<SharedString>,
+) -> ButtonElement {
+    dressed(nsh_base::button(), variant, size)
+        .child(icon_of(glyph, size.icon()))
+        .child(label_text(content, variant, size))
+}
+
 fn square(element: ButtonElement) -> ButtonElement {
     let scale = motion::press_scale(true);
     let side = tokens::control();
