@@ -278,9 +278,11 @@ fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quo
     assert_eq!(app.screen().input_text(quote_field)?, Some("why!"));
 
     app.press("label:Quote it")?;
-    app.wait_for_gone("id:file-view", GONE)?;
     app.wait_for("text:/^“echo selected”$/")?;
     app.wait_for("text:/^why!$/")?;
+    app.wait_for("id:stage >> id:file-view")?;
+    app.press("id:stage >> label:Close file")?;
+    app.wait_for_gone("id:file-view", GONE)?;
     Ok(())
 }
 

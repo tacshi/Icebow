@@ -38,14 +38,15 @@ fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), 
     results(&mut app)?;
     app.wait_for("label:Attached, 2 files")?;
     app.press("label:Attached, 2 files")?;
-    app.wait_for("label:Picture: Pasted image.png")?;
-    app.wait_for("label:Save tide notes.txt")?;
-    app.press("id:result >> label:Look at Pasted image.png")?;
+    app.wait_for("id:stage >> id:handed-files")?;
+    app.wait_for("id:stage >> label:Picture: Pasted image.png")?;
+    app.wait_for("id:stage >> label:Save tide notes.txt")?;
+    app.press("id:stage >> label:Look at Pasted image.png")?;
     app.wait_for("id:pictures")?;
     assert_eq!(app.screen().count("text:/^1 of 1$/")?, 0, "one picture over the window is not counted");
     app.press(BACK)?;
     app.wait_for_gone("id:pictures", GONE)?;
-    app.wait_for("label:Save tide notes.txt")?;
+    app.wait_for("id:stage >> label:Save tide notes.txt")?;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! A linked file (such as an Antigravity artifact like `walkthrough.md`, or a file from a
-//! session's folders) displayed whole on a page of its own, readable on any device.
+//! session's folders) hosted as a Right Stage [`Surface`], docking beside the conversation on
+//! desktop, expanding to full window on demand, and presenting as a sheet on phones.
 
 use std::time::Duration;
 
@@ -14,10 +15,11 @@ use nsh_core::{
 
 use crate::{
     desk::Desk,
-    host::Host,
+    host::OpenedFile,
+    stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, corner, ink, is_shell_language, note, reading_document, reply_card, result_frame,
-        small_icon_button, small_icon_button_of, waiting,
+        Corner, Icon, Ink, STRONG, Type, corner, icon_of, ink, is_shell_language, label, note, reading_document,
+        reply_card, small_icon_button, small_icon_button_of, waiting,
     },
 };
 
@@ -26,6 +28,17 @@ const CODE: f32 = 920.0;
 const CODE_FONT_SIZE: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
 const COPIED: Duration = Duration::from_millis(1500);
+
+/// Linked file viewer registered as a built-in [`Surface`] inside the Right Stage.
+pub(in crate::screens) struct FileSurface {
+    desk: Desk,
+}
+
+impl FileSurface {
+    pub(in crate::screens) fn new(desk: Desk) -> Self {
+        Self { desk }
+    }
+}
 
 /// Whether a Markdown link target points at a local/host file rather than a web address or anchor.
 pub(in crate::screens) fn is_file_link(url: &str) -> bool {
@@ -56,6 +69,16 @@ pub(in crate::screens) fn is_file_link(url: &str) -> bool {
 
 fn format_lines(lines: (u32, u32)) -> String {
     if lines.0 == lines.1 { format!("L{}", lines.0) } else { format!("L{}\u{2013}L{}", lines.0, lines.1) }
+}
+
+fn header_subtitle(name: &str, place: &str, lines: Option<(u32, u32)>) -> SharedString {
+    let same = place.is_empty() || place == name;
+    match (same, lines) {
+        (true, Some(lines)) => format_lines(lines).into(),
+        (true, None) => SharedString::default(),
+        (false, Some(lines)) => format!("{place} \u{b7} {}", format_lines(lines)).into(),
+        (false, None) => SharedString::from(place.to_owned()),
+    }
 }
 
 fn resolved_markdown(file: &ShownFile, from: Option<&str>) -> String {
@@ -91,179 +114,279 @@ fn line_decorations(lines: Option<(u32, u32)>) -> Vec<EditorDecoration> {
     vec![decoration]
 }
 
-fn code_editor_styles() -> EditorStyles {
+fn code_editor_styles(full: bool) -> EditorStyles {
     let mut styles = EditorStyles::default();
-    styles.gutter = Some(Style::from(StyleRefinement::default().pl(px(14.0)).pr(px(12.0))).into());
-    styles.content = Some(Style::from(StyleRefinement::default().pl(px(12.0)).pr(px(16.0)).py(px(12.0))).into());
+    if full {
+        styles.gutter = Some(Style::from(StyleRefinement::default().pl(px(14.0)).pr(px(12.0))).into());
+        styles.content = Some(Style::from(StyleRefinement::default().pl(px(12.0)).pr(px(16.0)).py(px(12.0))).into());
+    } else {
+        styles.gutter = Some(Style::from(StyleRefinement::default().pl(px(10.0)).pr(px(8.0))).into());
+        styles.content = Some(Style::from(StyleRefinement::default().pl(px(8.0)).pr(px(12.0)).py(px(10.0))).into());
+    }
     styles
 }
 
-/// The open file's page: Markdown artifacts rendered as prose with embedded pictures and quoting;
-/// code and plain text rendered with syntax highlighting and line numbers.
-pub(in crate::screens) fn screen(desk: Desk, host: Host) -> impl IntoElement {
-    when(
-        move || host.opened_file().is_some(),
-        move || {
-            let open = move || host.opened_file();
-            let name = move || open().map(|open| open.name).unwrap_or_default();
-            let of = move || -> SharedString {
-                let Some(open) = open() else { return SharedString::default() };
-                let Some(loaded) = open.loaded else { return "Opening\u{2026}".into() };
-                let place = host.written(&loaded.path);
-                match loaded.lines {
-                    Some(lines) => format!("{place} \u{b7} {}", format_lines(lines)).into(),
-                    None => place,
-                }
-            };
-            let copied = signal(false);
-            let last_path = stored(String::new());
-            effect(move || {
-                let now = open().map(|open| open.path).unwrap_or_default();
-                if last_path.replace(now.clone()) != now {
-                    copied.set(false);
-                }
-            });
-            let copy_btn = when(
-                move || open().is_some_and(|open| open.loaded.is_some()),
-                move || {
-                    small_icon_button_of(
-                        move || if copied.get() { Icon::Check } else { Icon::Copy },
-                        move || if copied.get() { "Copied".into() } else { "Copy".into() },
+fn file_key(open: &Option<(crate::host::Host, OpenedFile)>) -> String {
+    let Some((host, open)) = open else { return String::new() };
+    format!("{}:{}", host.place().home().display(), open.path)
+}
+
+fn after_quote(ctx: SurfaceContext) {
+    match ctx.presentation.get_untracked() {
+        Presentation::Sheet => ctx.stage.close_surface(&SurfaceId::file()),
+        Presentation::Full => {
+            ctx.stage.exit_full();
+            if is_desktop() {
+                ctx.field.focus();
+            }
+        }
+        Presentation::Docked | Presentation::SplitTop | Presentation::SplitBottom => {
+            if is_desktop() {
+                ctx.field.focus();
+            }
+        }
+    }
+}
+
+impl Surface for FileSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let desk = self.desk;
+        SurfaceSpec {
+            id: SurfaceId::file(),
+            scope: SurfaceScope::Host,
+            title: computed(move || {
+                desk.opened_file().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"))
+            }),
+            close_label: computed(|| SharedString::from("Close file")),
+            icon: Icon::File,
+            symbol: "doc.text",
+            min_width: 380.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(move || desk.opened_file().is_some()),
+            badge: computed(|| None),
+        }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let open = move || desk.opened_file();
+        let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"));
+        let subtitle = move || -> SharedString {
+            let Some((host, open)) = open() else { return SharedString::default() };
+            let Some(loaded) = open.loaded else { return "Opening\u{2026}".into() };
+            let place = host.written(&loaded.path);
+            header_subtitle(&open.name, &place, loaded.lines)
+        };
+        Some(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .pl_1p5()
+                .child(
+                    view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::File, 13.0)),
+                )
+                .child(
+                    label(name, Type::Meta).font_weight(STRONG).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(56.0)),
+                )
+                .child(when(
+                    move || !subtitle().is_empty(),
+                    move || {
+                        label(subtitle, Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(2.0)
+                            .min_w(px(0.0))
+                            .tabular_nums()
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let open = move || desk.opened_file();
+        let copied = signal(false);
+        let last_key = stored(String::new());
+        effect(move || {
+            let now = file_key(&open());
+            if last_key.replace(now.clone()) != now {
+                copied.set(false);
+            }
+        });
+        let run = when(
+            move || {
+                open()
+                    .and_then(|(_, open)| open.loaded)
+                    .is_some_and(|file| !file.markdown && !file.cut && is_shell_language(Some(&file.language)))
+            },
+            move || {
+                small_icon_button(Icon::Run, || "Run".into()).on_press(move || {
+                    if let Some((host, open)) = untracked(open)
+                        && let Some(file) = open.loaded
+                    {
+                        host.run(&open.session, file.text.into());
+                    }
+                })
+            },
+        );
+        let copy_btn = when(
+            move || open().is_some_and(|(_, open)| open.loaded.is_some()),
+            move || {
+                small_icon_button_of(
+                    move || if copied.get() { Icon::Check } else { Icon::Copy },
+                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
+                )
+                .on_press(move || {
+                    let Some(text) = untracked(open).and_then(|(_, open)| open.loaded.map(|loaded| loaded.text)) else {
+                        return;
+                    };
+                    drop(set_clipboard(text));
+                    copied.set(true);
+                    spawn(async move {
+                        timer(COPIED).await;
+                        let _ = copied.try_set(false);
+                    });
+                })
+            },
+        );
+        let open_editor = when(
+            move || {
+                open().is_some_and(|(host, open)| {
+                    open.loaded.is_some_and(|loaded| loaded.can_open || (host.elsewhere() && is_desktop()))
+                })
+            },
+            move || {
+                small_icon_button(Icon::External, move || {
+                    open().map(|(host, _)| desk.remote_open_label(host)).unwrap_or_else(|| "Open in editor".into())
+                })
+                .on_press(move || {
+                    if let Some((host, open)) = untracked(open) {
+                        let (target, line, text) = match open.loaded {
+                            Some(loaded) => {
+                                let line = loaded.lines.map(|(start, _)| start);
+                                let target = match line {
+                                    Some(start) => format!("{}#L{start}", loaded.path),
+                                    None => loaded.path,
+                                };
+                                (target, line, Some(loaded.text))
+                            }
+                            None => (open.path, None, None),
+                        };
+                        if host.elsewhere() && is_desktop() {
+                            desk.open_remote_path(host, &open.session, &target, line, text.as_deref());
+                        } else {
+                            host.open_file(&open.session, &target);
+                        }
+                    }
+                })
+            },
+        );
+        Some(view().flex_row().items_center().gap_1().child(run).child(copy_btn).child(open_editor).into_element())
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let open = move || desk.opened_file();
+        let is_full = move || ctx.presentation.get() == Presentation::Full;
+        let waits = when(move || open().is_some_and(|(_, open)| open.loaded.is_none()), || waiting("Opening\u{2026}"));
+        let content = when(
+            move || open().is_some_and(|(_, open)| open.loaded.is_some()),
+            move || {
+                let is_markdown =
+                    move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.markdown);
+                let cut = move || {
+                    when(
+                        move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
+                        || note("Only the start of this file shows here: the rest is too long to show at once."),
                     )
-                    .on_press(move || {
-                        let Some(text) = untracked(open).and_then(|open| open.loaded.map(|loaded| loaded.text)) else {
+                };
+                when(is_markdown, move || {
+                    let words = move || -> SharedString {
+                        let Some((host, open)) = open() else { return SharedString::default() };
+                        let Some(loaded) = open.loaded else { return SharedString::default() };
+                        let from = host.attached_from(&open.session);
+                        resolved_markdown(&loaded, from.as_deref()).into()
+                    };
+                    let prose = reading_document(
+                        words,
+                        move |quote| {
+                            if let Some((host, open)) = untracked(open) {
+                                host.ask_about(&open.session, quote);
+                                after_quote(ctx);
+                            }
+                        },
+                        move |command| {
+                            if let Some((host, open)) = untracked(open) {
+                                host.run(&open.session, command);
+                            }
+                        },
+                        move |all, first| {
+                            if let Some((host, _)) = untracked(open) {
+                                host.show_pictures(all, first, None);
+                            }
+                        },
+                    );
+                    scroll().flex_1().min_h(px(0.0)).child(
+                        view()
+                            .w_full()
+                            .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
+                            .style_when(move || !is_full(), |s| s.px_4().py_4().gap_3())
+                            .test_id("file-view")
+                            .child(cut())
+                            .child(prose),
+                    )
+                })
+                .otherwise(move || {
+                    let code_ref = component_ref::<Editor>();
+                    let scrolled_to = stored(None::<(String, (u32, u32))>);
+                    let scroll_to_target = move || {
+                        let Some((_, open)) = untracked(open) else { return };
+                        let Some(loaded) = open.loaded else { return };
+                        let Some(lines) = loaded.lines else {
+                            scrolled_to.replace(None);
                             return;
                         };
-                        drop(set_clipboard(text));
-                        copied.set(true);
+                        let key = (loaded.path, lines);
+                        if scrolled_to.with(|last| last.as_ref() == Some(&key)) {
+                            return;
+                        }
+                        scrolled_to.replace(Some(key));
                         spawn(async move {
-                            timer(COPIED).await;
-                            let _ = copied.try_set(false);
+                            next_frame().await;
+                            if let Some(api) = code_ref.api::<EditorApi>() {
+                                api.scroll_to_line(lines.0.saturating_sub(1));
+                            }
                         });
-                    })
-                },
-            );
-            let open_editor = when(
-                move || {
-                    open()
-                        .and_then(|open| open.loaded)
-                        .is_some_and(|loaded| loaded.can_open || (host.elsewhere() && is_desktop()))
-                },
-                move || {
-                    small_icon_button(Icon::External, move || desk.remote_open_label(host)).on_press(move || {
-                        if let Some(open) = untracked(open) {
-                            let (target, line, text) = match open.loaded {
-                                Some(loaded) => {
-                                    let line = loaded.lines.map(|(start, _)| start);
-                                    let target = match line {
-                                        Some(start) => format!("{}#L{start}", loaded.path),
-                                        None => loaded.path,
-                                    };
-                                    (target, line, Some(loaded.text))
-                                }
-                                None => (open.path, None, None),
-                            };
-                            if host.elsewhere() && is_desktop() {
-                                desk.open_remote_path(host, &open.session, &target, line, text.as_deref());
-                            } else {
-                                host.open_file(&open.session, &target);
-                            }
-                        }
-                    })
-                },
-            );
-            let run = when(
-                move || {
-                    open()
-                        .and_then(|open| open.loaded)
-                        .is_some_and(|file| !file.markdown && !file.cut && is_shell_language(Some(&file.language)))
-                },
-                move || {
-                    small_icon_button(Icon::Run, || "Run".into()).on_press(move || {
-                        if let Some(open) = untracked(open)
-                            && let Some(file) = open.loaded
-                        {
-                            host.run(&open.session, file.text.into());
-                        }
-                    })
-                },
-            );
-            let tools = view().flex_row().items_center().gap_1().child(run).child(copy_btn).child(open_editor);
-            let waits = when(move || open().is_some_and(|open| open.loaded.is_none()), || waiting("Opening\u{2026}"));
-            let content = when(
-                move || open().is_some_and(|open| open.loaded.is_some()),
-                move || {
-                    let is_markdown = move || open().and_then(|open| open.loaded).is_some_and(|loaded| loaded.markdown);
-                    let cut = move || {
-                        when(
-                            move || open().and_then(|open| open.loaded).is_some_and(|loaded| loaded.cut),
-                            || note("Only the start of this file shows here: the rest is too long to show at once."),
-                        )
                     };
-                    when(is_markdown, move || {
-                        let words = move || -> SharedString {
-                            let Some(open) = open() else { return SharedString::default() };
-                            let Some(loaded) = open.loaded else { return SharedString::default() };
-                            let from = host.attached_from(&open.session);
-                            resolved_markdown(&loaded, from.as_deref()).into()
-                        };
-                        let prose = reading_document(
-                            words,
-                            move |quote| {
-                                if let Some(open) = untracked(open) {
-                                    host.ask_about(&open.session, quote);
-                                }
-                            },
-                            move |command| {
-                                if let Some(open) = untracked(open) {
-                                    host.run(&open.session, command);
-                                }
-                            },
-                            move |all, first| host.show_pictures(all, first, None),
-                        );
-                        scroll().flex_1().min_h(px(0.0)).child(
-                            view()
-                                .w_full()
-                                .max_w(px(READING))
-                                .self_center()
-                                .px_5()
-                                .py_5()
-                                .gap_4()
-                                .test_id("file-view")
-                                .child(cut())
-                                .child(prose),
-                        )
-                    })
-                    .otherwise(move || {
-                        let code_ref = component_ref::<Editor>();
-                        let scrolled_to = stored(None::<(String, (u32, u32))>);
-                        let reveal = move |_: &Bounds<Points>| {
-                            let Some(loaded) = open().and_then(|open| open.loaded) else {
-                                return;
-                            };
-                            let Some(lines) = loaded.lines else {
-                                scrolled_to.replace(None);
-                                return;
-                            };
-                            let key = (loaded.path, lines);
-                            if scrolled_to.with(|last| last.as_ref() == Some(&key)) {
-                                return;
-                            }
-                            scrolled_to.replace(Some(key));
-                            spawn(async move {
-                                next_frame().await;
-                                if let Some(api) = code_ref.api::<EditorApi>() {
-                                    api.scroll_to_line(lines.0.saturating_sub(1));
-                                }
-                            });
-                        };
-                        let selection = signal(SharedString::default());
-                        let replying = signal(None::<SharedString>);
-                        let typed = signal(String::new());
-                        let close = move || {
+                    let reveal = move |_: &Bounds<Points>| scroll_to_target();
+                    let selection = signal(SharedString::default());
+                    let replying = signal(None::<SharedString>);
+                    let typed = signal(String::new());
+                    let last_code_key = stored(String::new());
+                    effect(move || {
+                        let current = open();
+                        let next_key = file_key(&current);
+                        if last_code_key.replace(next_key.clone()) != next_key {
+                            selection.set(SharedString::default());
                             replying.set(None);
                             typed.set(String::new());
-                        };
+                        }
+                        if current.as_ref().and_then(|(_, open)| open.loaded.as_ref()).and_then(|l| l.lines).is_some() {
+                            scroll_to_target();
+                        }
+                    });
+                    let close = move || {
+                        replying.set(None);
+                        typed.set(String::new());
+                    };
+                    let has_quote_bar =
+                        move || selection.with(|words| !words.is_empty()) || replying.with(Option::is_some);
+                    let quote_bar = when(has_quote_bar, move || {
                         let quote = when(
                             move || selection.with(|words| !words.is_empty()) && replying.with(Option::is_none),
                             move || {
@@ -278,7 +401,7 @@ pub(in crate::screens) fn screen(desk: Desk, host: Host) -> impl IntoElement {
                                     move || replying.get().unwrap_or_default(),
                                     typed,
                                     move || {
-                                        if let Some(open) = untracked(open)
+                                        if let Some((host, open)) = untracked(open)
                                             && let Some(words) = replying.get_untracked()
                                         {
                                             host.ask_about(
@@ -288,72 +411,88 @@ pub(in crate::screens) fn screen(desk: Desk, host: Host) -> impl IntoElement {
                                                     reply: typed.get_untracked().trim().to_owned(),
                                                 },
                                             );
-                                            host.close_file();
+                                            close();
+                                            after_quote(ctx);
                                         }
                                     },
                                     close,
                                 )
                             },
                         );
-                        let code = editor()
-                            .component_ref(&code_ref)
-                            .value(move || {
-                                open().and_then(|open| open.loaded).map(|loaded| SharedString::from(loaded.text))
-                            })
-                            .language(move || {
-                                open().and_then(|open| open.loaded).and_then(|loaded| code_language(&loaded))
-                            })
-                            .on_selection_change(move |_: &_| {
-                                if let Some(api) = code_ref.api::<EditorApi>() {
-                                    selection.set(api.selected_text().into());
-                                }
-                            })
-                            .read_only(true)
-                            .line_numbers(true)
-                            .folding(false)
-                            .active_line(false)
-                            .indent_guides(false)
-                            .scroll_beyond_last_line(EditorScrollBeyond::None)
-                            .font_size(px(CODE_FONT_SIZE))
-                            .line_height(px(CODE_LINE_HEIGHT))
-                            .decorations(move || {
-                                line_decorations(open().and_then(|open| open.loaded).and_then(|loaded| loaded.lines))
-                            })
-                            .styles(code_editor_styles)
-                            .accessibility_label(move || open().map(|open| open.name))
-                            .flex_1()
-                            .min_h(px(0.0));
-                        let card = view()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .rounded(|| corner(Corner::Medium))
-                            .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().muted)
-                            .overflow_hidden()
-                            .on_layout(reveal)
-                            .child(code);
                         view()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .w_full()
-                            .max_w(px(CODE))
-                            .self_center()
-                            .px_5()
-                            .py_5()
-                            .gap_4()
-                            .test_id("file-view")
-                            .child(cut())
-                            .child(card)
+                            .gap_2()
+                            .style_when(
+                                move || !is_full(),
+                                |s| s.px_3().py_2().border_t(px(1.0)).border_color(|| theme().border),
+                            )
                             .child(quote)
                             .child(reply)
-                    })
-                },
-            );
-            let body = view().flex_1().min_h(px(0.0)).child(waits).child(content);
-            result_frame(Icon::File, name, of, move || host.close_file(), tools, body)
-        },
-    )
+                    });
+                    let code = editor()
+                        .component_ref(&code_ref)
+                        .value(move || {
+                            open().and_then(|(_, open)| open.loaded).map(|loaded| SharedString::from(loaded.text))
+                        })
+                        .language(move || {
+                            open().and_then(|(_, open)| open.loaded).and_then(|loaded| code_language(&loaded))
+                        })
+                        .on_selection_change(move |_: &_| {
+                            if let Some(api) = code_ref.api::<EditorApi>() {
+                                selection.set(api.selected_text().into());
+                            }
+                        })
+                        .read_only(true)
+                        .line_numbers(true)
+                        .folding(false)
+                        .active_line(false)
+                        .indent_guides(false)
+                        .scroll_beyond_last_line(EditorScrollBeyond::None)
+                        .font_size(px(CODE_FONT_SIZE))
+                        .line_height(px(CODE_LINE_HEIGHT))
+                        .decorations(move || {
+                            line_decorations(open().and_then(|(_, open)| open.loaded).and_then(|loaded| loaded.lines))
+                        })
+                        .styles(move || code_editor_styles(is_full()))
+                        .accessibility_label(move || open().map(|(_, open)| open.name))
+                        .flex_1()
+                        .min_h(px(0.0));
+                    let cut_bar = when(
+                        move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
+                        move || {
+                            view()
+                                .style_when(
+                                    move || !is_full(),
+                                    |s| s.px_3().py_2().border_b(px(1.0)).border_color(|| theme().border),
+                                )
+                                .child(cut())
+                        },
+                    );
+                    let editor_frame = view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_hidden()
+                        .style_when(is_full, |s| {
+                            s.rounded(|| corner(Corner::Medium))
+                                .border_1()
+                                .border_color(|| theme().border)
+                                .bg(|| theme().muted)
+                        })
+                        .on_layout(reveal)
+                        .child(code);
+                    view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .style_when(is_full, |s| s.max_w(px(CODE)).self_center().px_5().py_5().gap_4())
+                        .test_id("file-view")
+                        .child(cut_bar)
+                        .child(editor_frame)
+                        .child(quote_bar)
+                })
+            },
+        );
+        view().flex_1().min_h(px(0.0)).relative().child(waits).child(content).into_element()
+    }
 }
 
 #[cfg(test)]
@@ -379,6 +518,14 @@ mod tests {
     fn line_ranges_format_single_and_multi_line_targets() {
         assert_eq!(format_lines((10, 10)), "L10");
         assert_eq!(format_lines((10, 20)), "L10\u{2013}L20");
+    }
+
+    #[test]
+    fn header_subtitle_avoids_repeating_bare_filename() {
+        assert_eq!(header_subtitle("notes.md", "notes.md", None).as_ref(), "");
+        assert_eq!(header_subtitle("notes.md", "notes.md", Some((10, 20))).as_ref(), "L10\u{2013}L20");
+        assert_eq!(header_subtitle("scope.rs", "src/scope.rs", None).as_ref(), "src/scope.rs");
+        assert_eq!(header_subtitle("scope.rs", "src/scope.rs", Some((42, 42))).as_ref(), "src/scope.rs \u{b7} L42");
     }
 
     #[test]

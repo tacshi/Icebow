@@ -10,11 +10,12 @@ use nsh_core::prelude::*;
 
 use super::{diff_comment, tray};
 use crate::{
+    desk::Desk,
     host::Host,
+    stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, Pick, Size, SwipeRule, Type, Variant, button, compact, corner, ink, label, note, open_in,
-        panes, pick, result_frame, result_frame_expandable, segmented, segmented_words, small_icon_button,
-        swipe_committed, waiting,
+        Corner, Icon, Ink, Pick, STRONG, Size, SwipeRule, Type, Variant, button, corner, icon_of, ink, label, note,
+        open_in, panes, pick, segmented, segmented_words, small_icon_button, swipe_committed, waiting,
     },
 };
 
@@ -50,56 +51,126 @@ impl ChangesState {
     }
 }
 
-pub(super) fn result(host: Host) -> impl IntoElement {
-    when(
-        move || host.shown().is_some(),
-        move || {
-            let state = ChangesState::new();
-            let build = move |full_screen: Option<bool>| {
-                let of = move || host.shown().and_then(|shown| host.session(&shown.session));
-                let files = move || {
-                    of().and_then(|session| session.changes).map(|changes| tray::files_in(&changes)).unwrap_or_default()
-                };
-                let shown = move || host.shown();
-                let places = move || {
-                    let openers = shown().map(|shown| shown.openers).unwrap_or_default();
-                    openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
-                };
-                let chosen = move || shown().and_then(|shown| shown.opener).map(SharedString::from);
-                let elsewhere = when(
-                    move || !places().is_empty(),
-                    move || open_in(places, chosen, move |opener: &SharedString| host.open_in(opener)),
-                );
-                let page = view()
+/// Session Changes / Diff viewer registered as a built-in [`Surface`] inside the Right Stage.
+pub(in crate::screens) struct ChangesSurface {
+    desk: Desk,
+}
+
+impl ChangesSurface {
+    pub(in crate::screens) fn new(desk: Desk) -> Self {
+        Self { desk }
+    }
+}
+
+impl Surface for ChangesSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let desk = self.desk;
+        SurfaceSpec {
+            id: SurfaceId::changes(),
+            scope: SurfaceScope::Host,
+            title: computed(|| SharedString::from("Changes")),
+            close_label: computed(|| SharedString::from("Close changes")),
+            icon: Icon::Changes,
+            symbol: "arrow.left.arrow.right",
+            min_width: 400.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(move || desk.opened_changes().is_some()),
+            badge: computed(move || {
+                let (host, shown) = desk.opened_changes()?;
+                let count = host.session(&shown.session)?.changes?.files as usize;
+                (count > 0).then_some(SurfaceBadge::Count(count))
+            }),
+        }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let files = move || -> SharedString {
+            let Some((host, shown)) = desk.opened_changes() else { return SharedString::default() };
+            host.session(&shown.session)
+                .and_then(|session| session.changes)
+                .map(|changes| tray::files_in(&changes))
+                .unwrap_or_default()
+        };
+        Some(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .pl_1p5()
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon_of(|| Icon::Changes, 13.0)),
+                )
+                .child(label("Changes", Type::Meta).font_weight(STRONG).flex_shrink_0())
+                .child(when(
+                    move || !files().is_empty(),
+                    move || {
+                        label(files, Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .tabular_nums()
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let places = move || {
+            let openers = desk.opened_changes().map(|(_, shown)| shown.openers).unwrap_or_default();
+            openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
+        };
+        let chosen = move || desk.opened_changes().and_then(|(_, shown)| shown.opener).map(SharedString::from);
+        Some(
+            when(
+                move || !places().is_empty(),
+                move || {
+                    open_in(places, chosen, move |opener: &SharedString| {
+                        if let Some((host, _)) = untracked(|| desk.opened_changes()) {
+                            host.open_in(opener);
+                        }
+                    })
+                },
+            )
+            .into_element(),
+        )
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let current = computed(move || {
+            let (host, shown) = desk.opened_changes()?;
+            Some((host.place().home().clone(), shown.session, host))
+        });
+        let identity = computed(move || current.get().map(|(home, session, _)| (home, session)));
+        dynamic(move || {
+            let _ = identity.get();
+            let Some((_, _, host)) = current.get_untracked() else {
+                return view().into_element();
+            };
+            untracked(|| {
+                let state = ChangesState::new();
+                view()
                     .flex_1()
                     .min_h(px(0.0))
+                    .relative()
+                    .test_id("changes-view")
                     .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
-                    .child(when(move || host.patched().is_some(), move || changed(host, state)));
-                match full_screen {
-                    Some(full) => result_frame_expandable(
-                        Icon::Changes,
-                        "Changes",
-                        files,
-                        move || host.close_result(),
-                        full,
-                        move || host.diff_prefs().2.set(!full),
-                        elsewhere,
-                        page,
-                    ),
-                    None => result_frame(Icon::Changes, "Changes", files, move || host.close_result(), elsewhere, page),
-                }
-            };
-            if is_desktop() {
-                build(None)
-            } else {
-                dynamic(move || {
-                    let full = host.diff_prefs().2.get();
-                    untracked(move || build(Some(full)))
-                })
-                .into_element()
-            }
-        },
-    )
+                    .child(when(move || host.patched().is_some(), move || changed(host, ctx, state)))
+                    .into_element()
+            })
+        })
+        .into_element()
+    }
 }
 
 fn kind_letter(kind: FileChangeKind) -> &'static str {
@@ -184,11 +255,21 @@ fn viewed_key(project_at: u32, path: &str) -> String {
     format!("{project_at}:{path}")
 }
 
-fn changed(host: Host, state: ChangesState) -> impl IntoElement {
+fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoElement {
     let patched = computed(move || host.patched());
     let (side_pref, wrap_pref, _) = host.diff_prefs();
-    let beside = move || side_pref.get().unwrap_or(!compact());
-    let wrap = move || wrap_pref.get().unwrap_or(compact());
+    let wide_view = move || panes() && ctx.presentation.get() == Presentation::Full;
+    // Reset mode-local Split/Inline override when switching between Docked and Full so shrinking
+    // back to Docked returns cleanly to Unified instead of squeezing a Split diff into 460px.
+    let was_wide = std::cell::Cell::new(untracked(wide_view));
+    effect(move || {
+        let now = wide_view();
+        if was_wide.replace(now) != now {
+            side_pref.set(None);
+        }
+    });
+    let beside = move || side_pref.get().unwrap_or_else(wide_view);
+    let wrap = move || wrap_pref.get().unwrap_or_else(move || !wide_view());
     let all_turns = move || patched.with(|p| p.as_ref().is_some_and(|p| p.all_turns));
     let current_turn = move || patched.with(|p| p.as_ref().map(|p| p.turn));
 
@@ -330,7 +411,7 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
 
     let sidebar_toggle =
         when(
-            move || panes() && place().is_some_and(|p| !p.files.is_empty()),
+            move || wide_view() && place().is_some_and(|p| !p.files.is_empty()),
             move || {
                 small_icon_button(Icon::Sidebar, move || {
                     if sidebar_open.get() { "Hide files".into() } else { "Show files".into() }
@@ -344,9 +425,8 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap_2()
-        .px_4()
-        .pt_3()
-        .pb_2()
+        .style_when(wide_view, |s| s.px_4().pt_3().pb_2())
+        .style_when(move || !wide_view(), |s| s.px_3().pt_2().pb_2())
         .border_b_1()
         .border_color(|| theme().border)
         .child(sidebar_toggle)
@@ -357,9 +437,9 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
         .child(wrap_toggle)
         .child(laid);
 
-    // Desktop file sidebar
+    // Full-mode file sidebar
     let sidebar = when(
-        move || panes() && sidebar_open.get() && place().is_some_and(|p| !p.files.is_empty()),
+        move || wide_view() && sidebar_open.get() && place().is_some_and(|p| !p.files.is_empty()),
         move || {
             let search = input()
                 .value(move || filter_text.get())
@@ -495,9 +575,9 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
         },
     );
 
-    // Mobile / narrow file stepper bar
+    // Docked / narrow / mobile file stepper bar
     let mobile_stepper = when(
-        move || !panes() && place().is_some_and(|p| !p.files.is_empty()),
+        move || !wide_view() && place().is_some_and(|p| !p.files.is_empty()),
         move || {
             let file_picks = move || {
                 let Some(p) = place() else { return Vec::new() };
@@ -602,9 +682,9 @@ fn changed(host: Host, state: ChangesState) -> impl IntoElement {
         },
     );
 
-    // Sticky single-file header bar (desktop)
+    // Sticky single-file header bar (Full mode)
     let file_header = when(
-        move || panes() && selected_file.get().is_some(),
+        move || wide_view() && selected_file.get().is_some(),
         move || {
             let current = move || -> Option<(u32, PatchedFile)> {
                 let p = place()?;

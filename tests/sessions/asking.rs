@@ -51,19 +51,21 @@ fn a_plan_is_read_whole_on_its_page_and_approved_in_auto_mode_which_the_session_
     proposed(&mut app)?;
     app.wait_for("text:/^Or say below what to change in it/")?;
     app.press(READ_PLAN)?;
-    app.wait_for("id:plan-review")?;
+    app.wait_for("id:stage >> id:plan-review")?;
     app.wait_for("text:/Proposed in turn 2\\./")?;
-    app.press("id:result >> text:/^Yes, and use auto mode$/")?;
+    app.press("id:stage >> text:/^Yes, and use auto mode$/")?;
     app.wait_for_gone("id:plan-review", GONE)?;
     app.wait_for("text:/^Building\\. In mode auto from here on\\.$/")?;
     app.press(AGENT)?;
     app.wait_for("label:Mode: Auto")?;
     app.press_key("Escape")?;
     app.press(READ_PLAN)?;
-    app.wait_for("id:plan-review")?;
+    app.wait_for("id:stage >> id:plan-review")?;
     app.wait_for("text:/Proposed in turn 2\\./")?;
     assert_eq!(app.screen().count("label:What to change in the plan")?, 0, "a plan kept from before is to read");
-    app.press_key("Escape")?;
+    app.press("id:stage >> label:Copy")?;
+    app.wait_for("id:stage >> label:Copied")?;
+    app.press("id:stage >> label:Close plan")?;
     app.wait_for_gone("id:plan-review", GONE)?;
     app.wait_for(READ_PLAN)
 }
@@ -76,10 +78,17 @@ fn what_is_said_about_a_plan_on_its_page_sends_it_back_to_planning_with_those_wo
     app.wait_for("Nothing here yet")?;
     proposed(&mut app)?;
     app.press(READ_PLAN)?;
-    app.wait_for("id:plan-review")?;
-    assert_eq!(app.screen().count("id:result >> text:/^Revise the plan$/")?, 0, "nothing said yet");
+    app.wait_for("id:stage >> id:plan-review")?;
+    assert_eq!(app.screen().count("id:stage >> text:/^Revise the plan$/")?, 0, "nothing said yet");
+    assert_eq!(
+        app.screen().count("label:What to change in the plan")?,
+        0,
+        "docked plan shares the visible Line instead of duplicating the input"
+    );
+    app.press("id:stage >> label:Fill the window")?;
+    app.wait_for("label:What to change in the plan")?;
     app.type_text("label:What to change in the plan", "Keep Monday as it is")?;
-    app.press("id:result >> text:/^Revise the plan$/")?;
+    app.press("id:stage >> text:/^Revise the plan$/")?;
     app.wait_for_gone("id:plan-review", GONE)?;
     app.wait_for("text:/You said: Keep Monday as it is/")?;
     assert_eq!(app.screen().count("text:It has a plan for you to approve.")?, 0);

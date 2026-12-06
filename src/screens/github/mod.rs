@@ -11,16 +11,18 @@ use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
+    desk::Desk,
     host::{GitHubAct, GitHubCache, Host},
+    stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline,
     ui::{
         BarButton, GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, PageBar, Pick, STRONG, Size, SwipeRule,
         Type, Variant, button, for_form, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
         gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_item_row,
         gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link,
-        gh_state, gh_status, glides, label, note, offer_card, panes, pick as pick_one, pick_sm, reading_document,
-        result_frame_with, result_sheet_stack, segmented, segmented_fill, segmented_words, sheet_page_body,
-        small_icon_button, stacked, swipe_committed, swipe_spring, words_rise,
+        gh_state, gh_status, glides, icon_of, label, note, offer_card, panes, pick as pick_one, pick_sm,
+        reading_document, result_frame_with, result_sheet_stack, segmented, segmented_fill, segmented_words,
+        sheet_page_body, small_icon_button, stacked, swipe_committed, swipe_spring, words_rise,
     },
 };
 
@@ -62,7 +64,332 @@ pub(super) enum GitHubPage {
     Browse(Browse),
 }
 
-pub(super) type Open = Signal<Option<GitHubPage>>;
+#[derive(Clone, Copy)]
+pub(super) struct Open {
+    page: Signal<Option<GitHubPage>>,
+    desk: Desk,
+}
+
+impl Open {
+    pub(super) fn new(desk: Desk) -> Self {
+        Self { page: signal(None), desk }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.page.with(Option::is_some)
+    }
+
+    fn get(&self) -> Option<GitHubPage> {
+        self.page.get()
+    }
+
+    fn set(&self, page: Option<GitHubPage>) {
+        self.page.set(page);
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&Option<GitHubPage>) -> R) -> R {
+        self.page.with(f)
+    }
+}
+
+/// Where a PR or issue detail view is hosted, governing header chrome, width padding, and what
+/// happens after launching or jumping to a session.
+#[derive(Clone, Copy)]
+pub(super) enum DetailMode {
+    Browser(Open),
+    Stage(SurfaceContext),
+}
+
+impl DetailMode {
+    pub(super) fn is_stage(self) -> bool {
+        matches!(self, Self::Stage(_))
+    }
+
+    fn after_session_open(self, host: Host) {
+        match self {
+            Self::Browser(open) => close(host, open),
+            Self::Stage(ctx) => match ctx.presentation.get_untracked() {
+                Presentation::Sheet => ctx.stage.close_surface(&SurfaceId::github()),
+                Presentation::Full => {
+                    ctx.stage.exit_full();
+                    if is_desktop() {
+                        ctx.field.focus();
+                    }
+                }
+                Presentation::Docked | Presentation::SplitTop | Presentation::SplitBottom => {
+                    if is_desktop() {
+                        ctx.field.focus();
+                    }
+                }
+            },
+        }
+    }
+}
+
+pub(super) fn detail_column(mode: DetailMode, inner: View) -> View {
+    match mode {
+        DetailMode::Browser(_) => inner.w_full().max_w(px(READING)).self_center().px_5().py_5(),
+        DetailMode::Stage(ctx) => {
+            let full = move || ctx.presentation.get() == Presentation::Full;
+            inner
+                .w_full()
+                .style_when(full, |s| s.max_w(px(READING)).self_center().px_5().py_5())
+                .style_when(move || !full(), |s| s.px_4().py_3())
+        }
+    }
+}
+
+pub(super) fn stage_detail_title(title: SharedString, of: SharedString) -> View {
+    view()
+        .gap_0p5()
+        .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
+        .child(
+            (!of.is_empty()).then(|| {
+                label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+            }),
+        )
+}
+
+fn project_repo_slug(host: Host, project: &ProjectId) -> String {
+    untracked(|| host.projects())
+        .into_iter()
+        .find(|(p, _)| &p.id == project)
+        .and_then(|(p, _)| p.github_repo)
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+fn detail_matches(d: &GitHubDetail, repo: &str, kind: GitHubKind, number: u64) -> bool {
+    let (d_kind, d_num, d_repo) = match d {
+        GitHubDetail::Pull(p) => (GitHubKind::PullRequest, p.summary.number, p.summary.repo.as_str()),
+        GitHubDetail::Issue(i) => (GitHubKind::Issue, i.summary.number, i.summary.repo.as_str()),
+    };
+    d_kind == kind && d_num == number && (repo.is_empty() || d_repo.eq_ignore_ascii_case(repo))
+}
+
+fn lookup_detail(g: &GitHubCache, repo: &str, kind: GitHubKind, number: u64) -> Option<GitHubDetail> {
+    let key = (repo.to_owned(), kind, number);
+    if let Some(d) = g.details.get(&key) {
+        return Some(d.clone());
+    }
+    if repo.is_empty()
+        && let Some((_, d)) = g.details.iter().find(|((_, k, n), _)| *k == kind && *n == number)
+    {
+        return Some(d.clone());
+    }
+    if let Some(d) = &g.detail
+        && detail_matches(d, repo, kind, number)
+    {
+        return Some(d.clone());
+    }
+    None
+}
+
+fn fetch_detail(host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
+    let repo = project_repo_slug(host, &project);
+    host.github().update(|g| {
+        let cached = lookup_detail(g, &repo, kind, number);
+        g.detail_target = Some((repo, kind, number));
+        g.detail = cached;
+        g.detail_loading = true;
+        g.asked = None;
+    });
+    if !host.ask(Call::GitHubDetail { project, kind, number }) {
+        host.github().update(|g| g.detail_loading = false);
+    }
+}
+
+fn stage_surface_title(kind: GitHubKind, number: u64) -> SharedString {
+    match kind {
+        GitHubKind::Issue => format!("Issue #{number}").into(),
+        _ => format!("PR #{number}").into(),
+    }
+}
+
+fn stage_header_subtitle(project: &str, state: Option<&str>, loading: bool) -> SharedString {
+    let status = state.or(loading.then_some("Loading\u{2026}"));
+    match (project.is_empty(), status) {
+        (true, Some(status)) => SharedString::from(status.to_owned()),
+        (true, None) => SharedString::default(),
+        (false, Some(status)) => format!("{project} \u{b7} {status}").into(),
+        (false, None) => SharedString::from(project.to_owned()),
+    }
+}
+
+/// Pull request / issue detail view registered as a built-in [`Surface`] inside the Right Stage.
+pub(in crate::screens) struct GitHubSurface {
+    desk: Desk,
+    open: Open,
+}
+
+impl GitHubSurface {
+    pub(in crate::screens) fn new(desk: Desk, open: Open) -> Self {
+        Self { desk, open }
+    }
+}
+
+impl Surface for GitHubSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let desk = self.desk;
+        SurfaceSpec {
+            id: SurfaceId::github(),
+            scope: SurfaceScope::Host,
+            title: computed(move || {
+                desk.opened_github_item()
+                    .map(|item| stage_surface_title(item.kind, item.number))
+                    .unwrap_or_else(|| SharedString::from("Pull request"))
+            }),
+            close_label: computed(move || {
+                if desk.opened_github_item().is_some_and(|item| item.kind == GitHubKind::Issue) {
+                    SharedString::from("Close issue")
+                } else {
+                    SharedString::from("Close pull request")
+                }
+            }),
+            icon: Icon::PullRequest,
+            symbol: "arrow.triangle.pull",
+            min_width: 400.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(move || desk.opened_github_item().is_some()),
+            badge: computed(|| None),
+        }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let current = computed(move || {
+            let item = desk.opened_github_item()?;
+            let repo = project_repo_slug(item.host, &item.project);
+            let proj = project_name(item.host, &item.project);
+            let (detail, loading) =
+                item.host.github().with(|g| (lookup_detail(g, &repo, item.kind, item.number), g.detail_loading));
+            Some((item, proj, detail, loading))
+        });
+        let glyph = move || -> Icon {
+            let Some((item, _, detail, _)) = current.get() else { return Icon::PullRequest };
+            match detail {
+                Some(GitHubDetail::Pull(p)) => pr_glyph_tone(&p.summary.state, p.summary.draft).0,
+                Some(GitHubDetail::Issue(_)) => Icon::Issue,
+                None if item.kind == GitHubKind::Issue => Icon::Issue,
+                None => Icon::PullRequest,
+            }
+        };
+        let icon_color = move || -> AdaptiveColor {
+            let Some((_, _, detail, _)) = current.get() else { return theme().muted_foreground };
+            match detail {
+                Some(GitHubDetail::Pull(p)) => pr_glyph_tone(&p.summary.state, p.summary.draft).1.fg(),
+                Some(GitHubDetail::Issue(i)) => issue_tone(&i.summary.state).fg(),
+                None => theme().muted_foreground,
+            }
+        };
+        let number = move || -> SharedString {
+            current.get().map(|(item, ..)| format!("#{}", item.number).into()).unwrap_or_default()
+        };
+        let subtitle = move || -> SharedString {
+            let Some((_, proj, detail, loading)) = current.get() else { return SharedString::default() };
+            let state = detail.as_ref().map(|d| match d {
+                GitHubDetail::Pull(p) => format_state(&p.summary.state, p.summary.draft),
+                GitHubDetail::Issue(i) => format_state(&i.summary.state, false),
+            });
+            stage_header_subtitle(&proj, state.as_deref(), loading)
+        };
+        Some(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .pl_1p5()
+                .child(view().flex_shrink_0().text_color(icon_color).child(icon_of(glyph, 13.0)))
+                .child(label(number, Type::Meta).font_weight(STRONG).tabular_nums().flex_shrink_0())
+                .child(when(
+                    move || !subtitle().is_empty(),
+                    move || {
+                        label(subtitle, Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let open = self.open;
+        let url = computed(move || {
+            let item = desk.opened_github_item()?;
+            let repo = project_repo_slug(item.host, &item.project);
+            let detail = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number))?;
+            let url = match detail {
+                GitHubDetail::Pull(p) => p.summary.url,
+                GitHubDetail::Issue(i) => i.summary.url,
+            };
+            (!url.is_empty()).then_some(url)
+        });
+        let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || {
+            if let Some(item) = untracked(|| desk.opened_github_item()) {
+                fetch_detail(item.host, item.project, item.kind, item.number);
+            }
+        });
+        let external_btn = when(
+            move || url.with(Option::is_some),
+            move || {
+                small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || {
+                    if let Some(u) = url.get_untracked() {
+                        drop(open_url(u));
+                    }
+                })
+            },
+        );
+        let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into()).on_press(move || {
+            if let Some(item) = untracked(|| desk.opened_github_item()) {
+                desk.close_opened_github_item();
+                open_item(item.host, open, item.project, item.kind, item.number);
+            }
+        });
+        Some(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(refresh_btn)
+                .child(external_btn)
+                .child(browse_btn)
+                .into_element(),
+        )
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let item = computed(move || desk.opened_github_item());
+        let detail = computed(move || {
+            let item = item.get()?;
+            let repo = project_repo_slug(item.host, &item.project);
+            item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number))
+        });
+        let loading = computed(move || item.get().is_some_and(|item| item.host.github().with(|g| g.detail_loading)));
+        let mode = DetailMode::Stage(ctx);
+        let content = dynamic(move || {
+            let Some(item) = item.get() else { return quiet("") };
+            match detail.get() {
+                Some(GitHubDetail::Pull(p)) => {
+                    untracked(|| pull_detail_view(item.host, mode, item.project, *p)).into_element()
+                }
+                Some(GitHubDetail::Issue(i)) => {
+                    untracked(|| issue_detail_view(item.host, mode, item.project, *i)).into_element()
+                }
+                None => untracked(|| awaited_item(item.host, &item.project, item.kind, item.number, loading, false))
+                    .into_element(),
+            }
+        });
+        view().flex_1().min_h(px(0.0)).test_id("gh-detail").child(content).into_element()
+    }
+}
 
 /// The host's projects on GitHub.
 fn on_github(host: Host) -> Vec<Project> {
@@ -144,29 +471,7 @@ fn pick(host: Host, open: Open, picked: Option<Picked>) {
         });
         return;
     };
-    let repo = untracked(|| host.projects())
-        .into_iter()
-        .find(|(p, _)| p.id == project)
-        .and_then(|(p, _)| p.github_repo)
-        .unwrap_or_default()
-        .to_lowercase();
-    host.github().update(|g| {
-        let key = (repo.clone(), kind, number);
-        let cached = g.details.get(&key).cloned().or_else(|| {
-            if repo.is_empty() {
-                g.details.iter().find(|((_, k, n), _)| *k == kind && *n == number).map(|(_, d)| d.clone())
-            } else {
-                None
-            }
-        });
-        g.detail_target = Some(key);
-        g.detail = cached;
-        g.detail_loading = true;
-        g.asked = None;
-    });
-    if !host.ask(Call::GitHubDetail { project, kind, number }) {
-        host.github().update(|g| g.detail_loading = false);
-    }
+    fetch_detail(host, project, kind, number);
 }
 
 /// Opens the GitHub view on one pull request or issue, beside the list of its project.
@@ -178,7 +483,8 @@ fn open_item(host: Host, open: Open, project: ProjectId, kind: GitHubKind, numbe
 pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink, session_projects: &[String]) {
     let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
     if let Some(project) = resolve_link_project(&projects, link, session_projects) {
-        open_item(host, open, project, link.kind, link.number);
+        fetch_detail(host, project.clone(), link.kind, link.number);
+        open.desk.open_github_item_in_stage(host, project, link.kind, link.number);
     } else if !link.url.is_empty() {
         drop(open_url(link.url.clone()));
     }
@@ -290,9 +596,16 @@ pub(super) fn close(host: Host, open: Open) {
     });
 }
 
-fn start_session(host: Host, open: Open, project: ProjectId, link: GitHubLink, branching: Branching, prompt: String) {
+fn start_session(
+    host: Host,
+    mode: DetailMode,
+    project: ProjectId,
+    link: GitHubLink,
+    branching: Branching,
+    prompt: String,
+) {
     let (agent, preferred) = untracked(|| (host.next_agent(), host.preferred()));
-    close(host, open);
+    mode.after_session_open(host);
     let saying = Saying {
         text: prompt,
         projects: vec![project],
@@ -968,7 +1281,7 @@ fn format_state(state: &str, draft: bool) -> String {
     }
 }
 
-fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDetail) -> View {
+fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: PullDetail) -> View {
     let s = detail.summary.clone();
 
     let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
@@ -1006,7 +1319,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
     let meta_block = view()
         .gap_1p5()
         .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
-        .child(linked_sessions_bar(host, open, &s.linked_sessions));
+        .child(linked_sessions_bar(host, mode, &s.linked_sessions));
 
     let prose = gh_markdown(host, display_body(&detail.body));
 
@@ -1135,41 +1448,36 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
     let checks_project = project.clone();
     let head_sha = s.head_sha.clone();
 
-    let head = {
+    let title: SharedString = format!("#{} {}", s.number, s.title).into();
+    let of = item_of(host, &project, &s.author);
+    let head = (!mode.is_stage()).then(|| {
         let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
-        let title = format!("#{} {}", s.number, s.title).into();
-        gh_detail_head(glyph, tone, title, item_of(host, &project, &s.author), s.url.clone())
-    };
+        gh_detail_head(glyph, tone, title.clone(), of.clone(), s.url.clone())
+    });
+    let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
     let offers = if s.state.eq_ignore_ascii_case("merged") {
         merged_offers(host, project, &detail)
     } else {
-        pull_offers(host, open, project, &detail)
+        pull_offers(host, mode, project, &detail)
     };
     let foot = gh_detail_foot(offers);
 
-    let conversation_body = view()
-        .w_full()
-        .max_w(px(READING))
-        .self_center()
-        .px_5()
-        .py_5()
-        .gap_4()
-        .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
-        .child(meta_block)
-        .child(prose)
-        .child(comments_section)
-        .child(threads_section)
-        .child(resolved_section)
-        .child(comment_composer);
+    let conversation_body = detail_column(
+        mode,
+        view()
+            .gap_4()
+            .child(stage_title)
+            .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
+            .child(meta_block)
+            .child(prose)
+            .child(comments_section)
+            .child(threads_section)
+            .child(resolved_section)
+            .child(comment_composer),
+    );
 
     let checks_body = if sorted_checks.is_empty() {
-        view()
-            .w_full()
-            .max_w(px(READING))
-            .self_center()
-            .px_5()
-            .py_6()
-            .child(quiet("No checks reported for this pull request."))
+        detail_column(mode, view().child(quiet("No checks reported for this pull request.")))
     } else {
         let summary = checks_summary_status(&sorted_checks);
         let rows: Vec<AnyElement> = sorted_checks
@@ -1221,15 +1529,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
                 }
             })
             .collect();
-        view()
-            .w_full()
-            .max_w(px(READING))
-            .self_center()
-            .px_5()
-            .py_5()
-            .gap_3()
-            .child(summary)
-            .child(view().gap_1().children(rows))
+        detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows)))
     };
 
     let all_threads = stored(detail.threads.clone());
@@ -1250,36 +1550,22 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
             })
         });
         match state {
-            Ok(None) => view()
-                .w_full()
-                .max_w(px(READING))
-                .self_center()
-                .px_5()
-                .py_6()
-                .child(quiet("Loading changed files\u{2026}"))
-                .into_element(),
-            Err(why) => view()
-                .w_full()
-                .max_w(px(READING))
-                .self_center()
-                .px_5()
-                .py_5()
-                .gap_3()
-                .child(
-                    label(move || SharedString::from(why.clone()), Type::Meta)
-                        .text_pretty()
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(fetch_files))
-                .into_element(),
-            Ok(Some(files)) if files.is_empty() => view()
-                .w_full()
-                .max_w(px(READING))
-                .self_center()
-                .px_5()
-                .py_6()
-                .child(quiet("No changed files."))
-                .into_element(),
+            Ok(None) => detail_column(mode, view().child(quiet("Loading changed files\u{2026}"))).into_element(),
+            Err(why) => detail_column(
+                mode,
+                view()
+                    .gap_3()
+                    .child(
+                        label(move || SharedString::from(why.clone()), Type::Meta)
+                            .text_pretty()
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(fetch_files)),
+            )
+            .into_element(),
+            Ok(Some(files)) if files.is_empty() => {
+                detail_column(mode, view().child(quiet("No changed files."))).into_element()
+            }
             Ok(Some(files)) => {
                 let count = files.len();
                 let auto_expand_all = count <= 5;
@@ -1370,16 +1656,7 @@ fn pull_detail_view(host: Host, open: Open, project: ProjectId, detail: PullDeta
                         )
                     })
                     .collect();
-                view()
-                    .w_full()
-                    .max_w(px(READING))
-                    .self_center()
-                    .px_5()
-                    .py_5()
-                    .gap_3()
-                    .child(summary_bar)
-                    .children(cards)
-                    .into_element()
+                detail_column(mode, view().gap_3().child(summary_bar).children(cards)).into_element()
             }
         }
     });
@@ -1471,7 +1748,7 @@ fn item_of(host: Host, project: &ProjectId, author: &str) -> SharedString {
 /// What the foot of a pull request not merged offers: whether it merges without conflicts while
 /// it is open, the sessions to start on it, and merging it in place without shifting the footer's
 /// height or nesting another card.
-fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) -> View {
+fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDetail) -> View {
     let s = &detail.summary;
     let merging = signal(false);
     let toggled = signal(false);
@@ -1593,16 +1870,16 @@ fn pull_offers(host: Host, open: Open, project: ProjectId, detail: &PullDetail) 
         move || !merging.get(),
         move || {
             let review_btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
-                start_session(host, open, proj_rev.get(), link_for_review.get(), b_rev.get(), review_prompt.get());
+                start_session(host, mode, proj_rev.get(), link_for_review.get(), b_rev.get(), review_prompt.get());
             });
             let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix").on_press(move || {
-                start_session(host, open, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
+                start_session(host, mode, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
             });
             let conflict_btn = has_conflicts.then(|| {
                 button(Variant::Primary, Size::Sm, "Resolve conflicts").on_press(move || {
                     start_session(
                         host,
-                        open,
+                        mode,
                         proj_conf.get(),
                         link_for_conflict.get(),
                         b_conf.get(),
@@ -1695,7 +1972,7 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
 }
 
 /// Inline links for the sessions linked to a pull request or issue.
-fn linked_sessions_bar(host: Host, open: Open, sessions: &[SessionId]) -> Option<View> {
+fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> Option<View> {
     if sessions.is_empty() {
         return None;
     }
@@ -1711,7 +1988,7 @@ fn linked_sessions_bar(host: Host, open: Open, sessions: &[SessionId]) -> Option
             row = row.child(label("\u{b7}", Type::Meta).text_color(|| theme().muted_foreground));
         }
         let link = gh_session_link(sid.0.clone()).on_press(move || {
-            close(host, open);
+            mode.after_session_open(host);
             host.open(&sid);
         });
         row = row.child(link);
@@ -1961,10 +2238,11 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
             };
             return quiet(says);
         };
+        let mode = DetailMode::Browser(open);
         match detail.get() {
-            Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, open, project, *p)).into_element(),
-            Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, open, project, *i)).into_element(),
-            None => untracked(|| awaited_item(host, &project, picked_kind, number, loading)).into_element(),
+            Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, mode, project, *p)).into_element(),
+            Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, mode, project, *i)).into_element(),
+            None => untracked(|| awaited_item(host, &project, picked_kind, number, loading, true)).into_element(),
         }
     })
 }

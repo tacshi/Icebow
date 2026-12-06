@@ -126,6 +126,100 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
 
+    // Clear the opened file when the user closes the File surface via Stage's close button (or
+    // closes Stage altogether).
+    let file_surface_id = SurfaceId::file();
+    let was_file_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&file_surface_id);
+        let prev = was_file_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_opened_file());
+        }
+    });
+
+    // Clear the opened GitHub item when the user closes the GitHub surface via Stage's close
+    // button (or closes Stage altogether).
+    let github_surface_id = SurfaceId::github();
+    let was_github_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&github_surface_id);
+        let prev = was_github_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_opened_github_item());
+        }
+    });
+
+    // Clear the opened plan when the user closes the Plan surface via Stage's close button (or
+    // closes Stage altogether).
+    let plan_surface_id = SurfaceId::plan();
+    let was_plan_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&plan_surface_id);
+        let prev = was_plan_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_opened_plan());
+        }
+    });
+
+    // Open Changes in Right Stage whenever any host opens `shown` (from Results tray, Command
+    // Palette, etc.), and clear `host.close_result()` when Stage closes the Changes surface.
+    let changes_surface_id = SurfaceId::changes();
+    let changes_open_id = changes_surface_id.clone();
+    let last_changes_req = Cell::new(None::<(std::path::PathBuf, alton_proto::SessionId, bool)>);
+    effect(move || {
+        let active = desk.hosts().into_iter().find_map(|host| {
+            let shown = host.shown()?;
+            Some((host, shown.session, shown.loaded))
+        });
+        let key = active.as_ref().map(|(h, s, loaded)| (h.place().home().clone(), s.clone(), *loaded));
+        let prev = last_changes_req.replace(key.clone());
+        if let Some((host, _, loaded)) = active {
+            let freshly_requested = !loaded || prev.is_none();
+            if freshly_requested || !untracked(|| stage.is_surface_open(&changes_open_id)) {
+                untracked(|| desk.sync_changes_in_stage(host));
+            }
+        }
+    });
+    let was_changes_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&changes_surface_id);
+        let prev = was_changes_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_opened_changes());
+        }
+    });
+
+    // Open Handed/Attached files in Right Stage whenever any host opens `files` (from Results
+    // tray, Command Palette, etc.), and clear `host.close_files()` when Stage closes the surface.
+    let files_surface_id = SurfaceId::files();
+    let files_open_id = files_surface_id.clone();
+    let last_files_req = Cell::new(None::<(std::path::PathBuf, alton_proto::SessionId, bool, bool)>);
+    effect(move || {
+        let active = desk.hosts().into_iter().find_map(|host| {
+            let files = host.files()?;
+            Some((host, files.session, files.attached, files.from.is_some()))
+        });
+        let key =
+            active.as_ref().map(|(h, s, attached, loaded)| (h.place().home().clone(), s.clone(), *attached, *loaded));
+        let prev = last_files_req.replace(key);
+        if let Some((host, session, attached, loaded)) = active {
+            let switched_kind = prev.as_ref().is_some_and(|(_, ps, pa, _)| *ps != session || *pa != attached);
+            let freshly_requested = !loaded || prev.is_none() || switched_kind;
+            if freshly_requested || !untracked(|| stage.is_surface_open(&files_open_id)) {
+                untracked(|| desk.sync_handed_files_in_stage(host));
+            }
+        }
+    });
+    let was_files_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&files_surface_id);
+        let prev = was_files_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_opened_handed_files());
+        }
+    });
+
     if !is_desktop() {
         return;
     }
@@ -170,7 +264,21 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
     });
     effect(move || {
         if stage.is_open() {
-            untracked(|| field.let_go());
+            let keep_line_focus = is_desktop()
+                && untracked(|| {
+                    matches!(
+                        stage.primary(),
+                        Some(id)
+                            if id == SurfaceId::file()
+                                || id == SurfaceId::github()
+                                || id == SurfaceId::plan()
+                                || id == SurfaceId::changes()
+                                || id == SurfaceId::files()
+                    )
+                });
+            if !keep_line_focus {
+                untracked(|| field.let_go());
+            }
         } else if inside.get_untracked() {
             inside.set(false);
             if is_desktop() {

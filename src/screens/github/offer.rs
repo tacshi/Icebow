@@ -1,11 +1,11 @@
 use super::*;
 
-pub(super) fn issue_detail_view(host: Host, open: Open, project: ProjectId, detail: IssueDetail) -> View {
+pub(super) fn issue_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: IssueDetail) -> View {
     let s = detail.summary.clone();
     let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
     badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
 
-    let linked_bar = linked_sessions_bar(host, open, &s.linked_sessions);
+    let linked_bar = linked_sessions_bar(host, mode, &s.linked_sessions);
 
     let now_ms = host.now_ms();
     let prose = gh_markdown(host, display_body(&detail.body));
@@ -41,7 +41,7 @@ pub(super) fn issue_detail_view(host: Host, open: Open, project: ProjectId, deta
     let work_btn = button(Variant::Primary, Size::Sm, "Work on issue").on_press(move || {
         start_session(
             host,
-            open,
+            mode,
             proj_work.clone(),
             link_work.clone(),
             Branching::New { from: Base::Trunk },
@@ -49,28 +49,28 @@ pub(super) fn issue_detail_view(host: Host, open: Open, project: ProjectId, deta
         );
     });
     let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan").on_press(move || {
-        start_session(host, open, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
+        start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
     });
 
     let foot = gh_detail_foot(view().flex_row().flex_wrap().items_center().gap_2().child(work_btn).child(plan_btn));
 
-    let title = format!("#{} {}", s.number, s.title).into();
-    let head =
-        gh_detail_head(Icon::Issue, issue_tone(&s.state), title, item_of(host, &project_of, &s.author), s.url.clone());
-    let page = scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(
+    let title: SharedString = format!("#{} {}", s.number, s.title).into();
+    let of = item_of(host, &project_of, &s.author);
+    let head = (!mode.is_stage())
+        .then(|| gh_detail_head(Icon::Issue, issue_tone(&s.state), title.clone(), of.clone(), s.url.clone()));
+    let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
+    let body = detail_column(
+        mode,
         view()
-            .w_full()
-            .max_w(px(READING))
-            .self_center()
-            .px_5()
-            .py_5()
             .gap_4()
+            .child(stage_title)
             .child(view().flex_row().flex_wrap().gap_1p5().children(badges))
             .child(linked_bar)
             .child(prose)
             .child(comments_section)
             .child(comment_composer),
     );
+    let page = scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(body);
     view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
 }
 
@@ -154,35 +154,40 @@ pub(super) fn awaited_item(
     kind: GitHubKind,
     number: u64,
     loading: Memo<bool>,
+    show_head: bool,
 ) -> View {
-    let head = host.github().with_untracked(|g| {
-        let list = g.list.as_ref()?;
-        match kind {
-            GitHubKind::Issue => {
-                let s = list
-                    .issues
-                    .iter()
-                    .find(|i| i.number == number && i.project.as_ref().is_none_or(|p| p == project))?;
-                let title = format!("#{} {}", s.number, s.title).into();
-                Some(gh_detail_head(
-                    Icon::Issue,
-                    issue_tone(&s.state),
-                    title,
-                    item_of(host, project, &s.author),
-                    s.url.clone(),
-                ))
-            }
-            _ => {
-                let s = list
-                    .pulls
-                    .iter()
-                    .find(|p| p.number == number && p.project.as_ref().is_none_or(|id| id == project))?;
-                let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
-                let title = format!("#{} {}", s.number, s.title).into();
-                Some(gh_detail_head(glyph, tone, title, item_of(host, project, &s.author), s.url.clone()))
-            }
-        }
-    });
+    let head = show_head
+        .then(|| {
+            host.github().with_untracked(|g| {
+                let list = g.list.as_ref()?;
+                match kind {
+                    GitHubKind::Issue => {
+                        let s = list
+                            .issues
+                            .iter()
+                            .find(|i| i.number == number && i.project.as_ref().is_none_or(|p| p == project))?;
+                        let title = format!("#{} {}", s.number, s.title).into();
+                        Some(gh_detail_head(
+                            Icon::Issue,
+                            issue_tone(&s.state),
+                            title,
+                            item_of(host, project, &s.author),
+                            s.url.clone(),
+                        ))
+                    }
+                    _ => {
+                        let s = list
+                            .pulls
+                            .iter()
+                            .find(|p| p.number == number && p.project.as_ref().is_none_or(|id| id == project))?;
+                        let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
+                        let title = format!("#{} {}", s.number, s.title).into();
+                        Some(gh_detail_head(glyph, tone, title, item_of(host, project, &s.author), s.url.clone()))
+                    }
+                }
+            })
+        })
+        .flatten();
     match head {
         Some(head) => view().flex_1().min_h(px(0.0)).child(head).child(awaited(loading)),
         None => awaited(loading),
