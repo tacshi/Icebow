@@ -594,9 +594,9 @@ import readline from "node:readline";
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   const msg = JSON.parse(line);
-  if (msg.method === "alton.initialize") {
+  if (msg.method === "plugin.initialize") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "alton-plugin/1" } }) + "\n");
-  } else if (msg.method === "canvas.call") {
+  } else if (msg.method === "plugin.call") {
     const sock = net.createConnection(msg.params.params.sock);
     sock.on("connect", () => {
       sock.destroy();

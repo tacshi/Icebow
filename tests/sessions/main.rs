@@ -1095,17 +1095,25 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("id:results >> text:/^2 files$/")?;
     app.press("label:Changes, 2 files")?;
     app.wait_for_gone("id:results", GONE)?;
-    app.wait_for("label:Back to sessions")?;
+    app.wait_for("id:stage >> id:changes-view")?;
+    app.wait_for("id:stage >> id:changes-file-stepper")?;
     app.wait_for("2 files · tide-tables")?;
     app.wait_for("text:/^Side by side$/")?;
-    app.wait_for("label:Wrap long lines")?;
-    app.press("label:Wrap long lines")?;
+    // Docked mode wraps by default; toggling off and back on works cleanly.
     app.wait_for("label:Turn off line wrap")?;
     app.press("label:Turn off line wrap")?;
     app.wait_for("label:Wrap long lines")?;
+    app.press("label:Wrap long lines")?;
+    app.wait_for("label:Turn off line wrap")?;
     app.wait_for("text:/tides\\.csv/")?;
-    app.press("text:/^Inline$/")?;
+    app.press("text:/^Side by side$/")?;
     app.wait_for("text:/tides\\.csv/")?;
+    // Expanding to Full restores the file tree sidebar.
+    app.press("id:stage >> label:Fill the window")?;
+    app.wait_for("id:stage >> label:Back to a window")?;
+    app.wait_for("label:Filter changed files")?;
+    app.press("id:stage >> label:Back to a window")?;
+    app.wait_for("id:stage >> id:changes-file-stepper")?;
     app.wait_for("text:/^Open in Quill$/")?;
     app.press("text:/^Open in Quill$/")?;
     let opened = bench.home.join("opened.txt");
@@ -1119,9 +1127,8 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     assert_eq!(asked[1], "--goto");
     assert!(asked[2].ends_with("/code/tide-tables/notes.txt:1"), "{asked:?}");
     assert!(asked[3].ends_with("/code/tide-tables/tides.csv:3"), "{asked:?}");
-    assert_eq!(app.screen().count("id:result")?, 1);
-    app.press("label:Back to sessions")?;
-    app.wait_for_gone("label:Back to sessions", GONE)?;
+    app.press("id:stage >> label:Close changes")?;
+    app.wait_for_gone("id:changes-view", GONE)?;
     app.wait_for("label:Send")?;
     Ok(())
 }
@@ -1143,19 +1150,20 @@ fn changes_supports_non_wrap_and_fullscreen_on_touch() -> Result<(), String> {
     app.wait_for("label:Changes, 2 files")?;
     app.press("label:Changes, 2 files")?;
     app.wait_for_gone("id:results", GONE)?;
+    app.wait_for("id:stage >> id:changes-view")?;
     app.wait_for("text:/^Side by side$/")?;
-    app.wait_for("label:Wrap long lines")?;
-    app.press("label:Wrap long lines")?;
-    app.wait_for("label:Turn off line wrap")?;
-    app.wait_for("label:Full screen")?;
-    app.press("label:Full screen")?;
-    app.wait_for("label:Exit full screen")?;
-    // Wrap state persists across toggling full screen.
     app.wait_for("label:Turn off line wrap")?;
     app.press("label:Turn off line wrap")?;
     app.wait_for("label:Wrap long lines")?;
-    app.press("label:Exit full screen")?;
-    app.wait_for("label:Full screen")?;
+    app.wait_for("id:stage >> label:Fill the window")?;
+    app.press("id:stage >> label:Fill the window")?;
+    app.wait_for("id:stage >> label:Back to a window")?;
+    // Wrap state persists across toggling Full mode.
+    app.wait_for("label:Wrap long lines")?;
+    app.press("label:Wrap long lines")?;
+    app.wait_for("label:Turn off line wrap")?;
+    app.press("id:stage >> label:Back to a window")?;
+    app.wait_for("id:stage >> label:Fill the window")?;
     Ok(())
 }
 
@@ -1193,15 +1201,18 @@ fn a_file_link_in_what_was_said_displays_in_alton() -> Result<(), String> {
     say(&mut app, &format!("Full details are in [walkthrough.md]({url})."))?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     app.press("text:walkthrough.md >> nth=0")?;
-    app.wait_for("id:file-view")?;
+    app.wait_for("id:stage >> id:file-view")?;
     app.wait_for("text:/Quota Walkthrough/")?;
     app.wait_for("text:/All targeted tests passed/")?;
     app.wait_for("id:file-view >> text:/^1\\n2$/")?;
     app.wait_for("id:file-view >> text:/let first = 1;/")?;
     assert!(app.screen().opened_urls().is_empty(), "file:// link must display inside Alton");
-    app.press("id:result >> label:Copy >> nth=0")?;
-    app.wait_for("id:result >> label:Copied")?;
-    app.press_key("escape")?;
+    app.press("id:stage >> label:Copy >> nth=0")?;
+    app.wait_for("id:stage >> label:Copied")?;
+    app.press("id:stage >> label:Fill the window")?;
+    app.wait_for("id:stage >> label:Back to a window")?;
+    app.press("id:stage >> label:Back to a window")?;
+    app.press("id:stage >> label:Close file")?;
     app.wait_for_gone("id:file-view", GONE)?;
     Ok(())
 }
@@ -1223,16 +1234,16 @@ fn a_code_file_displays_with_line_numbers_in_alton() -> Result<(), String> {
     say(&mut app, &format!("Inspect [chip.rs]({url})."))?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     app.press("text:chip.rs >> nth=0")?;
-    app.wait_for("id:file-view")?;
+    app.wait_for("id:stage >> id:file-view")?;
     let target = "id:file-view >> text:/^200$/";
     app.wait_for(target)?;
     let row = app.screen().layout(target)?.ok_or("Target line has no bounds")?;
     let page = app.screen().layout("id:file-view")?.ok_or("File viewer has no bounds")?;
     assert!(!row.clipped && page.bounds.intersects(&row.bounds), "Line 200 must be visible on open");
     app.wait_for("id:file-view >> text:/target_line/")?;
-    app.press("id:result >> label:Copy")?;
-    app.wait_for("id:result >> label:Copied")?;
-    app.press_key("escape")?;
+    app.press("id:stage >> label:Copy")?;
+    app.wait_for("id:stage >> label:Copied")?;
+    app.press("id:stage >> label:Close file")?;
     app.wait_for_gone("id:file-view", GONE)?;
     Ok(())
 }
@@ -1253,15 +1264,17 @@ fn a_linked_shell_file_can_run_and_quote_selected_code() -> Result<(), String> {
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
     let link = "text:example.sh >> nth=0";
     app.press(link)?;
-    app.press("id:result >> label:Run")?;
+    app.press("id:stage >> label:Run")?;
     app.wait_until("the script writes its marker", GONE * 5, |_| marker.is_file())?;
-    app.press("label:Hide the terminal")?;
+    app.press("id:stage >> label:Hide the terminal >> nth=0")?;
     app.press("id:file-view >> text:/selected/")?;
     app.press_keys(&["mod+left", "mod+shift+right"])?;
     app.press("label:Quote this and say something about it")?;
     app.press("label:Quote it")?;
-    app.wait_for_gone("id:file-view", GONE)?;
     app.wait_for("text:/^“echo selected”$/")?;
+    app.wait_for("id:stage >> id:file-view")?;
+    app.press("id:stage >> label:Close file")?;
+    app.wait_for_gone("id:file-view", GONE)?;
     Ok(())
 }
 
@@ -1394,19 +1407,22 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     results(&mut app)?;
     app.wait_for("label:Files, 1 file to save")?;
     app.press("label:Files, 1 file to save")?;
+    app.wait_for("id:stage >> id:handed-files")?;
     app.wait_for("text:/^17 bytes$/ >> nth=0")?;
     app.wait_for("label:Save tide tables 1.txt")?;
     app.press("label:Save tide tables 1.txt")?;
     app.wait_for("label:Show in folder tide tables 1.txt")?;
     app.wait_for("text:/^Saved tide tables 1.txt to downloads\\.$/")?;
     assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
-    app.press("label:Back to sessions")?;
+    app.press("id:stage >> label:Close files")?;
+    app.wait_for_gone("id:handed-files", GONE)?;
     say(&mut app, "Now deliver the second build")?;
     results(&mut app)?;
     app.wait_for("label:Files, 2 files to save")?;
     app.press("label:Files, 2 files to save")?;
+    app.wait_for("id:stage >> id:handed-files")?;
     app.wait_for("text:/^2 files \u{00b7} 34 bytes$/")?;
-    app.press("text:/^Save all$/")?;
+    app.press("id:stage >> text:/^Save all$/")?;
     app.wait_for("label:Show in folder tide tables 2.txt")?;
     assert!(downloads.0.join("tide tables 2.txt").is_file());
     assert_eq!(std::fs::read_dir(&downloads.0).unwrap().count(), 2);

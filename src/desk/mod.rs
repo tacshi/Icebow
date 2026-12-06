@@ -11,7 +11,7 @@ use alton_client::Link;
 use alton_proto::{
     AgentCommand, AgentOffer, Call, Computer, FoundFile, HostId, Instruction, Project, ProjectId, Quote, RoleOffer,
     RoleSpec, RoleSyncEntry, SessionId, SessionSummary, SharedConfig, SyncedPiece, SyncedText, built_in_role_templates,
-    valid_role_handle,
+    is_effort_option, is_model_option, resolve_option_display_name, valid_role_handle,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -68,6 +68,13 @@ fn normalize_role_spec(handle: &str, mut spec: RoleSpec) -> RoleSpec {
         spec.label = spec.label.trim().to_owned();
     }
     spec.agent = spec.agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    if spec.agent.is_some() {
+        spec.model = spec.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        spec.effort = spec.effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
+    } else {
+        spec.model = None;
+        spec.effort = None;
+    }
     spec
 }
 
@@ -434,6 +441,14 @@ enum Starting {
 const LOOKS: Duration = Duration::from_secs(2);
 const MEET_AGAIN: Duration = Duration::from_secs(300);
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct OpenedGitHubItem {
+    pub host: Host,
+    pub project: ProjectId,
+    pub kind: alton_proto::GitHubKind,
+    pub number: u64,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
@@ -453,6 +468,11 @@ pub(crate) struct Desk {
     prefs: Prefs,
     stage: Stage,
     beside: Signal<Option<(Host, SessionId)>>,
+    file_host: Signal<Option<Host>>,
+    github_item: Signal<Option<OpenedGitHubItem>>,
+    plan_host: Signal<Option<Host>>,
+    changes_host: Signal<Option<Host>>,
+    handed_host: Signal<Option<Host>>,
     role_agent_override: Signal<Option<(String, String)>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
@@ -508,6 +528,11 @@ impl Desk {
             prefs,
             stage,
             beside: signal(None),
+            file_host: signal(None),
+            github_item: signal(None),
+            plan_host: signal(None),
+            changes_host: signal(None),
+            handed_host: signal(None),
             role_agent_override: signal(None),
             asked: signal(None),
             offered: signal(0),
@@ -745,6 +770,213 @@ impl Desk {
         });
     }
 
+    /// The linked file currently displayed in the Right Stage, along with the host that serves it.
+    pub(crate) fn opened_file(&self) -> Option<(Host, crate::host::OpenedFile)> {
+        let host = self.file_host.get()?;
+        host.opened_file().map(|file| (host, file))
+    }
+
+    /// Reads `path` (a linked file of `session` on `host`) and opens it in the Right Stage.
+    pub(crate) fn open_file_in_stage(&self, host: Host, session: &SessionId, path: &str) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            if let Some(prev) = self.file_host.get_untracked()
+                && prev != host
+            {
+                prev.close_file();
+            }
+            host.read_file(session, path);
+            if untracked(|| host.opened_file().is_some()) {
+                self.file_host.set(Some(host));
+                self.stage.open(crate::stage::SurfaceId::file());
+            } else {
+                self.file_host.set(None);
+                self.stage.close_surface(&crate::stage::SurfaceId::file());
+            }
+        });
+    }
+
+    /// Clears the opened file without touching Stage (called when Stage closes the File surface on
+    /// its own).
+    pub(crate) fn clear_opened_file(&self) {
+        if let Some(host) = self.file_host.get_untracked() {
+            host.close_file();
+            self.file_host.set(None);
+        }
+    }
+
+    /// Closes the opened file and its Right Stage surface.
+    #[allow(dead_code)]
+    pub(crate) fn close_opened_file(&self) {
+        batch(|| {
+            self.clear_opened_file();
+            self.stage.close_surface(&crate::stage::SurfaceId::file());
+        });
+    }
+
+    /// The GitHub pull request or issue currently displayed in the Right Stage, if any.
+    pub(crate) fn opened_github_item(&self) -> Option<OpenedGitHubItem> {
+        self.github_item.get()
+    }
+
+    /// Opens a GitHub pull request or issue in the Right Stage.
+    pub(crate) fn open_github_item_in_stage(
+        &self,
+        host: Host,
+        project: ProjectId,
+        kind: alton_proto::GitHubKind,
+        number: u64,
+    ) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            self.github_item.set(Some(OpenedGitHubItem { host, project, kind, number }));
+            self.stage.open(crate::stage::SurfaceId::github());
+        });
+    }
+
+    /// Clears the opened GitHub item without touching Stage (called when Stage closes the GitHub
+    /// surface on its own).
+    pub(crate) fn clear_opened_github_item(&self) {
+        if let Some(item) = self.github_item.get_untracked() {
+            item.host.github().update(|g| {
+                g.detail_loading = false;
+                g.asked = None;
+            });
+            self.github_item.set(None);
+        }
+    }
+
+    /// Closes the opened GitHub item and its Right Stage surface.
+    pub(crate) fn close_opened_github_item(&self) {
+        batch(|| {
+            self.clear_opened_github_item();
+            self.stage.close_surface(&crate::stage::SurfaceId::github());
+        });
+    }
+
+    /// The plan currently displayed in the Right Stage, along with the host that serves it.
+    pub(crate) fn opened_plan(&self) -> Option<(Host, crate::host::Reviewed)> {
+        let host = self.plan_host.get()?;
+        host.reviewed().map(|plan| (host, plan))
+    }
+
+    /// Opens the plan `session`'s agent asks to carry out in the Right Stage.
+    pub(crate) fn open_plan_in_stage(&self, host: Host, session: &SessionId) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            if let Some(prev) = self.plan_host.get_untracked()
+                && prev != host
+            {
+                prev.close_plan();
+            }
+            host.open_plan(session);
+            self.plan_host.set(Some(host));
+            self.stage.open(crate::stage::SurfaceId::plan());
+        });
+    }
+
+    /// Opens a kept historical plan of `session` in the Right Stage for reading.
+    pub(crate) fn read_plan_in_stage(&self, host: Host, session: &SessionId, plan: SharedString) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            if let Some(prev) = self.plan_host.get_untracked()
+                && prev != host
+            {
+                prev.close_plan();
+            }
+            host.read_plan(session, plan);
+            self.plan_host.set(Some(host));
+            self.stage.open(crate::stage::SurfaceId::plan());
+        });
+    }
+
+    /// Clears the opened plan without touching Stage (called when Stage closes the Plan surface on
+    /// its own).
+    pub(crate) fn clear_opened_plan(&self) {
+        if let Some(host) = self.plan_host.get_untracked() {
+            host.close_plan();
+            self.plan_host.set(None);
+        }
+    }
+
+    /// Closes the opened plan and its Right Stage surface.
+    pub(crate) fn close_opened_plan(&self) {
+        batch(|| {
+            self.clear_opened_plan();
+            self.stage.close_surface(&crate::stage::SurfaceId::plan());
+        });
+    }
+
+    /// The host whose session Changes diff is currently displayed in the Right Stage, if any.
+    pub(crate) fn opened_changes(&self) -> Option<(Host, crate::host::Shown)> {
+        let host = self.changes_host.get()?;
+        host.shown().map(|shown| (host, shown))
+    }
+
+    /// Syncs an active `host.shown()` Changes view into the Right Stage.
+    pub(crate) fn sync_changes_in_stage(&self, host: Host) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            if let Some(prev) = self.changes_host.get_untracked()
+                && prev != host
+            {
+                prev.close_result();
+            }
+            self.changes_host.set(Some(host));
+            self.stage.open(crate::stage::SurfaceId::changes());
+        });
+    }
+
+    /// Clears the opened Changes view without touching Stage (called when Stage closes the Changes
+    /// surface on its own).
+    pub(crate) fn clear_opened_changes(&self) {
+        if let Some(host) = self.changes_host.get_untracked() {
+            host.close_result();
+            self.changes_host.set(None);
+        }
+    }
+
+    /// The host whose handed or attached files list is currently displayed in the Right Stage.
+    pub(crate) fn opened_handed_files(&self) -> Option<(Host, crate::host::Files)> {
+        let host = self.handed_host.get()?;
+        host.files().map(|files| (host, files))
+    }
+
+    /// Syncs an active `host.files()` handed/attached list into the Right Stage.
+    pub(crate) fn sync_handed_files_in_stage(&self, host: Host) {
+        batch(|| {
+            if self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            if let Some(prev) = self.handed_host.get_untracked()
+                && prev != host
+            {
+                prev.close_files();
+            }
+            self.handed_host.set(Some(host));
+            self.stage.open(crate::stage::SurfaceId::files());
+        });
+    }
+
+    /// Clears the opened handed/attached files list without touching Stage (called when Stage
+    /// closes the Files surface on its own).
+    pub(crate) fn clear_opened_handed_files(&self) {
+        if let Some(host) = self.handed_host.get_untracked() {
+            host.close_files();
+            self.handed_host.set(None);
+        }
+    }
+
     pub(crate) fn first(&self) -> Host {
         self.hosts.with_untracked(|all| all[0])
     }
@@ -961,9 +1193,20 @@ impl Desk {
         for host in connected {
             let computer = host.computer_name();
             for offer in host.agents().into_iter().filter(|a| a.found && !a.disabled) {
-                if let Some((_, where_at)) = by_id.iter_mut().find(|(existing, _)| existing.id == offer.id) {
+                if let Some((existing, where_at)) = by_id.iter_mut().find(|(existing, _)| existing.id == offer.id) {
                     if !where_at.contains(&computer) {
                         where_at.push(computer.clone());
+                    }
+                    if existing.options.is_empty() && !offer.options.is_empty() {
+                        existing.options = offer.options;
+                    } else {
+                        for opt in offer.options {
+                            match existing.options.iter_mut().find(|e| e.id == opt.id) {
+                                Some(cur) if cur.choices.len() < opt.choices.len() => *cur = opt,
+                                None => existing.options.push(opt),
+                                _ => {}
+                            }
+                        }
                     }
                 } else {
                     by_id.push((offer, vec![computer.clone()]));
@@ -985,23 +1228,42 @@ impl Desk {
             .into_iter()
             .filter_map(|(handle, entry)| {
                 let spec = entry.spec?;
-                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                let (agent_name, ready, model_name, effort_name) = match spec
+                    .agent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                {
                     Some(choice) => {
                         match agents
                             .iter()
                             .find(|(offer, _)| offer.id == choice || offer.name.eq_ignore_ascii_case(choice))
                         {
-                            Some((offer, _)) => (offer.name.clone(), true),
-                            None => (choice.to_owned(), false),
+                            Some((offer, _)) => (
+                                offer.name.clone(),
+                                true,
+                                resolve_option_display_name(&offer.options, is_model_option, spec.model.as_deref()),
+                                resolve_option_display_name(&offer.options, is_effort_option, spec.effort.as_deref()),
+                            ),
+                            None => (
+                                choice.to_owned(),
+                                false,
+                                spec.model.clone().unwrap_or_default(),
+                                spec.effort.clone().unwrap_or_default(),
+                            ),
                         }
                     }
-                    None => (String::new(), false),
+                    None => (String::new(), false, String::new(), String::new()),
                 };
                 Some(RoleOffer {
                     handle,
                     label: spec.label,
                     agent: spec.agent,
                     agent_name,
+                    model: spec.model,
+                    model_name,
+                    effort: spec.effort,
+                    effort_name,
                     ready,
                     access: spec.access,
                     context_mode: spec.context_mode,
@@ -1035,6 +1297,8 @@ impl Desk {
                     && existing.agent.is_some()
                 {
                     template.agent = existing.agent.clone();
+                    template.model = existing.model.clone();
+                    template.effort = existing.effort.clone();
                 }
                 let prev = cfg.roles.get(&handle).map_or(0, |e| e.updated_ms);
                 cfg.roles.insert(handle, RoleSyncEntry { updated_ms: bump_ms(prev), spec: Some(template) });
@@ -1911,7 +2175,7 @@ impl Desk {
             });
             return;
         }
-        host.read_file(session, raw_path);
+        self.open_file_in_stage(host, session, raw_path);
     }
 }
 

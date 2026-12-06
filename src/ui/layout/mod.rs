@@ -731,6 +731,7 @@ fn result_bar<L, M, T>(
 
 /// A result over the sessions, which opens as it is made. What it shows changes in place through
 /// what it is given bound (closures, signals, regions): made again, it would open again.
+#[allow(dead_code)]
 pub fn result_frame<T, B>(
     glyph: impl IntoReactive<Icon>,
     name: impl IntoReactive<SharedString>,
@@ -744,7 +745,7 @@ pub fn result_frame<T, B>(
 
 /// A result over the sessions that can expand to full screen on touch devices (e.g. an iPad sheet
 /// expanding edge-to-edge for wide diffs). On desktop it already fills the window.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn result_frame_expandable<T, B>(
     glyph: impl IntoReactive<Icon>,
     name: impl IntoReactive<SharedString>,
@@ -1160,6 +1161,7 @@ pub fn keyed_search(
 }
 
 /// A list that fills the page, named `name` for screen readers.
+#[allow(dead_code)]
 pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoElement {
     let room = room_below();
     scrolling()

@@ -74,7 +74,7 @@ pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
 
-fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
+pub(super) fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
     let reach = ((target - height) / 2.0).max(0.0);
     EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) }
 }
@@ -93,10 +93,11 @@ pub fn pressable() -> ButtonElement {
     nsh_base::button().focus_visible(focus_ring).disabled_style(|s| s.opacity(0.5))
 }
 
-fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElement {
-    let scale = motion::press_scale(false);
+/// Shared [`Size`] button geometry, mobile hit-slop, instant transition, focus ring, and disabled
+/// state for app controls whose surface or icons switch reactively across states.
+pub(super) fn sized_button(size: Size) -> ButtonElement {
     let height = size.height();
-    let element = element
+    let element = nsh_base::button()
         .min_h(px(height))
         .flex_row()
         .flex_shrink_0()
@@ -114,11 +115,16 @@ fn dressed(element: ButtonElement, variant: Variant, size: Size) -> ButtonElemen
         let target = tokens::touch_target();
         element.min_w(px(target)).hit_slop(mobile_hit_slop(height, target))
     };
-    let element = match size {
+    match size {
         Size::Xs => element.px_2p5().gap_1(),
         Size::Sm => element.px_3().gap_1p5(),
         Size::Md => element.px_3p5().gap_1p5(),
-    };
+    }
+}
+
+fn dressed(variant: Variant, size: Size) -> ButtonElement {
+    let scale = motion::press_scale(false);
+    let element = sized_button(size);
     match variant {
         Variant::Default => element
             .border_1()
@@ -155,13 +161,13 @@ fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: 
 }
 
 pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size).child(label_text(content, variant, size))
+    dressed(variant, size).child(label_text(content, variant, size))
 }
 
 /// A compact picker trigger matching [`Size::Sm`] buttons in height, surface, focus ring, and
 /// touch target, while shrinking gracefully when space in a toolbar row is tight.
 pub fn picker_button(open: impl Fn() -> bool + Copy + 'static) -> ButtonElement {
-    let button = dressed(nsh_base::button(), Variant::Default, Size::Sm)
+    let button = dressed(Variant::Default, Size::Sm)
         .pl_2p5()
         .pr_2()
         .flex_shrink(1.0)
@@ -176,7 +182,16 @@ pub fn icon_text_button(
     glyph: Icon,
     content: impl IntoReactive<SharedString>,
 ) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
+    dressed(variant, size).child(icon(glyph, size.icon())).child(label_text(content, variant, size))
+}
+
+pub fn icon_text_button_of(
+    variant: Variant,
+    size: Size,
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    content: impl IntoReactive<SharedString>,
+) -> ButtonElement {
+    dressed(variant, size).child(icon_of(glyph, size.icon())).child(label_text(content, variant, size))
 }
 
 fn square(element: ButtonElement) -> ButtonElement {

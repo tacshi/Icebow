@@ -278,9 +278,11 @@ fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quo
     assert_eq!(app.screen().input_text(quote_field)?, Some("why!"));
 
     app.press("label:Quote it")?;
-    app.wait_for_gone("id:file-view", GONE)?;
     app.wait_for("text:/^“echo selected”$/")?;
     app.wait_for("text:/^why!$/")?;
+    app.wait_for("id:stage >> id:file-view")?;
+    app.press("id:stage >> label:Close file")?;
+    app.wait_for_gone("id:file-view", GONE)?;
     Ok(())
 }
 
@@ -424,5 +426,66 @@ fn pairing_two_computers_while_both_are_on_devices_tab_does_not_freeze_either_ui
     drop(host_b);
     drop(host_a);
     let _ = std::fs::remove_dir_all(&home_b);
+    Ok(())
+}
+
+#[test]
+fn role_model_picker_appears_when_provider_pinned_and_hides_on_auto() -> Result<(), String> {
+    let bench = Bench::new("roles-model-ui");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let _host = altond::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![altond::KnownAgent {
+            id: "quill-acp".into(),
+            name: "Quill".into(),
+            command: vec![scripted],
+            found: true,
+            listed: None,
+        }],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+
+    // Run one quick turn so Quill caches its advertised Model options (Default, Large).
+    say(&mut app, "Hello")?;
+    app.wait_for("text:/Looked\\./ >> nth=0")?;
+
+    app.press("label:Settings")?;
+    app.wait_for("id:settings >> text:/^Roles$/")?;
+    app.press("id:settings >> text:/^Roles$/")?;
+    app.wait_for("id:settings-role-brainstormer")?;
+
+    // Expand @brainstormer: starts on Auto, so Model and Effort rows must stay hidden.
+    app.press("id:settings-role-brainstormer")?;
+    app.wait_for("text:/^Provider$/")?;
+    assert_eq!(app.screen().count("text:/^Model$/")?, 0);
+    assert_eq!(app.screen().count("text:/^Effort$/")?, 0);
+
+    // Pin Provider to Quill: Model picker appears, Effort stays hidden (Quill has no effort option).
+    app.press("id:settings >> label:/^Provider:/ >> nth=0")?;
+    app.wait_for("text:/^Quill$/")?;
+    app.press("text:/^Quill$/")?;
+    app.wait_for("text:/^Model$/")?;
+    assert_eq!(app.screen().count("text:/^Effort$/")?, 0);
+
+    // Choose Model = Large and verify summary reflects it.
+    app.press("id:settings >> label:/^Model:/ >> nth=0")?;
+    app.wait_for("text:/^Large$/")?;
+    app.press("text:/^Large$/")?;
+    app.wait_for("text:/^Quill \u{00b7} Large \u{00b7} Read-only$/")?;
+
+    // Switching Provider back to Auto clears Model and hides the Model row again.
+    app.press("id:settings >> label:/^Provider:/ >> nth=0")?;
+    app.wait_for("text:/^Auto \\(another agent\\)$/")?;
+    app.press("text:/^Auto \\(another agent\\)$/")?;
+    app.wait_for_gone("text:/^Model$/", GONE)?;
+    app.wait_for("text:/^Auto \u{00b7} Read-only$/")?;
     Ok(())
 }

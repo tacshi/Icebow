@@ -41,6 +41,11 @@ impl SurfaceId {
     pub(crate) const TERMINAL: &'static str = "terminal";
     pub(crate) const SIMULATOR: &'static str = "simulator";
     pub(crate) const SESSION: &'static str = "session";
+    pub(crate) const FILE: &'static str = "file";
+    pub(crate) const GITHUB: &'static str = "github";
+    pub(crate) const PLAN: &'static str = "plan";
+    pub(crate) const CHANGES: &'static str = "changes";
+    pub(crate) const FILES: &'static str = "files";
 
     pub(crate) fn terminal() -> Self {
         Self(SharedString::from(Self::TERMINAL))
@@ -52,6 +57,26 @@ impl SurfaceId {
 
     pub(crate) fn session() -> Self {
         Self(SharedString::from(Self::SESSION))
+    }
+
+    pub(crate) fn file() -> Self {
+        Self(SharedString::from(Self::FILE))
+    }
+
+    pub(crate) fn github() -> Self {
+        Self(SharedString::from(Self::GITHUB))
+    }
+
+    pub(crate) fn plan() -> Self {
+        Self(SharedString::from(Self::PLAN))
+    }
+
+    pub(crate) fn changes() -> Self {
+        Self(SharedString::from(Self::CHANGES))
+    }
+
+    pub(crate) fn files() -> Self {
+        Self(SharedString::from(Self::FILES))
     }
 
     #[allow(dead_code)]
@@ -880,6 +905,137 @@ mod tests {
         s.close_surface(&session);
         assert_eq!(s.primary, Some(term));
         assert_eq!(s.split_bottom, None);
+        assert!(s.is_open());
+    }
+
+    #[test]
+    fn file_surface_splits_cleanly_above_terminal() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let file = SurfaceId::file();
+        let term = SurfaceId::terminal();
+
+        s.open(file.clone());
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.mode, StageMode::Docked);
+
+        // Opening Terminal (e.g. clicking Run on a shell script) makes Terminal primary while
+        // keeping File in open_order so closing Terminal reveals File again.
+        s.open(term.clone());
+        assert_eq!(s.primary, Some(term.clone()));
+        assert_eq!(s.open_order, vec![file.clone(), term.clone()]);
+
+        // Pin Terminal below File.
+        s.split_below(term.clone());
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+        assert_eq!(s.presentation_of(&file, true, true), Presentation::SplitTop);
+        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+
+        // Closing Terminal leaves File open as primary.
+        s.close_surface(&term);
+        assert_eq!(s.primary, Some(file));
+        assert_eq!(s.split_bottom, None);
+        assert!(s.is_open());
+    }
+
+    #[test]
+    fn github_surface_coexists_with_file_and_splits_above_terminal() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let file = SurfaceId::file();
+        let gh = SurfaceId::github();
+        let term = SurfaceId::terminal();
+
+        s.open(file.clone());
+        s.open(gh.clone());
+        assert_eq!(s.primary, Some(gh.clone()));
+        assert_eq!(s.open_order, vec![file.clone(), gh.clone()]);
+
+        // Pin Terminal below PR detail (e.g. reading failing CI logs above Terminal).
+        s.split_below(term.clone());
+        assert_eq!(s.primary, Some(gh.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+        assert_eq!(s.presentation_of(&gh, true, true), Presentation::SplitTop);
+        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+
+        // Closing GitHub promotes Terminal and clears the split; File stays in open_order.
+        s.close_surface(&gh);
+        assert_eq!(s.primary, Some(term));
+        assert_eq!(s.split_bottom, None);
+        assert!(s.open_order.contains(&file));
+    }
+
+    #[test]
+    fn plan_surface_coexists_with_file_and_splits_above_terminal() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let plan = SurfaceId::plan();
+        let file = SurfaceId::file();
+        let term = SurfaceId::terminal();
+
+        s.open(plan.clone());
+        assert_eq!(s.primary, Some(plan.clone()));
+        assert_eq!(s.mode, StageMode::Docked);
+
+        // Opening a referenced file from the plan keeps Plan one click away in open_order.
+        s.open(file.clone());
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.open_order, vec![plan.clone(), file.clone()]);
+
+        // Switch back to Plan and split Terminal below it.
+        s.focus_surface(plan.clone());
+        s.split_below(term.clone());
+        assert_eq!(s.presentation_of(&plan, true, true), Presentation::SplitTop);
+        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+
+        // Approving/closing Plan promotes Terminal cleanly while File stays in open_order.
+        s.close_surface(&plan);
+        assert_eq!(s.primary, Some(term));
+        assert_eq!(s.split_bottom, None);
+        assert!(s.open_order.contains(&file));
+    }
+
+    #[test]
+    fn changes_surface_splits_cleanly_above_terminal_and_expands_full() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let changes = SurfaceId::changes();
+        let term = SurfaceId::terminal();
+
+        s.open(changes.clone());
+        assert_eq!(s.primary, Some(changes.clone()));
+        assert_eq!(s.mode, StageMode::Docked);
+
+        // Expand Changes to Full for split-diff + file tree, then return to Docked.
+        s.toggle_full();
+        assert_eq!(s.presentation_of(&changes, true, false), Presentation::Full);
+        s.toggle_full();
+        assert_eq!(s.presentation_of(&changes, true, false), Presentation::Docked);
+
+        // Pin Terminal below Changes.
+        s.split_below(term.clone());
+        assert_eq!(s.presentation_of(&changes, true, true), Presentation::SplitTop);
+        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+
+        s.close_surface(&changes);
+        assert_eq!(s.primary, Some(term));
+        assert_eq!(s.split_bottom, None);
+    }
+
+    #[test]
+    fn handed_files_surface_coexists_with_single_file_surface() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let files = SurfaceId::files();
+        let file = SurfaceId::file();
+
+        s.open(files.clone());
+        assert_eq!(s.primary, Some(files.clone()));
+        assert_eq!(s.mode, StageMode::Docked);
+
+        // Opening a linked file keeps the Files/Attached list in open_order.
+        s.open(file.clone());
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.open_order, vec![files.clone(), file.clone()]);
+
+        s.close_surface(&file);
+        assert_eq!(s.primary, Some(files));
         assert!(s.is_open());
     }
 }

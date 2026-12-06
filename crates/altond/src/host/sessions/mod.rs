@@ -401,8 +401,9 @@ impl Sessions {
             .filter(|quote| !quote.words.is_empty())
             .collect();
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
+        let has_role_quote = about.iter().any(|quote| quote.quoted_role().is_some());
         let has_files = said.files.iter().any(|file| !file.trim().is_empty());
-        if text.is_empty() && !replied && !has_files {
+        if text.is_empty() && !replied && !has_role_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
         let hops = said.from.as_ref().map_or(0, |asker| asker.hops + 1);
@@ -477,7 +478,19 @@ impl Sessions {
                     projects.push(self.project_at(folder)?);
                 }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
-                let fallback = attached::listed(&names);
+                let fallback = if !names.is_empty() {
+                    attached::listed(&names)
+                } else {
+                    about
+                        .iter()
+                        .find_map(|quote| {
+                            quote.quoted_role().map(|(handle, body)| {
+                                let lead = agent::opening(body);
+                                if lead.is_empty() { format!("@{handle}") } else { lead }
+                            })
+                        })
+                        .unwrap_or_default()
+                };
                 let session = self.begin(text, &fallback, &projects, choice, hops, said.from.as_ref())?;
                 let branching = branching(said);
                 let prepare = match branching {
@@ -1562,7 +1575,10 @@ impl Sessions {
                 self.out(session, out, said);
                 Ok(())
             }
-            Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).map(drop),
+            Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).and_then(|ended| match ended {
+                Ended::Asks => Ok(()),
+                Ended::Now | Ended::Before => self.release(session).map(drop),
+            }),
         };
         if let Err(why) = outcome {
             crate::host_log!("an agent update for {} was not kept: {why:#}", session.0);

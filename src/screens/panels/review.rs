@@ -1,6 +1,8 @@
-//! A plan an agent asks, or asked, to carry out, whole on a page of its own. While it asks, the
-//! person reads it, quotes what they would change and says how, and approves it, or sends it back
-//! with what they said; one the session keeps from before is there to read again.
+//! A plan an agent asks, or asked, to carry out, hosted as a Right Stage [`Surface`]. While it
+//! asks, the person reads it beside the conversation, quotes what they would change, and approves
+//! it or sends it back with revisions; one the session keeps from before opens read-only.
+
+use std::time::Duration;
 
 use alton_proto::{Request, SessionId};
 use nsh_base::{input, theme};
@@ -8,100 +10,276 @@ use nsh_core::prelude::*;
 
 use super::requests;
 use crate::{
+    desk::Desk,
     host::{Host, Reviewed},
+    stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Size, Type, Variant, button, compact, corner, label, plan_name, quotes_going, reading,
-        result_frame,
+        Corner, Icon, Ink, STRONG, Size, Type, Variant, button, compact, corner, icon_of, ink, label, plan_name,
+        quotes_going, reading, small_icon_button_of,
     },
 };
 
 const READING: f32 = 720.0;
+const COPIED: Duration = Duration::from_millis(1500);
 
-/// What the person says about a plan its agent asks to carry out, and their answers to it.
-fn feedback(host: Host, session: &SessionId, request: &Request) -> View {
+/// Plan review registered as a built-in [`Surface`] inside the Right Stage.
+pub(in crate::screens) struct PlanSurface {
+    desk: Desk,
+}
+
+impl PlanSurface {
+    pub(in crate::screens) fn new(desk: Desk) -> Self {
+        Self { desk }
+    }
+}
+
+fn header_subtitle(plan_title: &str, session_title: &str, awaiting: bool) -> SharedString {
+    let session = session_title.trim();
+    let same = session.is_empty() || session == plan_title.trim();
+    match (awaiting, same) {
+        (true, true) => SharedString::from("Awaiting approval"),
+        (true, false) => SharedString::from(format!("Awaiting approval \u{b7} {session}")),
+        (false, true) => SharedString::default(),
+        (false, false) => SharedString::from(session.to_owned()),
+    }
+}
+
+/// Adaptive feedback footer for a plan awaiting approval:
+/// - In `Full` or `Sheet` (where the Line is covered), shows quoted snippets + the multiline
+///   revision box + action buttons.
+/// - In `Docked` / `SplitTop` (where the Line is right beside the plan and shares the same draft),
+///   shows only the action buttons (plus a quiet hint until something is typed/quoted) so two
+///   synchronized text inputs never appear side-by-side.
+fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, request: &Request) -> View {
     let (draft, quotes) = host.feedback();
     let saying = move || {
         draft.with(|draft| !draft.trim().is_empty())
             || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()))
     };
-    let field = input()
-        .multiline(true)
-        .value(move || draft.get())
-        .on_change(move |text: &str| draft.set(text.to_owned()))
-        .placeholder("Say what to change in the plan")
-        .placeholder_color(|| color(theme().muted_foreground))
-        .caret_color(|| color(theme().ring))
-        .label("What to change in the plan")
-        .max_h(px(160.0))
-        .px_3()
-        .py_2()
-        .rounded(|| corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .text_size(px(if compact() { 16.0 } else { 14.0 }));
-    let revise =
-        when(saying, move || button(Variant::Primary, Size::Sm, "Revise the plan").on_press(move || host.revise()));
-    let choices = requests::plan_buttons(host, session, request, saying, move || host.close_plan());
+    let is_full = move || ctx.presentation.get() == Presentation::Full;
+    let line_hidden = move || matches!(ctx.presentation.get(), Presentation::Full | Presentation::Sheet);
+    let inline_composer = when(line_hidden, move || {
+        let field = input()
+            .multiline(true)
+            .value(move || draft.get())
+            .on_change(move |text: &str| draft.set(text.to_owned()))
+            .placeholder("Say what to change in the plan")
+            .placeholder_color(|| color(theme().muted_foreground))
+            .caret_color(|| color(theme().ring))
+            .label("What to change in the plan")
+            .max_h(px(160.0))
+            .px_3()
+            .py_2()
+            .rounded(|| corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .text_size(px(if compact() { 16.0 } else { 14.0 }));
+        view().gap_2p5().child(quotes_going(quotes)).child(field)
+    });
+    let docked_hint = when(
+        move || !line_hidden() && !saying(),
+        || {
+            label("Type changes in the Line, or select text above to quote.", Type::Micro)
+                .text_pretty()
+                .text_color(|| theme().muted_foreground)
+        },
+    );
+    let revise = when(saying, move || {
+        button(Variant::Primary, Size::Sm, "Revise the plan").on_press(move || {
+            host.revise();
+            desk.close_opened_plan();
+        })
+    });
+    let choices = requests::plan_buttons(host, session, request, saying, move || desk.close_opened_plan());
     let row = view().flex_row().flex_wrap().gap_2().child(revise).children(choices);
     let foot = view()
         .w_full()
-        .max_w(px(READING))
-        .self_center()
-        .px_5()
-        .pt_3()
-        .pb_4()
-        .gap_2p5()
-        .child(quotes_going(quotes))
-        .child(field)
+        .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().pt_3().pb_4().gap_2p5())
+        .style_when(move || !is_full(), |s| s.px_4().py_3().gap_2())
+        .child(inline_composer)
+        .child(docked_hint)
         .child(row);
-    view().border_t_1().border_color(|| theme().border).bg(|| theme().background).child(foot)
+    view().flex_shrink_0().border_t_1().border_color(|| theme().border).bg(|| theme().background).child(foot)
 }
 
-/// The open plan's page: while its agent asks to carry it out, with room to say what to change and
-/// its answers; else to read.
-pub(in crate::screens) fn review(host: Host) -> impl IntoElement {
-    when(
-        move || host.reviewed().is_some(),
-        move || {
-            let Some(Reviewed { session, plan, asks }) = untracked(|| host.reviewed()) else {
+impl Surface for PlanSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let desk = self.desk;
+        SurfaceSpec {
+            id: SurfaceId::plan(),
+            scope: SurfaceScope::Host,
+            title: computed(move || {
+                desk.opened_plan()
+                    .map(|(_, reviewed)| SharedString::from(plan_name(&reviewed.plan)))
+                    .unwrap_or_else(|| SharedString::from("Plan"))
+            }),
+            close_label: computed(|| SharedString::from("Close plan")),
+            icon: Icon::Plan,
+            symbol: "list.bullet.clipboard",
+            min_width: 380.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(move || desk.opened_plan().is_some()),
+            badge: computed(move || {
+                desk.opened_plan()
+                    .is_some_and(|(_, reviewed)| reviewed.asks.is_some())
+                    .then_some(SurfaceBadge::Attention)
+            }),
+        }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let open = move || desk.opened_plan();
+        let awaiting = move || open().is_some_and(|(_, reviewed)| reviewed.asks.is_some());
+        let name = move || -> SharedString {
+            open()
+                .map(|(_, reviewed)| SharedString::from(plan_name(&reviewed.plan)))
+                .unwrap_or_else(|| SharedString::from("Plan"))
+        };
+        let subtitle = move || -> SharedString {
+            let Some((host, reviewed)) = open() else { return SharedString::default() };
+            let title = plan_name(&reviewed.plan);
+            let session_title = host.session(&reviewed.session).map(|known| known.title).unwrap_or_default();
+            header_subtitle(&title, &session_title, reviewed.asks.is_some())
+        };
+        let icon_color = move || if awaiting() { ink(Ink::Attention) } else { theme().muted_foreground };
+        Some(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .pl_1p5()
+                .child(view().flex_shrink_0().text_color(icon_color).child(icon_of(|| Icon::Plan, 13.0)))
+                .child(
+                    label(name, Type::Meta).font_weight(STRONG).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(56.0)),
+                )
+                .child(when(
+                    move || !subtitle().is_empty(),
+                    move || {
+                        label(subtitle, Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(2.0)
+                            .min_w(px(0.0))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let open = move || desk.opened_plan();
+        let copied = signal(false);
+        let last_plan = stored(SharedString::default());
+        effect(move || {
+            let now = open().map(|(_, reviewed)| reviewed.plan).unwrap_or_default();
+            if last_plan.replace(now.clone()) != now {
+                copied.set(false);
+            }
+        });
+        let copy_btn = when(
+            move || open().is_some(),
+            move || {
+                small_icon_button_of(
+                    move || if copied.get() { Icon::Check } else { Icon::Copy },
+                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
+                )
+                .on_press(move || {
+                    let Some((_, reviewed)) = untracked(open) else { return };
+                    drop(set_clipboard(reviewed.plan.to_string()));
+                    copied.set(true);
+                    spawn(async move {
+                        timer(COPIED).await;
+                        let _ = copied.try_set(false);
+                    });
+                })
+            },
+        );
+        Some(view().flex_row().items_center().gap_1().child(copy_btn).into_element())
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let is_full = move || ctx.presentation.get() == Presentation::Full;
+        let current = computed(move || {
+            let (host, reviewed) = desk.opened_plan()?;
+            let key = (
+                host.place().home().clone(),
+                reviewed.session.clone(),
+                reviewed.plan.clone(),
+                reviewed.asks.as_ref().map(|r| r.id.clone()),
+            );
+            Some((key, host, reviewed))
+        });
+        let identity = computed(move || current.get().map(|(key, ..)| key));
+        dynamic(move || {
+            let _ = identity.get();
+            let Some((_, host, Reviewed { session, plan, asks })) = current.get_untracked() else {
                 return view().into_element();
             };
-            let of = {
-                let session = stored(session.clone());
-                move || host.session(&session.get()).map(|known| SharedString::from(known.title)).unwrap_or_default()
-            };
-            let name = SharedString::from(plan_name(&plan));
-            let (at, words) = (stored(session.clone()), stored(plan));
-            let prose = reading(
-                move || words.get(),
-                move |quote| host.ask_about(&at.get(), quote),
-                move |command| host.run(&at.get(), command),
-            );
-            let hint = match (asks.is_some(), compact()) {
-                (false, _) => None,
-                (true, true) => Some("Select words to quote them and say what to change."),
-                (true, false) => Some(
-                    "Select any words of the plan to quote them and say what to change: its agent plans again \
-                     with what you say.",
-                ),
-            };
-            let hint = hint.map(|hint| label(hint, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
-            let page = scroll().flex_1().min_h(px(0.0)).child(
-                view()
-                    .w_full()
-                    .max_w(px(READING))
-                    .self_center()
-                    .px_5()
-                    .py_5()
-                    .gap_4()
-                    .test_id("plan-review")
-                    .child(hint)
-                    .child(prose),
-            );
-            let foot = asks.map(|request| feedback(host, &session, &request));
-            let body = view().flex_1().min_h(px(0.0)).child(page).child(foot);
-            result_frame(Icon::Plan, name, of, move || host.close_plan(), None::<View>, body)
-        },
-    )
+            untracked(|| {
+                let (at, words) = (stored(session.clone()), stored(plan));
+                let prose = reading(
+                    move || words.get(),
+                    move |quote| {
+                        host.ask_about(&at.get(), quote);
+                        if is_desktop()
+                            && matches!(
+                                ctx.presentation.get_untracked(),
+                                Presentation::Docked | Presentation::SplitTop | Presentation::SplitBottom
+                            )
+                        {
+                            ctx.field.focus();
+                        }
+                    },
+                    move |command| host.run(&at.get(), command),
+                );
+                let hint = match (asks.is_some(), compact()) {
+                    (false, _) => None,
+                    (true, true) => Some("Select words to quote them and say what to change."),
+                    (true, false) => Some(
+                        "Select any words of the plan to quote them and say what to change: its agent plans again \
+                         with what you say.",
+                    ),
+                };
+                let hint =
+                    hint.map(|hint| label(hint, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+                let page = scroll().flex_1().min_h(px(0.0)).child(
+                    view()
+                        .w_full()
+                        .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
+                        .style_when(move || !is_full(), |s| s.px_4().py_4().gap_3())
+                        .test_id("plan-review")
+                        .child(hint)
+                        .child(prose),
+                );
+                let foot = asks.map(|request| feedback(desk, host, ctx, &session, &request));
+                view().flex_1().min_h(px(0.0)).child(page).child(foot).into_element()
+            })
+        })
+        .into_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_subtitle_formats_awaiting_and_deduplicates_session_title() {
+        assert_eq!(
+            header_subtitle("Fix Tuesday", "Tide parser", true).as_ref(),
+            "Awaiting approval \u{b7} Tide parser"
+        );
+        assert_eq!(header_subtitle("Fix Tuesday", "Fix Tuesday", true).as_ref(), "Awaiting approval");
+        assert_eq!(header_subtitle("Fix Tuesday", "", true).as_ref(), "Awaiting approval");
+        assert_eq!(header_subtitle("Fix Tuesday", "Tide parser", false).as_ref(), "Tide parser");
+        assert_eq!(header_subtitle("Fix Tuesday", "Fix Tuesday", false).as_ref(), "");
+        assert_eq!(header_subtitle("Fix Tuesday", "", false).as_ref(), "");
+    }
 }

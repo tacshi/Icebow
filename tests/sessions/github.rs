@@ -339,6 +339,14 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
 
     app.wait_for("id:open-pull-request")?;
     app.press("id:open-pull-request")?;
+    app.wait_for("id:stage >> id:gh-detail")?;
+    app.wait_for("id:stage >> text:Review PR")?;
+    app.wait_for("id:stage >> text:/#12 Fix the Tuesday times/")?;
+    app.press("id:stage >> label:Fill the window")?;
+    app.wait_for("id:stage >> label:Back to a window")?;
+    app.press("id:stage >> label:Back to a window")?;
+    app.press("id:stage >> label:Browse all PRs and issues")?;
+    app.wait_for_gone("id:gh-detail", GONE)?;
     app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     Ok(())
@@ -378,8 +386,11 @@ fn the_pull_request_chip_opens_built_in_github_view_when_pr_url_has_renamed_repo
 
     app.wait_for("id:open-pull-request")?;
     app.press("id:open-pull-request")?;
-    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
-    app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+    app.wait_for("id:stage >> id:gh-detail")?;
+    app.wait_for("id:stage >> text:Review PR")?;
+    app.wait_for("id:stage >> text:/#12 Fix the Tuesday times/")?;
+    app.press("id:stage >> label:Close pull request")?;
+    app.wait_for_gone("id:gh-detail", GONE)?;
     Ok(())
 }
 

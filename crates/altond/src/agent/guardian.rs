@@ -224,11 +224,12 @@ fn is_read_only_git(command: &[String]) -> bool {
     }
     let Some(sub) = command.get(i).map(String::as_str) else { return false };
     let rest = &command[i + 1..];
-    // `--output=<file>` writes a file; `-O<cmd>` / `--open-files-in-pager` and `--ext-diff` run one;
-    // `--no-index` compares arbitrary files outside the repository.
+    // `--output=<file>` writes a file; `-O<cmd>` / `--open-files-in-pager` and `--ext-diff` run one.
+    // `--no-index` is allowed only for `git diff` after `git_touches_disallowed_path` checks every
+    // positional path against `allowed_roots`.
     let runs_or_writes = rest.iter().any(|a| {
         let a = a.as_str();
-        a == "--no-index"
+        (a == "--no-index" && sub != "diff")
             || a.starts_with("--output")
             || a.starts_with("--open-files-in-pager")
             || a == "--ext-diff"
@@ -424,12 +425,14 @@ fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> boo
 
 fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> bool {
     let roots = expanded_roots(allowed_roots);
+    let no_index = command.iter().any(|arg| arg == "--no-index");
+    let mut seen_sub = false;
     let mut i = 1;
     let mut after_double_dash = false;
     while i < command.len() {
         let arg = command[i].as_str();
         if after_double_dash {
-            if is_disallowed_candidate(arg, &roots) {
+            if is_disallowed_candidate(arg, &roots) || (no_index && is_disallowed_relative_path(arg, &roots)) {
                 return true;
             }
             i += 1;
@@ -457,19 +460,41 @@ fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) ->
         {
             return true;
         }
-        if !arg.starts_with('-')
-            && (arg.starts_with('~') || arg.starts_with('/') || arg.contains(".."))
-            && is_disallowed_candidate(arg, &roots)
-        {
-            return true;
+        if !arg.starts_with('-') {
+            if !seen_sub {
+                seen_sub = true;
+                i += 1;
+                continue;
+            }
+            if no_index && arg != "-" && (is_disallowed_candidate(arg, &roots) || is_disallowed_relative_path(arg, &roots)) {
+                return true;
+            }
+            if (arg.starts_with('~') || arg.starts_with('/') || arg.contains(".."))
+                && is_disallowed_candidate(arg, &roots)
+            {
+                return true;
+            }
         }
         i += 1;
     }
     false
 }
 
+fn is_disallowed_relative_path(candidate: &str, roots: &[PathBuf]) -> bool {
+    if candidate.is_empty() || candidate == "/dev/null" {
+        return false;
+    }
+    if roots.is_empty() {
+        return true;
+    }
+    let Some(resolved) = resolve_target_path(candidate, &roots[0]) else {
+        return true;
+    };
+    is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root))
+}
+
 fn is_disallowed_candidate(candidate: &str, roots: &[PathBuf]) -> bool {
-    if candidate.is_empty() {
+    if candidate.is_empty() || candidate == "/dev/null" {
         return false;
     }
     if candidate.starts_with('~') {
@@ -480,12 +505,13 @@ fn is_disallowed_candidate(candidate: &str, roots: &[PathBuf]) -> bool {
         return true;
     }
     let has_parent = path.components().any(|c| matches!(c, Component::ParentDir));
-    if path.is_absolute() || has_parent {
+    let rooted = path.is_absolute() || path.has_root();
+    if rooted || has_parent {
         if roots.is_empty() {
             return true;
         }
         let resolved = resolve_target_path(candidate, &roots[0]).unwrap_or_else(|| {
-            if path.is_absolute() { normalize_lexical(path) } else { normalize_lexical(&roots[0].join(path)) }
+            if rooted { normalize_lexical(path) } else { normalize_lexical(&roots[0].join(path)) }
         });
         if is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root)) {
             return true;
@@ -593,7 +619,7 @@ fn resolve_target_path_with_home(raw: &str, base_root: &Path, home: Option<&Path
         return None;
     } else {
         let path = Path::new(trimmed);
-        if path.is_absolute() { path.to_path_buf() } else { base_root.join(path) }
+        if path.is_absolute() || path.has_root() { path.to_path_buf() } else { base_root.join(path) }
     };
     // Canonicalize existing ancestor to defeat symlinks escaping the workspace.
     if let Ok(canon) = std::fs::canonicalize(&joined) {
@@ -1236,6 +1262,8 @@ mod tests {
             "rg $'--pre=touch' needle",
             "grep -f/etc/passwd needle",
             "git diff --no-index /etc/passwd /dev/null",
+            "git diff --no-index ../outside.txt src.rs",
+            "git diff --no-index .git/config src.rs",
             "git -C /etc show HEAD",
         ] {
             assert!(matches!(runs(writes_or_runs), Verdict::Deny(_)), "{writes_or_runs} must be blocked");
@@ -1264,6 +1292,8 @@ mod tests {
         for reads in [
             "git -C . log --oneline -5",
             "git diff HEAD --stat",
+            "git diff --no-index /dev/null src.rs | head -n 120",
+            "diff -u /dev/null src.rs",
             "sort -n src.rs",
             "rg needle",
             "uniq src.rs",

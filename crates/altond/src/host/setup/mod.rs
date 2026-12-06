@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
     KeepAwake, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText,
-    THIS_COMPUTER, TaskState,
+    THIS_COMPUTER, TaskState, is_effort_option, is_model_option, resolve_option_display_name,
 };
 use anyhow::{Result, bail};
 
@@ -435,23 +435,42 @@ impl Setup {
         file.roles
             .into_iter()
             .map(|(handle, spec)| {
-                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                let (agent_name, ready, model_name, effort_name) = match spec
+                    .agent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                {
                     Some(choice) => {
                         let matched = all_agents
                             .iter()
                             .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
                         match matched {
-                            Some(offer) => (offer.name.clone(), offer.found && !offer.disabled),
-                            None => (choice.to_owned(), false),
+                            Some(offer) => (
+                                offer.name.clone(),
+                                offer.found && !offer.disabled,
+                                resolve_option_display_name(&offer.options, is_model_option, spec.model.as_deref()),
+                                resolve_option_display_name(&offer.options, is_effort_option, spec.effort.as_deref()),
+                            ),
+                            None => (
+                                choice.to_owned(),
+                                false,
+                                spec.model.clone().unwrap_or_default(),
+                                spec.effort.clone().unwrap_or_default(),
+                            ),
                         }
                     }
-                    None => (String::new(), false),
+                    None => (String::new(), false, String::new(), String::new()),
                 };
                 RoleOffer {
                     handle,
                     label: spec.label,
                     agent: spec.agent,
                     agent_name,
+                    model: spec.model,
+                    model_name,
+                    effort: spec.effort,
+                    effort_name,
                     ready,
                     access: spec.access,
                     context_mode: spec.context_mode,

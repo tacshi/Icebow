@@ -47,13 +47,13 @@ use crate::{
         PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleAgentChoice, RoleCardStatus, RoleCards,
         RoleRouteBar, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating,
         Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact,
-        corner, feed, file_size, fingers, following, following_in_stage, foot_icon_button, for_form, frame,
+        corner, file_size, fingers, following, following_in_stage, foot_icon_button, for_form, frame,
         frame_with_swipes, glyph_tile, history, home, home_around_line, label, leave_room_underneath, list_head,
         listed as named_row, listing_with, note, notice, offer_card, offer_list, pairing, panes, path_line,
         picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
-        resolve_glow, result_frame, row, row_button, rule, search_field, side_list, side_search, small_icon_button,
-        stack, stacked, steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded, update_button, waiting,
-        waiting_list, way_button, where_chip, where_chip_group, worktree_check,
+        resolve_glow, row, row_button, rule, search_field, side_list, side_search, small_icon_button, stack, stacked,
+        steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list,
+        way_button, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -63,7 +63,7 @@ use composer::{
     add, agent, dock, editing, fallback_agents, goes_along, paused_failover_note, placeholder, role_route_pill, scope,
     take_offered, ways_to_add,
 };
-use files::{handed, looked_at, result};
+use files::looked_at;
 #[cfg(test)]
 use preview::parse_localhost_url;
 
@@ -156,14 +156,10 @@ impl Ways {
     /// Whether something lies over the pane and the list: Settings, Quota, Palette, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
-        let over = host.shown().is_some()
-            || host.files().is_some()
-            || host.background().is_some()
-            || host.opened_file().is_some();
+        let over = host.background().is_some();
         let over = over
-            || host.reviewed().is_some()
             || host.tray().is_some()
-            || self.gh.with(Option::is_some)
+            || self.gh.is_open()
             || self.quota.get()
             || self.palette.with(Option::is_some);
         self.open.with(Option::is_some)
@@ -191,13 +187,9 @@ impl Ways {
         let flags = [
             self.open.with(Option::is_some),
             self.quota.get(),
-            self.gh.with(Option::is_some),
+            self.gh.is_open(),
             self.desk.glancing(),
-            host.shown().is_some(),
-            host.files().is_some(),
             host.background().is_some(),
-            host.opened_file().is_some(),
-            host.reviewed().is_some(),
             host.tray().is_some(),
             host.pictures().is_some(),
             looking::active_host(self.desk).is_some(),
@@ -239,10 +231,6 @@ impl Ways {
         batch(|| {
             host.close_tray();
             github::close(host, self.gh);
-            host.close_result();
-            host.close_plan();
-            host.close_file();
-            host.close_files();
             host.close_background();
             looking::stop_all(self.desk);
         });
@@ -262,6 +250,21 @@ impl Ways {
         }
         if !panes() && untracked(|| self.desk.stage().is_open()) && !untracked(|| self.over()) {
             self.desk.stage().close();
+            return;
+        }
+        if !untracked(|| self.over())
+            && let Some(dismiss) = untracked(|| {
+                let stage = self.desk.stage();
+                stage.is_docked().then(|| stage.primary()).flatten().filter(|id| {
+                    *id == crate::stage::SurfaceId::file()
+                        || *id == crate::stage::SurfaceId::github()
+                        || *id == crate::stage::SurfaceId::plan()
+                        || *id == crate::stage::SurfaceId::changes()
+                        || *id == crate::stage::SurfaceId::files()
+                })
+            })
+        {
+            self.desk.stage().close_surface(&dismiss);
             return;
         }
         if !panes() || untracked(|| self.covered()) {
@@ -716,7 +719,7 @@ pub(super) fn opened_feed(
                 let request = request.get_untracked();
                 let session = untracked(of);
                 let place = request_place(desk, host, &session.projects);
-                requests::asks(host, session.id, request, place)
+                requests::asks(desk, host, session.id, request, place)
             },
         )
     };
@@ -860,17 +863,11 @@ pub(super) fn opened_feed(
             let parent = role.parent;
             let handle = role.handle;
             Rc::new(move |words: &str| {
-                host.ask_about(&parent, alton_proto::Quote::from(words.trim()));
-                let draft = desk.draft();
-                if draft.get_untracked().trim().is_empty() {
-                    let lead = match handle.as_str() {
-                        "reviewer" => format!("Address @{handle}'s findings:"),
-                        "brainstormer" => format!("Implement based on @{handle}:"),
-                        "debugger" => format!("Fix based on @{handle}'s diagnosis:"),
-                        _ => format!("Use @{handle}:"),
-                    };
-                    draft.set(lead);
+                let trimmed = words.trim();
+                if trimmed.is_empty() {
+                    return;
                 }
+                host.ask_about(&parent, alton_proto::Quote::role(&handle, trimmed));
                 field.focus();
                 if !panes() {
                     desk.stage().close();
@@ -886,8 +883,8 @@ pub(super) fn opened_feed(
         move || {
             note(move || {
                 SharedString::from(
-                    "Brainstorming in the right pane \u{2014} reply there, or click Send to Main when you\u{2019}re \
-                     ready to start.",
+                    "Brainstorming in the right pane \u{2014} reply there, or quote a reply in Main when \
+                     you\u{2019}re ready to start.",
                 )
             })
             .test_id("draft-role-hint")
@@ -931,7 +928,7 @@ pub(super) fn opened_feed(
                 }
             },
             move |command| host.run(&id(), command),
-            move |plan| host.read_plan(&id(), plan),
+            move |plan| desk.read_plan_in_stage(host, &id(), plan),
         ))
         .child(stopped)
         .child(failover_offer)
@@ -1474,6 +1471,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     ));
     right_stage.register(simulator::SimulatorSurface::new(desk));
     right_stage.register(beside::SessionSurface::new(desk, ways.gh));
+    right_stage.register(file::FileSurface::new(desk));
+    right_stage.register(github::GitHubSurface::new(desk, ways.gh));
+    right_stage.register(review::PlanSurface::new(desk));
+    right_stage.register(changes::ChangesSurface::new(desk));
+    right_stage.register(files::HandedFilesSurface::new(desk));
     provide_context(right_stage);
     provide_context(QuoteCover::new(move || ways.covered()));
     stage::controller(desk);
@@ -1649,13 +1651,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         desk.end_glance();
     }
     let over_result = QuoteCover::new(move || ways.over_result());
-    let over_desk = move |part: fn(Desk, Host) -> AnyElement| {
-        dynamic(move || {
-            let host = desk.current();
-            provide_context(over_result);
-            untracked(|| part(desk, host))
-        })
-    };
     let over = move |part: fn(Host) -> AnyElement| {
         dynamic(move || {
             let host = speaks_to.get();
@@ -1680,10 +1675,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             provide_context(over_result);
             untracked(|| github::screen(host, ways.gh).into_element())
         }))
-        .child(over(|host| result(host).into_element()))
-        .child(over(|host| review::review(host).into_element()))
-        .child(over_desk(|desk, host| file::screen(desk, host).into_element()))
-        .child(over(|host| handed(host).into_element()))
         .child(over(|host| background::background(host).into_element()))
         .child(dynamic(move || {
             let host = speaks_to.get();
@@ -1830,7 +1821,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
-    let gh: github::Open = signal(None);
+    let gh = github::Open::new(desk);
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
         let host = desk.current();
         let session = host.open_session().map(|session| session.id);
@@ -1924,7 +1915,7 @@ fn open_session_link(
             } else if browser && host.elsewhere() && is_desktop() {
                 desk.open_remote_path(host, &session, url, None, None);
             } else {
-                host.read_file(&session, url);
+                desk.open_file_in_stage(host, &session, url);
             }
             return true;
         }

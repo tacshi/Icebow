@@ -22,7 +22,7 @@ use crate::{
         SpawnedCard, Stands, Visual, Work, ago, is_video, lasted,
     },
     ui::{
-        button::{Size as ButtonSize, Variant, button, focus_ring, message_act},
+        button::{Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
         icons::{Icon, icon, icon_of},
         line::{Along, Fill, Naming, Shown, went_along},
         motion,
@@ -128,20 +128,26 @@ fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
 
 fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(&str)>) -> ButtonElement {
     let sent = signal(false);
-    message_act(move || if sent.get() { Icon::Check } else { Icon::ChevronLeft }, "Send to main", None)
-        .test_id("reply-send-to-main")
-        .on_press(move || {
-            let text = words();
-            if text.trim().is_empty() {
-                return;
-            }
-            send(text.as_str());
-            sent.set(true);
-            spawn(async move {
-                timer(COPIED).await;
-                sent.set(false);
-            });
-        })
+    icon_text_button_of(
+        Variant::Default,
+        ButtonSize::Xs,
+        move || if sent.get() { Icon::Check } else { Icon::Quote },
+        move || SharedString::from(if sent.get() { "Quoted" } else { "Quote in Main" }),
+    )
+    .test_id("reply-send-to-main")
+    .accessibility_label(|| Some(SharedString::from("Quote reply in Main composer")))
+    .on_press(move || {
+        let text = words();
+        if text.trim().is_empty() {
+            return;
+        }
+        send(text.as_str());
+        sent.set(true);
+        spawn(async move {
+            timer(COPIED).await;
+            sent.set(false);
+        });
+    })
 }
 
 fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoElement {
@@ -221,15 +227,14 @@ fn reply_acts(
         },
     );
     let whole = move || reply().map(|reply| reply.whole).unwrap_or_default();
+    let secondary = acts(
+        view().child(copy_act(whole)).child(forks).child(when_said(move || reply().map_or(0, |reply| reply.at), now)),
+        shown,
+    );
     let send_main = use_context::<RoleCards>()
         .and_then(|roles| roles.send_to_main)
         .map(|send| when(move || !whole().trim().is_empty(), move || send_to_main_act(whole, send.clone())));
-    let row = view()
-        .child(copy_act(whole))
-        .child(send_main)
-        .child(forks)
-        .child(when_said(move || reply().map_or(0, |reply| reply.at), now));
-    acts(row, shown)
+    view().flex_row().items_center().gap_2().pt_0p5().child(send_main).child(secondary)
 }
 
 fn note(
@@ -1172,9 +1177,21 @@ fn sent_quote(
             .quoted_picture()
             .map(|(name, at)| (SharedString::from(name.to_owned()), SharedString::from(at.to_owned())))
     });
-    let shown = match picture {
-        Some((name, address)) => quoted_picture(name, address, on_look),
-        None => quoted(words),
+    let role = quote.with_untracked(|(_, quote)| {
+        quote
+            .quoted_role()
+            .map(|(handle, body)| (SharedString::from(format!("@{handle}")), SharedString::from(body.to_owned())))
+    });
+    let shown = match (picture, role) {
+        (Some((name, address)), _) => quoted_picture(name, address, on_look),
+        (None, Some((handle, body))) => view()
+            .border_l(px(3.0))
+            .border_color(|| theme().border)
+            .pl_2p5()
+            .gap_0p5()
+            .child(label(handle, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+            .child(label(body, Type::Step).number_of_lines(2_u32).text_color(|| theme().muted_foreground)),
+        (None, None) => quoted(words),
     };
     view().gap_1p5().child(shown).child(when(
         move || quote.with(|(_, quote)| !quote.reply.is_empty()),

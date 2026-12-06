@@ -430,10 +430,11 @@ fn lines(
             .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
             .on_press(move || {
                 if let Some(session) = untracked(session) {
+                    let is_live = row.with_untracked(|r| r.live);
                     if kind_press != Kind::PrAutoWake {
                         on_open();
                     }
-                    open(host, gh, stage, &session, &kind_press, row.with_untracked(|r| r.live));
+                    open(host, gh, stage, &session, &kind_press, is_live);
                 }
             })
             .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end));

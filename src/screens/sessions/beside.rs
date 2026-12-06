@@ -17,7 +17,7 @@ use crate::{
     desk::Desk,
     host::Host,
     stage::{Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, INSTANT, Icon, Ink, LineField, STRONG, Type, corner, fingers, icon_of, ink, label, panes},
+    ui::{Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon_of, ink, label},
 };
 
 /// Companion session registered as a built-in [`Surface`] inside the Right Stage.
@@ -212,7 +212,6 @@ impl Surface for SessionSurface {
         let desk = self.desk;
         let gh = self.gh;
         let field = ctx.field;
-        let stage = ctx.stage;
         let target = computed(move || desk.beside());
         dynamic(move || {
             let Some((host, id)) = target.get() else {
@@ -221,9 +220,6 @@ impl Surface for SessionSurface {
             untracked(|| {
                 let role_meta = host.session(&id).and_then(|s| s.role);
                 let feed = opened_feed(desk, host, id.clone(), field, gh, true);
-                let send_to_main = role_meta
-                    .as_ref()
-                    .map(|role| send_to_main_bar(desk, host, id.clone(), role.handle.clone(), field, stage));
                 let reply_placeholder = role_meta
                     .as_ref()
                     .map(|role| format!("Reply to @{}\u{2026}", role.handle))
@@ -234,84 +230,12 @@ impl Surface for SessionSurface {
                     .min_h(px(0.0))
                     .test_id("stage-session-body")
                     .child(feed)
-                    .child(send_to_main)
                     .child(reply)
                     .into_element()
             })
         })
         .into_element()
     }
-}
-
-/// Pre-fill bar docked above the Right Stage reply bar for bound `@role` sidecars.
-fn send_to_main_bar(
-    desk: Desk,
-    host: Host,
-    child: SessionId,
-    handle: String,
-    field: LineField,
-    stage: crate::stage::Stage,
-) -> impl IntoElement {
-    let child = stored(child);
-    let handle = stored(handle);
-    let ready =
-        move || host.session(&child.get()).is_some_and(|s| s.turns > 0 && !matches!(s.state, SessionState::Running));
-    let caption = move || SharedString::from(format!("Send @{} to Main", handle.get()));
-    view()
-        .flex_shrink_0()
-        .px_2p5()
-        .pt_2()
-        .pb_0p5()
-        .border_t(px(1.0))
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
-        .child(
-            crate::ui::pressable()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_1p5()
-                .h(px(if fingers() { 36.0 } else { 30.0 }))
-                .px_3()
-                .rounded(|| corner(Corner::Medium))
-                .transition_colors()
-                .duration(INSTANT)
-                .style_when(ready, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .style_when(
-                    move || !ready(),
-                    |s| s.bg(|| theme().muted.opacity(0.5)).text_color(|| theme().muted_foreground),
-                )
-                .hover(|s| s.bg(|| theme().border))
-                .test_id("stage-role-send-to-main")
-                .accessibility_label(move || {
-                    Some(SharedString::from(format!("Pre-fill @{} in Main composer", handle.get())))
-                })
-                .on_press(move || {
-                    let h = handle.get();
-                    let draft = desk.draft();
-                    let cur = draft.get_untracked();
-                    if cur.trim().is_empty() {
-                        let lead = match h.as_str() {
-                            "reviewer" => format!("Address @{h}: "),
-                            "brainstormer" => format!("Implement based on @{h}: "),
-                            _ => format!("Use @{h}: "),
-                        };
-                        draft.set(lead);
-                        field.focus();
-                    } else if !field.insert_role(&h) {
-                        let token = format!("@{h} ");
-                        let next = if cur.ends_with(' ') { format!("{cur}{token}") } else { format!("{cur} {token}") };
-                        draft.set(next);
-                        field.focus();
-                    }
-                    if !panes() {
-                        stage.close();
-                    }
-                })
-                .child(icon_of(|| Icon::ChevronLeft, 12.0))
-                .child(label(caption, Type::Meta).font_weight(STRONG)),
-        )
 }
 
 /// Compact reply bar docked at the bottom of the Right Stage Session surface.

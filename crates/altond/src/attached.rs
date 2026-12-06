@@ -434,10 +434,13 @@ fn linked(rest: &str) -> Option<(String, usize)> {
 /// What the agent is asked: the words the person quoted, each with what they
 /// said about it there, then what they said in the line.
 pub(crate) fn asked_about(about: &[Quote], text: &str) -> String {
-    let lead = match about {
-        [] => return text.to_owned(),
-        [_] => "About this, from what you showed me:",
-        _ => "About these, from what you showed me:",
+    let all_role = !about.is_empty() && about.iter().all(|quote| quote.quoted_role().is_some());
+    let lead = match (about, all_role) {
+        ([], _) => return text.to_owned(),
+        ([_], true) => "Shared from a right-side role:",
+        (_, true) => "Shared from right-side roles:",
+        ([_], false) => "About this, from what you showed me:",
+        (_, false) => "About these, from what you showed me:",
     };
     let quoted = about.iter().map(|quote| {
         let words = quote.words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
@@ -520,6 +523,15 @@ mod tests {
         assert_eq!(
             asked_about(&[replied], "And fix it"),
             "About this, from what you showed me:\n\n> at 02:14\n> then 1.9 s\n\nWhy so slow?\n\nAnd fix it"
+        );
+        let review = Quote::role("reviewer", "1. Fix TOCTOU\n2. Add test");
+        assert_eq!(
+            asked_about(std::slice::from_ref(&review), ""),
+            "Shared from a right-side role:\n\n> From @reviewer:\n> 1. Fix TOCTOU\n> 2. Add test"
+        );
+        assert_eq!(
+            asked_about(&[review], "Fix #1 only"),
+            "Shared from a right-side role:\n\n> From @reviewer:\n> 1. Fix TOCTOU\n> 2. Add test\n\nFix #1 only"
         );
     }
 

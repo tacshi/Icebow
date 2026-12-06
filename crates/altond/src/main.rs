@@ -545,7 +545,8 @@ fn profile_cmd(args: &[String]) -> Result<String, String> {
 
 fn parse_role_set(args: &[String]) -> Result<(String, alton_proto::RoleSpec), String> {
     let Some(handle) = args.first() else {
-        return Err("usage: altond role set <handle> [--label <name>] [--agent <id>] [--access read_only|workspace] \
+        return Err("usage: altond role set <handle> [--label <name>] [--agent <id>] [--model <id|default>] \
+             [--effort <level|default>] [--access read_only|workspace] \
              [--context diff_and_goal|repo_only|recent_summary] [--prompt <text>] [--default-ask <text>] \
              [--hook after_turn_with_changes|on_plan_proposal=off|offer|auto]"
             .into());
@@ -566,7 +567,32 @@ fn parse_role_set(args: &[String]) -> Result<(String, alton_proto::RoleSpec), St
             }
             "--agent" => {
                 let val = args.get(i + 1).ok_or("missing agent id after --agent")?;
-                spec.agent = (!val.trim().is_empty() && val != "none").then(|| val.clone());
+                let next =
+                    (!val.trim().is_empty() && !val.eq_ignore_ascii_case("none") && !val.eq_ignore_ascii_case("auto"))
+                        .then(|| val.clone());
+                if next != spec.agent {
+                    spec.agent = next;
+                    spec.model = None;
+                    spec.effort = None;
+                }
+                i += 2;
+            }
+            "--model" => {
+                let val = args.get(i + 1).ok_or("missing model after --model")?;
+                let trimmed = val.trim();
+                spec.model = (!trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case("default")
+                    && !trimmed.eq_ignore_ascii_case("none"))
+                .then(|| trimmed.to_owned());
+                i += 2;
+            }
+            "--effort" => {
+                let val = args.get(i + 1).ok_or("missing effort after --effort")?;
+                let trimmed = val.trim();
+                spec.effort = (!trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case("default")
+                    && !trimmed.eq_ignore_ascii_case("none"))
+                .then(|| trimmed.to_owned());
                 i += 2;
             }
             "--access" => {
@@ -626,13 +652,15 @@ fn role_cmd(args: &[String]) -> Result<String, String> {
                 .iter()
                 .map(|(handle, r)| {
                     let agent = r.agent.as_deref().unwrap_or("(unconfigured)");
+                    let model = r.model.as_deref().map(|m| format!(" model={m}")).unwrap_or_default();
+                    let effort = r.effort.as_deref().map(|e| format!(" effort={e}")).unwrap_or_default();
                     let hooks: String = r
                         .hooks
                         .iter()
                         .map(|hook| format!(" hook={}={:?}", hook.event.as_str(), hook.mode).to_lowercase())
                         .collect();
                     format!(
-                        "@{handle:<18} {:<16} agent={agent:<18} access={} context={}{hooks}",
+                        "@{handle:<18} {:<16} agent={agent:<18}{model}{effort} access={} context={}{hooks}",
                         r.label,
                         r.access.as_str(),
                         r.context_mode.as_str()

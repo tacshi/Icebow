@@ -5,6 +5,7 @@ use alton_proto::{Call, Choice, ChoiceKind, ErrandOffer, Request, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
+    desk::Desk,
     host::Host,
     ui::{
         Answers, ErrandSelection, Size, Variant, asking_card, button, errand_request_body, plan_tile, questions_form,
@@ -20,12 +21,18 @@ pub(in crate::screens) fn lead(request: &Request) -> Option<&Choice> {
 
 /// What the session's agent asks: a plan to read and approve, questions to answer, or leave to do
 /// something.
-pub(in crate::screens) fn asks(host: Host, session: SessionId, request: Request, place: SharedString) -> AnyElement {
+pub(in crate::screens) fn asks(
+    desk: Desk,
+    host: Host,
+    session: SessionId,
+    request: Request,
+    place: SharedString,
+) -> AnyElement {
     if !request.questions.is_empty() {
         return questions(host, session, request, place).into_element();
     }
     if request.plan.is_some() {
-        return planned(host, session, request, place).into_element();
+        return planned(desk, host, session, request, place).into_element();
     }
     if let Some(offer) = request.errand.clone() {
         return errand_allows(host, session, request, offer, place).into_element();
@@ -69,10 +76,10 @@ pub(in crate::screens) fn plan_buttons(
 
 /// The plan the agent asks to carry out: its name and how it begins, which open it whole, and the
 /// agent's answers to it. What is said in the line meanwhile sends it back to planning with that.
-fn planned(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
+fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let plan = stored(SharedString::from(request.plan.clone().unwrap_or_default()));
     let open = stored(session.clone());
-    let tile = plan_tile(move || plan.get(), move || host.open_plan(&open.get()));
+    let tile = plan_tile(move || plan.get(), move || desk.open_plan_in_stage(host, &open.get()));
     let choices = plan_buttons(host, &session, &request, || false, || {});
     let means = vec!["Or say below what to change in it, and it plans again.".into()];
     asking_card(SharedString::from(request.title), tile, place, choices, means)
