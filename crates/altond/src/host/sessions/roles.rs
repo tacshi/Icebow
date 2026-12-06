@@ -43,7 +43,7 @@ pub(super) const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
 ];
 /// Alton MCP tools always hidden from every `@role` sidecar (including `Workspace` roles)
 /// so a sidecar cannot alter its own or sibling roles' prompts or permissions.
-pub(super) const ROLE_SIDECAR_DISABLED_TOOLS: &[&str] = &["configure_role"];
+pub(super) const ROLE_SIDECAR_DISABLED_TOOLS: &[&str] = &["configure_role", "propose_plugin"];
 
 static ROLE_CONFIG_APPROVALS: AtomicU64 = AtomicU64::new(1);
 const DEFAULT_ROLE_APPROVAL_WAIT: u64 = 50;

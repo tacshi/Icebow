@@ -1,0 +1,699 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path, PathBuf},
+};
+
+use alton_proto::{
+    CanvasFocus, MAX_CANVAS_HTML, PluginCommandSpec, PluginConfigField, PluginConfigKind, PluginOpenerSpec,
+    PluginSourceSpec, PluginTier, PluginToolSpec, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
+    valid_plugin_tool_name,
+};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    intercept::is_safe_injected_env_key,
+    secrets::{SecretVault, valid_secret_key},
+    sources::{valid_plugin_command_name, valid_source_prefix},
+    triggers::{ScheduleSpec, min_interval_secs},
+};
+
+pub(super) const MANIFEST_FILE: &str = "alton-plugin.json";
+const STATE_FILE: &str = "state.json";
+
+const KNOWN_INTERCEPTORS: &[&str] =
+    &["worktree.setup", "worktree.teardown", "agent.spawn.before", "session.turn.before", "permission.classify"];
+
+const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "host"];
+const KNOWN_CAPABILITIES: &[&str] = &[
+    "canvas",
+    "tools",
+    "sources",
+    "sessions.read",
+    "sessions.wake",
+    "triggers",
+    "notices",
+    "providers",
+    "mesh",
+    "storage",
+    "secrets",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct PluginsState {
+    #[serde(default)]
+    disabled: BTreeSet<String>,
+}
+
+impl PluginsState {
+    pub(super) fn load(plugins_root: &Path) -> Self {
+        let path = plugins_root.join(STATE_FILE);
+        std::fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
+    }
+
+    pub(super) fn save(&self, plugins_root: &Path) -> Result<()> {
+        std::fs::create_dir_all(plugins_root).with_context(|| format!("could not make {}", plugins_root.display()))?;
+        let dst = plugins_root.join(STATE_FILE);
+        let tmp = plugins_root.join(format!("state.json.tmp.{}", std::process::id()));
+        let text = serde_json::to_string_pretty(self)?;
+        std::fs::write(&tmp, format!("{text}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
+    }
+
+    pub(super) fn is_enabled(&self, id: &str) -> bool {
+        !self.disabled.contains(id)
+    }
+
+    pub(super) fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if enabled {
+            self.disabled.remove(id);
+        } else {
+            self.disabled.insert(id.to_owned());
+        }
+    }
+
+    pub(super) fn forget(&mut self, id: &str) {
+        self.disabled.remove(id);
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct RuntimeSpec {
+    #[serde(default)]
+    pub(super) command: Vec<String>,
+    #[serde(default)]
+    pub(super) persistent: bool,
+    #[serde(default)]
+    pub(super) env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) secret_env: BTreeMap<String, String>,
+}
+
+impl RuntimeSpec {
+    pub(super) fn resolve_child_env(&self, plugin_id: &str, secrets: &SecretVault) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (k, v) in &self.env {
+            if is_safe_injected_env_key(k) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        for (env_var, secret_key) in &self.secret_env {
+            if is_safe_injected_env_key(env_var)
+                && let Ok(Some(val)) = secrets.get(plugin_id, secret_key)
+                && !val.is_empty()
+            {
+                out.insert(env_var.clone(), val);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct PermissionsSpec {
+    #[serde(default)]
+    pub(super) network: Vec<String>,
+    #[serde(default = "default_fs_permission")]
+    pub(super) filesystem: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub(super) exec: Vec<String>,
+    #[serde(default)]
+    pub(super) secrets: Vec<String>,
+}
+
+impl Default for PermissionsSpec {
+    fn default() -> Self {
+        Self { network: Vec::new(), filesystem: default_fs_permission(), exec: Vec::new(), secrets: Vec::new() }
+    }
+}
+
+fn default_fs_permission() -> String {
+    "none".to_owned()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredCanvas {
+    pub(super) id: String,
+    #[serde(default)]
+    pub(super) title: String,
+    #[serde(default)]
+    pub(super) file: Option<String>,
+    #[serde(default)]
+    pub(super) html: Option<String>,
+    #[serde(default)]
+    pub(super) focus: CanvasFocus,
+    #[serde(default = "empty_object")]
+    pub(super) state: Value,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredTool {
+    pub(super) name: String,
+    pub(super) description: String,
+    #[serde(default = "default_tool_schema")]
+    pub(super) input_schema: Value,
+    #[serde(default)]
+    pub(super) read_only: bool,
+    #[serde(default)]
+    pub(super) auto_allow: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredCommand {
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) description: String,
+    #[serde(default)]
+    pub(super) hint: String,
+    #[serde(default)]
+    pub(super) prompt: Option<String>,
+    #[serde(default)]
+    pub(super) template: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredSource {
+    pub(super) prefix: String,
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) placeholder: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredSecret {
+    pub(super) key: String,
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) description: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredOpener {
+    pub(super) id: String,
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) canvas: Option<String>,
+    #[serde(default)]
+    pub(super) command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredProvider {
+    pub(super) id: String,
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) description: String,
+    pub(super) command: Vec<String>,
+    #[serde(default)]
+    pub(super) env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) secret_env: BTreeMap<String, String>,
+}
+
+fn empty_object() -> Value {
+    json!({})
+}
+
+fn default_tool_schema() -> Value {
+    json!({ "type": "object", "properties": {} })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct PluginManifest {
+    pub(super) id: String,
+    pub(super) name: String,
+    #[serde(default = "default_version")]
+    pub(super) version: String,
+    #[serde(default)]
+    pub(super) description: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub(super) alton: String,
+    #[serde(default)]
+    pub(super) tier: PluginTier,
+    #[serde(default)]
+    pub(super) runtime: RuntimeSpec,
+    #[serde(default)]
+    pub(super) inject: Vec<String>,
+    #[serde(default)]
+    pub(super) permissions: PermissionsSpec,
+    #[serde(default)]
+    pub(super) strict: bool,
+    #[serde(default)]
+    pub(super) hooks: Vec<String>,
+    #[serde(default)]
+    pub(super) interceptors: Vec<String>,
+    #[serde(default)]
+    pub(super) canvases: Vec<DeclaredCanvas>,
+    #[serde(default)]
+    pub(super) tools: Vec<DeclaredTool>,
+    #[serde(default)]
+    pub(super) commands: Vec<DeclaredCommand>,
+    #[serde(default)]
+    pub(super) sources: Vec<DeclaredSource>,
+    #[serde(default)]
+    pub(super) config: Vec<PluginConfigField>,
+    #[serde(default)]
+    pub(super) secrets: Vec<DeclaredSecret>,
+    #[serde(default)]
+    pub(super) schedules: Vec<ScheduleSpec>,
+    #[serde(default)]
+    pub(super) openers: Vec<DeclaredOpener>,
+    #[serde(default)]
+    pub(super) providers: Vec<DeclaredProvider>,
+}
+
+fn default_version() -> String {
+    "0.1.0".to_owned()
+}
+
+/// Resolved host canvas seeded from `alton-plugin.json`.
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedSeedCanvas {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) html: String,
+    pub(super) state: Value,
+    pub(super) focus: CanvasFocus,
+}
+
+impl PluginManifest {
+    pub(super) fn load(plugin_dir: &Path) -> Result<Self> {
+        let path = plugin_dir.join(MANIFEST_FILE);
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("could not read plugin manifest {}", path.display()))?;
+        let manifest: Self = serde_json::from_str(&raw)
+            .with_context(|| format!("could not parse plugin manifest {}", path.display()))?;
+        manifest.validate(plugin_dir)?;
+        Ok(manifest)
+    }
+
+    fn validate(&self, plugin_dir: &Path) -> Result<()> {
+        if !valid_plugin_id(&self.id) {
+            bail!(
+                "Plugin id `{}` is invalid (use 1..=40 lowercase letters, digits, `-`, or `_`, starting with a letter).",
+                self.id
+            );
+        }
+        if self.name.trim().is_empty() {
+            bail!("Plugin `{}` must have a non-empty `name`.", self.id);
+        }
+        for cap in &self.inject {
+            if !KNOWN_CAPABILITIES.contains(&cap.as_str()) {
+                bail!("Plugin `{}` requests unknown `inject` capability `{cap}`.", self.id);
+            }
+        }
+        if !self.permissions.filesystem.is_empty() && !KNOWN_FS_MODES.contains(&self.permissions.filesystem.as_str()) {
+            bail!(
+                "Plugin `{}` specifies unknown `permissions.filesystem` `{}` (expected none, worktree_read, worktree_write, or host).",
+                self.id,
+                self.permissions.filesystem
+            );
+        }
+        for ic in &self.interceptors {
+            if !KNOWN_INTERCEPTORS.contains(&ic.as_str()) {
+                bail!("Plugin `{}` declares unknown interceptor `{ic}`.", self.id);
+            }
+        }
+        match self.tier {
+            PluginTier::Declarative => {
+                if !self.runtime.command.is_empty() {
+                    bail!("Declarative plugin `{}` cannot specify `runtime.command`.", self.id);
+                }
+            }
+            PluginTier::Subprocess | PluginTier::Mcp => {
+                if self.runtime.command.is_empty() || self.runtime.command[0].trim().is_empty() {
+                    bail!("Plugin `{}` (`{:?}`) must specify a non-empty `runtime.command`.", self.id, self.tier);
+                }
+            }
+        }
+        if self.tier == PluginTier::Mcp
+            && (!self.hooks.is_empty()
+                || !self.interceptors.is_empty()
+                || !self.sources.is_empty()
+                || !self.schedules.is_empty())
+        {
+            bail!(
+                "MCP-tier plugin `{}` speaks standard MCP only and cannot declare `hooks`, `interceptors`, `sources`, or `schedules`.",
+                self.id
+            );
+        }
+        for key in self.runtime.env.keys().chain(self.runtime.secret_env.keys()) {
+            if !is_safe_injected_env_key(key) {
+                bail!("Plugin `{}` specifies protected or invalid runtime env key `{key}`.", self.id);
+            }
+        }
+        let allowed_secret_keys: BTreeSet<&str> = self.permissions.secrets.iter().map(String::as_str).collect();
+        for secret_key in self.runtime.secret_env.values() {
+            if !allowed_secret_keys.contains(secret_key.as_str()) {
+                bail!(
+                    "Plugin `{}` `runtime.secret_env` references `{secret_key}` without listing it in `permissions.secrets`.",
+                    self.id
+                );
+            }
+        }
+        let mut seen_tools = BTreeSet::new();
+        for tool in &self.tools {
+            if !valid_plugin_tool_name(&tool.name) {
+                bail!("Plugin `{}` declares invalid tool name `{}`.", self.id, tool.name);
+            }
+            if encode_plugin_tool_name(&self.id, &tool.name).is_none() {
+                bail!("Plugin `{}` tool `{}` exceeds the 64-character MCP limit.", self.id, tool.name);
+            }
+            if !seen_tools.insert(&tool.name) {
+                bail!("Plugin `{}` declares duplicate tool `{}`.", self.id, tool.name);
+            }
+        }
+        let mut seen_canvases = BTreeSet::new();
+        for canvas in &self.canvases {
+            if !valid_canvas_slug(&canvas.id) {
+                bail!("Plugin `{}` declares invalid canvas id `{}`.", self.id, canvas.id);
+            }
+            if !seen_canvases.insert(&canvas.id) {
+                bail!("Plugin `{}` declares duplicate canvas `{}`.", self.id, canvas.id);
+            }
+            let _ = resolve_canvas_html(plugin_dir, &self.id, canvas)?;
+        }
+        let mut seen_commands = BTreeSet::new();
+        for cmd in &self.commands {
+            if !valid_plugin_command_name(&cmd.name) {
+                bail!("Plugin `{}` declares invalid slash command `{}`.", self.id, cmd.name);
+            }
+            if !seen_commands.insert(&cmd.name) {
+                bail!("Plugin `{}` declares duplicate slash command `{}`.", self.id, cmd.name);
+            }
+            if cmd.prompt.is_some() && cmd.template.is_some() {
+                bail!("Plugin `{}` command `{}` cannot set both `prompt` and `template`.", self.id, cmd.name);
+            }
+            if self.tier == PluginTier::Declarative && cmd.prompt.is_none() && cmd.template.is_none() {
+                bail!("Declarative plugin `{}` command `{}` must specify `prompt` or `template`.", self.id, cmd.name);
+            }
+            if let Some(rel) = &cmd.prompt {
+                let _ = read_plugin_asset(plugin_dir, rel)
+                    .with_context(|| format!("plugin `{}` command `{}` prompt `{rel}`", self.id, cmd.name))?;
+            }
+        }
+        let mut seen_sources = BTreeSet::new();
+        for src in &self.sources {
+            if !valid_source_prefix(&src.prefix) {
+                bail!("Plugin `{}` declares invalid `@` source prefix `{}`.", self.id, src.prefix);
+            }
+            if self.tier != PluginTier::Subprocess {
+                bail!("Plugin `{}` `@` source `{}` requires `tier: \"subprocess\"`.", self.id, src.prefix);
+            }
+            if !seen_sources.insert(&src.prefix) {
+                bail!("Plugin `{}` declares duplicate `@` source `{}`.", self.id, src.prefix);
+            }
+        }
+        let mut seen_cfg = BTreeSet::new();
+        for field in &self.config {
+            if field.key.trim().is_empty() || field.label.trim().is_empty() {
+                bail!("Plugin `{}` config fields require non-empty `key` and `label`.", self.id);
+            }
+            if !seen_cfg.insert(&field.key) {
+                bail!("Plugin `{}` declares duplicate config key `{}`.", self.id, field.key);
+            }
+            if field.kind == PluginConfigKind::Select && field.options.is_empty() {
+                bail!("Plugin `{}` select config `{}` requires at least one option.", self.id, field.key);
+            }
+        }
+        let mut seen_secrets = BTreeSet::new();
+        for sec in &self.secrets {
+            if !valid_secret_key(&sec.key) {
+                bail!("Plugin `{}` declares invalid secret key `{}`.", self.id, sec.key);
+            }
+            if !seen_secrets.insert(&sec.key) {
+                bail!("Plugin `{}` declares duplicate secret key `{}`.", self.id, sec.key);
+            }
+        }
+        let min_sched = min_interval_secs();
+        let mut seen_schedules = BTreeSet::new();
+        for sched in &self.schedules {
+            sched.validate(min_sched).with_context(|| format!("plugin `{}`", self.id))?;
+            if !seen_schedules.insert(&sched.id) {
+                bail!("Plugin `{}` declares duplicate schedule `{}`.", self.id, sched.id);
+            }
+            if self.tier == PluginTier::Declarative && sched.prompt.is_none() {
+                bail!("Declarative plugin `{}` schedule `{}` must specify a `prompt` asset.", self.id, sched.id);
+            }
+            if let Some(rel) = &sched.prompt {
+                let _ = read_plugin_asset(plugin_dir, rel)
+                    .with_context(|| format!("plugin `{}` schedule `{}` prompt `{rel}`", self.id, sched.id))?;
+            }
+        }
+        let mut seen_openers = BTreeSet::new();
+        for opener in &self.openers {
+            if !valid_plugin_tool_name(&opener.id) || opener.name.trim().is_empty() {
+                bail!("Plugin `{}` declares invalid opener `{}`.", self.id, opener.id);
+            }
+            if !seen_openers.insert(&opener.id) {
+                bail!("Plugin `{}` declares duplicate opener `{}`.", self.id, opener.id);
+            }
+            match (&opener.canvas, opener.command.is_empty()) {
+                (Some(slug), true) => {
+                    if !self.canvases.iter().any(|c| &c.id == slug) {
+                        bail!("Plugin `{}` opener `{}` references undeclared canvas `{slug}`.", self.id, opener.id);
+                    }
+                }
+                (None, false) => {
+                    if opener.command[0].trim().is_empty() {
+                        bail!("Plugin `{}` opener `{}` command binary cannot be empty.", self.id, opener.id);
+                    }
+                }
+                _ => {
+                    bail!(
+                        "Plugin `{}` opener `{}` must specify either `canvas` or `command` (not both).",
+                        self.id,
+                        opener.id
+                    );
+                }
+            }
+        }
+        let mut seen_providers = BTreeSet::new();
+        for prov in &self.providers {
+            if !valid_plugin_id(&prov.id) || prov.name.trim().is_empty() {
+                bail!("Plugin `{}` declares invalid provider `{}`.", self.id, prov.id);
+            }
+            if prov.command.is_empty() || prov.command[0].trim().is_empty() {
+                bail!("Plugin `{}` provider `{}` must specify a non-empty `command`.", self.id, prov.id);
+            }
+            if !seen_providers.insert(&prov.id) {
+                bail!("Plugin `{}` declares duplicate provider `{}`.", self.id, prov.id);
+            }
+            for key in prov.env.keys().chain(prov.secret_env.keys()) {
+                if !is_safe_injected_env_key(key) {
+                    bail!("Plugin `{}` provider `{}` specifies protected env key `{key}`.", self.id, prov.id);
+                }
+            }
+            for secret_key in prov.secret_env.values() {
+                if !allowed_secret_keys.contains(secret_key.as_str()) {
+                    bail!(
+                        "Plugin `{}` provider `{}` `secret_env` references `{secret_key}` without `permissions.secrets`.",
+                        self.id,
+                        prov.id
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn declared_tool_specs(&self) -> Vec<PluginToolSpec> {
+        self.tools
+            .iter()
+            .filter_map(|t| {
+                let mcp_name = encode_plugin_tool_name(&self.id, &t.name)?;
+                Some(PluginToolSpec {
+                    plugin: self.id.clone(),
+                    name: t.name.clone(),
+                    mcp_name,
+                    description: t.description.clone(),
+                    input_schema: t.input_schema.clone(),
+                    read_only: t.read_only,
+                    auto_allow: t.auto_allow,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn seed_canvases(&self, plugin_dir: &Path) -> Result<Vec<ResolvedSeedCanvas>> {
+        let mut out = Vec::with_capacity(self.canvases.len());
+        for c in &self.canvases {
+            let html = resolve_canvas_html(plugin_dir, &self.id, c)?;
+            let title = Some(c.title.trim()).filter(|t| !t.is_empty()).unwrap_or(&c.id).to_owned();
+            out.push(ResolvedSeedCanvas { id: c.id.clone(), title, html, state: c.state.clone(), focus: c.focus });
+        }
+        Ok(out)
+    }
+
+    pub(super) fn declared_command_specs(&self) -> Vec<PluginCommandSpec> {
+        self.commands
+            .iter()
+            .map(|c| PluginCommandSpec {
+                plugin: self.id.clone(),
+                name: c.name.clone(),
+                description: c.description.clone(),
+                hint: c.hint.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn declared_source_specs(&self) -> Vec<PluginSourceSpec> {
+        self.sources
+            .iter()
+            .map(|s| PluginSourceSpec {
+                plugin: self.id.clone(),
+                prefix: s.prefix.clone(),
+                label: s.label.clone(),
+                placeholder: s.placeholder.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn declared_opener_specs(&self) -> Vec<PluginOpenerSpec> {
+        self.openers
+            .iter()
+            .map(|o| PluginOpenerSpec {
+                plugin: self.id.clone(),
+                id: o.id.clone(),
+                name: o.name.clone(),
+                canvas: o.canvas.clone().unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    pub(super) fn resolve_command_template(&self, plugin_dir: &Path, name: &str) -> Result<Option<String>> {
+        let Some(cmd) = self.commands.iter().find(|c| c.name == name) else {
+            return Ok(None);
+        };
+        match (&cmd.prompt, &cmd.template) {
+            (Some(rel), None) => read_plugin_asset(plugin_dir, rel).map(Some),
+            (None, Some(inline)) => Ok(Some(inline.clone())),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn resolve_canvas_html(plugin_dir: &Path, plugin_id: &str, canvas: &DeclaredCanvas) -> Result<String> {
+    let html = match (&canvas.file, &canvas.html) {
+        (Some(rel), None) => read_plugin_asset(plugin_dir, rel)
+            .with_context(|| format!("plugin `{plugin_id}` canvas `{}` asset `{rel}`", canvas.id))?,
+        (None, Some(inline)) => inline.clone(),
+        (Some(_), Some(_)) => {
+            bail!("Plugin `{plugin_id}` canvas `{}` cannot set both `file` and `html`.", canvas.id)
+        }
+        (None, None) => {
+            bail!("Plugin `{plugin_id}` canvas `{}` must set either `file` or `html`.", canvas.id)
+        }
+    };
+    if html.len() > MAX_CANVAS_HTML {
+        bail!("Plugin `{plugin_id}` canvas `{}` HTML exceeds {} KB.", canvas.id, MAX_CANVAS_HTML / 1024);
+    }
+    Ok(html)
+}
+
+/// Reads a UTF-8 sibling asset strictly inside `plugin_dir`, rejecting parent traversals and
+/// symlink escapes outside `plugin_dir`.
+pub(super) fn read_plugin_asset(plugin_dir: &Path, rel: &str) -> Result<String> {
+    let rel_path = Path::new(rel);
+    if !is_safe_relative(rel_path) {
+        bail!("Asset path `{rel}` must be a relative path inside the plugin folder.");
+    }
+    let root = std::fs::canonicalize(plugin_dir)
+        .with_context(|| format!("could not resolve plugin folder {}", plugin_dir.display()))?;
+    let target =
+        std::fs::canonicalize(plugin_dir.join(rel_path)).with_context(|| format!("could not find asset `{rel}`"))?;
+    if !target.starts_with(&root) {
+        bail!("Asset `{rel}` resolves outside the plugin folder.");
+    }
+    std::fs::read_to_string(&target).with_context(|| format!("could not read `{}`", target.display()))
+}
+
+pub(super) fn is_safe_relative(path: &Path) -> bool {
+    let mut has_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(part) if part != ".git" => has_normal = true,
+            _ => return false,
+        }
+    }
+    has_normal
+}
+
+/// Copies a validated plugin directory into `<plugins_root>/<id>`, replacing any prior install.
+pub(super) fn install_plugin_dir(source: &Path, plugins_root: &Path) -> Result<(PathBuf, PluginManifest)> {
+    let manifest = PluginManifest::load(source)?;
+    std::fs::create_dir_all(plugins_root).with_context(|| format!("could not create {}", plugins_root.display()))?;
+    let dst = plugins_root.join(&manifest.id);
+    let staging = plugins_root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    copy_tree(source, &staging)?;
+    if dst.exists() {
+        std::fs::remove_dir_all(&dst).with_context(|| format!("could not replace {}", dst.display()))?;
+    }
+    std::fs::rename(&staging, &dst).with_context(|| format!("could not move plugin to {}", dst.display()))?;
+    Ok((dst, manifest))
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst).with_context(|| format!("could not create {}", dst.display()))?;
+    for entry in std::fs::read_dir(src).with_context(|| format!("could not read {}", src.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".git" || name == "target" {
+            continue;
+        }
+        let meta = entry.metadata()?;
+        let next_src = entry.path();
+        let next_dst = dst.join(&name);
+        if meta.is_dir() {
+            copy_tree(&next_src, &next_dst)?;
+        } else if meta.is_file() {
+            std::fs::copy(&next_src, &next_dst).with_context(|| format!("could not copy {}", next_src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_validates_assets_and_rejects_traversal_or_unknown_inject() {
+        let dir = std::env::temp_dir().join(format!("alton-plugin-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::write(dir.join("ui/panel.html"), "<h1>Tunnel</h1>").unwrap();
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{
+              "id": "preview-tunnel",
+              "name": "Preview Tunnel",
+              "tier": "declarative",
+              "inject": ["canvas"],
+              "canvases": [{ "id": "panel", "file": "ui/panel.html" }],
+              "tools": [{ "name": "status", "description": "Read status", "read_only": true, "auto_allow": true }]
+            }"#,
+        )
+        .unwrap();
+
+        let loaded = PluginManifest::load(&dir).unwrap();
+        assert_eq!(loaded.seed_canvases(&dir).unwrap()[0].html, "<h1>Tunnel</h1>");
+        assert_eq!(loaded.declared_tool_specs()[0].mcp_name, "plugin_preview-tunnel__status");
+
+        assert!(read_plugin_asset(&dir, "../outside.html").is_err());
+
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{ "id": "preview-tunnel", "name": "Bad", "inject": ["root_shell"] }"#,
+        )
+        .unwrap();
+        assert!(PluginManifest::load(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -10,6 +10,7 @@ use crate::{
     git::{Branching, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     job::{JobId, JobShell, JobSync},
+    plugin::PluginProposal,
     session::{Asker, Event},
     settings::{Chosen, HostSettings},
     terminal::{Cells, Ran, Shell, TerminalId},
@@ -503,6 +504,87 @@ pub enum Call {
         producer: String,
         id: String,
     },
+    #[serde(rename = "plugins.list")]
+    ListPlugins {},
+    #[serde(rename = "plugins.add")]
+    AddPlugin { path: String },
+    #[serde(rename = "plugins.addMcp")]
+    AddMcpPlugin {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        command: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        secret_env: BTreeMap<String, String>,
+    },
+    #[serde(rename = "plugins.propose")]
+    ProposePlugin {
+        session: SessionId,
+        proposal: PluginProposal,
+        #[serde(default)]
+        wait: u64,
+    },
+    #[serde(rename = "plugins.remove")]
+    RemovePlugin { plugin: String },
+    #[serde(rename = "plugins.reload")]
+    ReloadPlugin { plugin: String },
+    #[serde(rename = "plugins.enable")]
+    SetPluginEnabled { plugin: String, enabled: bool },
+    #[serde(rename = "plugins.call")]
+    PluginCall {
+        plugin: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        canvas: Option<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        call_id: String,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    #[serde(rename = "plugins.tools")]
+    ListPluginTools {},
+    #[serde(rename = "plugins.toolCall")]
+    PluginToolCall {
+        session: SessionId,
+        plugin: String,
+        tool: String,
+        #[serde(default)]
+        arguments: Value,
+    },
+    #[serde(rename = "plugins.setConfig")]
+    SetPluginConfig {
+        plugin: String,
+        key: String,
+        #[serde(default)]
+        value: Value,
+    },
+    #[serde(rename = "plugins.setSecret")]
+    SetPluginSecret {
+        plugin: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+    #[serde(rename = "plugins.querySource")]
+    QueryPluginSource {
+        prefix: String,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+    },
+    #[serde(rename = "plugins.cardAction")]
+    PluginCardAction {
+        session: SessionId,
+        plugin: String,
+        card_id: String,
+        action_id: String,
+        #[serde(default)]
+        payload: Value,
+    },
     #[serde(rename = "sessions.busy")]
     Busy {
         session: SessionId,
@@ -985,6 +1067,20 @@ pub enum Item {
         title: String,
         #[serde(default)]
         rev: u64,
+    },
+    /// Schema-validated native timeline card posted by a plugin (`sessions.post_card`).
+    PluginCard {
+        plugin: String,
+        card_id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        subtitle: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        body: String,
+        #[serde(default)]
+        tone: crate::PluginCardTone,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<crate::PluginCardAction>,
     },
     /// Compact inline card linking to a bound `@role` sidecar session in the Right Stage.
     Role {

@@ -6,6 +6,7 @@ mod files;
 mod git;
 mod id;
 mod job;
+mod plugin;
 mod session;
 mod settings;
 mod terminal;
@@ -33,6 +34,13 @@ pub use git::{
 };
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
 pub use job::{JobId, JobShell, JobState, JobStatus, JobSync};
+pub use plugin::{
+    MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, PluginCardAction, PluginCardTone, PluginCommandSpec,
+    PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec, PluginProposal,
+    PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus, PluginSourceItem,
+    PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec, decode_plugin_tool_name, encode_plugin_tool_name,
+    valid_plugin_id, valid_plugin_tool_name,
+};
 pub use session::notice;
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, Device, ErrandOffer, Event, FileChangeKind, Handed, Held,

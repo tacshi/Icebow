@@ -1,0 +1,95 @@
+{
+  "id": "repo-memory",
+  "name": "Repo Memory",
+  "version": "0.1.0",
+  "description": "Indexes repository pitfalls, conventions, and CI failures across turns and injects relevant notes before new turns.",
+  "alton": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["canvas", "tools", "storage"],
+  "permissions": {
+    "network": [],
+    "filesystem": "none",
+    "exec": []
+  },
+  "hooks": ["session.turn.after", "ci.failed", "session.rewound"],
+  "interceptors": ["session.turn.before"],
+  "canvases": [
+    {
+      "id": "notes",
+      "title": "Repo Memory",
+      "file": "ui/notes.html",
+      "focus": "passive",
+      "state": {
+        "entries": [],
+        "count": 0
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "remember",
+      "description": "Records a repository pitfall, convention, or note so future turns automatically recall it.",
+      "read_only": false,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["pitfall", "convention", "note"],
+            "description": "Category of the memory entry (defaults to pitfall)."
+          },
+          "text": {
+            "type": "string",
+            "description": "Concise, actionable pitfall or convention to remember."
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional keywords, module names, or file basenames."
+          }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "recall",
+      "description": "Searches stored repository pitfalls, conventions, and recent CI notes.",
+      "read_only": true,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Optional search keywords to match against stored notes."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum entries to return (default 10)."
+          }
+        }
+      }
+    },
+    {
+      "name": "forget",
+      "description": "Deletes a stored repository memory entry by ID.",
+      "read_only": false,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Entry ID returned by remember or recall."
+          }
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}

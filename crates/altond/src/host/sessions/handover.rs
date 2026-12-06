@@ -333,8 +333,10 @@ mod tests {
         let setup = Setup::new(shared.clone(), pairing, None, agents, terminals.clone());
         let results = Results::new(shared.clone(), Vec::new());
         let ci = CiWatch::new(shared.clone());
+        let plugins = crate::host::open_plugins(&home, &shared).unwrap();
         let sessions =
-            Sessions::open(shared.clone(), setup.clone(), results, ci, Duration::ZERO, None, terminals).unwrap();
+            Sessions::open(shared.clone(), setup.clone(), results, ci, plugins, Duration::ZERO, None, terminals)
+                .unwrap();
 
         let option = AgentOption {
             id: "model".into(),

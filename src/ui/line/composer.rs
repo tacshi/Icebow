@@ -36,12 +36,12 @@ use serde_json::Value;
 
 use super::{
     Given, PASTED_MOST,
-    mention::{Fill, Naming, file_chip, role_chip, session_chip},
+    mention::{Fill, Naming, file_chip, role_chip, session_chip, source_chip},
     menu, pasted,
     spell::{self, IssueKind},
 };
 use crate::{
-    timeline::naming::{self as names, FILE, HANDLE, ID, NAME, ON, PATH, ROLE, SESSION},
+    timeline::naming::{self as names, FILE, HANDLE, ID, NAME, ON, PATH, PREFIX, ROLE, SESSION, SOURCE},
     ui::text::{STRONG, Type, label},
 };
 
@@ -141,6 +141,37 @@ impl LineField {
         ok
     }
 
+    /// Replaces `@<partial>` at the caret with `@<prefix>:` so the person can type a query.
+    pub fn insert_source_prefix(&self, prefix: &str) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let state = session.state();
+        let Some(found) = asked_at(&state) else { return false };
+        let replacement = format!("@{prefix}:");
+        let text_node = state.schema().text(&replacement, Vec::new());
+        let caret = found.from + utf16_len(&replacement);
+        let mut tr = state.tr();
+        if tr.replace_with(found.from, found.to, Fragment::from(vec![text_node])).is_err() {
+            return false;
+        }
+        let sel = TextSelection::create(tr.doc(), caret, None);
+        tr.set_selection(sel);
+        let ok = session.dispatch(tr).is_ok();
+        if ok {
+            self.focus();
+        }
+        ok
+    }
+
+    /// Replaces `@<prefix>:<query>` at the caret with an inline `@<prefix>:<id>` context chip.
+    pub fn insert_source(&self, prefix: &str, id: &str) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let ok = insert_chip(&session, SOURCE, &[(PREFIX, prefix), (ID, id)]);
+        if ok {
+            self.focus();
+        }
+        ok
+    }
+
     /// Makes the bindings `bind` makes, keys the Line takes ahead of the view with the focus (Tab
     /// for its suggestion, the arrows and Tab in its lists), only while it has the keyboard: while
     /// the terminal has it, they are its shell's.
@@ -187,7 +218,12 @@ fn as_typed() -> &'static ExtensionManager {
     static KIT: OnceLock<ExtensionManager> = OnceLock::new();
     KIT.get_or_init(|| {
         let kit = kit::starter_kit_extensions().into_iter().filter(|(name, _)| *name != "typography");
-        let named = [named_node(SESSION, &[ID, ON]), named_node(FILE, &[PATH, NAME]), named_node(ROLE, &[HANDLE])];
+        let named = [
+            named_node(SESSION, &[ID, ON]),
+            named_node(FILE, &[PATH, NAME]),
+            named_node(ROLE, &[HANDLE]),
+            named_node(SOURCE, &[PREFIX, ID]),
+        ];
         ExtensionManager::with_core(kit.map(|(_, extension)| extension).chain(named).collect())
             .expect("the starter kit makes an editor")
     })
@@ -219,6 +255,7 @@ fn written(node: &Node) -> Option<String> {
         SESSION => Some(names::session_written(given(ID)?, given(ON))),
         FILE => Some(names::file_written(given(NAME)?, given(PATH)?)),
         ROLE => Some(names::role_written(given(HANDLE)?)),
+        SOURCE => Some(names::source_written(given(PREFIX)?, given(ID)?)),
         _ => None,
     }
 }
@@ -241,6 +278,10 @@ impl NodeView for Chip {
             (ROLE, _) => {
                 let handle = given(HANDLE).unwrap_or_default();
                 role_chip(&handle, Fill::Page).into_element()
+            }
+            (SOURCE, _) => {
+                let (prefix, id) = (given(PREFIX).unwrap_or_default(), given(ID).unwrap_or_default());
+                source_chip(&prefix, &id, Fill::Page).into_element()
             }
             _ => text(written(node).unwrap_or_default()).into_element(),
         }
@@ -283,6 +324,11 @@ impl Chipping<'_> {
         if let Some(link) = marked(&self.names.link) {
             let goes = link.attrs.get("href").and_then(Value::as_str).unwrap_or_default();
             let kept = || child.marks().iter().filter(|mark| mark.ty.name() != self.names.link).cloned().collect();
+            if let Some((prefix, id)) = names::source_linked(words, goes)
+                && let Some(src) = self.atom(SOURCE, &[(PREFIX, &prefix), (ID, &id)], kept())
+            {
+                return vec![src];
+            }
             let file = names::file_linked(words, goes)
                 .and_then(|(name, path)| self.atom(FILE, &[(PATH, &path), (NAME, &name)], kept()));
             return vec![file.unwrap_or_else(|| child.clone())];

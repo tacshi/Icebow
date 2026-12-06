@@ -156,3 +156,22 @@ pub fn role_chip(handle: &str, fill: Fill) -> View {
                 .text_color(|| theme().foreground),
         )
 }
+
+/// Plugin context item `@<prefix>:<id>` as an inline chip inside the Line or conversation.
+pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
+    let display = format!("{prefix}:{id}");
+    let written = SharedString::from(format!("@{display}"));
+    let spoken = SharedString::from(format!("Context {prefix} {id}"));
+    chip(fill, move || spoken.clone(), None)
+        .copy_text(written)
+        .child(view().text_color(|| theme().primary).child(icon(Icon::Command, GLYPH)))
+        .child(
+            label(SharedString::from(display), Type::Step)
+                .font_weight(STRONG)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(TITLE))
+                .number_of_lines(1_u32)
+                .text_color(|| theme().foreground),
+        )
+}

@@ -1,6 +1,7 @@
 use alton_proto::{
     Canvas, CanvasScope, Computer, Device, DeviceId, HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus,
-    Opener, Permissions, Point, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem, PluginSummary, Point, Project, SessionId,
+    SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,16 @@ pub struct CanvasRef {
     pub producer: String,
     pub id: String,
     pub rev: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginCardRef {
+    pub plugin: String,
+    pub card_id: String,
+    pub subtitle: String,
+    pub body: String,
+    pub tone: PluginCardTone,
+    pub actions: Vec<PluginCardAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +68,7 @@ pub struct Step {
     pub from: Option<String>,
     pub drawn: Option<String>,
     pub canvas: Option<CanvasRef>,
+    pub plugin_card: Option<PluginCardRef>,
     pub role: Option<RoleRef>,
     pub spawned: Option<SpawnedRef>,
     pub offer: Option<RoleOfferRef>,
@@ -82,6 +94,7 @@ pub enum By {
     Answer,
     Visual,
     Canvas,
+    PluginCard,
     Role,
     /// A child session spawned via `start_session`.
     Spawned,
@@ -228,6 +241,19 @@ pub enum Update {
         scope: CanvasScope,
         producer: String,
         id: String,
+    },
+    PluginAnswered {
+        scope: CanvasScope,
+        plugin: String,
+        canvas: String,
+        call_id: String,
+        result: Result<serde_json::Value, String>,
+    },
+    Plugins(Vec<PluginSummary>),
+    PluginSourceItems {
+        prefix: String,
+        query: String,
+        items: Vec<PluginSourceItem>,
     },
     RoleInvoked {
         parent: SessionId,

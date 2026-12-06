@@ -64,6 +64,7 @@ fn helper_summary() -> SessionSummary {
         worktree_branch: None,
         claims: Vec::new(),
         links: Vec::new(),
+        plugin_links: Vec::new(),
         pr_watch: None,
         paused: None,
         from: Some(alton_proto::Asker {

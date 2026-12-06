@@ -178,7 +178,7 @@ impl Sessions {
 
     /// Whether the turn just ended was solely an automatic conflict-resolution merge rather than
     /// user or review-driven work.
-    fn woken_by_alton(&self, session: &SessionId) -> Result<bool> {
+    pub(super) fn woken_by_alton(&self, session: &SessionId) -> Result<bool> {
         let conversation = self.store().conversation(session)?;
         let last_said = conversation.iter().rev().find_map(|timed| match &timed.item {
             Item::Said { text, .. } => {

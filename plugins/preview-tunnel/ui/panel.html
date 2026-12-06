@@ -1,0 +1,271 @@
+<!doctype html>
+<html>
+<head>
+  <title>Preview Tunnel</title>
+  <style>
+    body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .badges {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--alton-muted);
+      color: var(--alton-muted-fg);
+      border: 1px solid var(--alton-border);
+    }
+    .pill.ready {
+      color: var(--alton-fg);
+      font-weight: 500;
+    }
+    .card {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input, select {
+      background: var(--alton-bg);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    input[type="number"] {
+      width: 96px;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 110px;
+    }
+    button {
+      background: var(--alton-accent);
+      color: var(--alton-accent-fg);
+      border: none;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.ghost {
+      background: var(--alton-muted);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      word-break: break-all;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--alton-muted);
+    }
+    .meta {
+      font-size: 12px;
+      color: var(--alton-muted-fg);
+    }
+    .logs {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--alton-muted-fg);
+      max-height: 96px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      margin: 0;
+    }
+    .error {
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--alton-border);
+      background: var(--alton-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">Preview Tunnels</div>
+    <div class="badges" id="providers"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="port" type="number" min="1024" max="65535" placeholder="Port (3000)" value="3000">
+      <input id="label" type="text" placeholder="Label (optional)">
+      <select id="provider">
+        <option value="auto">Auto</option>
+        <option value="cloudflared">Cloudflare</option>
+        <option value="tailscale">Tailscale</option>
+      </select>
+      <button id="openBtn" type="button">Expose HTTPS</button>
+    </div>
+    <div id="statusMsg" class="error" style="display:none"></div>
+  </div>
+
+  <div id="detected"></div>
+  <div id="list"></div>
+
+  <script>
+    const statusMsg = document.getElementById('statusMsg');
+    const openBtn = document.getElementById('openBtn');
+
+    function showError(msg) {
+      if (!msg) {
+        statusMsg.style.display = 'none';
+        statusMsg.textContent = '';
+        return;
+      }
+      statusMsg.style.display = 'block';
+      statusMsg.textContent = msg;
+    }
+
+    async function exposePort(port, label, provider) {
+      showError('');
+      openBtn.disabled = true;
+      try {
+        await window.alton.call('open', { port: Number(port), label, provider });
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        openBtn.disabled = false;
+      }
+    }
+
+    async function stopPort(port) {
+      showError('');
+      try {
+        await window.alton.call('stop', { port: Number(port) });
+      } catch (err) {
+        showError(err.message || String(err));
+      }
+    }
+
+    openBtn.addEventListener('click', () => {
+      const port = document.getElementById('port').value;
+      const label = document.getElementById('label').value.trim();
+      const provider = document.getElementById('provider').value;
+      exposePort(port, label, provider);
+    });
+
+    function render(state) {
+      const s = state || {};
+      const prov = s.providers || {};
+      const provEl = document.getElementById('providers');
+      provEl.innerHTML = '';
+      for (const [name, ok] of [['cloudflared', prov.cloudflared], ['tailscale', prov.tailscale]]) {
+        const span = document.createElement('span');
+        span.className = 'pill' + (ok ? ' ready' : '');
+        span.textContent = name + (ok ? ' ready' : ' missing');
+        provEl.appendChild(span);
+      }
+
+      const detected = Array.isArray(s.detectedServers) ? s.detectedServers : [];
+      const detectedEl = document.getElementById('detected');
+      detectedEl.innerHTML = '';
+      if (detected.length > 0) {
+        const card = document.createElement('div');
+        card.className = 'card';
+        const heading = document.createElement('div');
+        heading.className = 'meta';
+        heading.textContent = 'Running Dev Servers';
+        card.appendChild(heading);
+        for (const srv of detected) {
+          const row = document.createElement('div');
+          row.className = 'row';
+          const info = document.createElement('span');
+          info.style.flex = '1';
+          info.textContent = `${srv.name} (:${srv.port})`;
+          const btn = document.createElement('button');
+          btn.className = 'ghost';
+          btn.textContent = 'Tunnel';
+          btn.onclick = () => exposePort(srv.port, srv.name, 'auto');
+          row.appendChild(info);
+          row.appendChild(btn);
+          card.appendChild(row);
+        }
+        detectedEl.appendChild(card);
+      }
+
+      const tunnels = Array.isArray(s.tunnels) ? s.tunnels : [];
+      const listEl = document.getElementById('list');
+      listEl.innerHTML = '';
+      if (tunnels.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'meta';
+        empty.textContent = 'No active preview tunnels. Enter a port above or start a dev server in any session.';
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const t of tunnels) {
+        const card = document.createElement('div');
+        card.className = 'card';
+        const top = document.createElement('div');
+        top.className = 'header';
+        const left = document.createElement('div');
+        left.innerHTML = `<strong>${t.label || ('Port ' + t.port)}</strong> <span class="meta">127.0.0.1:${t.port} · ${t.provider} · ${t.status}</span>`;
+        const stopBtn = document.createElement('button');
+        stopBtn.className = 'ghost';
+        stopBtn.textContent = 'Stop';
+        stopBtn.onclick = () => stopPort(t.port);
+        top.appendChild(left);
+        top.appendChild(stopBtn);
+        card.appendChild(top);
+
+        if (t.url) {
+          const urlBox = document.createElement('div');
+          urlBox.className = 'url';
+          urlBox.textContent = t.url;
+          card.appendChild(urlBox);
+        }
+
+        if (Array.isArray(t.logs) && t.logs.length > 0) {
+          const pre = document.createElement('pre');
+          pre.className = 'logs';
+          pre.textContent = t.logs.join('\n');
+          card.appendChild(pre);
+        }
+        listEl.appendChild(card);
+      }
+    }
+
+    render(window.alton.state);
+    window.alton.onState(render);
+    window.alton.call('status', {}).then(render).catch(() => {});
+  </script>
+</body>
+</html>

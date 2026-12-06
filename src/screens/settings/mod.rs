@@ -1,4 +1,5 @@
 mod archived;
+mod plugins;
 mod roles;
 mod welcome;
 
@@ -52,6 +53,7 @@ const PERMISSIONS: &str = "permissions";
 const IMPORT: &str = "import";
 const ARCHIVED: &str = "archived";
 const PROJECTS: &str = "projects";
+const PLUGINS: &str = "plugins";
 pub(crate) const PAIRED: &str = "paired";
 pub(crate) const ABOUT: &str = "about";
 
@@ -140,6 +142,13 @@ fn parts(desk: Desk) -> Vec<Part> {
         Icon::Folder,
         workspace,
         "folders add remove repositories github pull requests issues",
+    ));
+    parts.push(part(
+        PLUGINS,
+        "Plugins",
+        Icon::Command,
+        workspace,
+        "plugins extensions stage canvas spells @linear @sentry keychain secrets",
     ));
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
     parts.push(part(
@@ -1974,6 +1983,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (IMPORT, _) => import_sessions(desk, open).into_element(),
         (ARCHIVED, _) => archived(desk, open).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
+        (PLUGINS, _) => plugins::page(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
         (ABOUT, _) => about(desk).into_element(),

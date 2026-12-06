@@ -21,9 +21,9 @@ mod inbox;
 mod composer;
 mod files;
 mod preview;
-pub(in crate::screens) use preview::open_host_localhost_url;
 use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
+pub(in crate::screens) use preview::open_host_localhost_url;
 
 use super::{
     activity, canvas, github, looking, palette,
@@ -45,20 +45,18 @@ use crate::{
         Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Corner,
         FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink,
         PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleCardStatus, RoleCards, STRONG, Shot, Shown, Size,
-        Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row,
-        away_mark, bar, border_glow, button, column_list, compact, corner, feed, file_size, fingers, following,
-        following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home,
+        Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu,
+        along_row, away_mark, bar, border_glow, button, column_list, compact, corner, feed, file_size, fingers,
+        following, following_in_stage, foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home,
         home_around_line, label, leave_room_underneath, list_head, listed as named_row, listing_with, note, notice,
         offer_card, offer_list, pairing, panes, path_line, pick, picked_tile_row, picture, pictures, place_mark,
         project_mark, quota_sheet, quota_strip, quota_subtitle, quoted, resolve_glow, result_frame, row, row_button,
         rule, search_field, side_list, side_search, small_icon_button, stack, stacked, steps_aside, suggestion, toast,
-        todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip, where_chip_group,
-        worktree_check,
+        todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list, way_button, where_chip,
+        where_chip_group, worktree_check,
     },
     voice,
 };
-#[cfg(test)]
-use preview::parse_localhost_url;
 #[cfg(test)]
 use composer::ways_on;
 use composer::{
@@ -66,6 +64,8 @@ use composer::{
     take_offered, ways_to_add,
 };
 use files::{handed, looked_at, result};
+#[cfg(test)]
+use preview::parse_localhost_url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Showing {
@@ -914,6 +914,15 @@ pub(super) fn opened_feed(
                         canvas_id.as_ref(),
                     ));
                     return;
+                }
+                if let Going::PluginCardAction { ref plugin, ref action_id, .. } = going
+                    && let Some(canvas_slug) = action_id.as_ref().strip_prefix("open_canvas:")
+                {
+                    desk.stage().open(crate::stage::SurfaceId::canvas_scoped(
+                        &alton_proto::CanvasScope::Host,
+                        plugin.as_ref(),
+                        canvas_slug,
+                    ));
                 }
                 let edits = matches!(going, Going::Edit(..));
                 host.go_back(going);

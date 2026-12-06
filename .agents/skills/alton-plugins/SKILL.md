@@ -1,0 +1,110 @@
+---
+name: alton-plugins
+description: 'Author, test, and propose Alton host plugins (`alton-plugin.json` + `alton-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.alton/plugins/`, `plugins/`, Stage Canvases (`window.alton.call`), `/spells`, `@prefix:` context sources, durable schedules, custom providers/quotas, custom file openers, or calling `propose_plugin`.'
+---
+
+# Alton Plugins
+
+Alton plugins install once on the host daemon (`altond` under `<ALTON_HOME>/plugins/<id>/alton-plugin.json`) and project natively across desktop and mobile over `alton/2` without shipping executable client bundles.
+
+## Choose the Lightest Tier
+
+1. **`"tier": "declarative"` (Zero Process):**
+   Pure `alton-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
+2. **`"tier": "mcp"` (Stdio MCP Bridge):**
+   Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `altond plugin add-mcp <id> -- <cmd...>`) into Alton's `EffectScope`, OS sandbox, Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host.
+3. **`"tier": "subprocess"` (`alton-plugin/1` JSON-RPC 2.0 over stdio):**
+   Full host plugin capable of bidirectional Stage RPCs (`window.alton.call`), `@prefix:` live autocomplete and context injection (`"sources"`), synchronous pre-hooks (`"interceptors"`), durable SQLite `Seq` post-hooks (`"hooks"`), durable cron/interval triggers (`"schedules"` + `triggers.schedule`), timeline cards (`sessions.post_card`), Results Tray links (`sessions.link_item`), loop-guarded session wakes (`sessions.create` / `sessions.send`), and live `AgentQuota` feeds (`providers.report_quota`).
+
+## Manifest Structure (`alton-plugin.json`)
+
+```json
+{
+  "id": "my-plugin",
+  "name": "My Plugin",
+  "version": "0.1.0",
+  "description": "One-sentence description shown in Settings -> Plugins.",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false,
+    "env": { "LOG_LEVEL": "info" },
+    "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
+  },
+  "inject": ["canvas", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "storage", "secrets"],
+  "permissions": {
+    "network": ["*"],
+    "filesystem": "none",
+    "secrets": ["SERVICE_API_KEY"]
+  },
+  "hooks": ["session.turn.after", "ci.failed"],
+  "interceptors": ["session.turn.before"],
+  "schedules": [{ "id": "heartbeat", "every_secs": 300 }],
+  "canvases": [{ "id": "panel", "title": "My Panel", "file": "ui/panel.html", "focus": "passive", "state": {} }],
+  "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
+  "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
+  "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
+  "config": [{ "key": "project_key", "label": "Project Key", "kind": "string", "default_value": "ENG" }],
+  "secrets": [{ "key": "SERVICE_API_KEY", "label": "Service API Key", "description": "Stored in host OS Keychain" }],
+  "tools": [
+    {
+      "name": "lookup",
+      "description": "Looks up an item.",
+      "read_only": true,
+      "auto_allow": true,
+      "input_schema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+    }
+  ]
+}
+```
+
+### Naming & Safety Rules
+
+- **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__` or reserved names `agent`, `alton`, `host`, `auto`, `custom`, `plugin`).
+- **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `alton`, `host`.
+- **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or external symlinks).
+- **Environment safety:** Protected loader and daemon variables (`PATH`, `HOME`, `ALTON_*`, `DYLD_*`, `LD_*`, `NODE_OPTIONS`, etc.) are stripped/rejected in `runtime.env`, `runtime.secret_env`, and interceptor patches.
+- **Secrets:** Never hardcode tokens in `alton-plugin.json` or Canvas state. Declare keys under `secrets` + `permissions.secrets`, then either inject via `runtime.secret_env` or read on demand via `secrets.get`.
+
+## `alton-plugin/1` Stdio Protocol
+
+Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.log` and updates `trouble` in `Settings -> Plugins`).
+
+### Host -> Plugin Requests
+
+- `plugin.initialize` (`{ protocol, pluginId, dataDir, sandboxed, config }`) -> `{ ready: true }`
+- `plugin.call` (`{ method, params, session?, canvas? }`) — invoked by `window.alton.call(method, params)` from a Stage Canvas
+- `plugin.tool_call` (`{ tool, arguments, session }`) -> `{ text: "..." }` (or structured JSON)
+- `plugin.command` (`{ command, args, session }`) -> `{ prompt: "..." }`
+- `plugin.source_query` (`{ prefix, query, session? }`) -> `{ items: [{ id, title, subtitle?, url? }] }`
+- `plugin.source_resolve` (`{ prefix, id, session }`) -> `{ prepend_context: "...", link?: { title, url?, canvas?, kind_label? } }`
+- `plugin.card_action` (`{ session, card_id, action_id, payload }`) -> `{ ... }`
+- `plugin.intercept` (`{ interceptor, payload }`):
+  - `worktree.setup` -> `{ env?, abort? }`
+  - `worktree.teardown` -> `{ block_reason? }`
+  - `agent.spawn.before` -> `{ env?, append_instructions?, disable_tools? }`
+  - `session.turn.before` -> `{ prepend_context? }`
+  - `permission.classify` -> `{ verdict: "allow" | "ask" | "deny", reason? }`
+- `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook
+- `plugin.trigger` (`{ id, scheduled_ms, fired_ms, payload }`) — durable cron/interval fire
+- `plugin.config_changed` (`{ config }`) & `plugin.shutdown` (`{}`)
+
+### Plugin -> Host Callbacks (gated by `"inject"`)
+
+- Always available: `config.get`
+- `"storage"`: `storage.get`, `storage.set`, `storage.delete`, `storage.list`
+- `"secrets"`: `secrets.get` (`{ key }` must be in `permissions.secrets`)
+- `"canvas"`: `canvas.open`, `canvas.update`, `canvas.read`, `canvas.close`
+- `"tools"`: `tools.register`
+- `"sessions.read"`: `sessions.list`, `sessions.get`
+- `"sessions.wake"`: `sessions.post_card` (action `"open_canvas:<slug>"` opens Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with automatic self-loop suppression)
+- `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
+- `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
+
+## Right Stage Canvases (`OFFLINE_CSP`)
+
+Stage Canvases run under strict `connect-src 'none'`. Write self-contained HTML/CSS/JS using Alton's theme variables (`var(--alton-bg)`, `var(--alton-fg)`, `var(--alton-card)`, `var(--alton-muted)`, `var(--alton-muted-fg)`, `var(--alton-accent)`, `var(--alton-accent-fg)`, `var(--alton-border)`), read `window.alton.state` / `window.alton.onState(fn)`, and call your backend via `await window.alton.call(method, params)`.
+
+## Installing via Creator Mode (`propose_plugin`)
+
+Never write directly into `~/.alton/plugins/`. Instead, build the plugin files in the session workspace (or pass an inline `files` map) and call the `alton` MCP tool `propose_plugin` (`action: "save"`, `id`, `source_dir` or `files`, `summary`) so the person can review its capabilities and approve installation in one tap.

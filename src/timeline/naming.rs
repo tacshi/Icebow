@@ -13,6 +13,7 @@ use regex::Regex;
 pub const SESSION: &str = "session";
 pub const FILE: &str = "file";
 pub const ROLE: &str = "role";
+pub const SOURCE: &str = "source";
 /// A session's id (`w4`) and the computer it was named with.
 pub const ID: &str = "id";
 pub const ON: &str = "on";
@@ -21,6 +22,8 @@ pub const PATH: &str = "path";
 pub const NAME: &str = "name";
 /// A role's handle (`reviewer`, `brainstormer`).
 pub const HANDLE: &str = "handle";
+/// A plugin `@prefix:id` context source's prefix (`linear`).
+pub const PREFIX: &str = "prefix";
 /// What joins an id to the name around it: a slash before it, a slash or a web address's dot after.
 pub const BEFORE: &str = "before";
 pub const AFTER: &str = "after";
@@ -144,6 +147,22 @@ pub fn file_linked(words: &str, goes: &str) -> Option<(String, String)> {
 /// How words name a role handle (`@reviewer`).
 pub fn role_written(handle: &str) -> String {
     format!("@{handle}")
+}
+
+/// How words name a plugin context source item (`[@linear:ENG-412](plugin://linear/ENG-412)`).
+pub fn source_written(prefix: &str, id: &str) -> String {
+    format!("[@{prefix}:{id}](plugin://{prefix}/{id})")
+}
+
+/// Parses a `[@<prefix>:<id>](plugin://<prefix>/<id>)` link back into `(prefix, id)`.
+pub fn source_linked(words: &str, goes: &str) -> Option<(String, String)> {
+    let _ = words.strip_prefix('@')?;
+    let rest = goes.strip_prefix("plugin://")?;
+    let (prefix, id) = rest.split_once('/')?;
+    if prefix.trim().is_empty() || id.trim().is_empty() {
+        return None;
+    }
+    Some((prefix.trim().to_owned(), id.trim().to_owned()))
 }
 
 fn is_role_char(b: u8) -> bool {
@@ -295,5 +314,16 @@ mod tests {
         );
         assert_eq!(inline_roles("mail reviewer@example.com or `@reviewer`", &known), Vec::<String>::new());
         assert_eq!(inline_roles("Check @reviewer and @REVIEWER again", &known), vec!["reviewer"]);
+    }
+
+    #[test]
+    fn plugin_source_links_round_trip_without_matching_file_links() {
+        let md = source_written("linear", "ENG-412");
+        assert_eq!(md, "[@linear:ENG-412](plugin://linear/ENG-412)");
+        assert_eq!(
+            source_linked("@linear:ENG-412", "plugin://linear/ENG-412"),
+            Some(("linear".to_owned(), "ENG-412".to_owned()))
+        );
+        assert_eq!(file_linked("@linear:ENG-412", "plugin://linear/ENG-412"), None);
     }
 }

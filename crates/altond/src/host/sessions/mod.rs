@@ -6,6 +6,7 @@ mod canvases;
 #[cfg(test)]
 mod exit_tests;
 mod handover;
+mod plugin_hooks;
 mod role_hooks;
 mod roles;
 mod tidy;
@@ -33,6 +34,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     asking::{Answer, Asking, CallerAnswer, CallerSink, Ended, Given},
     git::{ci_watch::CiWatch, github_db, landings::Landings},
+    plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
     shared::{Change, Screen, Shared},
@@ -165,6 +167,7 @@ pub(super) struct Sessions {
     setup: Arc<Setup>,
     results: Arc<Results>,
     ci: Arc<CiWatch>,
+    plugins: Arc<PluginManager>,
     landings: Arc<Landings>,
     live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
@@ -182,11 +185,13 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open(
         shared: Arc<Shared>,
         setup: Arc<Setup>,
         results: Arc<Results>,
         ci: Arc<CiWatch>,
+        plugins: Arc<PluginManager>,
         pace: Duration,
         tool: Option<Program>,
         terminals: Arc<Terminals>,
@@ -199,6 +204,7 @@ impl Sessions {
             setup,
             results,
             ci,
+            plugins,
             live: Mutex::new(HashMap::new()),
             starts: AtomicU64::new(0),
             pace,
@@ -249,10 +255,8 @@ impl Sessions {
         if !canonical.is_dir() {
             bail!("Dev server folder is not a directory: {}", canonical.display());
         }
-        let allowed = roots
-            .iter()
-            .filter_map(|root| std::fs::canonicalize(root).ok())
-            .any(|root| canonical.starts_with(&root));
+        let allowed =
+            roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).any(|root| canonical.starts_with(&root));
         if !allowed {
             bail!("Dev server folder must stay inside this session's workspace folders.");
         }
@@ -271,10 +275,8 @@ impl Sessions {
         wait: u64,
     ) -> Result<Value> {
         let dir = self.dev_server_folder(session, folder.as_deref())?;
-        let started = self
-            .terminals
-            .start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait)
-            .await?;
+        let started =
+            self.terminals.start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait).await?;
         let status = if started.shell.ended.is_some() {
             "exited"
         } else if started.ready {
@@ -288,6 +290,21 @@ impl Sessions {
             .unwrap_or_else(|| started.shell.title.clone());
         let detected_port = server.and_then(|s| s.port);
         let url = server.and_then(|s| s.preview_url());
+        if started.shell.ended.is_none() {
+            self.plugins.emit_hook(
+                "dev_server.started",
+                Some(session),
+                json!({
+                    "session": session.0,
+                    "terminal_id": started.shell.id.0,
+                    "name": display_name,
+                    "folder": started.shell.folder,
+                    "port": detected_port,
+                    "url": url,
+                    "status": status,
+                }),
+            );
+        }
         Ok(json!({
             "terminal_id": started.shell.id.0,
             "name": display_name,
@@ -317,6 +334,13 @@ impl Sessions {
                 })
             })
             .collect();
+        if !items.is_empty() {
+            self.plugins.emit_hook(
+                "dev_server.stopped",
+                Some(session),
+                json!({ "session": session.0, "stopped": items }),
+            );
+        }
         Ok(json!({ "stopped": items }))
     }
 
@@ -429,6 +453,7 @@ impl Sessions {
                 | Item::Picture { .. }
                 | Item::Todos { .. }
                 | Item::Proposal { .. }
+                | Item::PluginCard { .. }
                 | Item::Point { .. }
                 | Item::Rewound { .. }
                 | Item::Withdrawn { .. }
@@ -805,6 +830,7 @@ impl Sessions {
         if let Some(event) = settled {
             self.terminals.forget(session);
             self.tell(Change::Shell(event));
+            self.plugins.emit_hook("session.settled", Some(session), json!({ "session": session.0 }));
         }
         if should_clear {
             // Its role sidecars work in its worktree: they stop before the worktree goes.
@@ -1205,6 +1231,7 @@ impl Sessions {
             read_only,
             env,
             disabled_tools,
+            classifier: self.plugin_classifier(),
             words: agent::Words::default(),
         };
         let words = start.words.clone();
@@ -1216,6 +1243,7 @@ impl Sessions {
             Some(_) => Busy { told: Some(PREPARING.into()), tool: None },
             None => Busy::default(),
         };
+        let agent_name = agent.clone();
         live.insert(
             session.clone(),
             Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy, words },
@@ -1232,6 +1260,7 @@ impl Sessions {
                 None => true,
             };
             if ready {
+                host.plugin_before_agent_spawn(&session, &agent_name, &mut start).await;
                 host.attend(&session, id, command, start, asked).await;
             }
             host.agent_exited(session, id, browser).await;
@@ -1287,6 +1316,11 @@ impl Sessions {
         self.apply_context_disabled_tools(&mut disabled_tools, github);
         start.disabled_tools = disabled_tools;
         start.folders = folders;
+        if let Err(why) = self.plugin_worktree_setup(session, start).await {
+            let _ = self.asking.end(session, SessionState::Stopped, &format!("Could not prepare worktree: {why:#}"));
+            self.clear_worktrees(session);
+            return false;
+        }
         self.busy(session, |busy| busy.told = None);
         true
     }
@@ -1359,6 +1393,7 @@ impl Sessions {
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, of, text, files, chosen }) => {
                         self.keep_before(session, turn).await;
+                        let text = self.plugin_before_turn(session, turn, text).await;
                         let _ = to_agent.as_ref().map(|to| to.send(Ask::Turn { turn, of, text, files, chosen }));
                     }
                     Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
@@ -1385,13 +1420,20 @@ impl Sessions {
                         };
                         // A file handed over is offered as it lands, while the turn goes on, not
                         // only once it ends: looked for as the agent moves on, not as it writes.
-                        if !matches!(did, Did::Saying(_)) {
-                            self.results.look_handed(session);
+                        if !matches!(did, Did::Saying(_))
+                            && let Some(files) = self.results.look_handed(session)
+                        {
+                            self.plugins.emit_hook(
+                                "file.handed",
+                                Some(session),
+                                json!({ "session": session.0, "files": files }),
+                            );
                         }
                         self.did(session, id, turn, did);
                         if ended {
                             self.ci.turn_ended(session, pushes);
                             self.landings.turn_ended();
+                            self.plugin_turn_ended(session, turn, finished);
                             if finished {
                                 self.role_hooks_turn_ended(session, turn);
                             }
@@ -1608,6 +1650,7 @@ impl Sessions {
                         let (timed, event) = self.store().rewind(session, waiting.to).map_err(|e| e.to_string())?;
                         self.tell(Change::Item { session: session.clone(), timed });
                         self.tell(Change::Shell(event));
+                        self.plugin_rewound(session, waiting.to);
                         Ok(())
                     });
                     let _ = waiting.done.send(recorded);
@@ -1745,6 +1788,7 @@ impl Sessions {
         let Event::Session { session: fork, .. } = &made else { bail!("a fork is a session") };
         let fork = fork.id.clone();
         self.tell(Change::Shell(made));
+        self.plugin_forked(session, &fork, before);
         Ok(json!({ "session": fork }))
     }
 

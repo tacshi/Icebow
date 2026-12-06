@@ -1,0 +1,98 @@
+<!doctype html>
+<html>
+<head>
+  <title>Release Checklist</title>
+  <style>
+    body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    label.item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 4px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .meta {
+      font-size: 12px;
+      color: var(--alton-muted-fg);
+    }
+    button {
+      background: var(--alton-accent);
+      color: var(--alton-accent-fg);
+      border: none;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      align-self: flex-start;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div id="progress" class="meta">0 of 4 checks complete</div>
+    <div id="items"></div>
+    <button id="askBtn" type="button">Send summary to session</button>
+  </div>
+  <script>
+    const CHECKS = [
+      ['versions', 'Version numbers & lockfiles verified'],
+      ['migrations', 'SQLite schema & wire compatibility checked'],
+      ['gates', 'Guardian HardGate & OFFLINE_CSP verified'],
+      ['tests', 'Structure (deslop-please) & tests green'],
+    ];
+    const itemsEl = document.getElementById('items');
+    const progressEl = document.getElementById('progress');
+
+    function render(state) {
+      const checked = state?.checked || {};
+      let done = 0;
+      itemsEl.innerHTML = '';
+      for (const [id, text] of CHECKS) {
+        const isChecked = Boolean(checked[id]);
+        if (isChecked) done += 1;
+        const lbl = document.createElement('label');
+        lbl.className = 'item';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = isChecked;
+        box.onchange = () => {
+          const next = { ...(window.alton.state?.checked || {}), [id]: box.checked };
+          window.alton.setState({ checked: next });
+          render({ checked: next });
+        };
+        const span = document.createElement('span');
+        span.textContent = text;
+        lbl.appendChild(box);
+        lbl.appendChild(span);
+        itemsEl.appendChild(lbl);
+      }
+      progressEl.textContent = `${done} of ${CHECKS.length} checks complete`;
+    }
+
+    document.getElementById('askBtn').onclick = () => {
+      const checked = window.alton.state?.checked || {};
+      const lines = CHECKS.map(([id, text]) => `- [${checked[id] ? 'x' : ' '}] ${text}`);
+      window.alton.emit('send', `Release checklist status:\n${lines.join('\n')}`);
+    };
+
+    render(window.alton.state);
+    window.alton.onState(render);
+  </script>
+</body>
+</html>

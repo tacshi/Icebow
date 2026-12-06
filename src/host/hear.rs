@@ -47,6 +47,19 @@ impl Host {
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Canvas(canvas) => self.hear_canvas(*canvas),
             Update::CanvasRemoved { scope, producer, id } => self.hear_canvas_removed(scope, producer, id),
+            Update::PluginAnswered { scope, plugin, canvas, call_id, result } => {
+                self.hear_plugin_answered(scope, plugin, canvas, call_id, result)
+            }
+            Update::Plugins(plugins) => {
+                self.settings.update(|cur| {
+                    if let Some(st) = cur {
+                        st.plugins = plugins;
+                    }
+                });
+            }
+            Update::PluginSourceItems { prefix, query, items } => {
+                self.source_items.set(Some((prefix, query, items)));
+            }
             Update::RoleInvoked { parent, child, role } => self.hear_role_invoked(parent, child, role),
             Update::Reach { .. }
             | Update::Joined { .. }
@@ -377,7 +390,9 @@ impl Host {
         self.canvases.update(|list| {
             is_new = Self::upsert_canvas(list, &incoming);
         });
-        if is_new {
+        let plugin_auto =
+            incoming.producer != alton_proto::CANVAS_PRODUCER_AGENT && incoming.focus == CanvasFocus::Auto;
+        if is_new || plugin_auto {
             self.canvas_arrived.set(Some((
                 incoming.scope,
                 incoming.producer,
@@ -391,6 +406,23 @@ impl Host {
     fn hear_canvas_removed(&self, scope: CanvasScope, producer: String, id: String) {
         self.canvases.update(|list| {
             list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
+        });
+    }
+
+    fn hear_plugin_answered(
+        &self,
+        scope: CanvasScope,
+        plugin: String,
+        canvas: String,
+        call_id: String,
+        result: Result<serde_json::Value, String>,
+    ) {
+        self.plugin_answers.update(|list| {
+            let seq = list.last().map_or(1, |item| item.seq + 1);
+            if list.len() >= 64 {
+                list.drain(..list.len() - 63);
+            }
+            list.push(PluginAnswerEntry { seq, scope, plugin, canvas, call_id, result });
         });
     }
 

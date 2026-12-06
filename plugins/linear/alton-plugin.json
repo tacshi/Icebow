@@ -1,0 +1,111 @@
+{
+  "id": "linear",
+  "name": "Linear Issues & Triage",
+  "version": "0.1.0",
+  "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and manage issues in the Stage Board.",
+  "alton": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["canvas", "tools", "sources", "sessions.wake", "storage", "secrets"],
+  "permissions": {
+    "network": ["api.linear.app"],
+    "filesystem": "none",
+    "exec": [],
+    "secrets": ["LINEAR_API_KEY"]
+  },
+  "sources": [
+    {
+      "prefix": "linear",
+      "label": "Linear Issues",
+      "placeholder": "Search issues (ENG-412, outbox)…"
+    }
+  ],
+  "commands": [
+    {
+      "name": "linear-triage",
+      "description": "Post an interactive issue card and start triage in this session",
+      "hint": "[ENG-412]"
+    }
+  ],
+  "config": [
+    {
+      "key": "team_key",
+      "label": "Default Team Key",
+      "description": "Team prefix used for new local or Linear issues (e.g. ENG).",
+      "kind": "string",
+      "default_value": "ENG"
+    },
+    {
+      "key": "include_comments",
+      "label": "Include Issue Comments",
+      "description": "Include recent discussion comments when resolving @linear: mentions.",
+      "kind": "boolean",
+      "default_value": true
+    }
+  ],
+  "secrets": [
+    {
+      "key": "LINEAR_API_KEY",
+      "label": "Linear Personal API Key",
+      "description": "Optional Linear API key (`lin_api_…`). Uses local board issues when unset."
+    }
+  ],
+  "canvases": [
+    {
+      "id": "board",
+      "title": "Linear Board",
+      "file": "ui/board.html",
+      "focus": "passive",
+      "state": {
+        "issues": [],
+        "mode": "local",
+        "team_key": "ENG"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "search_issues",
+      "description": "Searches Linear issues by identifier, title, or state.",
+      "read_only": true,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Optional search substring." }
+        }
+      }
+    },
+    {
+      "name": "create_issue",
+      "description": "Creates a new issue on the Linear Board and updates the Stage Canvas.",
+      "read_only": false,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "Issue title." },
+          "description": { "type": "string", "description": "Markdown issue description." },
+          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low"] }
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "post_issue_card",
+      "description": "Posts an interactive native PluginCard for a Linear issue into the session timeline and Results Tray.",
+      "read_only": false,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "Issue identifier (e.g. ENG-412)." }
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}

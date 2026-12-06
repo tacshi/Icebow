@@ -464,10 +464,7 @@ pub fn setting_actions<C>(
     let words = if grouped() {
         view().gap_1().child(label(name, Type::Body)).child(described(about))
     } else {
-        view()
-            .gap_0p5()
-            .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
-            .child(described(about))
+        view().gap_0p5().child(label(name, Type::Body).font_weight(FontWeight::MEDIUM)).child(described(about))
     };
     if grouped() {
         view().py_2().gap_3().child(words).child(actions)
@@ -1026,7 +1023,7 @@ where
 }
 
 pub fn kept_field(
-    name: &'static str,
+    name: impl Into<SharedString>,
     kept: impl Fn() -> SharedString + Copy + 'static,
     invites: &'static str,
     plain: bool,
@@ -1040,7 +1037,7 @@ pub fn kept_field(
         .placeholder(invites)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(name)
+        .label(name.into())
         .flex_1()
         .min_w(px(0.0))
         .h(px(tokens::control()))

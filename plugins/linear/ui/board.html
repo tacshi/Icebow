@@ -1,0 +1,170 @@
+<!doctype html>
+<html>
+<head>
+  <title>Linear Board</title>
+  <style>
+    body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    input, select {
+      background: var(--alton-bg);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+    }
+    input {
+      width: 100%;
+    }
+    button {
+      background: var(--alton-accent);
+      color: var(--alton-accent-fg);
+      border: none;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.ghost {
+      background: var(--alton-muted);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .issue {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--alton-muted);
+      border: 1px solid var(--alton-border);
+    }
+    .meta {
+      font-size: 11.5px;
+      color: var(--alton-muted-fg);
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row" style="justify-content: space-between;">
+      <span id="modeLabel" class="meta">Local Board</span>
+      <button id="refreshBtn" class="ghost" type="button">Refresh</button>
+    </div>
+    <div class="row">
+      <input id="titleInput" type="text" placeholder="New issue title…">
+      <select id="prioSelect">
+        <option value="High">High</option>
+        <option value="Urgent">Urgent</option>
+        <option value="Medium" selected>Medium</option>
+        <option value="Low">Low</option>
+      </select>
+      <button id="createBtn" type="button">Add</button>
+    </div>
+  </div>
+  <div id="list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+  <script>
+    const listEl = document.getElementById('list');
+    const modeEl = document.getElementById('modeLabel');
+    const titleEl = document.getElementById('titleInput');
+    const prioEl = document.getElementById('prioSelect');
+
+    document.getElementById('refreshBtn').onclick = () => window.alton.call('list', {});
+    document.getElementById('createBtn').onclick = async () => {
+      const title = titleEl.value.trim();
+      if (!title) return;
+      await window.alton.call('create_issue', { title, priority: prioEl.value });
+      titleEl.value = '';
+    };
+
+    function render(state) {
+      const issues = Array.isArray(state?.issues) ? state.issues : [];
+      const mode = state?.mode === 'linear_api' ? 'Linear GraphQL API' : state?.mode === 'configured' ? 'API Key Set · Local Board' : 'Local Board';
+      modeEl.textContent = `${mode} · ${issues.length} issues`;
+      listEl.innerHTML = '';
+      for (const issue of issues) {
+        const box = document.createElement('div');
+        box.className = 'issue';
+
+        const top = document.createElement('div');
+        top.className = 'row';
+        top.style.justifyContent = 'space-between';
+
+        const left = document.createElement('div');
+        left.className = 'row';
+        const idBadge = document.createElement('span');
+        idBadge.className = 'badge';
+        idBadge.textContent = issue.id;
+        const stSpan = document.createElement('span');
+        stSpan.className = 'meta';
+        stSpan.textContent = `${issue.state} · ${issue.priority}`;
+        left.appendChild(idBadge);
+        left.appendChild(stSpan);
+
+        const acts = document.createElement('div');
+        acts.className = 'row';
+        for (const nextState of ['Todo', 'In Progress', 'Done']) {
+          if (nextState === issue.state) continue;
+          const b = document.createElement('button');
+          b.className = 'ghost';
+          b.type = 'button';
+          b.textContent = nextState;
+          b.onclick = () => window.alton.call('set_state', { id: issue.id, state: nextState });
+          acts.appendChild(b);
+        }
+
+        top.appendChild(left);
+        top.appendChild(acts);
+
+        const titleDiv = document.createElement('div');
+        titleDiv.style.fontSize = '13px';
+        titleDiv.style.fontWeight = '600';
+        titleDiv.textContent = issue.title;
+
+        box.appendChild(top);
+        box.appendChild(titleDiv);
+        listEl.appendChild(box);
+      }
+    }
+
+    render(window.alton.state);
+    window.alton.onState(render);
+    if (!window.alton.state?.issues?.length) {
+      window.alton.call('list', {}).catch(() => {});
+    }
+  </script>
+</body>
+</html>

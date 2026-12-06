@@ -5,8 +5,9 @@ use alton_link::{Given, Invitation};
 use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
     Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
-    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, Project, ProjectId,
-    Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile,
+    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary,
+    SharedConfig, ShownFile,
 };
 use nsh_core::{
     element::create_root,
@@ -414,6 +415,16 @@ fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, kno
 
 pub(crate) type CanvasArrival = (CanvasScope, String, String, CanvasFocus, u64);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginAnswerEntry {
+    pub seq: u64,
+    pub scope: CanvasScope,
+    pub plugin: String,
+    pub canvas: String,
+    pub call_id: String,
+    pub result: Result<serde_json::Value, String>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
@@ -490,6 +501,8 @@ pub(crate) struct Host {
     simulators: Simulators,
     canvases: Signal<Vec<Canvas>>,
     canvas_arrived: Signal<Option<CanvasArrival>>,
+    plugin_answers: Signal<Vec<PluginAnswerEntry>>,
+    source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     role_invoked: Signal<Option<(SessionId, SessionId, String, u64)>>,
     ended: Signal<bool>,
     owner: Owner,
@@ -517,6 +530,8 @@ impl Host {
                 simulators: Simulators::new(client),
                 canvases: signal(Vec::new()),
                 canvas_arrived: signal(None),
+                plugin_answers: signal(Vec::new()),
+                source_items: signal(None),
                 role_invoked: signal(None),
                 link: signal(Link::Connecting),
                 sessions: signal(Vec::new()),
@@ -686,6 +701,8 @@ impl Host {
         self.tray.set(None);
         self.canvases.set(Vec::new());
         self.canvas_arrived.set(None);
+        self.plugin_answers.set(Vec::new());
+        self.source_items.set(None);
         self.role_invoked.set(None);
         self.shown.set(None);
         self.reviewing.set(None);
@@ -1000,6 +1017,14 @@ impl Host {
 
     pub(crate) fn canvas_arrived(&self) -> Option<CanvasArrival> {
         self.canvas_arrived.get()
+    }
+
+    pub(crate) fn plugin_answers(&self) -> Vec<PluginAnswerEntry> {
+        self.plugin_answers.get()
+    }
+
+    pub(crate) fn latest_plugin_answer_seq(&self) -> u64 {
+        self.plugin_answers.with_untracked(|list| list.last().map_or(0, |item| item.seq))
     }
 
     pub(crate) fn role_invoked(&self) -> Option<(SessionId, SessionId, String, u64)> {
@@ -1328,6 +1353,37 @@ impl Host {
 
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
+    }
+
+    fn enabled_plugins(&self) -> Vec<PluginSummary> {
+        self.settings.with(|s| {
+            s.as_ref().map(|st| st.plugins.iter().filter(|p| p.enabled).cloned().collect()).unwrap_or_default()
+        })
+    }
+
+    fn has_plugin_source(&self, prefix_lc: &str) -> bool {
+        self.enabled_plugins().iter().any(|p| p.sources.iter().any(|s| s.prefix == prefix_lc))
+    }
+
+    /// Queries or reads autocomplete items for an enabled `@<prefix>:` plugin context source.
+    /// Returns `None` when `prefix` does not belong to any enabled plugin source.
+    pub(crate) fn source_items(&self, prefix: &str, dispatch_query: Option<&str>) -> Option<Vec<PluginSourceItem>> {
+        let prefix_lc = prefix.to_ascii_lowercase();
+        if !self.has_plugin_source(&prefix_lc) {
+            return None;
+        }
+        if let Some(query) = dispatch_query {
+            let session = self.open.get_untracked();
+            let _ = self.ask(Call::QueryPluginSource { prefix: prefix_lc, query: query.to_owned(), session });
+            return Some(Vec::new());
+        }
+        let items = self
+            .source_items
+            .get()
+            .filter(|(ans_prefix, _, _)| ans_prefix == &prefix_lc)
+            .map(|(_, _, list)| list)
+            .unwrap_or_default();
+        Some(items)
     }
 }
 

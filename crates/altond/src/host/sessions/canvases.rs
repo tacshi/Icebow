@@ -197,15 +197,18 @@ impl Sessions {
         let producer = producer.trim();
         let id = id.trim();
         let event = self.store().record_canvas_event(&scope, producer, id, action, &payload)?;
-        if producer == alton_proto::CANVAS_PRODUCER_AGENT
-            && action == "send"
-            && let Some(session) = session
-        {
-            let text = match &payload {
-                Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
-                other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
-            };
-            let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
+        if producer == alton_proto::CANVAS_PRODUCER_AGENT {
+            if action == "send"
+                && let Some(session) = session
+            {
+                let text = match &payload {
+                    Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                    other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
+                };
+                let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
+            }
+        } else {
+            self.plugins.on_canvas_event(producer, scope, id.to_owned(), action.to_owned(), payload);
         }
         Ok(json!({ "event": event }))
     }

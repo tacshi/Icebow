@@ -1,0 +1,125 @@
+{
+  "id": "ops-pulse",
+  "name": "Ops Pulse",
+  "version": "0.1.0",
+  "description": "Scheduled service heartbeats, live provider budget reporting, loop-safe session alerts, and a cross-device Stage Diff Inspector.",
+  "alton": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": [
+    "canvas",
+    "tools",
+    "triggers",
+    "providers",
+    "sessions.read",
+    "sessions.wake",
+    "storage",
+    "secrets"
+  ],
+  "permissions": {
+    "network": ["*"],
+    "filesystem": "none",
+    "secrets": ["PULSE_API_TOKEN"]
+  },
+  "schedules": [
+    {
+      "id": "heartbeat",
+      "every_secs": 300,
+      "payload": { "kind": "heartbeat" }
+    }
+  ],
+  "canvases": [
+    {
+      "id": "pulse",
+      "title": "Ops Pulse & Diff Inspector",
+      "file": "ui/pulse.html",
+      "focus": "passive",
+      "state": {
+        "status": "healthy",
+        "budget_pct": 100,
+        "target_agent": "claude-agent-acp",
+        "history": [],
+        "schedules": [],
+        "files": [],
+        "patch": ""
+      }
+    }
+  ],
+  "openers": [
+    {
+      "id": "stage-inspector",
+      "name": "Ops Pulse Stage Inspector",
+      "canvas": "pulse"
+    }
+  ],
+  "config": [
+    {
+      "key": "target_agent",
+      "label": "Quota Target Agent",
+      "description": "Agent ID receiving live budget quota snapshots.",
+      "kind": "string",
+      "default_value": "claude-agent-acp"
+    },
+    {
+      "key": "wake_on_degraded",
+      "label": "Wake Session on Degraded Pulse",
+      "description": "Automatically send a triage prompt when a scheduled pulse reports degraded status.",
+      "kind": "boolean",
+      "default_value": false
+    }
+  ],
+  "secrets": [
+    {
+      "key": "PULSE_API_TOKEN",
+      "label": "Pulse API Token",
+      "description": "Optional bearer token stored in your host OS Keychain."
+    }
+  ],
+  "tools": [
+    {
+      "name": "record_pulse",
+      "description": "Records a health pulse, updates the live provider quota bar, and optionally posts an alert card to the session.",
+      "read_only": false,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["healthy", "degraded", "down"]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "remaining_pct": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "post_card": {
+            "type": "boolean"
+          }
+        },
+        "required": ["status", "summary"]
+      }
+    },
+    {
+      "name": "schedule_check",
+      "description": "Registers or updates a durable cron or interval check on the host.",
+      "read_only": false,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "every_secs": { "type": "integer", "minimum": 1 },
+          "cron": { "type": "string" }
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}

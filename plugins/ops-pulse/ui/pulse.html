@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ops Pulse &amp; Diff Inspector</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--alton-bg, #0f1115);
+      color: var(--alton-fg, #f3f4f6);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--alton-card, rgba(255, 255, 255, 0.04));
+      border: 1px solid var(--alton-border, rgba(128, 128, 128, 0.22));
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .muted { color: var(--alton-muted-fg, #9ca3af); font-size: 12px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      background: var(--alton-muted, rgba(128, 128, 128, 0.16));
+    }
+    .pill[data-status="healthy"] { color: #10b981; }
+    .pill[data-status="degraded"] { color: #f59e0b; }
+    .pill[data-status="down"] { color: #ef4444; }
+    .meter {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--alton-muted, rgba(128, 128, 128, 0.2));
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .meter > div {
+      height: 100%;
+      background: var(--alton-accent, #3b82f6);
+      transition: width 160ms ease;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--alton-border, rgba(128, 128, 128, 0.28));
+      background: var(--alton-card, transparent);
+      color: var(--alton-fg, inherit);
+      border-radius: 7px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--alton-accent, #3b82f6);
+      color: var(--alton-accent-fg, #ffffff);
+      border-color: transparent;
+    }
+    ul { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 6px; }
+    li {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--alton-muted, rgba(128, 128, 128, 0.1));
+      font-size: 12px;
+    }
+    pre.diff {
+      margin: 8px 0 0;
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--alton-muted, rgba(0, 0, 0, 0.22));
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+      max-height: 320px;
+    }
+    .add { color: #10b981; }
+    .del { color: #ef4444; }
+    .hunk { color: #60a5fa; }
+  </style>
+</head>
+<body>
+  <div class="stack">
+    <section class="card">
+      <div class="row">
+        <div>
+          <h2>Ops Pulse</h2>
+          <div class="muted" id="target-line">Quota target: claude-agent-acp</div>
+        </div>
+        <span class="pill" id="status-pill" data-status="healthy">healthy</span>
+      </div>
+      <div class="meter"><div id="budget-bar" style="width: 100%"></div></div>
+      <div class="row">
+        <span class="muted" id="budget-label">Remaining budget: 100%</span>
+        <div class="row">
+          <button class="primary" id="run-btn" type="button">Run Heartbeat</button>
+          <button id="clear-btn" type="button">Clear</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="diff-card" hidden>
+      <div class="row">
+        <h2>Stage Diff Inspector</h2>
+        <span class="muted" id="diff-session"></span>
+      </div>
+      <ul id="diff-files"></ul>
+      <pre class="diff" id="diff-patch"></pre>
+    </section>
+
+    <section class="card">
+      <h2>Recent Pulses</h2>
+      <ul id="history-list"><li class="muted">No pulses recorded yet.</li></ul>
+    </section>
+  </div>
+
+  <script>
+    const statusPill = document.getElementById('status-pill');
+    const targetLine = document.getElementById('target-line');
+    const budgetBar = document.getElementById('budget-bar');
+    const budgetLabel = document.getElementById('budget-label');
+    const historyList = document.getElementById('history-list');
+    const diffCard = document.getElementById('diff-card');
+    const diffSession = document.getElementById('diff-session');
+    const diffFiles = document.getElementById('diff-files');
+    const diffPatch = document.getElementById('diff-patch');
+
+    function renderDiff(patchText) {
+      diffPatch.textContent = '';
+      for (const line of String(patchText || '').split('\n')) {
+        const span = document.createElement('div');
+        if (line.startsWith('+') && !line.startsWith('+++')) span.className = 'add';
+        else if (line.startsWith('-') && !line.startsWith('---')) span.className = 'del';
+        else if (line.startsWith('@@')) span.className = 'hunk';
+        span.textContent = line;
+        diffPatch.appendChild(span);
+      }
+    }
+
+    function render(state) {
+      const s = state || {};
+      const status = s.status || 'healthy';
+      const pct = typeof s.budget_pct === 'number' ? s.budget_pct : 100;
+      statusPill.textContent = status;
+      statusPill.dataset.status = status;
+      targetLine.textContent = `Quota target: ${s.target_agent || 'claude-agent-acp'}`;
+      budgetBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      budgetLabel.textContent = `Remaining budget: ${pct}%`;
+
+      const history = Array.isArray(s.history) ? s.history : [];
+      historyList.textContent = '';
+      if (history.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'muted';
+        empty.textContent = 'No pulses recorded yet.';
+        historyList.appendChild(empty);
+      } else {
+        for (const item of history.slice(0, 8)) {
+          const li = document.createElement('li');
+          li.textContent = `[${item.status}] ${item.summary} (${item.remaining_pct}% left)`;
+          historyList.appendChild(li);
+        }
+      }
+
+      const files = Array.isArray(s.files) ? s.files : [];
+      if (s.opened_session || files.length > 0 || s.patch) {
+        diffCard.hidden = false;
+        diffSession.textContent = s.opened_session ? `Session ${s.opened_session}` : '';
+        diffFiles.textContent = '';
+        for (const f of files) {
+          const li = document.createElement('li');
+          li.textContent = `${f.path}:${f.line || 1} (${f.kind || 'changed'})`;
+          diffFiles.appendChild(li);
+        }
+        renderDiff(s.patch || '');
+      } else {
+        diffCard.hidden = true;
+      }
+    }
+
+    document.getElementById('run-btn').addEventListener('click', async () => {
+      if (window.alton && typeof window.alton.call === 'function') {
+        await window.alton.call('run_heartbeat', { status: 'healthy', summary: 'Manual Stage check passed.' });
+      }
+    });
+
+    document.getElementById('clear-btn').addEventListener('click', async () => {
+      if (window.alton && typeof window.alton.call === 'function') {
+        await window.alton.call('clear_history', {});
+      }
+    });
+
+    if (window.alton) {
+      render(window.alton.state);
+      if (typeof window.alton.onState === 'function') {
+        window.alton.onState(render);
+      }
+    }
+  </script>
+</body>
+</html>

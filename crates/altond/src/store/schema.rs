@@ -175,4 +175,37 @@ CREATE TABLE IF NOT EXISTS push_tokens (
     sandbox INTEGER NOT NULL,
     key TEXT,
     given_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plugin_outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event TEXT NOT NULL,
+    session_id TEXT,
+    payload TEXT NOT NULL DEFAULT '{}',
+    at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plugin_cursors (
+    plugin TEXT PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_plugin_links (
+    session_id INTEGER NOT NULL,
+    plugin TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    kind_label TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    canvas TEXT NOT NULL DEFAULT '',
+    linked_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, plugin, item_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_schedules (
+    plugin TEXT NOT NULL,
+    schedule_id TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    declarative INTEGER NOT NULL DEFAULT 0,
+    next_run_ms INTEGER NOT NULL,
+    last_run_ms INTEGER NOT NULL DEFAULT 0,
+    last_status TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (plugin, schedule_id)
 );";

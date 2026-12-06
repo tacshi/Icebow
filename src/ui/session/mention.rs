@@ -9,8 +9,8 @@ use nsh_base::text_view::{Block, CustomNode, Document, Inline, MarkdownExtension
 use nsh_core::prelude::*;
 
 use crate::{
-    timeline::naming::{self as names, AFTER, BEFORE, FILE, ID, NAME, ON, PATH, SESSION},
-    ui::line::{Fill, Naming, file_chip, session_chip},
+    timeline::naming::{self as names, AFTER, BEFORE, FILE, ID, NAME, ON, PATH, PREFIX, SESSION, SOURCE},
+    ui::line::{Fill, Naming, file_chip, session_chip, source_chip},
 };
 
 const FIRST: &str = "first";
@@ -78,9 +78,12 @@ impl Chips<'_> {
                 Inline::Custom(node) if node.name == SESSION => self.named(node, &mut read),
                 Inline::Link { ref url, content: ref within, .. } => {
                     let words: String = within.iter().map(Inline::plain_text).collect();
-                    match names::file_linked(&words, url) {
-                        Some((name, path)) => read.push(Inline::Custom(self.file(&name, &path))),
-                        None => read.push(inline),
+                    if let Some((prefix, id)) = names::source_linked(&words, url) {
+                        read.push(Inline::Custom(self.source(&prefix, &id)));
+                    } else if let Some((name, path)) = names::file_linked(&words, url) {
+                        read.push(Inline::Custom(self.file(&name, &path)));
+                    } else {
+                        read.push(inline);
                     }
                 }
                 Inline::Strong { content: ref mut within }
@@ -136,6 +139,15 @@ impl Chips<'_> {
             CustomNode::new(FILE).with_text(format!("@{path}")).with_attribute(PATH, path).with_attribute(NAME, name);
         self.on_fill(chip)
     }
+
+    /// Plugin context item `@<prefix>:<id>` as a chip.
+    fn source(&self, prefix: &str, id: &str) -> CustomNode {
+        let chip = CustomNode::new(SOURCE)
+            .with_text(format!("@{prefix}:{id}"))
+            .with_attribute(PREFIX, prefix)
+            .with_attribute(ID, id);
+        self.on_fill(chip)
+    }
 }
 
 /// The plugin the views below read with to show the sessions and files their words name: each
@@ -165,6 +177,11 @@ impl MarkdownPlugin for Chipped {
                     Rc::new(move || naming.open_file(&path)) as Rc<dyn Fn()>
                 });
                 Some(file_chip(&name, &path, fill, open).into_element())
+            }
+            SOURCE => {
+                let prefix = given(PREFIX)?;
+                let id = given(ID)?;
+                Some(source_chip(&prefix, &id, fill).into_element())
             }
             _ => None,
         }

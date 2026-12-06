@@ -1,0 +1,97 @@
+//! Schema-validated native NSH card for `Item::PluginCard` in the session timeline.
+
+use alton_proto::{PluginCardAction, PluginCardTone};
+use nsh_base::{text_view, theme};
+use nsh_core::prelude::*;
+
+use crate::{
+    timeline::{Going, PluginCardData},
+    ui::{
+        button::{Size as ButtonSize, Variant, button},
+        icons::{Icon, icon},
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
+};
+
+fn tone_dot_color(tone: PluginCardTone) -> AdaptiveColor {
+    match tone {
+        PluginCardTone::Neutral => theme().muted_foreground,
+        PluginCardTone::Info => tokens::ink(Ink::Live),
+        PluginCardTone::Success => tokens::ink(Ink::Success),
+        PluginCardTone::Warning => tokens::ink(Ink::Attention),
+        PluginCardTone::Danger => theme().destructive,
+    }
+}
+
+pub(super) fn plugin_card(
+    shown: impl Fn() -> PluginCardData + Copy + 'static,
+    on_go: impl Fn(Going) + Copy + 'static,
+) -> View {
+    let title = move || shown().title;
+    let subtitle = move || {
+        let card = shown();
+        if card.subtitle.is_empty() {
+            card.plugin
+        } else {
+            format!("{} \u{00b7} {}", card.plugin, card.subtitle).into()
+        }
+    };
+    let body = move || shown().body;
+    let has_body = move || !shown().body.is_empty();
+    let actions = move || shown().actions;
+    let has_actions = move || !shown().actions.is_empty();
+
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(move || tone_dot_color(shown().tone)))
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Command, 15.0)))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(label(title, Type::Step).font_weight(STRONG))
+                .child(label(subtitle, Type::Micro).text_color(|| theme().muted_foreground)),
+        );
+
+    let prose_body = when(has_body, move || {
+        text_view()
+            .text_size(px(tokens::prose() - 1.0))
+            .line_height(px(tokens::prose_line() - 2.0))
+            .text_color(|| theme().foreground)
+            .markdown(move || Some(body()))
+    });
+
+    let action_row = when(has_actions, move || {
+        let one = move |act: ReadSignal<PluginCardAction>, _| {
+            let act_id = act.with_untracked(|a| SharedString::from(a.id.clone()));
+            let lbl = act.with_untracked(|a| SharedString::from(a.label.clone()));
+            let variant = if act.with_untracked(|a| a.primary) { Variant::Primary } else { Variant::Default };
+            button(variant, ButtonSize::Sm, lbl).on_press(move || {
+                let cur = untracked(shown);
+                on_go(Going::PluginCardAction { plugin: cur.plugin, card_id: cur.card_id, action_id: act_id.clone() });
+            })
+        };
+        view().flex_row().flex_wrap().items_center().gap_2().pt_1().child(each(
+            actions,
+            |a: &PluginCardAction| a.id.clone(),
+            one,
+        ))
+    });
+
+    view()
+        .w_full()
+        .px_3p5()
+        .py_3()
+        .gap_2()
+        .rounded(|| tokens::corner(Corner::Large))
+        .bg(|| theme().card)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(header)
+        .child(prose_body)
+        .child(action_row)
+}
