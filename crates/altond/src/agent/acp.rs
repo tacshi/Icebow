@@ -933,6 +933,38 @@ fn wire(session: &mut Option<Session>) -> Result<&mut Wire> {
     session.as_mut().map(|session| &mut session.wire).context("the agent is not open")
 }
 
+const MAX_READ_ONLY_CONTINUATIONS: u8 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EmptyPromptEnd {
+    Finish,
+    ContinueReadOnly(String),
+    Failed(&'static str),
+}
+
+fn decide_empty_prompt_end(
+    ended: &Value,
+    read_only: bool,
+    read_only_denied: Option<String>,
+    read_only_continuations: u8,
+) -> EmptyPromptEnd {
+    let cancelled = ended["stopReason"].as_str() == Some("cancelled");
+    if let Some(reason) = read_only_denied
+        && read_only_continuations < MAX_READ_ONLY_CONTINUATIONS
+    {
+        return EmptyPromptEnd::ContinueReadOnly(reason);
+    }
+    if cancelled || (read_only && read_only_continuations > 0) {
+        let why = if read_only && read_only_continuations > 0 {
+            "Stopped before replying after a read-only command was blocked. Reply to continue."
+        } else {
+            "Stopped before replying \u{2014} the turn was cancelled. Reply to continue."
+        };
+        return EmptyPromptEnd::Failed(why);
+    }
+    EmptyPromptEnd::Finish
+}
+
 struct Runner<F> {
     command: Vec<String>,
     start: Start,
@@ -972,6 +1004,11 @@ struct Runner<F> {
     opening_guesser: Option<u64>,
     /// An in-flight side-session `session/prompt` cancelled when real work resumed.
     cancelling_guesser: Option<u64>,
+    /// Reason for the latest read-only permission denial in the active turn, used to recover when
+    /// an agent (such as Antigravity) cancels the entire turn on permission rejection.
+    read_only_denied: Option<String>,
+    /// Number of automatic read-only continuations already issued in the active turn.
+    read_only_continuations: u8,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -1049,6 +1086,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     fn finish_stop(&mut self, timed_out: bool) {
         self.stopping = None;
+        self.read_only_denied = None;
+        self.read_only_continuations = 0;
         if let Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } =
             std::mem::replace(&mut self.doing, Doing::Idle)
         {
@@ -1081,6 +1120,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.follow.clear();
         self.opening_guesser = None;
         self.cancelling_guesser = None;
+        self.read_only_denied = None;
+        self.read_only_continuations = 0;
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
             (self.did)(self.last, Did::Tasks(Vec::new()));
@@ -1287,6 +1328,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let asked = session.wire.say(&session.id, &said).await?;
         self.answering = said.of;
         self.stopping = None;
+        self.read_only_denied = None;
+        self.read_only_continuations = 0;
         self.start.words.clear();
         self.doing =
             Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::new(self.start.words.clone()) };
@@ -1463,6 +1506,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 guardian::Verdict::Deny(reason) => {
                     // Without a "reject once" of its own the request is cancelled: it must never
                     // fall through to the routines and Guardian that may allow it.
+                    self.read_only_denied = Some(reason.clone());
                     (self.did)(self.last, Did::Step(format!("Read-only blocked: {reason}")));
                     let outcome = match shape::reject_once(params) {
                         Some(no) => json!({ "outcome": "selected", "optionId": no }),
@@ -1615,13 +1659,49 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let aside = self.aside();
         match &mut self.doing {
-            Doing::Prompted { asked, .. } if *asked == Some(id) => {
+            Doing::Prompted { turn, asked, speaking } if *asked == Some(id) => {
                 if self.stopping.take().is_some() {
                     self.finish_stop(false);
                     return Ok(());
                 }
-                let _ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
+                let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
                 *asked = None;
+                let empty_reply = speaking.seen.message().trim().is_empty() && speaking.proposed.is_none();
+                if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
+                    let turn = *turn;
+                    match decide_empty_prompt_end(
+                        &ended,
+                        self.start.read_only,
+                        self.read_only_denied.take(),
+                        self.read_only_continuations,
+                    ) {
+                        EmptyPromptEnd::ContinueReadOnly(reason) => {
+                            self.read_only_continuations += 1;
+                            (self.did)(turn, Did::Step("Continuing without blocked command".into()));
+                            self.follow.push_back(Said {
+                                turn,
+                                of: None,
+                                text: format!(
+                                    "That command was blocked because this role runs read-only ({reason}). \
+                                     Do not re-run it or work around it; continue with what you already gathered \
+                                     and write your response."
+                                ),
+                                files: Vec::new(),
+                                wakes: false,
+                            });
+                            return self.go_on().await;
+                        }
+                        EmptyPromptEnd::Failed(why) => {
+                            self.read_only_denied = None;
+                            self.start.words.clear();
+                            self.doing = Doing::Idle;
+                            (self.did)(turn, Did::Failed(why.to_owned()));
+                            return Ok(());
+                        }
+                        EmptyPromptEnd::Finish => {}
+                    }
+                }
+                self.read_only_denied = None;
                 return self.go_on().await;
             }
             Doing::Guessing { state: Guess::Opening(asked), .. } if *asked == id => {
@@ -1935,6 +2015,8 @@ pub(super) async fn run(
         last_replied: String::new(),
         opening_guesser: None,
         cancelling_guesser: None,
+        read_only_denied: None,
+        read_only_continuations: 0,
     };
     if let Err(why) = runner.go(&mut asks).await {
         let did = match unable(&why) {
@@ -2120,5 +2202,29 @@ mod tests {
         assert_eq!(apply_mode_update(&mut opts, early.mode.as_deref().unwrap()), Some(("mode".to_owned(), true)));
         assert_eq!(opts[0].current, "code");
         assert_eq!(apply_mode_update(&mut opts, "code"), Some(("mode".to_owned(), false)));
+    }
+
+    #[test]
+    fn empty_prompt_end_recovers_from_read_only_denials_and_surfaces_cancellations() {
+        let cancelled = json!({ "stopReason": "cancelled" });
+        let ended = json!({ "stopReason": "end_turn" });
+
+        assert_eq!(
+            decide_empty_prompt_end(&cancelled, true, Some("blocked".into()), 0),
+            EmptyPromptEnd::ContinueReadOnly("blocked".into())
+        );
+        assert_eq!(
+            decide_empty_prompt_end(&ended, true, Some("blocked".into()), 1),
+            EmptyPromptEnd::ContinueReadOnly("blocked".into())
+        );
+        assert!(matches!(
+            decide_empty_prompt_end(&cancelled, true, Some("blocked".into()), MAX_READ_ONLY_CONTINUATIONS),
+            EmptyPromptEnd::Failed(msg) if msg.contains("read-only command was blocked")
+        ));
+        assert!(matches!(
+            decide_empty_prompt_end(&cancelled, false, None, 0),
+            EmptyPromptEnd::Failed(msg) if msg.contains("turn was cancelled")
+        ));
+        assert_eq!(decide_empty_prompt_end(&ended, false, None, 0), EmptyPromptEnd::Finish);
     }
 }

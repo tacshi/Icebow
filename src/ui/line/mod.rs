@@ -27,7 +27,7 @@ use super::{
     button::{commit_icon_button, secondary_commit_icon_button, small_icon_button},
     icons::{Icon, icon},
     motion,
-    text::{Type, label},
+    text::{STRONG, Type, label},
     tokens::{self, Corner},
 };
 
@@ -139,17 +139,31 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
         let picture = quote.with_untracked(|quote| {
             quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
         });
+        let role = quote.with_untracked(|quote| {
+            quote.quoted_role().map(|(handle, body)| (handle.to_owned(), body.to_owned()))
+        });
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
-        let what = match &picture {
-            Some((name, _)) if name.is_empty() => "a picture".to_owned(),
-            Some((name, _)) => format!("the picture {name}"),
-            None => quote.with_untracked(|quote| quote.words.clone()),
+        let what = match (&picture, &role) {
+            (Some((name, _)), _) if name.is_empty() => "a picture".to_owned(),
+            (Some((name, _)), _) => format!("the picture {name}"),
+            (None, Some((handle, body))) => format!("@{handle}: {}", flat(body)),
+            (None, None) => quote.with_untracked(|quote| quote.words.clone()),
         };
-        let said = move || match quote.with(|quote| quote.quoted_picture().map(|(name, _)| name.to_owned())) {
-            Some(name) if name.is_empty() => SharedString::from("Picture"),
-            Some(name) => SharedString::from(name),
-            None => SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words)))),
+        let said = move || match quote.with(|quote| {
+            if let Some((name, _)) = quote.quoted_picture() {
+                (Some(name.to_owned()), None)
+            } else if let Some((_, body)) = quote.quoted_role() {
+                (None, Some(flat(body)))
+            } else {
+                (None, None)
+            }
+        }) {
+            (Some(name), _) if name.is_empty() => SharedString::from("Picture"),
+            (Some(name), _) => SharedString::from(name),
+            (None, Some(body)) => SharedString::from(body),
+            (None, None) => SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words)))),
         };
+        let role_tag = role.as_ref().map(|(handle, _)| SharedString::from(format!("@{handle}")));
         let reply = move || SharedString::from(quote.with(|quote| flat(&quote.reply)));
         let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
         let name = move || {
@@ -159,8 +173,9 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
             })
         };
         let failed = signal(false);
-        let mark = match picture {
-            Some((_, address)) => {
+        let mark = match (&picture, &role) {
+            (Some((_, address)), _) => {
+                let address = address.clone();
                 let picture_at = picture_at.clone();
                 let side = if tokens::fingers() { 24.0 } else { 20.0 };
                 dynamic(move || {
@@ -191,7 +206,12 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
                 })
                 .into_element()
             }
-            None => view()
+            (None, Some(_)) => view()
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::At, 13.0))
+                .into_element(),
+            (None, None) => view()
                 .flex_shrink_0()
                 .text_color(|| theme().muted_foreground)
                 .child(icon(Icon::Quote, 13.0))
@@ -208,6 +228,13 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
             .accessible(true)
             .label(name)
             .child(mark)
+            .child(role_tag.map(|tag| {
+                label(tag, Type::Step)
+                    .font_weight(STRONG)
+                    .number_of_lines(1)
+                    .flex_shrink_0()
+                    .text_color(|| theme().foreground)
+            }))
             .child(
                 label(said, Type::Step)
                     .number_of_lines(1)
@@ -278,10 +305,13 @@ where
         let least = tokens::control();
         let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
         let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
-        let empty = move || draft.with(|text| text.trim().is_empty()) && !replied() && !attached.get();
+        let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_role().is_some()));
+        let empty = move || draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get();
         let send = move || {
             let text = draft.get_untracked().trim().to_owned();
-            if (!text.is_empty() || untracked(replied) || untracked(|| attached.get())) && ready() {
+            if (!text.is_empty() || untracked(replied) || untracked(has_role_quote) || untracked(|| attached.get()))
+                && ready()
+            {
                 draft.set(String::new());
                 on_send(text);
             }

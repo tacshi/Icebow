@@ -761,6 +761,23 @@ impl Quote {
         Self::from(format!("![{}](<{address}>)", name.trim()).as_str())
     }
 
+    /// A quote of a `@role` sidecar's reply, attributed to `handle` so Main's composer and sent
+    /// bubble show where it came from without changing the wire format.
+    pub fn role(handle: &str, body: &str) -> Self {
+        let handle = handle.trim().trim_start_matches('@');
+        Self::from(format!("From @{handle}:\n{}", body.trim()).as_str())
+    }
+
+    /// The role handle and quoted body when this quote came from [`Self::role`].
+    pub fn quoted_role(&self) -> Option<(&str, &str)> {
+        let rest = self.words.strip_prefix("From @")?;
+        let (handle, body) = rest.split_once(":\n")?;
+        let valid = !handle.is_empty()
+            && handle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+        let body = body.trim();
+        (valid && !body.is_empty()).then_some((handle, body))
+    }
+
     /// The name and address of the picture this quotes, when it quotes one.
     pub fn quoted_picture(&self) -> Option<(&str, &str)> {
         let inside = self.words.trim().strip_prefix("![")?.strip_suffix(')')?;
@@ -1288,6 +1305,19 @@ mod tests {
         assert_eq!(moved.quoted_picture(), Some(("tide 1.png", "/tmp/tide.png")));
         assert_eq!(moved.reply, "Why red?");
         assert_eq!(Quote::from("at 02:14").picture_at(|_| Some("/x".into())), Quote::from("at 02:14"));
+    }
+
+    #[test]
+    fn a_quoted_role_reply_round_trips_as_plain_quote_words() {
+        let quote = Quote::role("@reviewer", "  1. Race in hook\n2. Missing check  ");
+        assert_eq!(quote.words, "From @reviewer:\n1. Race in hook\n2. Missing check");
+        assert_eq!(quote.quoted_role(), Some(("reviewer", "1. Race in hook\n2. Missing check")));
+        let wire = serde_json::to_value(&quote).unwrap();
+        assert_eq!(wire, json!("From @reviewer:\n1. Race in hook\n2. Missing check"));
+        assert_eq!(serde_json::from_value::<Quote>(wire).unwrap(), quote);
+        assert_eq!(Quote::from("at 02:14").quoted_role(), None);
+        assert_eq!(Quote::from("From @bad handle:\nhi").quoted_role(), None);
+        assert_eq!(Quote::from("From @reviewer:\n   ").quoted_role(), None);
     }
 
     #[test]

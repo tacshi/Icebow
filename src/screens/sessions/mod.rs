@@ -861,17 +861,11 @@ pub(super) fn opened_feed(
             let parent = role.parent;
             let handle = role.handle;
             Rc::new(move |words: &str| {
-                host.ask_about(&parent, alton_proto::Quote::from(words.trim()));
-                let draft = desk.draft();
-                if draft.get_untracked().trim().is_empty() {
-                    let lead = match handle.as_str() {
-                        "reviewer" => format!("Address @{handle}'s findings:"),
-                        "brainstormer" => format!("Implement based on @{handle}:"),
-                        "debugger" => format!("Fix based on @{handle}'s diagnosis:"),
-                        _ => format!("Use @{handle}:"),
-                    };
-                    draft.set(lead);
+                let trimmed = words.trim();
+                if trimmed.is_empty() {
+                    return;
                 }
+                host.ask_about(&parent, alton_proto::Quote::role(&handle, trimmed));
                 field.focus();
                 if !panes() {
                     desk.stage().close();
@@ -887,8 +881,8 @@ pub(super) fn opened_feed(
         move || {
             note(move || {
                 SharedString::from(
-                    "Brainstorming in the right pane \u{2014} reply there, or click Send to Main when you\u{2019}re \
-                     ready to start.",
+                    "Brainstorming in the right pane \u{2014} reply there, or quote a reply in Main when \
+                     you\u{2019}re ready to start.",
                 )
             })
             .test_id("draft-role-hint")
