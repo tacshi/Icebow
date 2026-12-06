@@ -11,7 +11,7 @@ use alton_client::Link;
 use alton_proto::{
     AgentCommand, AgentOffer, Call, Computer, FoundFile, HostId, Instruction, Project, ProjectId, Quote, RoleOffer,
     RoleSpec, RoleSyncEntry, SessionId, SessionSummary, SharedConfig, SyncedPiece, SyncedText, built_in_role_templates,
-    valid_role_handle,
+    is_effort_option, is_model_option, resolve_option_display_name, valid_role_handle,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -68,6 +68,13 @@ fn normalize_role_spec(handle: &str, mut spec: RoleSpec) -> RoleSpec {
         spec.label = spec.label.trim().to_owned();
     }
     spec.agent = spec.agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    if spec.agent.is_some() {
+        spec.model = spec.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        spec.effort = spec.effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
+    } else {
+        spec.model = None;
+        spec.effort = None;
+    }
     spec
 }
 
@@ -959,9 +966,20 @@ impl Desk {
         for host in connected {
             let computer = host.computer_name();
             for offer in host.agents().into_iter().filter(|a| a.found && !a.disabled) {
-                if let Some((_, where_at)) = by_id.iter_mut().find(|(existing, _)| existing.id == offer.id) {
+                if let Some((existing, where_at)) = by_id.iter_mut().find(|(existing, _)| existing.id == offer.id) {
                     if !where_at.contains(&computer) {
                         where_at.push(computer.clone());
+                    }
+                    if existing.options.is_empty() && !offer.options.is_empty() {
+                        existing.options = offer.options;
+                    } else {
+                        for opt in offer.options {
+                            match existing.options.iter_mut().find(|e| e.id == opt.id) {
+                                Some(cur) if cur.choices.len() < opt.choices.len() => *cur = opt,
+                                None => existing.options.push(opt),
+                                _ => {}
+                            }
+                        }
                     }
                 } else {
                     by_id.push((offer, vec![computer.clone()]));
@@ -983,23 +1001,42 @@ impl Desk {
             .into_iter()
             .filter_map(|(handle, entry)| {
                 let spec = entry.spec?;
-                let (agent_name, ready) = match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                let (agent_name, ready, model_name, effort_name) = match spec
+                    .agent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                {
                     Some(choice) => {
                         match agents
                             .iter()
                             .find(|(offer, _)| offer.id == choice || offer.name.eq_ignore_ascii_case(choice))
                         {
-                            Some((offer, _)) => (offer.name.clone(), true),
-                            None => (choice.to_owned(), false),
+                            Some((offer, _)) => (
+                                offer.name.clone(),
+                                true,
+                                resolve_option_display_name(&offer.options, is_model_option, spec.model.as_deref()),
+                                resolve_option_display_name(&offer.options, is_effort_option, spec.effort.as_deref()),
+                            ),
+                            None => (
+                                choice.to_owned(),
+                                false,
+                                spec.model.clone().unwrap_or_default(),
+                                spec.effort.clone().unwrap_or_default(),
+                            ),
                         }
                     }
-                    None => (String::new(), false),
+                    None => (String::new(), false, String::new(), String::new()),
                 };
                 Some(RoleOffer {
                     handle,
                     label: spec.label,
                     agent: spec.agent,
                     agent_name,
+                    model: spec.model,
+                    model_name,
+                    effort: spec.effort,
+                    effort_name,
                     ready,
                     access: spec.access,
                     context_mode: spec.context_mode,
@@ -1033,6 +1070,8 @@ impl Desk {
                     && existing.agent.is_some()
                 {
                     template.agent = existing.agent.clone();
+                    template.model = existing.model.clone();
+                    template.effort = existing.effort.clone();
                 }
                 let prev = cfg.roles.get(&handle).map_or(0, |e| e.updated_ms);
                 cfg.roles.insert(handle, RoleSyncEntry { updated_ms: bump_ms(prev), spec: Some(template) });

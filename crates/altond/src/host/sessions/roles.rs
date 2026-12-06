@@ -13,14 +13,16 @@ use std::{
 use alton_proto::{
     AGENT_AUTO, AgentOffer, Branching, Choice, ChoiceKind, Event, HandedFile, InvokeRole, Item, Project, ProjectId,
     Request, RequestDetail, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode,
-    RoleHookEvent, RoleHookMode, RoleSpec, SessionId, SessionRole, SessionState, built_in_role_templates,
-    optional_role_templates, valid_role_handle,
+    RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec, SessionId, SessionRole, SessionState,
+    built_in_role_templates, is_effort_option, is_model_option, match_option_choice, optional_role_templates,
+    resolve_option_display_name, valid_role_handle,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::{Sessions, handover};
 use crate::{
+    agent::Ask,
     attached, files,
     host::shared::{Change, Screen},
     store::Taken,
@@ -272,17 +274,17 @@ impl Sessions {
         };
         let explicit_agent = req.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
         let preferred_agent = spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
-        let (choice, agent_name) = if let Some(explicit) = explicit_agent {
+        let (choice, agent_name, using_pinned) = if let Some(explicit) = explicit_agent {
             let choice = self.setup.pin(Some(explicit))?;
             let Some((agent_name, _)) = self.setup.taking_by(&choice) else {
                 bail!("The agent requested for `@{handle}` is not available on this computer.");
             };
-            (choice, agent_name)
+            (choice, agent_name, false)
         } else if let Some(preferred) = preferred_agent
             && let Ok(choice) = self.setup.pin(Some(preferred))
             && let Some((agent_name, _)) = self.setup.taking_by(&choice)
         {
-            (choice, agent_name)
+            (choice, agent_name, true)
         } else {
             let Some(auto_id) = self.auto_pick_role_agent(req) else {
                 bail!("No installed agent is available for `@{handle}` on this computer.");
@@ -291,7 +293,7 @@ impl Sessions {
             let Some((agent_name, _)) = self.setup.taking_by(&choice) else {
                 bail!("No installed agent is available for `@{handle}` on this computer.");
             };
-            (choice, agent_name)
+            (choice, agent_name, false)
         };
 
         let user_text = req.text.trim();
@@ -384,6 +386,9 @@ impl Sessions {
             let _ = self.asking.end(&child, SessionState::Stopped, &why.to_string());
             why
         };
+        if using_pinned {
+            self.apply_role_options(&child, &agent_name, &spec).map_err(fail_back)?;
+        }
         let (turn_of, ask) = self.turn_ask(&child, &asked_for_role, files, of).map_err(fail_back)?;
         self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
 
@@ -395,6 +400,45 @@ impl Sessions {
                 "agent": agent_name,
             }
         }))
+    }
+
+    /// Synchronizes a bound role sidecar's model and effort options with its pinned `RoleSpec`.
+    fn apply_role_options(&self, child: &SessionId, agent_name: &str, spec: &RoleSpec) -> Result<()> {
+        let options = self.setup.options_of(agent_name);
+        if options.is_empty() {
+            return Ok(());
+        }
+        let current_prefs = self.store().preferred(child)?;
+        let mut revert_live = Vec::new();
+        for (option, wanted) in [
+            (options.iter().find(|o| is_model_option(o)), spec.model.as_deref()),
+            (options.iter().find(|o| is_effort_option(o)), spec.effort.as_deref()),
+        ] {
+            let Some(opt) = option else { continue };
+            let prev = current_prefs.iter().find(|c| c.id == opt.id).map(|c| c.value.as_str());
+            match wanted.and_then(|w| match_option_choice(opt, w)) {
+                Some(choice) => {
+                    if prev != Some(choice.value.as_str()) {
+                        self.prefer(child, &opt.id, &choice.value)?;
+                    }
+                }
+                None if wanted.is_none() => {
+                    if prev.is_some() {
+                        self.prefer(child, &opt.id, "")?;
+                        if opt.chosen.is_empty() && !opt.current.is_empty() {
+                            revert_live.push((opt.id.clone(), opt.current.clone()));
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if !revert_live.is_empty()
+            && let Some(live) = self.live().get(child).filter(|live| !live.name.is_empty())
+        {
+            let _ = live.asks.send(Ask::Choose(revert_live));
+        }
+        Ok(())
     }
 
     /// Auto-picks an installed, enabled agent for a role with no pinned provider, preferring a
@@ -607,7 +651,18 @@ impl Sessions {
             .agents
             .iter()
             .filter(|a| a.found && !a.disabled)
-            .map(|a| json!({ "id": a.id, "name": a.name }))
+            .map(|a| {
+                let mut entry = json!({ "id": a.id, "name": a.name });
+                if let Some(opt) = a.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty()) {
+                    entry["models"] =
+                        Value::Array(opt.choices.iter().map(|c| json!({ "value": c.value, "name": c.name })).collect());
+                }
+                if let Some(opt) = a.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty()) {
+                    entry["efforts"] =
+                        Value::Array(opt.choices.iter().map(|c| json!({ "value": c.value, "name": c.name })).collect());
+                }
+                entry
+            })
             .collect();
         let existing: Vec<String> = settings.roles.iter().map(|r| r.handle.clone()).collect();
         let mut out = json!({
@@ -759,6 +814,26 @@ fn hook_mode_label(mode: RoleHookMode, min_lines: u32) -> String {
     }
 }
 
+fn agent_offer_for<'a>(agent: Option<&str>, all_agents: &'a [AgentOffer]) -> Option<&'a AgentOffer> {
+    let id = agent.map(str::trim).filter(|a| !a.is_empty())?;
+    all_agents.iter().find(|offer| offer.id == id || offer.name.eq_ignore_ascii_case(id))
+}
+
+fn option_display(
+    agent: Option<&str>,
+    value: Option<&str>,
+    predicate: impl Fn(&alton_proto::AgentOption) -> bool,
+    all_agents: &[AgentOffer],
+) -> String {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "Default".to_owned();
+    };
+    let Some(offer) = agent_offer_for(agent, all_agents) else {
+        return raw.to_owned();
+    };
+    resolve_option_display_name(&offer.options, predicate, Some(raw))
+}
+
 fn apply_role_proposal(
     handle: &str,
     current: Option<&RoleSpec>,
@@ -778,6 +853,7 @@ fn apply_role_proposal(
         let trimmed = label.trim();
         next.label = if trimmed.is_empty() { capitalize_handle(handle) } else { trimmed.to_owned() };
     }
+    let prev_agent = next.agent.clone();
     if let Some(choice) = &proposal.agent {
         match choice {
             RoleAgentChoice::Auto => next.agent = None,
@@ -799,6 +875,66 @@ fn apply_role_proposal(
                 }
             }
         }
+        if next.agent != prev_agent {
+            next.model = None;
+            next.effort = None;
+        }
+    }
+    if let Some(model_choice) = &proposal.model {
+        match model_choice {
+            RoleOptionChoice::Default => next.model = None,
+            RoleOptionChoice::Value(raw) => {
+                let raw = raw.trim();
+                let Some(agent_id) = next.agent.as_deref() else {
+                    bail!("Cannot set `model` while provider is Auto; pin a provider first.");
+                };
+                if let Some(offer) = agent_offer_for(Some(agent_id), all_agents)
+                    && let Some(opt) = offer.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty())
+                {
+                    let matched = match_option_choice(opt, raw).ok_or_else(|| {
+                        let valid: Vec<&str> = opt.choices.iter().map(|c| c.value.as_str()).collect();
+                        anyhow::anyhow!("Unknown model `{raw}` for {}. Available: {}", offer.name, valid.join(", "))
+                    })?;
+                    next.model = Some(matched.value.clone());
+                } else {
+                    next.model = (!raw.is_empty()).then(|| raw.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(effort_choice) = &proposal.effort {
+        match effort_choice {
+            RoleOptionChoice::Default => next.effort = None,
+            RoleOptionChoice::Value(raw) => {
+                let raw = raw.trim();
+                let Some(agent_id) = next.agent.as_deref() else {
+                    bail!("Cannot set `effort` while provider is Auto; pin a provider first.");
+                };
+                if let Some(offer) = agent_offer_for(Some(agent_id), all_agents) {
+                    if let Some(opt) = offer.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty()) {
+                        let matched = match_option_choice(opt, raw).ok_or_else(|| {
+                            let valid: Vec<&str> = opt.choices.iter().map(|c| c.value.as_str()).collect();
+                            anyhow::anyhow!(
+                                "Unknown effort `{raw}` for {}. Available: {}",
+                                offer.name,
+                                valid.join(", ")
+                            )
+                        })?;
+                        next.effort = Some(matched.value.clone());
+                    } else if !offer.options.is_empty() {
+                        bail!("{} does not advertise a reasoning/effort option.", offer.name);
+                    } else {
+                        next.effort = (!raw.is_empty()).then(|| raw.to_owned());
+                    }
+                } else {
+                    next.effort = (!raw.is_empty()).then(|| raw.to_owned());
+                }
+            }
+        }
+    }
+    if next.agent.is_none() {
+        next.model = None;
+        next.effort = None;
     }
     if let Some(access) = proposal.access {
         next.access = access;
@@ -839,13 +975,25 @@ fn save_role_request(
 
     match current {
         None => {
-            lines.push(format!(
-                "Label: {} · Provider: {} · Access: {} · Context: {}",
-                next.label,
-                agent_display(next.agent.as_deref(), all_agents),
-                access_label(next.access),
-                context_label(next.context_mode),
-            ));
+            let mut meta = vec![
+                format!("Label: {}", next.label),
+                format!("Provider: {}", agent_display(next.agent.as_deref(), all_agents)),
+            ];
+            if next.model.is_some() {
+                meta.push(format!(
+                    "Model: {}",
+                    option_display(next.agent.as_deref(), next.model.as_deref(), is_model_option, all_agents)
+                ));
+            }
+            if next.effort.is_some() {
+                meta.push(format!(
+                    "Effort: {}",
+                    option_display(next.agent.as_deref(), next.effort.as_deref(), is_effort_option, all_agents)
+                ));
+            }
+            meta.push(format!("Access: {}", access_label(next.access)));
+            meta.push(format!("Context: {}", context_label(next.context_mode)));
+            lines.push(meta.join(" · "));
             let active_hooks: Vec<String> =
                 [RoleHookEvent::AfterTurnWithChanges, RoleHookEvent::OnPlanProposal, RoleHookEvent::OnCiFail]
                     .into_iter()
@@ -898,6 +1046,20 @@ fn save_role_request(
                     "Provider: {} \u{2192} {}",
                     agent_display(cur.agent.as_deref(), all_agents),
                     agent_display(next.agent.as_deref(), all_agents),
+                ));
+            }
+            if cur.model != next.model {
+                lines.push(format!(
+                    "Model: {} \u{2192} {}",
+                    option_display(cur.agent.as_deref(), cur.model.as_deref(), is_model_option, all_agents),
+                    option_display(next.agent.as_deref(), next.model.as_deref(), is_model_option, all_agents),
+                ));
+            }
+            if cur.effort != next.effort {
+                lines.push(format!(
+                    "Effort: {} \u{2192} {}",
+                    option_display(cur.agent.as_deref(), cur.effort.as_deref(), is_effort_option, all_agents),
+                    option_display(next.agent.as_deref(), next.effort.as_deref(), is_effort_option, all_agents),
                 ));
             }
             if cur.access != next.access {
@@ -1005,8 +1167,8 @@ mod tests {
     use std::process::Command;
 
     use alton_proto::{
-        AgentOffer, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook,
-        RoleHookEvent, RoleHookMode, RoleSpec,
+        AgentOffer, AgentOption, OptionChoice, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal,
+        RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec,
     };
 
     use super::{
@@ -1014,9 +1176,54 @@ mod tests {
     };
 
     fn fake_agents() -> Vec<AgentOffer> {
+        let model_opt = |choices: &[(&str, &str)]| AgentOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: "model".into(),
+            choices: choices
+                .iter()
+                .map(|(value, name)| OptionChoice {
+                    value: (*value).into(),
+                    name: (*name).into(),
+                    about: String::new(),
+                })
+                .collect(),
+            current: choices.first().map(|(v, _)| (*v).into()).unwrap_or_default(),
+            ..AgentOption::default()
+        };
+        let effort_opt = |choices: &[(&str, &str)]| AgentOption {
+            id: "reasoning_effort".into(),
+            name: "Reasoning".into(),
+            category: "thought_level".into(),
+            choices: choices
+                .iter()
+                .map(|(value, name)| OptionChoice {
+                    value: (*value).into(),
+                    name: (*name).into(),
+                    about: String::new(),
+                })
+                .collect(),
+            current: choices.first().map(|(v, _)| (*v).into()).unwrap_or_default(),
+            ..AgentOption::default()
+        };
         vec![
-            AgentOffer { id: "claude-acp".into(), name: "Claude Code".into(), found: true, ..AgentOffer::default() },
-            AgentOffer { id: "codex-acp".into(), name: "Codex".into(), found: true, ..AgentOffer::default() },
+            AgentOffer {
+                id: "claude-acp".into(),
+                name: "Claude Code".into(),
+                found: true,
+                options: vec![model_opt(&[("sonnet", "Sonnet 4.6"), ("opus", "Opus 4.6")])],
+                ..AgentOffer::default()
+            },
+            AgentOffer {
+                id: "codex-acp".into(),
+                name: "Codex".into(),
+                found: true,
+                options: vec![
+                    model_opt(&[("gpt-5.4", "gpt-5.4"), ("o3", "o3")]),
+                    effort_opt(&[("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high")]),
+                ],
+                ..AgentOffer::default()
+            },
             AgentOffer {
                 id: "disabled-acp".into(),
                 name: "Disabled".into(),
@@ -1035,6 +1242,8 @@ mod tests {
             handle: "security".into(),
             label: None,
             agent: Some(RoleAgentChoice::Agent("Codex".into())),
+            model: None,
+            effort: None,
             access: None,
             context_mode: None,
             system_prompt: Some("Audit auth and SQL.".into()),
@@ -1071,6 +1280,8 @@ mod tests {
         let existing = RoleSpec {
             label: "Reviewer".into(),
             agent: None,
+            model: None,
+            effort: None,
             access: RoleAccess::ReadOnly,
             context_mode: RoleContextMode::DiffAndGoal,
             system_prompt: "Old reviewer prompt.".into(),
@@ -1083,6 +1294,8 @@ mod tests {
             handle: "reviewer".into(),
             label: None,
             agent: Some(RoleAgentChoice::Agent("codex-acp".into())),
+            model: None,
+            effort: None,
             access: Some(RoleAccess::Workspace),
             context_mode: None,
             system_prompt: Some("New reviewer prompt.".into()),
@@ -1120,6 +1333,94 @@ mod tests {
         assert_eq!(del.details.len(), 1);
         assert_eq!(del.details[0].label, "Current system prompt");
         assert!(ROLE_SIDECAR_DISABLED_TOOLS.contains(&"configure_role"));
+    }
+
+    #[test]
+    fn role_proposal_sets_validates_and_resets_model_and_effort() {
+        let agents = fake_agents();
+        let create = RoleConfigProposal {
+            action: RoleConfigAction::Save,
+            handle: "brainstormer".into(),
+            label: None,
+            agent: Some(RoleAgentChoice::Agent("Codex".into())),
+            model: Some(RoleOptionChoice::Value("gpt-5.4".into())),
+            effort: Some(RoleOptionChoice::Value("High".into())),
+            access: None,
+            context_mode: None,
+            system_prompt: None,
+            default_ask: None,
+            hooks: None,
+            summary: "Pin Codex with high effort.".into(),
+        };
+        let created = apply_role_proposal("brainstormer", None, &create, &agents).unwrap();
+        assert_eq!(created.agent.as_deref(), Some("codex-acp"));
+        assert_eq!(created.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(created.effort.as_deref(), Some("high"));
+
+        let create_card = save_role_request("brainstormer", None, &created, &agents, &create.summary);
+        let create_what = create_card.what.as_deref().unwrap_or_default();
+        assert!(create_what.contains("Model: gpt-5.4"), "{create_what}");
+        assert!(create_what.contains("Effort: High"), "{create_what}");
+
+        // Updating model & effort shows readable diff lines.
+        let update = RoleConfigProposal {
+            action: RoleConfigAction::Save,
+            handle: "brainstormer".into(),
+            label: None,
+            agent: None,
+            model: Some(RoleOptionChoice::Value("o3".into())),
+            effort: Some(RoleOptionChoice::Value("Extra high".into())),
+            access: None,
+            context_mode: None,
+            system_prompt: None,
+            default_ask: None,
+            hooks: None,
+            summary: String::new(),
+        };
+        let updated = apply_role_proposal("brainstormer", Some(&created), &update, &agents).unwrap();
+        assert_eq!(updated.model.as_deref(), Some("o3"));
+        assert_eq!(updated.effort.as_deref(), Some("xhigh"));
+        let update_card = save_role_request("brainstormer", Some(&created), &updated, &agents, "");
+        let update_what = update_card.what.as_deref().unwrap_or_default();
+        assert!(update_what.contains("Model: gpt-5.4 \u{2192} o3"), "{update_what}");
+        assert!(update_what.contains("Effort: High \u{2192} Extra high"), "{update_what}");
+
+        // Switching provider clears stale model & effort automatically.
+        let switch_provider = RoleConfigProposal {
+            agent: Some(RoleAgentChoice::Agent("claude-acp".into())),
+            model: None,
+            effort: None,
+            ..update.clone()
+        };
+        let switched = apply_role_proposal("brainstormer", Some(&updated), &switch_provider, &agents).unwrap();
+        assert_eq!(switched.agent.as_deref(), Some("claude-acp"));
+        assert_eq!(switched.model, None);
+        assert_eq!(switched.effort, None);
+
+        // Provider without effort option rejects effort override.
+        let unsupported_effort = RoleConfigProposal {
+            agent: None,
+            model: None,
+            effort: Some(RoleOptionChoice::Value("high".into())),
+            ..update.clone()
+        };
+        assert!(apply_role_proposal("brainstormer", Some(&switched), &unsupported_effort, &agents).is_err());
+
+        // Switching to Auto clears model & effort, and rejects setting either while Auto.
+        let to_auto =
+            RoleConfigProposal { agent: Some(RoleAgentChoice::Auto), model: None, effort: None, ..update.clone() };
+        let auto_spec = apply_role_proposal("brainstormer", Some(&updated), &to_auto, &agents).unwrap();
+        assert_eq!(auto_spec.agent, None);
+        assert_eq!(auto_spec.model, None);
+        assert_eq!(auto_spec.effort, None);
+
+        let model_on_auto = RoleConfigProposal {
+            agent: Some(RoleAgentChoice::Auto),
+            model: Some(RoleOptionChoice::Value("gpt-5.4".into())),
+            effort: None,
+            ..update
+        };
+        assert!(apply_role_proposal("brainstormer", None, &model_on_auto, &agents).is_err());
     }
 
     #[test]

@@ -772,8 +772,7 @@ impl Quote {
     pub fn quoted_role(&self) -> Option<(&str, &str)> {
         let rest = self.words.strip_prefix("From @")?;
         let (handle, body) = rest.split_once(":\n")?;
-        let valid = !handle.is_empty()
-            && handle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+        let valid = !handle.is_empty() && handle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
         let body = body.trim();
         (valid && !body.is_empty()).then_some((handle, body))
     }

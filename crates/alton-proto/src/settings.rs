@@ -427,6 +427,24 @@ pub fn default_model_name(options: &[AgentOption]) -> String {
     options.iter().find(|o| is_model_option(o)).map(|o| active_option_name(o, &[])).unwrap_or_default()
 }
 
+/// Resolves the display name of an optional model/effort override `wanted` against `options`,
+/// falling back to the raw trimmed string if the provider has not cached that choice.
+pub fn resolve_option_display_name(
+    options: &[AgentOption],
+    predicate: impl Fn(&AgentOption) -> bool,
+    wanted: Option<&str>,
+) -> String {
+    let Some(raw) = wanted.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    options
+        .iter()
+        .find(|o| predicate(o))
+        .and_then(|opt| match_option_choice(opt, raw))
+        .map(|choice| choice.name.clone())
+        .unwrap_or_else(|| raw.to_owned())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HostSettings {
     #[serde(default)]
@@ -1034,6 +1052,14 @@ pub struct RoleSpec {
     /// Built-in agent ID or Agent Profile ID (e.g. `"codex-acp"`). `None` guides the user to pick one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Optional model override for the pinned `agent` (choice `value` or display name).
+    /// `None` follows the provider's default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning/effort override for the pinned `agent` (choice `value` or display name).
+    /// `None` follows the provider's default effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Permission boundary enforced by Alton's ACP guard.
     #[serde(default)]
     pub access: RoleAccess,
@@ -1070,6 +1096,14 @@ pub enum RoleAgentChoice {
     Agent(String),
 }
 
+/// How a `RoleConfigProposal` sets a role's optional model or effort override when present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleOptionChoice {
+    Default,
+    Value(String),
+}
+
 /// Proposed creation, partial update, or deletion of a `@role` in `<ALTON_HOME>/roles.json`,
 /// gated by a one-tap confirmation card before persisting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1080,6 +1114,10 @@ pub struct RoleConfigProposal {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<RoleAgentChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<RoleOptionChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<RoleOptionChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<RoleAccess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1104,6 +1142,18 @@ pub struct RoleOffer {
     /// Resolved display name of `agent`, empty if unconfigured or unavailable.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent_name: String,
+    /// Optional model override (option choice `value` or display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Resolved display name of `model`, empty when following provider default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_name: String,
+    /// Optional reasoning/effort override (option choice `value` or display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Resolved display name of `effort`, empty when following provider default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort_name: String,
     /// Whether `agent` is configured, installed, and enabled on this host.
     #[serde(default)]
     pub ready: bool,
@@ -1154,6 +1204,8 @@ impl RoleOffer {
         RoleSpec {
             label: self.label.clone(),
             agent: self.agent.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
             access: self.access,
             context_mode: self.context_mode,
             system_prompt: self.system_prompt.clone(),
@@ -1196,6 +1248,8 @@ fn make_role_template(
         RoleSpec {
             label: label.to_owned(),
             agent: None,
+            model: None,
+            effort: None,
             access: RoleAccess::ReadOnly,
             context_mode,
             system_prompt: system_prompt.to_owned(),

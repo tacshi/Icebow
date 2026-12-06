@@ -1,6 +1,7 @@
 use alton_proto::{
-    RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec, built_in_role_templates,
-    optional_role_templates, valid_role_handle,
+    AgentOffer, AgentOption, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec,
+    active_option_name, built_in_role_templates, is_effort_option, is_model_option, match_option_choice,
+    optional_role_templates, resolve_option_display_name, valid_role_handle,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -19,6 +20,62 @@ fn save_role_with(desk: Desk, role: ReadSignal<RoleOffer>, mutate: impl FnOnce(&
     let mut spec = current.to_spec();
     mutate(&mut spec);
     desk.save_synced_role(&current.handle, Some(spec));
+}
+
+fn matched_agent_offer<'a>(
+    agents: &'a [(AgentOffer, Vec<SharedString>)],
+    agent: Option<&str>,
+) -> Option<&'a (AgentOffer, Vec<SharedString>)> {
+    let choice = agent.map(str::trim).filter(|a| !a.is_empty())?;
+    agents.iter().find(|(offer, _)| offer.id == choice || offer.name.eq_ignore_ascii_case(choice))
+}
+
+fn role_option_choices(option: Option<&AgentOption>, saved: Option<&str>, default_about: &'static str) -> Vec<Pick> {
+    let default_name = option
+        .map(|opt| active_option_name(opt, &[]))
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| "Default".to_owned(), |name| format!("Default ({name})"));
+    let mut choices = vec![Pick {
+        key: SharedString::default(),
+        name: SharedString::from(default_name),
+        about: default_about.into(),
+    }];
+    let saved_trimmed = saved.map(str::trim).filter(|s| !s.is_empty());
+    let mut has_saved = saved_trimmed.is_none();
+    if let Some(opt) = option {
+        for choice in &opt.choices {
+            if saved_trimmed.is_some_and(|w| {
+                choice.value == w || choice.value.eq_ignore_ascii_case(w) || choice.name.eq_ignore_ascii_case(w)
+            }) {
+                has_saved = true;
+            }
+            choices.push(Pick {
+                key: SharedString::from(choice.value.clone()),
+                name: SharedString::from(choice.name.clone()),
+                about: SharedString::from(choice.about.clone()),
+            });
+        }
+    }
+    if !has_saved && let Some(raw) = saved_trimmed {
+        choices.push(Pick {
+            key: SharedString::from(raw.to_owned()),
+            name: SharedString::from(raw.to_owned()),
+            about: "Saved from another computer \u{00b7} falls back to Default if unavailable.".into(),
+        });
+    }
+    choices
+}
+
+fn canonical_option_key(option: Option<&AgentOption>, saved: Option<&str>) -> SharedString {
+    let Some(raw) = saved.map(str::trim).filter(|s| !s.is_empty()) else {
+        return SharedString::default();
+    };
+    if let Some(opt) = option
+        && let Some(choice) = match_option_choice(opt, raw)
+    {
+        return SharedString::from(choice.value.clone());
+    }
+    SharedString::from(raw.to_owned())
 }
 
 /// Settings → Roles: unified `@role` sidecars synced across paired computers, with their
@@ -61,26 +118,35 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
         let summary = move || {
             let (agents, total_hosts) = desk.synced_agents();
             role.with(|r| {
+                let matched = matched_agent_offer(&agents, r.agent.as_deref());
                 let agent = match r.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
                     None => "Auto".to_owned(),
-                    Some(choice) => {
-                        match agents
-                            .iter()
-                            .find(|(offer, _)| offer.id == choice || offer.name.eq_ignore_ascii_case(choice))
-                        {
-                            Some((offer, where_at)) if total_hosts <= 1 || where_at.len() >= total_hosts => {
-                                offer.name.clone()
-                            }
-                            Some((offer, _)) => format!("{} (Auto elsewhere)", offer.name),
-                            None => {
-                                let name = if r.agent_name.is_empty() { choice } else { r.agent_name.as_str() };
-                                format!("{name} (Auto fallback)")
-                            }
+                    Some(choice) => match matched {
+                        Some((offer, where_at)) if total_hosts <= 1 || where_at.len() >= total_hosts => {
+                            offer.name.clone()
                         }
-                    }
+                        Some((offer, _)) => format!("{} (Auto elsewhere)", offer.name),
+                        None => {
+                            let name = if r.agent_name.is_empty() { choice } else { r.agent_name.as_str() };
+                            format!("{name} (Auto fallback)")
+                        }
+                    },
                 };
+                let mut parts = vec![agent];
+                if r.agent.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+                    let options = matched.map(|(offer, _)| offer.options.as_slice()).unwrap_or(&[]);
+                    let model = resolve_option_display_name(options, is_model_option, r.model.as_deref());
+                    if !model.is_empty() {
+                        parts.push(model);
+                    }
+                    let effort = resolve_option_display_name(options, is_effort_option, r.effort.as_deref());
+                    if !effort.is_empty() {
+                        parts.push(effort);
+                    }
+                }
                 let access = if r.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
-                SharedString::from(format!("{agent} \u{00b7} {access}"))
+                parts.push(access.to_owned());
+                SharedString::from(parts.join(" \u{00b7} "))
             })
         };
         let header = crate::ui::pressable()
@@ -153,8 +219,119 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 move || role.with(|r| SharedString::from(r.agent.clone().unwrap_or_default())),
                 move |value: &SharedString| {
                     let next = (!value.is_empty()).then(|| value.to_string());
-                    save_role_with(desk, role, |s| s.agent = next);
+                    save_role_with(desk, role, |s| {
+                        if s.agent != next {
+                            s.agent = next;
+                            s.model = None;
+                            s.effort = None;
+                        }
+                    });
                 },
+            );
+
+            let pinned_model_option = move || {
+                let (agents, _) = desk.synced_agents();
+                role.with(|r| {
+                    matched_agent_offer(&agents, r.agent.as_deref())
+                        .and_then(|(offer, _)| {
+                            offer.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty())
+                        })
+                        .cloned()
+                })
+            };
+            let pinned_effort_option = move || {
+                let (agents, _) = desk.synced_agents();
+                role.with(|r| {
+                    matched_agent_offer(&agents, r.agent.as_deref())
+                        .and_then(|(offer, _)| {
+                            offer.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty())
+                        })
+                        .cloned()
+                })
+            };
+
+            let model_row = when(
+                move || {
+                    role.with(|r| r.agent.as_deref().is_some_and(|a| !a.trim().is_empty()))
+                        && (pinned_model_option().is_some()
+                            || role.with(|r| r.model.as_deref().is_some_and(|m| !m.trim().is_empty())))
+                },
+                move || {
+                    let choices = move || {
+                        let opt = pinned_model_option();
+                        role.with(|r| {
+                            role_option_choices(
+                                opt.as_ref(),
+                                r.model.as_deref(),
+                                "Follows this provider\u{2019}s default model.",
+                            )
+                        })
+                    };
+                    let control = pick(
+                        || "Model".into(),
+                        choices,
+                        move || {
+                            let opt = pinned_model_option();
+                            role.with(|r| canonical_option_key(opt.as_ref(), r.model.as_deref()))
+                        },
+                        move |value: &SharedString| {
+                            let next = (!value.is_empty()).then(|| value.to_string());
+                            save_role_with(desk, role, |s| s.model = next);
+                        },
+                    );
+                    setting("Model", "Leave on Default to follow this provider\u{2019}s default model.", control)
+                },
+            );
+
+            let effort_row = when(
+                move || {
+                    role.with(|r| r.agent.as_deref().is_some_and(|a| !a.trim().is_empty()))
+                        && (pinned_effort_option().is_some()
+                            || role.with(|r| r.effort.as_deref().is_some_and(|e| !e.trim().is_empty())))
+                },
+                move || {
+                    let choices = move || {
+                        let opt = pinned_effort_option();
+                        role.with(|r| {
+                            role_option_choices(
+                                opt.as_ref(),
+                                r.effort.as_deref(),
+                                "Follows this provider\u{2019}s default effort.",
+                            )
+                        })
+                    };
+                    let control = pick(
+                        || "Effort".into(),
+                        choices,
+                        move || {
+                            let opt = pinned_effort_option();
+                            role.with(|r| canonical_option_key(opt.as_ref(), r.effort.as_deref()))
+                        },
+                        move |value: &SharedString| {
+                            let next = (!value.is_empty()).then(|| value.to_string());
+                            save_role_with(desk, role, |s| s.effort = next);
+                        },
+                    );
+                    setting(
+                        "Effort",
+                        "Reasoning effort for this role. Leave on Default to follow the provider.",
+                        control,
+                    )
+                },
+            );
+
+            let unprobed_note = when(
+                move || {
+                    let (agents, _) = desk.synced_agents();
+                    role.with(|r| {
+                        r.agent.as_deref().is_some_and(|a| !a.trim().is_empty())
+                            && r.model.is_none()
+                            && r.effort.is_none()
+                            && matched_agent_offer(&agents, r.agent.as_deref())
+                                .is_some_and(|(offer, _)| offer.options.is_empty())
+                    })
+                },
+                || note("Model and effort choices appear here once Alton has heard from this provider."),
             );
 
             let access_control = segmented_words(
@@ -261,6 +438,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     "Auto picks another installed agent for a second opinion. Falls back to Auto if a pinned provider isn\u{2019}t installed on a computer.",
                     provider_control,
                 ))
+                .child(model_row)
+                .child(effort_row)
+                .child(unprobed_note)
                 .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control))
                 .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control))
                 .child(setting(
@@ -408,4 +588,44 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             ),
         ))
         .child(group_of("Add role", spaced(add_role_form)))
+}
+
+#[cfg(test)]
+mod tests {
+    use alton_proto::{AgentOption, OptionChoice};
+
+    use super::{canonical_option_key, role_option_choices};
+
+    fn sample_effort_option() -> AgentOption {
+        AgentOption {
+            id: "reasoning_effort".into(),
+            name: "Reasoning".into(),
+            category: "thought_level".into(),
+            choices: vec![
+                OptionChoice { value: "low".into(), name: "Low".into(), about: String::new() },
+                OptionChoice { value: "medium".into(), name: "Medium".into(), about: String::new() },
+                OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+            ],
+            current: "medium".into(),
+            chosen: String::new(),
+            about: String::new(),
+        }
+    }
+
+    #[test]
+    fn role_option_choices_prepends_provider_default_and_preserves_unknown_synced_values() {
+        let opt = sample_effort_option();
+        let choices = role_option_choices(Some(&opt), Some("High"), "Follows default.");
+        assert_eq!(choices.len(), 4);
+        assert_eq!(choices[0].key.as_str(), "");
+        assert_eq!(choices[0].name.as_str(), "Default (Medium)");
+        assert_eq!(canonical_option_key(Some(&opt), Some("High")).as_str(), "high");
+        assert_eq!(canonical_option_key(Some(&opt), None).as_str(), "");
+
+        // Unknown value synced from another computer stays selectable so it can be seen or cleared.
+        let with_synced = role_option_choices(Some(&opt), Some("xhigh"), "Follows default.");
+        assert_eq!(with_synced.len(), 5);
+        assert_eq!(with_synced[4].key.as_str(), "xhigh");
+        assert_eq!(canonical_option_key(Some(&opt), Some("xhigh")).as_str(), "xhigh");
+    }
 }
