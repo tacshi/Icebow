@@ -380,10 +380,11 @@ fn lines(
             .accessibility_label(move || Some(SharedString::from(format!("{kind_label}, {}", says()))))
             .on_press(move || {
                 if let Some(session) = untracked(session) {
+                    let is_live = row.with_untracked(|r| r.live);
                     if kind_press != Kind::PrAutoWake {
                         on_open();
                     }
-                    open(host, gh, stage, &session, &kind_press, row.with_untracked(|r| r.live));
+                    open(host, gh, stage, &session, &kind_press, is_live);
                 }
             })
             .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end));
@@ -396,12 +397,12 @@ fn lines(
                 move || show_logs && live(),
                 move || {
                     let logs_id = logs_id.clone();
-                    ui_button(Variant::Default, Size::Xs, "Logs")
-                        .accessibility_label("Open dev server logs")
-                        .on_press(move || {
+                    ui_button(Variant::Default, Size::Xs, "Logs").accessibility_label("Open dev server logs").on_press(
+                        move || {
                             on_open();
                             host.shells().focus_terminal(&logs_id);
-                        })
+                        },
+                    )
                 },
             );
             let stop_btn = dynamic(move || {
@@ -644,11 +645,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     let id = stored(id);
     let of = move || host.session(&id.get());
     let servers = computed(move || {
-        host.shells()
-            .dev_servers_for(&id.get())
-            .into_iter()
-            .filter(|shell| shell.ended.is_none())
-            .collect::<Vec<_>>()
+        host.shells().dev_servers_for(&id.get()).into_iter().filter(|shell| shell.ended.is_none()).collect::<Vec<_>>()
     });
     let dev_servers = each(
         move || servers.get(),

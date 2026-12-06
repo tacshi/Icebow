@@ -168,3 +168,14 @@ fn display_body_preserves_long_markdown_and_checks_badge_prioritizes_failures() 
     assert!(check_sort_rank(&fail) < check_sort_rank(&run));
     assert!(check_sort_rank(&run) < check_sort_rank(&pass));
 }
+
+#[test]
+fn stage_surface_labels_format_pr_issue_and_subtitle() {
+    assert_eq!(stage_surface_title(GitHubKind::PullRequest, 153).as_ref(), "PR #153");
+    assert_eq!(stage_surface_title(GitHubKind::Issue, 42).as_ref(), "Issue #42");
+    assert_eq!(stage_header_subtitle("Alton", Some("Open"), false).as_ref(), "Alton \u{b7} Open");
+    assert_eq!(stage_header_subtitle("Alton", None, true).as_ref(), "Alton \u{b7} Loading\u{2026}");
+    assert_eq!(stage_header_subtitle("Alton", None, false).as_ref(), "Alton");
+    assert_eq!(stage_header_subtitle("", Some("Merged"), false).as_ref(), "Merged");
+    assert_eq!(stage_header_subtitle("", None, false).as_ref(), "");
+}
