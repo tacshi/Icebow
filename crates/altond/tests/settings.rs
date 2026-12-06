@@ -1739,4 +1739,112 @@ mod roles {
         });
         sessions_when(&pc_updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
     }
+
+    #[test]
+    fn role_applies_pinned_model_override_and_reverts_to_default() {
+        let home = home("roles-model-override");
+        let _host = role_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        // Pin @reviewer to ReviewerAgent and run once so ReviewerAgent caches its advertised options.
+        assert!(client.does(Call::SaveRole {
+            handle: "reviewer".into(),
+            role: Some(RoleSpec {
+                label: "Reviewer".into(),
+                agent: Some("reviewer-acp".into()),
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::RepoOnly,
+                ..RoleSpec::default()
+            }),
+        }));
+        until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.ready) => Some(()),
+            _ => None,
+        });
+
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            role: "reviewer".into(),
+            text: "First check".into(),
+            ..InvokeRole::default()
+        })));
+        let (parent, child) = until(&updates, |u| match u {
+            Update::RoleInvoked { parent, child, role } if role == "reviewer" => Some((parent.clone(), child.clone())),
+            _ => None,
+        });
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+
+        // Now pin model = "large" on @reviewer and verify HostSettings advertises the resolved display name.
+        assert!(client.does(Call::SaveRole {
+            handle: "reviewer".into(),
+            role: Some(RoleSpec {
+                label: "Reviewer".into(),
+                agent: Some("reviewer-acp".into()),
+                model: Some("large".into()),
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::RepoOnly,
+                ..RoleSpec::default()
+            }),
+        }));
+        let with_model = until(&updates, |u| match u {
+            Update::Settings(s)
+                if s.roles.iter().any(|r| {
+                    r.handle == "reviewer" && r.model.as_deref() == Some("large") && r.model_name == "Large"
+                }) =>
+            {
+                Some((**s).clone())
+            }
+            _ => None,
+        });
+        assert!(with_model.roles.iter().any(|r| r.handle == "reviewer" && r.model_name == "Large"));
+
+        // Watch child and invoke @reviewer again: the bound sidecar switches to model `large`.
+        assert!(client.watch(&child));
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: Some(parent.clone()),
+            role: "reviewer".into(),
+            text: "Second check".into(),
+            ..InvokeRole::default()
+        })));
+        let second_reply = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == child && text.contains("Second check") => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        assert!(second_reply.contains("Set to: model large,"), "{second_reply}");
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+
+        // Clear model back to Default (None) and invoke @reviewer again: reverts to model `default`.
+        assert!(client.does(Call::SaveRole {
+            handle: "reviewer".into(),
+            role: Some(RoleSpec {
+                label: "Reviewer".into(),
+                agent: Some("reviewer-acp".into()),
+                model: None,
+                access: RoleAccess::ReadOnly,
+                context_mode: RoleContextMode::RepoOnly,
+                ..RoleSpec::default()
+            }),
+        }));
+        until(&updates, |u| match u {
+            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.model.is_none()) => Some(()),
+            _ => None,
+        });
+
+        assert!(client.does(Call::InvokeRole(InvokeRole {
+            session: Some(parent),
+            role: "reviewer".into(),
+            text: "Third check".into(),
+            ..InvokeRole::default()
+        })));
+        let third_reply = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == child && text.contains("Third check") => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        // scripted_agent omits "Set to:" only when both model=="default" and mode=="ask".
+        assert!(!third_reply.contains("Set to:"), "{third_reply}");
+    }
 }

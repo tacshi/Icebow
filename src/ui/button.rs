@@ -191,9 +191,7 @@ pub fn icon_text_button_of(
     glyph: impl Fn() -> Icon + Copy + 'static,
     content: impl IntoReactive<SharedString>,
 ) -> ButtonElement {
-    dressed(nsh_base::button(), variant, size)
-        .child(icon_of(glyph, size.icon()))
-        .child(label_text(content, variant, size))
+    dressed(variant, size).child(icon_of(glyph, size.icon())).child(label_text(content, variant, size))
 }
 
 fn square(element: ButtonElement) -> ButtonElement {

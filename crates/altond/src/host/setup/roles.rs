@@ -53,6 +53,13 @@ fn normalize_spec(handle: &str, mut spec: RoleSpec) -> RoleSpec {
         spec.label = spec.label.trim().to_owned();
     }
     spec.agent = spec.agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+    if spec.agent.is_some() {
+        spec.model = spec.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        spec.effort = spec.effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
+    } else {
+        spec.model = None;
+        spec.effort = None;
+    }
     spec
 }
 
@@ -124,6 +131,8 @@ pub fn restore_defaults(home: &Path) -> Result<RolesFile> {
             && existing.agent.is_some()
         {
             template.agent = existing.agent.clone();
+            template.model = existing.model.clone();
+            template.effort = existing.effort.clone();
         }
         let prev = file.sync.get(&handle).map_or(0, |meta| meta.updated_ms);
         file.roles.insert(handle.clone(), template);

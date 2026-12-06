@@ -7,7 +7,7 @@ use alton_proto::{
     CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, Described, DescribedAgent, Errand, ErrandState,
     GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, RoleAccess,
     RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode,
-    SessionId, SessionState, Shell, TerminalId,
+    RoleOptionChoice, SessionId, SessionState, Shell, TerminalId,
 };
 use serde_json::{Value, json};
 
@@ -657,6 +657,14 @@ fn role_config_tools() -> [Value; 2] {
                         "type": ["string", "null"],
                         "description": "Agent ID from `list_role_configs`, or null/'auto' to pick another agent."
                     },
+                    "model": {
+                        "type": ["string", "null"],
+                        "description": "Optional model value or name for the pinned agent, or null/'default' to follow the provider default."
+                    },
+                    "effort": {
+                        "type": ["string", "null"],
+                        "description": "Optional reasoning/effort level for the pinned agent, or null/'default' to follow the provider default."
+                    },
                     "access": {
                         "type": "string",
                         "enum": ["read_only", "workspace"],
@@ -1205,6 +1213,23 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
                 }
                 Some(_) => return Err(format!("{name}: `agent` must be a string or null.")),
             };
+            let parse_opt_choice = |key: &str| -> Result<Option<RoleOptionChoice>, String> {
+                match obj.and_then(|map| map.get(key)) {
+                    None => Ok(None),
+                    Some(Value::Null) => Ok(Some(RoleOptionChoice::Default)),
+                    Some(Value::String(s)) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+                            Ok(Some(RoleOptionChoice::Default))
+                        } else {
+                            Ok(Some(RoleOptionChoice::Value(trimmed.to_owned())))
+                        }
+                    }
+                    Some(_) => Err(format!("{name}: `{key}` must be a string or null.")),
+                }
+            };
+            let model = parse_opt_choice("model")?;
+            let effort = parse_opt_choice("effort")?;
             let access = match obj.and_then(|map| map.get("access")) {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) => Some(
@@ -1247,6 +1272,8 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
                 handle,
                 label: obj.and_then(|m| m.get("label")).and_then(Value::as_str).map(str::to_owned),
                 agent,
+                model,
+                effort,
                 access,
                 context_mode,
                 system_prompt: obj.and_then(|m| m.get("system_prompt")).and_then(Value::as_str).map(str::to_owned),
@@ -1839,14 +1866,8 @@ mod tests {
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__canvas_open" })), Some("Opening canvas\u{2026}"));
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__canvas_update" })), Some("Updating canvas\u{2026}"));
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__canvas_read" })), Some("Reading canvas\u{2026}"));
-        assert_eq!(
-            auto_allow(&json!({ "name": "mcp__alton__start_dev_server" })),
-            Some("Starting dev server\u{2026}")
-        );
-        assert_eq!(
-            auto_allow(&json!({ "name": "mcp__alton__stop_dev_server" })),
-            Some("Stopping dev server\u{2026}")
-        );
+        assert_eq!(auto_allow(&json!({ "name": "mcp__alton__start_dev_server" })), Some("Starting dev server\u{2026}"));
+        assert_eq!(auto_allow(&json!({ "name": "mcp__alton__stop_dev_server" })), Some("Stopping dev server\u{2026}"));
         assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__start_dev_server" })), None);
         assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__stop_dev_server" })), None);
     }
