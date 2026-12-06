@@ -73,6 +73,12 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 desk.work_on(&host);
             }
         },
+        on_pick: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                let id = project(place);
+                desk.start_in(&host, &id);
+            }
+        },
         on_toggle: move |computer: &SharedString, place: &SharedString| {
             if let Some(host) = host_of(computer) {
                 let id = project(place);
