@@ -72,8 +72,9 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
             .py_2()
             .rounded(|| corner(Corner::Medium))
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(|| theme().border.opacity(0.0))
+            .bg(|| theme().muted.opacity(0.55))
+            .focus(|s| s.bg(|| theme().card).border_color(|| theme().ring))
             .text_size(px(if compact() { 16.0 } else { 14.0 }));
         view().gap_2p5().child(quotes_going(quotes)).child(field)
     });
@@ -100,7 +101,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         .child(inline_composer)
         .child(docked_hint)
         .child(row);
-    view().flex_shrink_0().border_t_1().border_color(|| theme().border).bg(|| theme().background).child(foot)
+    view().flex_shrink_0().border_t_1().border_color(|| theme().border.opacity(0.6)).bg(|| theme().background).child(foot)
 }
 
 impl Surface for PlanSurface {

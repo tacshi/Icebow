@@ -814,16 +814,23 @@ impl CiWatch {
             return;
         }
 
-        // Clear stale CI from an older commit when the PR head moved outside an Alton turn.
-        if !previous.state.head_sha.is_empty()
-            && !snap.head_sha.is_empty()
-            && previous.state.head_sha != snap.head_sha
-            && let Ok(Some(ci)) = self.store().ci(session)
+        // Clear stale CI from an older commit when the PR head moved outside an Alton turn, or
+        // settle a `Running` CI badge once PR Watch sees all checks on that head have finished.
+        if let Ok(Some(ci)) = self.store().ci(session)
             && ci.state != CiState::Merged
             && ci.pr.as_ref().is_some_and(|p| p.number == snap.number)
-            && ci.commit != snap.head_sha
         {
-            self.heard(session, &ci.commit, None);
+            if !previous.state.head_sha.is_empty()
+                && !snap.head_sha.is_empty()
+                && previous.state.head_sha != snap.head_sha
+                && ci.commit != snap.head_sha
+            {
+                self.heard(session, &ci.commit, None);
+            } else if let Some(reconciled) = reconcile_running_ci(&ci, snap)
+                && let Ok(Some(ev)) = self.store().ci_heard(session, &ci.commit, reconciled.as_ref(), None)
+            {
+                self.tell(Change::Shell(ev));
+            }
         }
 
         // Clear any stale conflict offer card from before conflicts became auto-resolved.
@@ -951,6 +958,54 @@ impl CiWatch {
             Err(why) => crate::host_log!("what CI said was not kept: {why:#}"),
         }
     }
+}
+
+/// When `session.ci` is still `Running` for the PR head snapshot `snap` (e.g. after a daemon
+/// restart orphaned the `ci::Watch` loop), reconciles `Ci` once all snapshot checks have settled.
+fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
+    if ci.state != CiState::Running
+        || snap.checks.is_empty()
+        || (!snap.head_sha.is_empty() && !ci.commit.is_empty() && ci.commit != snap.head_sha)
+    {
+        return None;
+    }
+    let any_running =
+        snap.checks.iter().any(|c| !c.awaiting_approval && c.status != "completed" && !c.status.is_empty());
+    if any_running {
+        return None;
+    }
+    let mut failed_names = Vec::new();
+    let mut failed_url = String::new();
+    for check in &snap.checks {
+        if matches!(check.conclusion.as_str(), "failure" | "timed_out" | "startup_failure" | "error") {
+            if !check.name.is_empty() && !failed_names.contains(&check.name) {
+                failed_names.push(check.name.clone());
+            }
+            if failed_url.is_empty() && !check.url.is_empty() {
+                failed_url.clone_from(&check.url);
+            }
+        }
+    }
+    if !failed_names.is_empty() {
+        return Some(Some(Ci {
+            state: CiState::Failed,
+            failed: failed_names,
+            url: if failed_url.is_empty() { ci.url.clone() } else { failed_url },
+            ..ci.clone()
+        }));
+    }
+    if snap.checks.iter().any(|c| c.awaiting_approval) {
+        return Some(None);
+    }
+    if snap.checks.iter().any(|c| c.conclusion == "success") {
+        let url = snap
+            .checks
+            .iter()
+            .find_map(|c| (!c.url.is_empty()).then(|| c.url.clone()))
+            .unwrap_or_else(|| ci.url.clone());
+        return Some(Some(Ci { state: CiState::Passed, failed: Vec::new(), url, ..ci.clone() }));
+    }
+    Some(None)
 }
 
 #[cfg(test)]
@@ -1111,5 +1166,34 @@ mod tests {
         let (rec2, events2) = evaluate_pr_watch(&after_wake, &pushed);
         assert!(!rec2.conflict_woken);
         assert!(events2.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { .. })));
+    }
+
+    #[test]
+    fn reconcile_running_ci_settles_orphaned_running_badge_on_failure_or_pass() {
+        let running = Ci {
+            state: CiState::Running,
+            branch: "alton/w159".into(),
+            commit: "sha1".into(),
+            failed: Vec::new(),
+            url: String::new(),
+            since_ms: 1,
+            pr: Some(alton_proto::PullRequest { number: 144, url: "https://gh/pr/144".into() }),
+        };
+        let mut s = snap("sha1");
+        s.number = 144;
+        s.checks.push(CheckItem {
+            name: "Windows".into(),
+            status: "in_progress".into(),
+            ..Default::default()
+        });
+        assert_eq!(reconcile_running_ci(&running, &s), None, "still running -> keep Running");
+
+        s.checks[0].status = "completed".into();
+        s.checks[0].conclusion = "failure".into();
+        s.checks[0].url = "https://gh/runs/99".into();
+        let settled = reconcile_running_ci(&running, &s).expect("settled").expect("Ci present");
+        assert_eq!(settled.state, CiState::Failed);
+        assert_eq!(settled.failed, vec!["Windows"]);
+        assert_eq!(settled.url, "https://gh/runs/99");
     }
 }

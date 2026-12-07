@@ -103,15 +103,17 @@ impl Surface for HandedFilesSurface {
             when(
                 move || to_save().len() > 1,
                 move || {
-                    button(Variant::Default, Size::Sm, "Save all").on_press(move || {
-                        let Some((host, _)) = untracked(|| desk.opened_handed_files()) else { return };
-                        for file in untracked(to_save) {
-                            let key = alton_client::asked_by(&file);
-                            if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
-                                host.save(&key);
+                    crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all").on_press(
+                        move || {
+                            let Some((host, _)) = untracked(|| desk.opened_handed_files()) else { return };
+                            for file in untracked(to_save) {
+                                let key = alton_client::asked_by(&file);
+                                if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
+                                    host.save(&key);
+                                }
                             }
-                        }
-                    })
+                        },
+                    )
                 },
             )
             .into_element(),
@@ -156,7 +158,7 @@ impl Surface for HandedFilesSurface {
                                 Some(Saved::Failed) => "Try again",
                             };
                             let saved = matches!(state, Some(Saved::At(_)));
-                            row_button(says)
+                            button(Variant::Soft, Size::Sm, says)
                                 .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
                                 .on_press(move || {
                                     if saved {

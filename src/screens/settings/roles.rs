@@ -1,7 +1,7 @@
 use alton_proto::{
     AgentOffer, AgentOption, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec,
     active_option_name, built_in_role_templates, is_effort_option, is_model_option, match_option_choice,
-    optional_role_templates, resolve_option_display_name, valid_role_handle,
+    resolve_option_display_name, valid_role_handle,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -88,9 +88,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
     let new_label = signal(String::new());
     let new_error = signal(Option::<String>::None);
 
-    let intro = "Type @handle (such as @reviewer or @brainstormer) to run a read-only sidecar in the Right Stage \
-                 without switching your main session\u{2019}s provider. Roles sync across your paired computers \
-                 and can be edited or deleted freely.";
+    let intro = "Type @handle (such as @reviewer, @brainstormer, or @debugger) to run a read-only sidecar in the \
+                 Right Stage without switching your main session\u{2019}s provider. Roles sync across your paired \
+                 computers and can be edited or deleted freely.";
 
     let role_card = move |role: ReadSignal<RoleOffer>, _| {
         let handle = role.with_untracked(|r| r.handle.clone());
@@ -98,7 +98,6 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
         let template_prompt = stored(
             built_in_role_templates()
                 .into_iter()
-                .chain(optional_role_templates())
                 .find(|(h, _)| *h == handle)
                 .map(|(_, spec)| SharedString::from(spec.system_prompt))
                 .unwrap_or_default(),
@@ -471,15 +470,6 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
         view().child(header).child(editor).child(rule())
     };
 
-    let missing_templates = move || {
-        let existing: Vec<String> = roles().into_iter().map(|r| r.handle).collect();
-        built_in_role_templates()
-            .into_iter()
-            .chain(optional_role_templates())
-            .filter(|(h, _)| !existing.contains(h))
-            .collect::<Vec<_>>()
-    };
-
     let add_role_form = {
         let submit = move || {
             let raw = new_handle.get_untracked().trim().trim_start_matches('@').to_ascii_lowercase();
@@ -556,22 +546,13 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         .text_color(|| theme().destructive)
                 },
             ))
-            .child(dynamic(move || {
-                let missing = missing_templates();
-                let mut actions: Vec<AnyElement> = missing
-                    .into_iter()
-                    .map(|(h, spec)| {
-                        let caption = format!("Add @{} template", h);
-                        button(Variant::Default, Size::Sm, caption)
-                            .on_press(move || desk.save_synced_role(&h, Some(spec.clone())))
-                            .into_element()
-                    })
-                    .collect();
-                actions.push(
-                    row_button("Restore defaults").on_press(move || desk.restore_default_synced_roles()).into_element(),
-                );
-                view().flex_row().flex_wrap().items_center().gap_2().pt_1().children(actions).into_element()
-            }))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .pt_1()
+                    .child(row_button("Restore defaults").on_press(move || desk.restore_default_synced_roles())),
+            )
     };
 
     view()

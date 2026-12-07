@@ -1051,7 +1051,14 @@ const TRY: [&str; 3] = [
     "Summarise the PDFs in my Documents folder",
 ];
 
-fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, showing: Showing) -> AnyElement {
+fn nothing(
+    desk: Desk,
+    host: Host,
+    field: LineField,
+    composing: Signal<bool>,
+    settings_open: Open,
+    showing: Showing,
+) -> AnyElement {
     match showing {
         Showing::Sessions | Showing::Reaching => view().flex_1().into_element(),
         Showing::Nothing => {
@@ -1138,7 +1145,8 @@ fn nothing(desk: Desk, host: Host, field: LineField, composing: Signal<bool>, sh
             "Your computer is out of reach",
             "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
              Alton keeps trying.",
-            None::<View>,
+            button(Variant::Default, Size::Md, "Add another computer")
+                .on_press(move || settings_open.set(Some(settings::PAIRED))),
         )
         .into_element(),
     }
@@ -1183,7 +1191,7 @@ fn column(
             });
         }
         let host = host.get();
-        untracked(|| nothing(desk, host, field, composing, now))
+        untracked(|| nothing(desk, host, field, composing, settings_open, now))
     });
     #[derive(Clone, PartialEq)]
     #[allow(clippy::large_enum_variant)]
@@ -1278,7 +1286,14 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         field.focus();
     };
     let choose_chat = move || {
-        desk.current().work_in_no_folder();
+        let here = desk.current();
+        if !here.connected()
+            && let Some(online) = desk.hosts().into_iter().find(Host::connected)
+        {
+            desk.work_on(&online);
+        } else {
+            here.work_in_no_folder();
+        }
         field.focus();
     };
     let looked = std::cell::Cell::new(false);
@@ -1290,9 +1305,16 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         if !here.chose_none() {
             return looked.set(true);
         }
-        if let Some((_, latest, _)) = recent.get().into_iter().find(|(there, ..)| *there == here) {
+        let list = recent.get();
+        if let Some((_, latest, _)) = list.iter().find(|(there, ..)| *there == here && there.connected()) {
             looked.set(true);
-            untracked(|| here.work_in(&latest.id));
+            let id = latest.id.clone();
+            untracked(|| here.work_in(&id));
+        } else if !here.connected()
+            && let Some((there, latest, _)) = list.into_iter().find(|(there, ..)| there.connected())
+        {
+            looked.set(true);
+            untracked(|| desk.start_in(&there, &latest.id));
         }
     });
     let desktop = is_desktop();
@@ -1421,7 +1443,7 @@ fn pane(
             Pane::Opened(host, id) => opened(desk, host, id, field, gh).into_element(),
             Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
             Pane::Start => start(desk, field).into_element(),
-            Pane::Nothing(host, other) => nothing(desk, host, field, composing, other),
+            Pane::Nothing(host, other) => nothing(desk, host, field, composing, settings_open, other),
         })
     })
 }

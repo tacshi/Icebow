@@ -413,7 +413,10 @@ impl Host {
     /// apart, or else whatever that folder has checked out now.
     pub(crate) fn open_branch(&self) -> Option<SharedString> {
         let session = self.open_session()?;
-        let branch = session.worktree_branch.or_else(|| self.project_branch_by_name(session.projects.first()?));
+        let branch = session
+            .worktree_branch
+            .map(|branch| normalize_open_branch(&session.id.0, branch))
+            .or_else(|| self.project_branch_by_name(session.projects.first()?));
         branch.map(Into::into)
     }
 
@@ -921,6 +924,27 @@ impl Host {
         true
     }
 
+    /// Dismisses the pending PR Watch offer on `session`, clearing it optimistically in the local
+    /// session summary so the offer card disappears immediately without waiting on round-trips.
+    pub(crate) fn dismiss_pr_offer(&self, session: &SessionId) -> bool {
+        if !self.ask(Call::GitHubDismissOffer { session: session.clone() }) {
+            self.say("The host did not hear that.");
+            return false;
+        }
+        if self.sessions.with_untracked(|all| {
+            all.iter().any(|s| s.id == *session && s.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some()))
+        }) {
+            self.sessions.update(|all| {
+                if let Some(summary) = all.iter_mut().find(|s| s.id == *session)
+                    && let Some(watch) = summary.pr_watch.as_mut()
+                {
+                    watch.pending_offer = None;
+                }
+            });
+        }
+        true
+    }
+
     pub(crate) fn github(&self) -> Signal<GitHubCache> {
         self.github
     }
@@ -940,3 +964,8 @@ impl Host {
         self.now_ms.get()
     }
 }
+
+pub(super) fn normalize_open_branch(session_id: &str, branch: String) -> String {
+    if crate::ui::is_own_worktree_branch(session_id, &branch) { session_id.to_owned() } else { branch }
+}
+

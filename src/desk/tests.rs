@@ -221,3 +221,21 @@ fn auto_pick_role_agent_prefers_different_signed_in_agent_with_quota() {
     // Only one agent -> falls back to it.
     assert_eq!(super::auto_pick_role_agent(&agents[..1], "Antigravity").unwrap().id, "agy");
 }
+
+#[test]
+fn mobile_failover_switches_away_from_offline_first_computer_to_online_peer() {
+    use super::pick_failover_host_index;
+
+    // First computer (idx 0) offline, second computer (idx 1) online -> fails over to idx 1.
+    assert_eq!(pick_failover_host_index(false, 0, false, None, &[false, true]), Some(1));
+    // Current computer already online -> stays put.
+    assert_eq!(pick_failover_host_index(false, 0, false, None, &[true, true]), None);
+    // User has an open session on offline computer -> keeps reading transcript without jumping.
+    assert_eq!(pick_failover_host_index(false, 0, true, None, &[false, true]), None);
+    // User explicitly selected offline computer -> respects manual selection.
+    assert_eq!(pick_failover_host_index(false, 0, false, Some(0), &[false, true]), None);
+    // Desktop running its own local host -> does not hijack local host view.
+    assert_eq!(pick_failover_host_index(true, 0, false, None, &[false, true]), None);
+    // All paired computers offline -> stays put.
+    assert_eq!(pick_failover_host_index(false, 0, false, None, &[false, false]), None);
+}

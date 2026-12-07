@@ -56,7 +56,7 @@ impl KnownAgent {
             listed("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
             listed("agy", "Antigravity", &["agy", "acp"], agy),
             listed("opencode", "OpenCode", &["opencode", "acp"], registry("opencode")),
-            listed("gemini", "Gemini CLI", &["gemini", "--acp"], registry("gemini")),
+            local("gemini", "Gemini CLI", &["gemini", "--acp"]),
             listed("copilot", "GitHub Copilot", &["copilot", "--acp"], registry("github-copilot-cli")),
             listed("pi-acp", "Pi", &["pi-acp"], registry("pi-acp")),
             listed(
@@ -795,7 +795,7 @@ mod tests {
             "a copy runs as `agy acp` does"
         );
         assert_eq!(known[3].listed, registry("opencode"));
-        assert_eq!(known[4].listed, registry("gemini"));
+        assert_eq!(known[4].listed, None);
         assert_eq!(known[5].listed, registry("github-copilot-cli"));
         assert_eq!(known[6].listed, registry("pi-acp"));
         assert_eq!(known[7].listed, registry("factory-droid"));

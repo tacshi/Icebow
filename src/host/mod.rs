@@ -311,7 +311,7 @@ fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
     });
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
     pub detail: Option<GitHubDetail>,
@@ -321,8 +321,20 @@ pub(crate) struct GitHubCache {
     pub detail_target: Option<(String, alton_proto::GitHubKind, u64)>,
     /// The list is on its way; what was listed before stays until it comes.
     pub list_loading: bool,
+    /// Last `Call::GitHubList` requested while the GitHub browser is open, so a dropped link can re-ask on reconnect.
+    pub list_request: Option<Call>,
+    /// Set when `list_loading` was interrupted by a link disconnect.
+    pub list_interrupted: bool,
+    /// Last error returned for `Call::GitHubList`, shown when `list` is `None`.
+    pub list_error: Option<String>,
     /// The pull request or issue opened is on its way.
     pub detail_loading: bool,
+    /// Last `Call::GitHubDetail` requested for the open detail view, re-issued automatically if the link drops mid-load.
+    pub detail_request: Option<Call>,
+    /// Set when `detail_loading` was interrupted by a link disconnect.
+    pub detail_interrupted: bool,
+    /// Last error returned for `Call::GitHubDetail`, shown when `detail` is `None`.
+    pub detail_error: Option<String>,
     /// What was asked of GitHub for the pull request shown, until GitHub has done it or refused;
     /// none once the GitHub view turns to another page, which then takes no answer to it.
     pub asked: Option<GitHubAct>,
@@ -366,6 +378,46 @@ impl GitHubCache {
         }
         self.details.insert(key.clone(), detail.clone());
         key
+    }
+
+    pub(crate) fn reset_on_disconnect(&mut self) {
+        if self.list_loading {
+            self.list_interrupted = true;
+        }
+        if self.detail_loading {
+            self.detail_interrupted = true;
+        }
+        self.list_loading = false;
+        self.detail_loading = false;
+        self.asked = None;
+        self.check_log_loading = None;
+        self.pull_files_loading = None;
+    }
+
+    pub(crate) fn take_reconnect_calls(&mut self) -> (Option<Call>, Option<Call>) {
+        let list = if std::mem::take(&mut self.list_interrupted) {
+            if let Some(call) = self.list_request.clone() {
+                self.list_loading = true;
+                self.list_error = None;
+                Some(call)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let detail = if std::mem::take(&mut self.detail_interrupted) {
+            if let Some(call) = self.detail_request.clone() {
+                self.detail_loading = true;
+                self.detail_error = None;
+                Some(call)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        (list, detail)
     }
 }
 

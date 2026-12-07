@@ -1,7 +1,7 @@
 //! Declarative `@role` definitions stored in `<ALTON_HOME>/roles.json`.
 //!
 //! On first load (when `roles.json` does not exist yet), Alton seeds `roles.json` from
-//! [`alton_proto::built_in_role_templates`] (`reviewer` and `brainstormer`). After that,
+//! [`alton_proto::built_in_role_templates`] (`reviewer`, `brainstormer`, and `debugger`). After that,
 //! `roles.json` is the single source of truth so users can freely edit, rename, or delete built-in
 //! roles without them reappearing on restart, and restore defaults anytime.
 
@@ -32,6 +32,8 @@ pub struct RolesFile {
     pub roles: BTreeMap<String, RoleSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sync: BTreeMap<String, RoleSyncMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeded_builtins: Vec<String>,
 }
 
 fn now_ms() -> u64 {
@@ -67,11 +69,39 @@ pub fn path(home: &Path) -> PathBuf {
     home.join(FILE)
 }
 
+/// Original v0 built-ins that were already seeded in `roles.json` files created before
+/// `seeded_builtins` tracking existed.
+const LEGACY_SEEDED_BUILTINS: &[&str] = &["reviewer", "brainstormer"];
+
 fn seeded() -> RolesFile {
-    RolesFile { roles: built_in_role_templates().into_iter().collect(), sync: BTreeMap::new() }
+    let templates = built_in_role_templates();
+    let seeded_builtins = templates.iter().map(|(h, _)| h.clone()).collect();
+    RolesFile { roles: templates.into_iter().collect(), sync: BTreeMap::new(), seeded_builtins }
 }
 
-/// Loads `<ALTON_HOME>/roles.json`, seeding it once with built-in templates when absent.
+fn migrate_new_builtins(file: &mut RolesFile) -> bool {
+    let mut changed = false;
+    for legacy in LEGACY_SEEDED_BUILTINS {
+        if !file.seeded_builtins.iter().any(|h| h == legacy) {
+            file.seeded_builtins.push((*legacy).to_owned());
+            changed = true;
+        }
+    }
+    for (handle, spec) in built_in_role_templates() {
+        if !file.seeded_builtins.contains(&handle) {
+            file.seeded_builtins.push(handle.clone());
+            let explicitly_deleted = file.sync.get(&handle).is_some_and(|m| m.deleted);
+            if !explicitly_deleted && !file.roles.contains_key(&handle) {
+                file.roles.insert(handle, spec);
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Loads `<ALTON_HOME>/roles.json`, seeding it once with built-in templates when absent and
+/// migrating any newly introduced built-in templates once on upgrade.
 pub fn load(home: &Path) -> Result<RolesFile> {
     let at = path(home);
     if !at.is_file() {
@@ -81,7 +111,12 @@ pub fn load(home: &Path) -> Result<RolesFile> {
         return Ok(defaults);
     }
     let text = std::fs::read_to_string(&at).with_context(|| format!("could not read {}", at.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("could not parse {}", at.display()))
+    let mut file: RolesFile =
+        serde_json::from_str(&text).with_context(|| format!("could not parse {}", at.display()))?;
+    if migrate_new_builtins(&mut file) {
+        let _ = save(home, &file);
+    }
+    Ok(file)
 }
 
 pub fn save(home: &Path, file: &RolesFile) -> Result<()> {
@@ -236,6 +271,7 @@ mod tests {
         let loaded = load(&home).unwrap();
         assert!(loaded.roles.contains_key("reviewer"));
         assert!(loaded.roles.contains_key("brainstormer"));
+        assert!(loaded.roles.contains_key("debugger"));
         assert!(path(&home).is_file());
 
         // Delete built-in brainstormer; reloading must not resurrect it.
@@ -320,5 +356,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&mac);
         let _ = std::fs::remove_dir_all(&pc);
+    }
+
+    #[test]
+    fn existing_roles_json_migrates_new_debugger_builtin_once_without_resurrecting_deleted_roles() {
+        let home = temp_home("migrate-debugger");
+        std::fs::create_dir_all(&home).unwrap();
+        // Simulate a pre-existing roles.json that had reviewer (kept) and brainstormer (deleted), before debugger was built-in.
+        let legacy_json = serde_json::json!({
+            "roles": {
+                "reviewer": {
+                    "label": "Reviewer",
+                    "access": "read_only",
+                    "context_mode": "diff_and_goal",
+                    "system_prompt": "Review.",
+                    "default_ask": "Review."
+                }
+            },
+            "sync": {
+                "brainstormer": { "updated_ms": 100, "deleted": true }
+            }
+        });
+        std::fs::write(path(&home), serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+
+        let upgraded = load(&home).unwrap();
+        assert!(upgraded.roles.contains_key("reviewer"));
+        assert!(!upgraded.roles.contains_key("brainstormer"), "deleted brainstormer must stay deleted");
+        assert!(upgraded.roles.contains_key("debugger"), "newly promoted @debugger seeds once on upgrade");
+
+        // Deleting @debugger afterwards must persist and never reappear on subsequent loads.
+        remove(&home, "debugger").unwrap();
+        let after_remove = load(&home).unwrap();
+        assert!(!after_remove.roles.contains_key("debugger"));
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

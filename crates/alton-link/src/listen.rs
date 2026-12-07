@@ -153,6 +153,7 @@ impl Linked {
 pub struct Listening {
     linked: Linked,
     router: Router,
+    presence_stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl Listening {
@@ -161,6 +162,7 @@ impl Listening {
     }
 
     pub async fn close(self) {
+        let _ = self.presence_stop.send(true);
         self.linked.offers.end();
         let _ = self.router.shutdown().await;
     }
@@ -376,6 +378,43 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
     };
     let watch_endpoint = endpoint.clone();
     let watch_relays = relays.clone();
+    let host_for_presence = linked.host.clone();
+    let (presence_stop, mut presence_rx) = tokio::sync::watch::channel(false);
+    let (near_tx, mut near_rx) = tokio::sync::watch::channel(carrier::near(&endpoint));
+    tokio::spawn(async move {
+        let mut announced: Option<crate::nearby::Announced> = None;
+        let mut last_near = Vec::new();
+        loop {
+            let next_near = near_rx.borrow_and_update().clone();
+            if next_near != last_near {
+                last_near.clone_from(&next_near);
+                let host = host_for_presence.clone();
+                let prev = announced.take();
+                announced = tokio::task::spawn_blocking(move || {
+                    drop(prev);
+                    crate::nearby::announce_host(&host, &next_near)
+                })
+                .await
+                .ok()
+                .flatten();
+            }
+            tokio::select! {
+                stopped = presence_rx.changed() => {
+                    if stopped.is_err() || *presence_rx.borrow() {
+                        break;
+                    }
+                }
+                changed = near_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(prev) = announced.take() {
+            let _ = tokio::task::spawn_blocking(move || drop(prev)).await;
+        }
+    });
     tokio::spawn(async move {
         let mut addr_watch = watch_endpoint.watch_addr();
         loop {
@@ -385,6 +424,15 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
                     if updated.is_err() {
                         break;
                     }
+                    let next_near = carrier::near(&watch_endpoint);
+                    near_tx.send_if_modified(|current| {
+                        if *current != next_near {
+                            *current = next_near;
+                            true
+                        } else {
+                            false
+                        }
+                    });
                     let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let next = carrier::reach(&watch_endpoint, &watch_relays, dns.as_deref());
                     reach_tx.send_if_modified(|current| {
@@ -402,5 +450,5 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
     let door =
         Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
     let router = Router::builder(endpoint).accept(ALPN, door).spawn();
-    Ok(Listening { linked, router })
+    Ok(Listening { linked, router, presence_stop })
 }

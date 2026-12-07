@@ -31,8 +31,33 @@ pub(crate) fn is_repository(folder: &Path) -> bool {
     git.is_file() || git.join("HEAD").is_file()
 }
 
+fn git_program() -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                let candidate = dir.join("git.exe");
+                if candidate.is_file() {
+                    return candidate.into_os_string();
+                }
+            }
+        }
+        let mut fallbacks = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            fallbacks.push(PathBuf::from(pf).join("Git").join("cmd").join("git.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            fallbacks.push(PathBuf::from(local).join("Programs").join("Git").join("cmd").join("git.exe"));
+        }
+        if let Some(found) = fallbacks.into_iter().find(|p| p.is_file()) {
+            return found.into_os_string();
+        }
+    }
+    "git".into()
+}
+
 fn git(folder: &Path) -> Command {
-    let mut git = Command::new("git");
+    let mut git = Command::new(git_program());
     git.arg("-C").arg(folder).args(["-c", "core.quotePath=false", "--literal-pathspecs"]);
     for inherited in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
         git.env_remove(inherited);
@@ -41,6 +66,11 @@ fn git(folder: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdin(Stdio::null());
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        git.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut git, 0x0800_0000);
     git
 }
 

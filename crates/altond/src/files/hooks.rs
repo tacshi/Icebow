@@ -125,7 +125,7 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
     let mut command = {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").raw_arg(format!("\"{script}\""));
+        c.arg("/C").raw_arg(format!("\"{script}\"")).creation_flags(0x0800_0000);
         c
     };
 

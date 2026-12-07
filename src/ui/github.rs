@@ -308,7 +308,8 @@ pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: Sh
         .items_center()
         .gap_2p5()
         .px_5()
-        .py_3()
+        .pt_3()
+        .pb_2()
         .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
         .child(
             view()
@@ -321,7 +322,7 @@ pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: Sh
                 })),
         )
         .child(shows);
-    view().flex_shrink_0().border_b_1().border_color(|| theme().border).child(row)
+    view().flex_shrink_0().child(row)
 }
 
 /// One CI check row inside the PR detail view.
@@ -436,7 +437,7 @@ pub fn gh_detail_tabs(
         .gap_1()
         .px_5()
         .child(items.into_iter().map(make).collect::<Vec<_>>());
-    view().flex_shrink_0().border_b_1().border_color(|| theme().border).child(strip)
+    view().flex_shrink_0().border_b_1().border_color(|| theme().border.opacity(0.6)).child(strip)
 }
 
 /// One conversation comment card inside a pull request or issue detail view, holding a rendered

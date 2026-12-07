@@ -89,48 +89,51 @@ pub(in crate::screens) fn offer_banner(
     when(
         move || watch_offer.with(Option::is_some),
         move || {
-            let Some((pr_num, offer)) = watch_offer.get_untracked() else { return view().into_element() };
-            let (title, detail, what, primary_label) = match &offer {
-                PrOffer::FixCi { failed, .. } => (
-                    format!("CI failed on PR #{pr_num}"),
-                    if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
-                    "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
-                    "Fix CI",
-                ),
-                PrOffer::AddressComments { count, preview } => (
-                    if *count == 1 {
-                        format!("New review comment on PR #{pr_num}")
-                    } else {
-                        format!("{count} new review comments on PR #{pr_num}")
-                    },
-                    if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
-                    "Ask the agent to review and address the new feedback.".to_owned(),
-                    "Address comments",
-                ),
-                PrOffer::ChecksAwaitingApproval { checks, .. } => (
-                    format!("Checks on PR #{pr_num} await approval"),
-                    if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
-                    "A maintainer needs to approve workflow runs on GitHub.".to_owned(),
-                    "Open on GitHub",
-                ),
-                PrOffer::ReadyToMerge { pr, head_sha } => (
-                    format!("PR #{pr} is ready to merge"),
-                    format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
-                    "Review and confirm merge with head-commit safety check.".to_owned(),
-                    "Review & Merge",
-                ),
-                PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return view().into_element(),
-            };
-            let act_offer = offer.clone();
-            let act = button(Variant::Primary, Size::Sm, primary_label).on_press(move || {
-                let session = untracked(of);
-                act_on_offer(host, gh, &session, &act_offer);
-            });
-            offer_card(title, detail, what, act, move || {
-                let session = untracked(of);
-                dismiss_offer(host, &session.id);
+            dynamic(move || {
+                let Some((pr_num, offer)) = watch_offer.get() else { return view().into_element() };
+                let (title, detail, what, primary_label) = match &offer {
+                    PrOffer::FixCi { failed, .. } => (
+                        format!("CI failed on PR #{pr_num}"),
+                        if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
+                        "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
+                        "Fix CI",
+                    ),
+                    PrOffer::AddressComments { count, preview } => (
+                        if *count == 1 {
+                            format!("New review comment on PR #{pr_num}")
+                        } else {
+                            format!("{count} new review comments on PR #{pr_num}")
+                        },
+                        if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
+                        "Ask the agent to review and address the new feedback.".to_owned(),
+                        "Address comments",
+                    ),
+                    PrOffer::ChecksAwaitingApproval { checks, .. } => (
+                        format!("Checks on PR #{pr_num} await approval"),
+                        if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
+                        "A maintainer needs to approve workflow runs on GitHub.".to_owned(),
+                        "Open on GitHub",
+                    ),
+                    PrOffer::ReadyToMerge { pr, head_sha } => (
+                        format!("PR #{pr} is ready to merge"),
+                        format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
+                        "Review and confirm merge with head-commit safety check.".to_owned(),
+                        "Review & Merge",
+                    ),
+                    PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return view().into_element(),
+                };
+                let act_offer = offer.clone();
+                let act = button(Variant::Primary, Size::Sm, primary_label).on_press(move || {
+                    let session = untracked(of);
+                    act_on_offer(host, gh, &session, &act_offer);
+                });
+                offer_card(title, detail, what, act, move || {
+                    let session = untracked(of);
+                    dismiss_offer(host, &session.id);
+                })
+                .test_id("pr-watch-offer")
+                .into_element()
             })
-            .into_element()
         },
     )
 }
@@ -188,18 +191,39 @@ pub(super) fn awaited_item(
             })
         })
         .flatten();
+    let proj = project.clone();
     match head {
-        Some(head) => view().flex_1().min_h(px(0.0)).child(head).child(awaited(loading)),
-        None => awaited(loading),
+        Some(head) => view().flex_1().min_h(px(0.0)).child(head).child(awaited(host, proj, kind, number, loading)),
+        None => awaited(host, proj, kind, number, loading),
     }
 }
 
 /// A pull request or an issue on its way, or that could not be loaded.
-fn awaited(loading: Memo<bool>) -> View {
-    let says = move || if loading.get() { "Loading details\u{2026}" } else { "Could not load details." };
+fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loading: Memo<bool>) -> View {
+    let error = computed(move || host.github().with(|g| g.detail_error.clone()));
+    let says = move || -> SharedString {
+        if loading.get() {
+            "Loading details\u{2026}".into()
+        } else if let Some(why) = error.get().filter(|w| !w.trim().is_empty()) {
+            why.into()
+        } else {
+            "Could not load details.".into()
+        }
+    };
+    let retry = when(
+        move || !loading.get(),
+        move || {
+            let proj = project.clone();
+            button(Variant::Default, Size::Sm, "Try again")
+                .on_press(move || fetch_detail(host, proj.clone(), kind, number))
+        },
+    );
     view()
         .flex_1()
+        .gap_3()
+        .px_6()
         .items_center()
         .justify_center()
-        .child(label(says, Type::Meta).text_color(|| theme().muted_foreground))
+        .child(label(says, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+        .child(retry)
 }

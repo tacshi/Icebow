@@ -147,7 +147,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         parts.push(part(
             PLUGINS,
             "Plugins",
-            Icon::Command,
+            Icon::Plugin,
             workspace,
             "plugins extensions stage canvas spells @linear @sentry keychain secrets",
         ));

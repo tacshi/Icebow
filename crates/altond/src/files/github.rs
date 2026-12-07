@@ -27,7 +27,53 @@ const DEFAULT_TAIL_LINES: u32 = 200;
 const MAX_TAIL_LINES: u32 = 2000;
 
 fn gh() -> std::ffi::OsString {
-    std::env::var_os("ALTON_GH").unwrap_or_else(|| "gh".into())
+    if let Some(explicit) = std::env::var_os("ALTON_GH").filter(|v| !v.is_empty()) {
+        return explicit;
+    }
+    #[cfg(windows)]
+    {
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                let candidate = dir.join("gh.exe");
+                if candidate.is_file() {
+                    return candidate.into_os_string();
+                }
+            }
+        }
+        let mut fallbacks = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            fallbacks.push(std::path::PathBuf::from(pf).join("GitHub CLI").join("gh.exe"));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            fallbacks.push(std::path::PathBuf::from(pf86).join("GitHub CLI").join("gh.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            fallbacks.push(std::path::PathBuf::from(local).join("Programs").join("GitHub CLI").join("gh.exe"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            fallbacks.push(std::path::PathBuf::from(profile).join("scoop").join("shims").join("gh.exe"));
+        }
+        fallbacks.push(std::path::PathBuf::from(r"C:\ProgramData\chocolatey\bin\gh.exe"));
+        if let Some(found) = fallbacks.into_iter().find(|p| p.is_file()) {
+            return found.into_os_string();
+        }
+    }
+    "gh".into()
+}
+
+fn gh_command(folder: &Path, args: &[&str]) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(gh());
+    cmd.args(args)
+        .current_dir(folder)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .env("GH_PAGER", "")
+        .env("PAGER", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
 }
 
 fn now_ms() -> u64 {
@@ -40,14 +86,8 @@ fn min_quota() -> u64 {
 
 /// Runs `gh` with `args` in `folder` and returns raw stdout on success, or an error with stderr.
 async fn run_gh(folder: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
-    let asked = tokio::process::Command::new(gh())
-        .args(args)
-        .current_dir(folder)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    let mut cmd = gh_command(folder, args);
+    let asked = cmd.stdin(Stdio::null()).output();
     let told = tokio::time::timeout(timeout, asked)
         .await
         .context("GitHub (`gh`) did not answer in time.")?
@@ -752,15 +792,11 @@ pub(crate) async fn submit_review(
 
 /// Runs `gh` with `args` in `folder`, piping `input` on stdin.
 async fn run_gh_stdin(folder: &Path, args: &[&str], input: &[u8], timeout: Duration) -> Result<Vec<u8>> {
-    let mut child = tokio::process::Command::new(gh())
-        .args(args)
-        .current_dir(folder)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
+    let mut cmd = gh_command(folder, args);
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .context("Could not run `gh`. Install GitHub CLI and sign in with `gh auth login`.")?;
     if let Some(mut stdin) = child.stdin.take() {

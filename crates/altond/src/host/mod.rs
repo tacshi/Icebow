@@ -695,7 +695,13 @@ impl Host {
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
             Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
                 Some((text, offered)) => {
-                    match sessions.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen) {
+                    let sessions_clone = sessions.clone();
+                    let target = session.clone();
+                    let sent = tokio::task::spawn_blocking(move || {
+                        sessions_clone.send(&Saying { text, session: Some(target), ..Saying::default() }, screen)
+                    })
+                    .await?;
+                    match sent {
                         Ok(sent) => Ok(sent.answer()),
                         Err(why) => {
                             self.ci.restore_pr(&session, &offered);
@@ -963,8 +969,8 @@ impl Host {
             }
             Call::Introduce { host, device, name } => {
                 let Some(asking) = from else { bail!("This computer\u{2019}s own screen sees its computers already.") };
-                pairing.introduce(asking, &host, &device, &name).await?;
-                Ok(json!({ "introduced": host }))
+                let queued = pairing.introduce(asking, &host, &device, &name).await?;
+                Ok(json!({ "introduced": host, "queued": queued }))
             }
             Call::Vouch { device, name, of } => {
                 let Some(asking) = from else { bail!("Only another computer vouches for a device.") };

@@ -47,7 +47,7 @@ pub(super) fn plugin_card(
         .items_center()
         .gap_2p5()
         .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(move || tone_dot_color(shown().tone)))
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Command, 15.0)))
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Plugin, 15.0)))
         .child(
             view()
                 .flex_1()

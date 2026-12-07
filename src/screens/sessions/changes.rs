@@ -15,7 +15,8 @@ use crate::{
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Corner, Icon, Ink, Pick, STRONG, Size, SwipeRule, Type, Variant, button, corner, icon_of, ink, label, note,
-        open_in, panes, pick, segmented, segmented_words, small_icon_button, swipe_committed, waiting,
+        open_in, panes, quiet_pick, segmented, segmented_icons, segmented_words, small_icon_button, swipe_committed,
+        waiting,
     },
 };
 
@@ -322,75 +323,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         turns.into_iter().enumerate().map(named).collect::<Vec<_>>()
     };
 
-    let scope_pick = when(
-        move || turns().len() > 1,
-        move || {
-            segmented_words(
-                "Diff scope",
-                vec![(ALL_TURNS, "All turns"), (ONE_TURN, "One turn")],
-                move || if all_turns() { ALL_TURNS } else { ONE_TURN },
-                move |scope| {
-                    let want_all = scope == ALL_TURNS;
-                    selected_file.set(None);
-                    host.show_patch(if want_all { None } else { current_turn() }, want_all, None, None);
-                },
-            )
-        },
-    );
-
-    let turn_pick = when(
-        move || !all_turns() && turns().len() > 1,
-        move || {
-            pick(
-                || "Turn".into(),
-                turns,
-                move || current_turn().map(|t| t.to_string()).unwrap_or_default().into(),
-                move |key: &SharedString| {
-                    let chosen = key.parse().ok();
-                    selected_file.set(None);
-                    host.show_patch(chosen, false, None, None);
-                },
-            )
-        },
-    );
-
-    let named_projects = move || {
-        projects()
-            .into_iter()
-            .enumerate()
-            .map(|(index, p)| Pick {
-                key: index.to_string().into(),
-                name: p.name.into(),
-                about: SharedString::default(),
-            })
-            .collect::<Vec<_>>()
-    };
-    let project_pick = when(
-        move || projects().len() > 1,
-        move || {
-            pick(
-                || "Project".into(),
-                named_projects,
-                move || {
-                    let count = projects().len();
-                    let current = if at.get() < count { at.get() } else { 0 };
-                    current.to_string().into()
-                },
-                move |key: &SharedString| {
-                    let next = key.parse().unwrap_or_default();
-                    at.set(next);
-                    selected_file.set(None);
-                    if let Some(p) = projects().get(next)
-                        && p.text.is_empty()
-                    {
-                        host.show_patch(current_turn(), all_turns(), Some(p.at), None);
-                    }
-                },
-            )
-        },
-    );
-
-    let wrap_toggle =
+    let make_wrap_toggle = move || {
         small_icon_button(
             Icon::WrapText,
             move || {
@@ -399,43 +332,112 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         )
         .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .selected(wrap)
-        .on_press(move || wrap_pref.set(Some(!wrap())));
+        .on_press(move || wrap_pref.set(Some(!wrap())))
+    };
 
-    let ways = vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")];
-    let laid = segmented(
-        "How the changes are laid out",
-        ways,
-        move || if beside() { BESIDE } else { INLINE },
-        move |way| side_pref.set(Some(way == BESIDE)),
+    let has_narrow_scope = move || turns().len() > 1 || projects().len() > 1;
+    let controls = when(
+        move || wide_view() || has_narrow_scope(),
+        move || {
+            let sidebar_toggle = when(
+                move || wide_view() && place().is_some_and(|p| !p.files.is_empty()),
+                move || {
+                    small_icon_button(Icon::Sidebar, move || {
+                        if sidebar_open.get() { "Hide files".into() } else { "Show files".into() }
+                    })
+                    .on_press(move || sidebar_open.update(|open| *open = !*open))
+                },
+            );
+            let scope_pick = when(
+                move || turns().len() > 1,
+                move || {
+                    segmented_words(
+                        "Diff scope",
+                        vec![(ALL_TURNS, "All turns"), (ONE_TURN, "One turn")],
+                        move || if all_turns() { ALL_TURNS } else { ONE_TURN },
+                        move |scope| {
+                            let want_all = scope == ALL_TURNS;
+                            selected_file.set(None);
+                            host.show_patch(if want_all { None } else { current_turn() }, want_all, None, None);
+                        },
+                    )
+                },
+            );
+            let turn_pick = when(
+                move || !all_turns() && turns().len() > 1,
+                move || {
+                    quiet_pick(
+                        || "Turn".into(),
+                        turns,
+                        move || current_turn().map(|t| t.to_string()).unwrap_or_default().into(),
+                        move |key: &SharedString| {
+                            let chosen = key.parse().ok();
+                            selected_file.set(None);
+                            host.show_patch(chosen, false, None, None);
+                        },
+                    )
+                },
+            );
+            let named_projects = move || {
+                projects()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, p)| Pick {
+                        key: index.to_string().into(),
+                        name: p.name.into(),
+                        about: SharedString::default(),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let project_pick = when(
+                move || projects().len() > 1,
+                move || {
+                    quiet_pick(
+                        || "Project".into(),
+                        named_projects,
+                        move || {
+                            let count = projects().len();
+                            let current = if at.get() < count { at.get() } else { 0 };
+                            current.to_string().into()
+                        },
+                        move |key: &SharedString| {
+                            let next = key.parse().unwrap_or_default();
+                            at.set(next);
+                            selected_file.set(None);
+                            if let Some(p) = projects().get(next)
+                                && p.text.is_empty()
+                            {
+                                host.show_patch(current_turn(), all_turns(), Some(p.at), None);
+                            }
+                        },
+                    )
+                },
+            );
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .style_when(wide_view, |s| s.px_4().pt_2p5().pb_2())
+                .style_when(move || !wide_view(), |s| s.px_3().pt_2().pb_1p5())
+                .border_b_1()
+                .border_color(|| theme().border.opacity(0.6))
+                .child(sidebar_toggle)
+                .child(scope_pick)
+                .child(turn_pick)
+                .child(project_pick)
+                .child(view().flex_1())
+                .child(when(wide_view, move || {
+                    let laid = segmented(
+                        "How the changes are laid out",
+                        vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")],
+                        move || if beside() { BESIDE } else { INLINE },
+                        move |way| side_pref.set(Some(way == BESIDE)),
+                    );
+                    view().flex_row().items_center().gap_2().child(make_wrap_toggle()).child(laid)
+                }))
+        },
     );
-
-    let sidebar_toggle =
-        when(
-            move || wide_view() && place().is_some_and(|p| !p.files.is_empty()),
-            move || {
-                small_icon_button(Icon::Sidebar, move || {
-                    if sidebar_open.get() { "Hide files".into() } else { "Show files".into() }
-                })
-                .on_press(move || sidebar_open.update(|open| *open = !*open))
-            },
-        );
-
-    let controls = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .style_when(wide_view, |s| s.px_4().pt_3().pb_2())
-        .style_when(move || !wide_view(), |s| s.px_3().pt_2().pb_2())
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(sidebar_toggle)
-        .child(scope_pick)
-        .child(turn_pick)
-        .child(project_pick)
-        .child(view().flex_1())
-        .child(wrap_toggle)
-        .child(laid);
 
     // Full-mode file sidebar
     let sidebar = when(
@@ -451,9 +453,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 .px_2p5()
                 .py_1p5()
                 .rounded(|| corner(Corner::Small))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .bg(|| theme().muted.opacity(0.55))
                 .text_size(px(12.5));
 
             let stats_line = move || -> SharedString {
@@ -564,7 +564,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 .w(px(SIDEBAR_W))
                 .flex_shrink_0()
                 .border_r_1()
-                .border_color(|| theme().border)
+                .border_color(|| theme().border.opacity(0.6))
                 .bg(|| theme().background)
                 .p_2p5()
                 .gap_2()
@@ -575,7 +575,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         },
     );
 
-    // Docked / narrow / mobile file stepper bar
+    // Docked / narrow / mobile unified sub-toolbar (file stepper + wrap + compact layout toggle)
     let mobile_stepper = when(
         move || !wide_view() && place().is_some_and(|p| !p.files.is_empty()),
         move || {
@@ -615,7 +615,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     choose_file(Some(next));
                 }
             });
-            let picker = pick(
+            let picker = quiet_pick(
                 || "File".into(),
                 file_picks,
                 current_key,
@@ -637,21 +637,28 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     let words = move || -> SharedString {
                         if is_viewed() { "\u{2713} Viewed".into() } else { "Mark viewed".into() }
                     };
-                    button(Variant::Default, Size::Sm, words).on_press(move || {
+                    button(Variant::Soft, Size::Xs, words).on_press(move || {
                         if let (Some(p), Some(path)) = (place(), selected_file.get_untracked()) {
                             toggle_viewed(p.at, path);
                         }
                     })
                 },
             );
+            let compact_laid = segmented_icons(
+                "How the changes are laid out",
+                vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")],
+                move || if beside() { BESIDE } else { INLINE },
+                move |way| side_pref.set(Some(way == BESIDE)),
+            );
             view()
                 .flex_row()
                 .items_center()
-                .gap_1p5()
-                .px_3()
-                .py_2()
+                .gap_1()
+                .px_2p5()
+                .py_1p5()
+                .bg(|| theme().muted.opacity(0.22))
                 .border_b_1()
-                .border_color(|| theme().border)
+                .border_color(|| theme().border.opacity(0.6))
                 .test_id("changes-file-stepper")
                 .pan_activation(PanActivation::default().active_offset_x(px(14.0)).fail_offset_y(px(10.0)))
                 .pan_enabled(|| !is_desktop())
@@ -676,9 +683,12 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     }
                 })
                 .child(prev)
-                .child(view().flex_1().min_w(px(0.0)).child(picker))
+                .child(view().flex_shrink(1.0).min_w(px(0.0)).child(picker))
                 .child(next)
                 .child(mark_viewed)
+                .child(view().flex_1().min_w(px(4.0)))
+                .child(make_wrap_toggle())
+                .child(compact_laid)
         },
     );
 
@@ -716,7 +726,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     choose_file(Some(next));
                 }
             });
-            let mark = button(Variant::Default, Size::Sm, viewed_label).on_press(move || {
+            let mark = button(Variant::Soft, Size::Xs, viewed_label).on_press(move || {
                 if let Some((project_at, file)) = current() {
                     toggle_viewed(project_at, file.path);
                 }
@@ -728,7 +738,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 .px_4()
                 .py_2()
                 .border_b_1()
-                .border_color(|| theme().border)
+                .border_color(|| theme().border.opacity(0.6))
                 .bg(|| theme().card)
                 .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).flex_1().number_of_lines(1))
                 .child(label(stats, Type::Meta).text_color(|| theme().muted_foreground))

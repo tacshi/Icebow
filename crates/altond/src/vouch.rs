@@ -15,3 +15,13 @@ pub(crate) async fn ask(home: &Path, computer: &HostId, name: String, call: Call
     let there = alton_client::Host::Linked { home: alton_link::other(home, computer), code: None, name };
     tokio::task::spawn_blocking(move || alton_client::ask(&there, call)).await?.map_err(|why| anyhow!(why))
 }
+
+pub(crate) async fn deliver(
+    home: &Path,
+    computer: &HostId,
+    name: String,
+    call: Call,
+) -> Result<alton_client::Delivered> {
+    let there = alton_client::Host::Linked { home: alton_link::other(home, computer), code: None, name };
+    Ok(tokio::task::spawn_blocking(move || alton_client::deliver(&there, call)).await?)
+}

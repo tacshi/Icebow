@@ -1366,11 +1366,11 @@ tue,05:03
     let session = started(&updates);
     let done = ended(&updates, &session, SessionState::Done);
     assert_eq!(done.projects, ["tide-tables"]);
-    assert_eq!(done.worktree_branch, Some(format!("wt/{}", session.0)));
+    assert_eq!(done.worktree_branch, Some(session.0.clone()));
     let tree = home.join("worktrees").join(&session.0).join("tide-tables");
     assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
     assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
-    let branch = format!("wt/{}", session.0);
+    let branch = session.0.clone();
     git(&tree, &["add", "--all"]);
     git(&tree, &["commit", "--quiet", "-m", "note it"]);
     let remote = home.join("upstream.git");
@@ -1446,7 +1446,7 @@ fn a_new_session_starts_before_its_worktree_is_made_and_its_agent_works_there_on
 
     std::fs::write(home.join("gate"), "").unwrap();
     let done = ended(&updates, &session, SessionState::Done);
-    assert_eq!(done.worktree_branch, Some(format!("wt/{}", session.0)));
+    assert_eq!(done.worktree_branch, Some(session.0.clone()));
     assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
     assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
 }
@@ -1473,7 +1473,7 @@ fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itse
     };
     assert!(device.ask(Call::Send(apart)));
     let session = started(&updates);
-    let branch = format!("wt/{}", session.0);
+    let branch = session.0.clone();
     assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(branch.as_str()));
     let tree = home.join("worktrees").join(&session.0).join("tide-tables");
     assert!(tree.is_dir());
@@ -1510,7 +1510,7 @@ fn a_branch_renamed_in_a_sessions_worktree_is_the_sessions_and_goes_by_its_new_n
     };
     assert!(device.ask(Call::Send(apart)));
     let session = started(&updates);
-    let made = format!("wt/{}", session.0);
+    let made = session.0.clone();
     assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(made.as_str()));
     let tree = home.join("worktrees").join(&session.0).join("tide-tables");
 
@@ -1838,7 +1838,7 @@ fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes
     let s2 = started(&updates);
     ended(&updates, &s2, SessionState::Done);
     let tree2 = home.join("worktrees").join(&s2.0).join("tide-tables");
-    let branch2 = format!("wt/{}", s2.0);
+    let branch2 = s2.0.clone();
     git(&tree2, &["add", "--all"]);
     git(&tree2, &["commit", "--quiet", "-m", "note 2"]);
     let head2 = git(&tree2, &["rev-parse", "HEAD"]);

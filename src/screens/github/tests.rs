@@ -179,3 +179,109 @@ fn stage_surface_labels_format_pr_issue_and_subtitle() {
     assert_eq!(stage_header_subtitle("", Some("Merged"), false).as_ref(), "Merged");
     assert_eq!(stage_header_subtitle("", None, false).as_ref(), "");
 }
+
+#[test]
+fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_on_reconnect() {
+    let list_call = Call::GitHubList {
+        project: Some(ProjectId("p1".into())),
+        kind: GitHubKind::PullRequest,
+        state: "open".into(),
+        query: String::new(),
+    };
+    let detail_call = Call::GitHubDetail {
+        project: ProjectId("p1".into()),
+        kind: GitHubKind::PullRequest,
+        number: 144,
+    };
+    let mut cache = GitHubCache {
+        list_loading: true,
+        list_request: Some(list_call.clone()),
+        detail_loading: true,
+        detail_request: Some(detail_call.clone()),
+        asked: Some(GitHubAct::Merge),
+        ..GitHubCache::default()
+    };
+
+    cache.reset_on_disconnect();
+    assert!(!cache.list_loading, "list_loading must not stay frozen across disconnect");
+    assert!(!cache.detail_loading, "detail_loading must not stay frozen across disconnect");
+    assert_eq!(cache.asked, None);
+    assert!(cache.list_interrupted && cache.detail_interrupted);
+
+    let (re_list, re_detail) = cache.take_reconnect_calls();
+    assert_eq!(re_list, Some(list_call));
+    assert_eq!(re_detail, Some(detail_call));
+    assert!(cache.list_loading && cache.detail_loading);
+    assert!(!cache.list_interrupted && !cache.detail_interrupted);
+}
+
+#[test]
+fn windows_offer_card_buttons_fire_and_react_to_changing_pr_offers() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn WindowsOfferHarness() -> impl IntoElement {
+        let sig = signal(Some(PrOffer::FixCi {
+            failed: vec!["Windows".into()],
+            url: "https://github.com/tacshi/Leaflet/actions/runs/1".into(),
+        }));
+        let log = signal(String::new());
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .p_4()
+                .gap_3()
+                .child(button(Variant::Default, Size::Sm, "Switch offer").test_id("switch-offer").on_press(move || {
+                    sig.set(Some(PrOffer::AddressComments { count: 1, preview: "Check Windows path".into() }));
+                }))
+                .child(text(move || log.get()))
+                .child(when(
+                    move || sig.with(Option::is_some),
+                    move || {
+                        dynamic(move || {
+                            let Some(offer) = sig.get() else { return view().into_element() };
+                            let (title, detail, primary) = match &offer {
+                                PrOffer::FixCi { failed, .. } => ("CI failed on PR #144", failed.join(", "), "Fix CI"),
+                                PrOffer::AddressComments { preview, .. } => {
+                                    ("New review comment on PR #144", preview.clone(), "Address comments")
+                                }
+                                _ => return view().into_element(),
+                            };
+                            let tag = primary.to_owned();
+                            let act = button(Variant::Primary, Size::Sm, primary)
+                                .test_id("offer-primary")
+                                .on_press(move || log.update(|s| s.push_str(&format!("acted:{tag};"))));
+                            offer_card(title, detail, "Prompt", act, move || {
+                                log.update(|s| s.push_str("dismissed;"));
+                                sig.set(None);
+                            })
+                            .test_id("pr-watch-offer")
+                            .into_element()
+                        })
+                    },
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<WindowsOfferHarness>());
+    config.environment.os = Os::Windows;
+    config.viewport = ViewportSize::new(Points(640.0), Points(400.0));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("id:pr-watch-offer").unwrap();
+    app.press("id:offer-primary").unwrap();
+    app.wait_for("text:acted:Fix CI;").unwrap();
+
+    // Changing from FixCi to AddressComments without going through None must update button & handler.
+    app.press("id:switch-offer").unwrap();
+    app.wait_for("text:New review comment on PR #144").unwrap();
+    app.press("id:offer-primary").unwrap();
+    app.wait_for("text:acted:Fix CI;acted:Address comments;").unwrap();
+
+    // Clicking the Ignore (×) button dismisses the offer card immediately on Windows.
+    app.press("label:Ignore").unwrap();
+    app.wait_for("text:acted:Fix CI;acted:Address comments;dismissed;").unwrap();
+    app.wait_for_gone("id:pr-watch-offer", std::time::Duration::from_secs(2)).unwrap();
+}

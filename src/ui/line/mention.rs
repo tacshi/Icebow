@@ -164,7 +164,7 @@ pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
     let spoken = SharedString::from(format!("Context {prefix} {id}"));
     chip(fill, move || spoken.clone(), None)
         .copy_text(written)
-        .child(view().text_color(|| theme().primary).child(icon(Icon::Command, GLYPH)))
+        .child(view().text_color(|| theme().primary).child(icon(Icon::Plugin, GLYPH)))
         .child(
             label(SharedString::from(display), Type::Step)
                 .font_weight(STRONG)
