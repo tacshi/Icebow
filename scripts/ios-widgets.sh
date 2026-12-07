@@ -25,9 +25,24 @@ fi
 
 rm -rf "$appex"
 mkdir -p "$appex"
-xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
-  -framework WidgetKit -framework SwiftUI -Xlinker -e -Xlinker _NSExtensionMain \
-  ${linked[@]+"${linked[@]}"} -o "$appex/$name" "$widgets/AltonQuotaWidget.swift"
+cache="$OUT/ios-cache/$sdk"
+bin="$cache/$name"
+needs_build=false
+if [[ ! -f "$bin" || "$widgets/AltonQuotaWidget.swift" -nt "$bin" ]]; then
+  needs_build=true
+elif [[ "$identity" == - && "$widgets/$name.entitlements" -nt "$bin" ]]; then
+  needs_build=true
+fi
+if [[ "$needs_build" == true ]]; then
+  mkdir -p "$cache"
+  tmp="$bin.$$.tmp"
+  rm -f "$tmp"
+  xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
+    -framework WidgetKit -framework SwiftUI -Xlinker -e -Xlinker _NSExtensionMain \
+    ${linked[@]+"${linked[@]}"} -o "$tmp" "$widgets/AltonQuotaWidget.swift"
+  mv "$tmp" "$bin"
+fi
+cp "$bin" "$appex/$name"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$(nsh_json build)/" -e "s/__PLATFORM__/$platform/" \
   -e "s/__SDK__/$sdk/" "$widgets/Info.plist" >"$appex/Info.plist"
 
@@ -36,9 +51,17 @@ reload=AltonWidgetReload
 framework="$app/Frameworks/$reload.framework"
 rm -rf "$framework"
 mkdir -p "$framework"
-xcrun --sdk "$sdk" swiftc -O -target "$target" -parse-as-library -module-name "$reload" -emit-library \
-  -framework WidgetKit -Xlinker -install_name -Xlinker "@rpath/$reload.framework/$reload" \
-  -o "$framework/$reload" "$widgets/WidgetReload.swift"
+reload_bin="$cache/$reload"
+if [[ ! -f "$reload_bin" || "$widgets/WidgetReload.swift" -nt "$reload_bin" ]]; then
+  mkdir -p "$cache"
+  tmp="$reload_bin.$$.tmp"
+  rm -f "$tmp"
+  xcrun --sdk "$sdk" swiftc -O -target "$target" -parse-as-library -module-name "$reload" -emit-library \
+    -framework WidgetKit -Xlinker -install_name -Xlinker "@rpath/$reload.framework/$reload" \
+    -o "$tmp" "$widgets/WidgetReload.swift"
+  mv "$tmp" "$reload_bin"
+fi
+cp "$reload_bin" "$framework/$reload"
 plutil -create xml1 "$framework/Info.plist"
 plutil -insert CFBundleExecutable -string "$reload" "$framework/Info.plist"
 plutil -insert CFBundleIdentifier -string "$APP_ID.widgetreload" "$framework/Info.plist"
@@ -78,4 +101,6 @@ PY
   rm -f "$rights"
   trap - EXIT
 fi
-codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
+if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+  codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
+fi

@@ -21,7 +21,9 @@ for icon in sea sun night; do
   "$buddy" -c "Add :CFBundleIcons~ipad:CFBundleAlternateIcons:$icon:CFBundleIconFiles:2 string ${icon}83.5x83.5" "$plist"
 done
 
-codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
+if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+  codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
+fi
 
 ipa="$(cd "$(dirname "$app")" && pwd)/$(basename "$app" .app).ipa"
 if [ -f "$ipa" ]; then

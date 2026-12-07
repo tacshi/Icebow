@@ -8,11 +8,16 @@ Builds Alton signed for development, with its alternate icons (scripts/ios-icons
 extension (scripts/ios-notices.sh) and its quota widgets (scripts/ios-widgets.sh), installs it on
 iPhones and iPads and opens it.
 
-  scripts/run-ios.sh                    lists the paired devices and asks which
+  scripts/run-ios.sh                    lists the paired devices and asks which (fast debug build)
   scripts/run-ios.sh --device <device>  a device by name or UDID (repeat for several)
   scripts/run-ios.sh --all              every device that can be reached now
+  scripts/run-ios.sh --release          optimized build with `nsh package` instead of Cargo debug
   scripts/run-ios.sh --no-launch        install without opening
   scripts/run-ios.sh --list             only list the devices, and the signing it would use
+
+By default this builds unoptimized Alton with Cargo (fast incremental dev rebuilds, assembling
+the .app bundle directly without running `nsh package`, caching icons and extensions). Pass
+--release for an optimized build via `nsh package`.
 
 Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or Enter for
 those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
@@ -30,10 +35,13 @@ REQUESTED=()
 ALL=false
 LAUNCH=true
 LIST=false
+RELEASE=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --device) REQUESTED+=("${2:?--device needs a name or UDID}"); shift 2 ;;
     --all) ALL=true; shift ;;
+    --debug) RELEASE=false; shift ;;
+    --release) RELEASE=true; shift ;;
     --no-launch) LAUNCH=false; shift ;;
     --list) LIST=true; shift ;;
     -h|--help) show_help; exit 0 ;;
@@ -268,6 +276,174 @@ Name one in ALTON_IOS_SIGN_IDENTITY."
   fi
 }
 
+write_ios_icon() {
+  local png="$1" cache="$2"
+  if [[ -f "$cache/partial.plist" && -f "$cache/Assets.car" && ! "$png" -nt "$cache/partial.plist" ]]; then
+    return 0
+  fi
+  local tmp stage rc=0
+  tmp="$(mktemp -d)"
+  stage="$tmp/out"
+  mkdir -p "$tmp/Assets.xcassets/AppIcon.appiconset" "$stage"
+  printf '%s\n' '{"info":{"author":"nsh","version":1}}' >"$tmp/Assets.xcassets/Contents.json"
+  printf '%s\n' '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"nsh","version":1}}' >"$tmp/Assets.xcassets/AppIcon.appiconset/Contents.json"
+  cp "$png" "$tmp/Assets.xcassets/AppIcon.appiconset/icon.png"
+  quiet xcrun actool --compile "$stage" --platform iphoneos --minimum-deployment-target 15.0 \
+    --app-icon AppIcon --output-partial-info-plist "$stage/partial.plist" \
+    --target-device iphone --target-device ipad --output-format human-readable-text \
+    "$tmp/Assets.xcassets" || rc=$?
+  if ((rc == 0)); then
+    mkdir -p "$(dirname "$cache")"
+    rm -rf "$cache"
+    mv "$stage" "$cache"
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+write_ios_info_plist() {
+  local out_plist="$1" partial_plist="${2:-}"
+  python3 - "$ROOT/nsh.json" "$out_plist" "$partial_plist" <<'PY'
+import json, os, plistlib, re, subprocess, sys
+
+def run_text(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
+    except Exception:
+        return ""
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    nsh = json.load(fh)
+
+name = nsh["name"]
+app_id = nsh["id"]
+version = str(nsh["version"])
+build = str(nsh.get("build", version))
+schemes = [str(s) for s in nsh.get("schemes", []) if s]
+ios_info = (nsh.get("ios") or {}).get("infoPlist") or {}
+
+plist = {
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleDisplayName": name,
+    "CFBundleExecutable": name,
+    "CFBundleIdentifier": app_id,
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": name,
+    "CFBundlePackageType": "APPL",
+    "CFBundleShortVersionString": version,
+    "CFBundleVersion": build,
+    "CFBundleSupportedPlatforms": ["iPhoneOS"],
+    "LSRequiresIPhoneOS": True,
+    "MinimumOSVersion": "15.0",
+    "UIDeviceFamily": [1, 2],
+    "UIRequiredDeviceCapabilities": ["arm64"],
+    "UILaunchScreen": {},
+    "UIApplicationSceneManifest": {
+        "UIApplicationSupportsMultipleScenes": False,
+    },
+    "CADisableMinimumFrameDurationOnPhone": True,
+    "UISupportedInterfaceOrientations": [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+    ],
+    "UISupportedInterfaceOrientations~ipad": [
+        "UIInterfaceOrientationPortrait",
+        "UIInterfaceOrientationPortraitUpsideDown",
+        "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight",
+    ],
+}
+
+appearance = nsh.get("appearance")
+if appearance == "light":
+    plist["UIUserInterfaceStyle"] = "Light"
+elif appearance == "dark":
+    plist["UIUserInterfaceStyle"] = "Dark"
+
+if schemes:
+    plist["CFBundleURLTypes"] = [{
+        "CFBundleTypeRole": "Editor",
+        "CFBundleURLName": app_id,
+        "CFBundleURLSchemes": schemes,
+    }]
+
+sdk_version = run_text(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"])
+sdk_build = run_text(["xcrun", "--sdk", "iphoneos", "--show-sdk-build-version"])
+xcode_out = run_text(["xcodebuild", "-version"])
+host_build = run_text(["sw_vers", "-buildVersion"])
+plist["DTPlatformName"] = "iphoneos"
+plist["DTCompiler"] = "com.apple.compilers.llvm.clang.1_0"
+if sdk_version:
+    plist["DTPlatformVersion"] = sdk_version
+    plist["DTSDKName"] = f"iphoneos{sdk_version}"
+if sdk_build:
+    plist["DTPlatformBuild"] = sdk_build
+    plist["DTSDKBuild"] = sdk_build
+if host_build:
+    plist["BuildMachineOSBuild"] = host_build
+m_ver = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", xcode_out)
+if m_ver:
+    major, minor, patch = int(m_ver.group(1)), int(m_ver.group(2)), int(m_ver.group(3) or 0)
+    plist["DTXcode"] = f"{major:02d}{minor}{patch}"
+m_bld = re.search(r"Build version\s+(\S+)", xcode_out)
+if m_bld:
+    plist["DTXcodeBuild"] = m_bld.group(1)
+
+for key, value in ios_info.items():
+    plist[key] = value
+
+partial_path = sys.argv[3]
+if partial_path and os.path.isfile(partial_path):
+    with open(partial_path, "rb") as fh:
+        partial = plistlib.load(fh)
+    for key, value in partial.items():
+        plist[key] = value
+
+plist.setdefault("CFBundleIcons", {})
+plist.setdefault("CFBundleIcons~ipad", {})
+
+with open(sys.argv[2], "wb") as fh:
+    plistlib.dump(plist, fh, sort_keys=True)
+PY
+}
+
+write_ios_entitlements() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import plistlib, subprocess, sys
+
+profile_path, bundle_id, out_path = sys.argv[1:4]
+decoded = subprocess.run(["security", "cms", "-D", "-i", profile_path], capture_output=True, check=True).stdout
+profile = plistlib.loads(decoded)
+prof_ent = profile.get("Entitlements", {})
+team = (
+    prof_ent.get("com.apple.developer.team-identifier")
+    or (profile.get("TeamIdentifier") or [""])[0]
+    or prof_ent.get("application-identifier", "").partition(".")[0]
+)
+
+ent = {}
+for key, value in prof_ent.items():
+    if key in ("application-identifier", "keychain-access-groups"):
+        continue
+    if isinstance(value, str) and "*" in value:
+        continue
+    if isinstance(value, list):
+        filtered = [v for v in value if not (isinstance(v, str) and "*" in v)]
+        if filtered:
+            ent[key] = filtered
+        continue
+    ent[key] = value
+
+if team:
+    ent["application-identifier"] = f"{team}.{bundle_id}"
+    ent["com.apple.developer.team-identifier"] = team
+
+with open(out_path, "wb") as fh:
+    plistlib.dump(ent, fh, sort_keys=True)
+PY
+}
+
 discover
 if [[ "$LIST" == true ]]; then
   echo "Devices:"
@@ -279,20 +455,64 @@ select_devices
 resolve_signing
 start_log ios-run
 PACKAGE="$OUT/nsh/ios"
-echo "Building $APP_NAME $VERSION for iOS"
-nsh_package ios "$PACKAGE" --sign "$IDENTITY" --profile "$PROFILE"
-if [[ -n "$NOTICES_PROFILE" ]]; then
-  quiet bash "$ROOT/scripts/ios-notices.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY" "$NOTICES_PROFILE"
+APP="$PACKAGE/$APP_NAME.app"
+if [[ "$RELEASE" == true ]]; then
+  echo "Building $APP_NAME $VERSION for iOS (release)"
+  nsh_package ios "$PACKAGE" --sign "$IDENTITY" --profile "$PROFILE"
+  if [[ -n "$NOTICES_PROFILE" ]]; then
+    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
+  fi
+  if [[ -n "$WIDGETS_PROFILE" ]]; then
+    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-widgets.sh" "$APP" "$IDENTITY" "$WIDGETS_PROFILE"
+  fi
+  quiet bash "$ROOT/scripts/ios-icons.sh" "$APP" "$IDENTITY"
+else
+  echo "Building $APP_NAME $VERSION for iOS (debug)"
+  command -v cargo >/dev/null 2>&1 || die "the cargo command is needed: https://rustup.rs"
+  TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+  rm -rf "$PACKAGE"
+  quiet env IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}" \
+    cargo build --target aarch64-apple-ios -p alton --bin "$APP_NAME" --manifest-path "$ROOT/Cargo.toml"
+  mkdir -p "$APP"
+  cp "$TARGET_DIR/aarch64-apple-ios/debug/$APP_NAME" "$APP/$APP_NAME"
+  printf 'APPL????' >"$APP/PkgInfo"
+  ICON_PNG="$ROOT/$(nsh_json icon)"
+  ICON_PARTIAL=""
+  if [[ -f "$ICON_PNG" ]]; then
+    ICON_CACHE="$OUT/ios-cache/icon"
+    write_ios_icon "$ICON_PNG" "$ICON_CACHE"
+    ICON_PARTIAL="$ICON_CACHE/partial.plist"
+    for f in "$ICON_CACHE"/*; do
+      [[ -f "$f" && "$(basename "$f")" != "partial.plist" ]] || continue
+      cp "$f" "$APP/"
+    done
+  fi
+  write_ios_info_plist "$APP/Info.plist" "$ICON_PARTIAL"
+  if [[ -d "$ROOT/assets" ]]; then
+    mkdir -p "$APP/nsh/assets/@alton"
+    cp -R "$ROOT/assets/." "$APP/nsh/assets/@alton/"
+  fi
+  cp "$PROFILE" "$APP/embedded.mobileprovision"
+  if [[ -n "$NOTICES_PROFILE" ]]; then
+    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
+  fi
+  if [[ -n "$WIDGETS_PROFILE" ]]; then
+    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-widgets.sh" "$APP" "$IDENTITY" "$WIDGETS_PROFILE"
+  fi
+  quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-icons.sh" "$APP" "$IDENTITY"
+  RIGHTS="$(mktemp)"
+  trap 'rm -f "$RIGHTS"' EXIT
+  write_ios_entitlements "$PROFILE" "$APP_ID" "$RIGHTS"
+  quiet codesign --force --sign "$IDENTITY" --entitlements "$RIGHTS" "$APP"
+  rm -f "$RIGHTS"
+  trap - EXIT
+  quiet codesign --verify --deep --strict "$APP"
 fi
-if [[ -n "$WIDGETS_PROFILE" ]]; then
-  quiet bash "$ROOT/scripts/ios-widgets.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY" "$WIDGETS_PROFILE"
-fi
-quiet bash "$ROOT/scripts/ios-icons.sh" "$PACKAGE/$APP_NAME.app" "$IDENTITY"
 
 FAILED=()
 for i in "${CHOSEN[@]}"; do
   echo "Installing on ${NAMES[$i]}"
-  if ! quiet xcrun devicectl device install app --device "${UDIDS[$i]}" "$PACKAGE/$APP_NAME.app"; then
+  if ! quiet xcrun devicectl device install app --device "${UDIDS[$i]}" "$APP"; then
     FAILED+=("${NAMES[$i]}")
     continue
   fi

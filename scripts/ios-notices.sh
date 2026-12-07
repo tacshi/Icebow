@@ -24,8 +24,23 @@ fi
 
 rm -rf "$appex"
 mkdir -p "$appex"
-xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
-  -Xlinker -e -Xlinker _NSExtensionMain ${linked[@]+"${linked[@]}"} -o "$appex/$name" "$notices/NotificationService.swift"
+cache="$OUT/ios-cache/$sdk"
+bin="$cache/$name"
+needs_build=false
+if [[ ! -f "$bin" || "$notices/NotificationService.swift" -nt "$bin" ]]; then
+  needs_build=true
+elif [[ "$identity" == - && "$notices/$name.entitlements" -nt "$bin" ]]; then
+  needs_build=true
+fi
+if [[ "$needs_build" == true ]]; then
+  mkdir -p "$cache"
+  tmp="$bin.$$.tmp"
+  rm -f "$tmp"
+  xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
+    -Xlinker -e -Xlinker _NSExtensionMain ${linked[@]+"${linked[@]}"} -o "$tmp" "$notices/NotificationService.swift"
+  mv "$tmp" "$bin"
+fi
+cp "$bin" "$appex/$name"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$(nsh_json build)/" -e "s/__PLATFORM__/$platform/" \
   -e "s/__SDK__/$sdk/" "$notices/Info.plist" >"$appex/Info.plist"
 
@@ -58,4 +73,6 @@ PY
   rm -f "$rights"
   trap - EXIT
 fi
-codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
+if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+  codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
+fi
