@@ -1299,7 +1299,7 @@ fn make_role_template(
     )
 }
 
-/// Seed templates offered on first run and in Settings ("Add from template" / "Restore defaults").
+/// Seed templates offered on first run and in Settings ("Restore defaults").
 pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
     vec![
         make_role_template(
@@ -1325,24 +1325,24 @@ pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
             "Brainstorm approaches, trade-offs, and open questions before implementation.",
             Vec::new(),
         ),
+        make_role_template(
+            "debugger",
+            "Debugger",
+            RoleContextMode::DiffAndGoal,
+            "You are a read-only root-cause debugger investigating failing CI checks, test failures, \
+             and regressions alongside the main builder session. Never attempt to edit files or run \
+             mutating commands. Pinpoint the exact failing assertion or error, trace it to the \
+             responsible code path with file paths and line numbers, and end with a concise fix \
+             hypothesis the main session can apply.",
+            "Diagnose the failing check or bug and identify the root cause.",
+            vec![RoleHook { event: RoleHookEvent::OnCiFail, mode: RoleHookMode::Offer, min_changed_lines: 0 }],
+        ),
     ]
 }
 
-/// Extra curated templates offered in Settings ("Add from template") without seeding every host
-/// by default.
+/// Optional non-default role templates (currently empty now that `@debugger` is built-in).
 pub fn optional_role_templates() -> Vec<(String, RoleSpec)> {
-    vec![make_role_template(
-        "debugger",
-        "Debugger",
-        RoleContextMode::DiffAndGoal,
-        "You are a read-only root-cause debugger investigating failing CI checks, test failures, \
-         and regressions alongside the main builder session. Never attempt to edit files or run \
-         mutating commands. Pinpoint the exact failing assertion or error, trace it to the \
-         responsible code path with file paths and line numbers, and end with a concise fix \
-         hypothesis the main session can apply.",
-        "Diagnose the failing check or bug and identify the root cause.",
-        vec![RoleHook { event: RoleHookEvent::OnCiFail, mode: RoleHookMode::Offer, min_changed_lines: 0 }],
-    )]
+    Vec::new()
 }
 
 /// One synced `@role` entry with LWW timestamp and tombstone (`spec: None` = deleted).
@@ -1527,7 +1527,8 @@ mod role_tests {
     #[test]
     fn built_in_templates_are_valid_and_read_only() {
         let templates = built_in_role_templates();
-        assert_eq!(templates.len(), 2);
+        assert_eq!(templates.len(), 3);
+        assert!(templates.iter().any(|(h, _)| h == "debugger"));
         for (handle, spec) in templates.into_iter().chain(optional_role_templates()) {
             assert!(valid_role_handle(&handle));
             assert_eq!(spec.access, RoleAccess::ReadOnly);

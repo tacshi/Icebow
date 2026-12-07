@@ -394,8 +394,9 @@ fn switcher_bar(
         .gap_1()
         .h(px(HEAD))
         .px_1p5()
+        .bg(|| theme().muted.opacity(0.22))
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(|| theme().border.opacity(0.6))
         .child(
             scroll()
                 .horizontal()
@@ -526,7 +527,7 @@ fn surface_pane(
             .h(px(HEAD))
             .px_1p5()
             .border_b(px(1.0))
-            .border_color(|| theme().border)
+            .border_color(|| theme().border.opacity(0.6))
             .style_when(move || !show_header(), |s| s.hidden())
             .child(leading_el)
             .child(tools)
@@ -567,7 +568,7 @@ fn surface_pane(
         .overflow_hidden()
         .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
         .style_when(move || !active.get(), |s| s.hidden())
-        .style_when(move || is_split_bottom.get(), |s| s.border_t(px(1.0)).border_color(|| theme().border))
+        .style_when(move || is_split_bottom.get(), |s| s.border_t(px(1.0)).border_color(|| theme().border.opacity(0.6)))
         .child(inner);
     if owns_phone_sheet { pane_view } else { pane_view.test_id(id.as_str()) }
 }

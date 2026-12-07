@@ -491,6 +491,10 @@ impl Connection {
     }
 
     fn spawns(&self, call: &Call) -> bool {
+        Self::call_spawns(call)
+    }
+
+    fn call_spawns(call: &Call) -> bool {
         matches!(
             call,
             Call::Need { .. }
@@ -508,6 +512,14 @@ impl Connection {
                 | Call::Click { .. }
                 | Call::Type { .. }
                 | Call::Press { .. }
+                | Call::Send(_)
+                | Call::Branches { .. }
+                | Call::OpenPr { .. }
+                | Call::InvokeRole(_)
+                | Call::ProbeAgents {}
+                | Call::Kept { .. }
+                | Call::Find { .. }
+                | Call::Fork { .. }
                 | Call::Rewind { .. }
                 | Call::Invite {}
                 | Call::Reach {}
@@ -865,5 +877,16 @@ mod tests {
         assert_eq!(copied.await.expect("the Mac got the copy"), "hi");
         assert_eq!(copies(&mut on_ipad, Duration::from_secs(1)).await, Vec::<String>::new(), "the iPad watched only");
         terminals.close(&shell.id).unwrap();
+    }
+
+    #[test]
+    fn slow_git_and_worktree_calls_spawn_off_connection_loop_to_prevent_head_of_line_stalls() {
+        assert!(Connection::call_spawns(&Call::Branches { project: alton_proto::ProjectId("p1".into()) }));
+        assert!(Connection::call_spawns(&Call::Send(alton_proto::Saying::default())));
+        assert!(Connection::call_spawns(&Call::OpenPr { session: SessionId("w1".into()), open: true }));
+        assert!(Connection::call_spawns(&Call::ProbeAgents {}));
+        assert!(Connection::call_spawns(&Call::Kept { since_ms: 0 }));
+        assert!(Connection::call_spawns(&Call::Find { session: None, projects: Vec::new(), query: "q".into() }));
+        assert!(Connection::call_spawns(&Call::Fork { session: SessionId("w1".into()), before: Some(1) }));
     }
 }

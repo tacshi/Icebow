@@ -109,6 +109,15 @@ impl Host {
         self.asking.set(false);
         self.activity.set(HostActivity::default());
         self.fleeting.set(HashMap::new());
+        if self.github.with_untracked(|g| {
+            g.list_loading
+                || g.detail_loading
+                || g.asked.is_some()
+                || g.check_log_loading.is_some()
+                || g.pull_files_loading.is_some()
+        }) {
+            self.github.update(GitHubCache::reset_on_disconnect);
+        }
     }
 
     fn resubscribe_on_reconnect(&self) {
@@ -121,6 +130,23 @@ impl Host {
         if self.looking.with_untracked(Option::is_some) {
             self.looking.update(|looking| looking.iter_mut().for_each(Looking::lost));
             self.look();
+        }
+        let (gh_list, gh_detail) = if self.github.with_untracked(|g| g.list_interrupted || g.detail_interrupted) {
+            let mut pair = (None, None);
+            self.github.update(|g| pair = g.take_reconnect_calls());
+            pair
+        } else {
+            (None, None)
+        };
+        if let Some(call) = gh_list
+            && !self.ask(call)
+        {
+            self.github.update(|g| g.list_loading = false);
+        }
+        if let Some(call) = gh_detail
+            && !self.ask(call)
+        {
+            self.github.update(|g| g.detail_loading = false);
         }
         self.ask(Call::Settings {});
         self.ask(Call::Computers {});
@@ -271,6 +297,8 @@ impl Host {
         self.github.update(|g| {
             g.list = Some(list);
             g.list_loading = false;
+            g.list_interrupted = false;
+            g.list_error = None;
         });
     }
 
@@ -283,6 +311,8 @@ impl Host {
             if g.target_matches(&key) {
                 g.detail = Some(detail);
                 g.detail_loading = false;
+                g.detail_interrupted = false;
+                g.detail_error = None;
             }
         });
     }
@@ -459,8 +489,16 @@ impl Host {
 
     fn fail_github_loading(&self, why: &str) {
         self.github.update(|g| {
+            if g.list_loading {
+                g.list_error = Some(why.to_owned());
+            }
+            if g.detail_loading {
+                g.detail_error = Some(why.to_owned());
+            }
             g.list_loading = false;
             g.detail_loading = false;
+            g.list_interrupted = false;
+            g.detail_interrupted = false;
             g.asked = None;
             if let Some(key) = g.check_log_loading.take() {
                 g.check_log_errors.insert(key, why.to_owned());

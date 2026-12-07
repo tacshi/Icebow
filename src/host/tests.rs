@@ -148,3 +148,13 @@ fn switching_away_from_a_starting_session_prevents_jumping_back_when_it_starts()
     assert!(resolve_started(&mut starting, &w136, false));
     assert!(starting.is_none());
 }
+
+#[test]
+fn open_branch_strips_legacy_worktree_prefixes_while_preserving_plain_id_and_custom_branches() {
+    assert_eq!(send::normalize_open_branch("w1198", "w1198".into()), "w1198");
+    assert_eq!(send::normalize_open_branch("w1198", "wt/w1198".into()), "w1198");
+    assert_eq!(send::normalize_open_branch("w159", "alton/w159".into()), "w159");
+    assert_eq!(send::normalize_open_branch("w1200", "fix/oauth".into()), "fix/oauth");
+    assert_eq!(send::normalize_open_branch("w1198", "wt/w1199".into()), "wt/w1199");
+}
+

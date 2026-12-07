@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     carrier::{
-        ALPN, Open, Relays, endpoint, id_of, identity, public_fallback_addrs, relays_of, resolve_address, runtime,
-        send_open,
+        ALPN, Open, Relays, address, allows_public_fallback, endpoint, id_of, identity, public_fallback_addrs,
+        relays_of, resolve_address, runtime, send_open,
     },
     doors::Way,
+    nearby,
 };
 
-const PATIENCE: Duration = Duration::from_secs(12);
-const FALLBACK_PATIENCE: Duration = Duration::from_secs(7);
+const PRIMARY_HEAD_START: Duration = Duration::from_secs(3);
+const FALLBACK_PATIENCE: Duration = Duration::from_secs(8);
 /// Grace window for reverse-paired hosts created via `pair_with` (`Call::Join`), where the remote
 /// computer may not have finished calling `Call::Trust` on its own host yet.
 const JOIN_GRACE: Duration = Duration::from_secs(20);
@@ -38,6 +39,8 @@ struct Paired {
     reach: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     joining_until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    awaiting_vouch: bool,
 }
 
 fn kept(home: &Path) -> std::path::PathBuf {
@@ -80,28 +83,43 @@ pub fn keep_host_name(home: &Path, name: &str) {
     let _ = std::fs::write(named(home), name.trim());
 }
 
-fn keep_with_grace(home: &Path, host: &HostId, reach: &[String], joining_until_ms: Option<u64>) -> anyhow::Result<()> {
-    let paired = Paired { host: host.clone(), reach: reach.to_vec(), joining_until_ms };
+fn keep_paired(
+    home: &Path,
+    host: &HostId,
+    reach: &[String],
+    joining_until_ms: Option<u64>,
+    awaiting_vouch: bool,
+) -> anyhow::Result<()> {
+    let paired = Paired { host: host.clone(), reach: reach.to_vec(), joining_until_ms, awaiting_vouch };
     crate::carrier::write_private(&kept(home), &serde_json::to_vec(&paired)?)?;
     Ok(())
 }
 
 pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Result<()> {
-    keep_with_grace(home, host, reach, None)
+    keep_paired(home, host, reach, None, false)
 }
 
 pub fn keep_reach(home: &Path, host: &HostId, reach: &[String]) {
     let Ok(kept_host) = std::fs::read(kept(home)) else { return };
     let Ok(paired) = serde_json::from_slice::<Paired>(&kept_host) else { return };
     if paired.host == *host && !reach.is_empty() && paired.reach != reach {
-        let _ = keep_with_grace(home, host, reach, paired.joining_until_ms);
+        let _ = keep_paired(home, host, reach, paired.joining_until_ms, paired.awaiting_vouch);
     }
 }
 
 pub fn pair_with(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
     let device = device_of(home)?;
     let grace_until = now_ms().saturating_add(JOIN_GRACE.as_millis() as u64);
-    keep_with_grace(home, host, reach, Some(grace_until))?;
+    keep_paired(home, host, reach, Some(grace_until), false)?;
+    keep_host_name(home, name);
+    Ok(device)
+}
+
+/// Saves a paired computer whose voucher queued `Call::Vouch` while that computer was offline.
+/// Preserves `host.json` across untrusted dial attempts until the peer comes online and accepts it.
+pub fn keep_pending_vouch(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
+    let device = device_of(home)?;
+    keep_paired(home, host, reach, None, true)?;
     keep_host_name(home, name);
     Ok(device)
 }
@@ -176,6 +194,15 @@ impl Write for ToHost {
     }
 }
 
+struct Dialed {
+    used_primary: bool,
+    connection: iroh::endpoint::Connection,
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+    taken: bool,
+    discovered_reach: Vec<String>,
+}
+
 async fn connect_control(
     endpoint: &iroh::Endpoint,
     to: iroh::EndpointAddr,
@@ -188,36 +215,65 @@ async fn connect_control(
     Ok((connection, send, recv, taken[0] == 1))
 }
 
-async fn try_public_fallbacks(
-    endpoint: &iroh::Endpoint,
-    fallbacks: Vec<iroh::EndpointAddr>,
-) -> Option<(iroh::endpoint::Connection, iroh::endpoint::SendStream, iroh::endpoint::RecvStream, bool)> {
-    if fallbacks.is_empty() {
-        return None;
-    }
-    let mut race = tokio::task::JoinSet::new();
-    for addr in fallbacks {
-        let ep = endpoint.clone();
-        race.spawn(async move { connect_control(&ep, addr).await });
-    }
-    let winner = tokio::time::timeout(FALLBACK_PATIENCE, async {
-        while let Some(joined) = race.join_next().await {
-            if let Ok(Ok(found)) = joined {
-                return Some(found);
-            }
+async fn connect_candidate(
+    endpoint: iroh::Endpoint,
+    used_primary: bool,
+    to: iroh::EndpointAddr,
+    discovered_reach: Vec<String>,
+) -> anyhow::Result<Dialed> {
+    let (connection, send, recv, taken) = connect_control(&endpoint, to).await?;
+    Ok(Dialed { used_primary, connection, send, recv, taken, discovered_reach })
+}
+
+fn healed_reach(
+    before: &[String],
+    relays: &Relays,
+    discovered: &[String],
+    connection: &iroh::endpoint::Connection,
+) -> Vec<String> {
+    let mut next = Vec::new();
+    let mut push_unique = |entry: String| {
+        if !entry.is_empty() && !next.contains(&entry) {
+            next.push(entry);
         }
-        None
-    })
-    .await
-    .ok()
-    .flatten();
-    race.abort_all();
-    winner
+    };
+    for place in discovered {
+        push_unique(place.clone());
+    }
+    let paths = connection.paths();
+    let selected = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next());
+    if let Some(iroh::TransportAddr::Ip(sock)) = selected.as_ref().map(|p| p.remote_addr())
+        && (!sock.ip().is_loopback() || before.iter().all(|p| p.starts_with("127.0.0.1:")))
+    {
+        push_unique(sock.to_string());
+    }
+    for place in before {
+        push_unique(place.clone());
+    }
+    if allows_public_fallback(relays)
+        && let Some(iroh::TransportAddr::Relay(url)) = selected.as_ref().map(|p| p.remote_addr())
+    {
+        push_unique(url.to_string());
+    }
+    next
 }
 
 pub fn dial(home: &Path) -> Result<Line, DialError> {
+    dial_with(home, PRIMARY_HEAD_START, FALLBACK_PATIENCE, !cfg!(test), nearby::look_host)
+}
+
+fn dial_with<F>(
+    home: &Path,
+    head_start: Duration,
+    fallback_patience: Duration,
+    allow_public_upgrade: bool,
+    discover_lan: F,
+) -> Result<Line, DialError>
+where
+    F: FnOnce(&HostId) -> Option<Vec<String>> + Send + 'static,
+{
     let kept_host = std::fs::read(kept(home)).map_err(|_| DialError::Unpaired)?;
-    let Paired { host, reach, joining_until_ms } =
+    let Paired { host, reach, joining_until_ms, awaiting_vouch } =
         serde_json::from_slice(&kept_host).map_err(|_| DialError::Unpaired)?;
     let key = identity(&home.join("device.key")).map_err(|why| DialError::Device(format!("{why:#}")))?;
     let relays = relays_of(&reach);
@@ -226,34 +282,98 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
     let reach_for_clear = reach.clone();
     runtime().block_on(async move {
         let to = resolve_address(&host, &reach).await.map_err(|_| DialError::Unpaired)?;
-        let endpoint = endpoint(key, false, &relays, None)
+        let primary_ep = endpoint(key.clone(), false, &relays, None)
             .await
             .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
-        let primary = tokio::time::timeout(PATIENCE, connect_control(&endpoint, to.clone())).await;
-        let connected = match primary {
-            Ok(Ok(found)) => Some(found),
-            _ if relays == Relays::Public => {
-                // An older paired host that does not publish to n0 DNS/Pkarr yet may have moved
-                // to a different default n0 relay since its last connection.
-                try_public_fallbacks(&endpoint, public_fallback_addrs(&to)).await
-            }
+
+        let mut race: tokio::task::JoinSet<anyhow::Result<Dialed>> = tokio::task::JoinSet::new();
+        race.spawn(connect_candidate(primary_ep.clone(), true, to.clone(), Vec::new()));
+
+        let mut winner = match tokio::time::timeout(head_start, race.join_next()).await {
+            Ok(Some(Ok(Ok(dialed)))) => Some(dialed),
             _ => None,
         };
-        let Some((connection, mut send, mut recv, taken)) = connected else {
-            endpoint.close().await;
+
+        let mut extra_ep: Option<iroh::Endpoint> = None;
+        if winner.is_none() {
+            let lan_ep = primary_ep.clone();
+            let lan_host = host.clone();
+            let lan_host_lookup = host.clone();
+            let known_reach = reach.clone();
+            race.spawn(async move {
+                let found = tokio::task::spawn_blocking(move || discover_lan(&lan_host_lookup))
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let fresh: Vec<String> = found.into_iter().filter(|p| !known_reach.contains(p)).collect();
+                if fresh.is_empty() {
+                    anyhow::bail!("no fresh LAN reach discovered");
+                }
+                let lan_addr = address(&lan_host, &fresh)?;
+                connect_candidate(lan_ep, true, lan_addr, fresh).await
+            });
+
+            if relays == Relays::Public {
+                for addr in public_fallback_addrs(&to) {
+                    race.spawn(connect_candidate(primary_ep.clone(), true, addr, Vec::new()));
+                }
+            } else if allow_public_upgrade
+                && allows_public_fallback(&relays)
+                && std::env::var_os("ALTON_DISABLE_PUBLIC_FALLBACK").is_none()
+                && let Ok(pub_ep) = endpoint(key, false, &Relays::Public, None).await
+            {
+                for addr in public_fallback_addrs(&to) {
+                    race.spawn(connect_candidate(pub_ep.clone(), false, addr, Vec::new()));
+                }
+                extra_ep = Some(pub_ep);
+            }
+
+            winner = tokio::time::timeout(fallback_patience, async {
+                while let Some(joined) = race.join_next().await {
+                    if let Ok(Ok(dialed)) = joined {
+                        return Some(dialed);
+                    }
+                }
+                None
+            })
+            .await
+            .ok()
+            .flatten();
+        }
+        race.abort_all();
+
+        let Some(dialed) = winner else {
+            primary_ep.close().await;
+            if let Some(ep) = extra_ep {
+                ep.close().await;
+            }
             return Err(DialError::Unreachable);
         };
+
+        let active_ep = if dialed.used_primary {
+            if let Some(ep) = extra_ep {
+                ep.close().await;
+            }
+            primary_ep
+        } else {
+            primary_ep.close().await;
+            extra_ep.unwrap_or(primary_ep)
+        };
+
+        let Dialed { connection, mut send, mut recv, taken, discovered_reach, .. } = dialed;
         if !taken {
             connection.close(0u32.into(), b"bye");
-            endpoint.close().await;
-            if joining_until_ms.is_some_and(|until| now_ms() < until) {
+            active_ep.close().await;
+            if awaiting_vouch || joining_until_ms.is_some_and(|until| now_ms() < until) {
                 return Err(DialError::Unreachable);
             }
             let _ = std::fs::remove_file(kept(&home_owned));
             return Err(DialError::Unpaired);
         }
-        if joining_until_ms.is_some() {
-            let _ = keep(&home_owned, &host_for_clear, &reach_for_clear);
+        let healed = healed_reach(&reach_for_clear, &relays, &discovered_reach, &connection);
+        if awaiting_vouch || joining_until_ms.is_some() || healed != reach_for_clear {
+            let _ = keep(&home_owned, &host_for_clear, &healed);
         }
         let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
         let (to_host, mut said) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
@@ -264,7 +384,7 @@ pub fn dial(home: &Path) -> Result<Line, DialError> {
                     break;
                 }
             }
-            endpoint.close().await;
+            active_ep.close().await;
         });
         tokio::spawn(async move {
             while let Some(bytes) = said.recv().await {
@@ -321,8 +441,12 @@ mod tests {
         let home = std::env::temp_dir().join(format!("mf-dial-nokey-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let paired =
-            Paired { host: HostId("0".repeat(64)), reach: vec!["127.0.0.1:9".to_owned()], joining_until_ms: None };
+        let paired = Paired {
+            host: HostId("0".repeat(64)),
+            reach: vec!["127.0.0.1:9".to_owned()],
+            joining_until_ms: None,
+            awaiting_vouch: false,
+        };
         std::fs::write(kept(&home), serde_json::to_vec(&paired).unwrap()).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
         let said = dial(&home).err();
@@ -395,6 +519,11 @@ mod tests {
         assert_eq!(dial(&client_dir).err(), Some(DialError::Unreachable));
         assert!(paired(&client_dir), "host.json must survive an early untrusted dial during join grace");
 
+        // Also verify keep_pending_vouch survives untrusted dials without a 20s expiry, then clears once trusted.
+        keep_pending_vouch(&client_dir, &host_id, &reach, "Peer").unwrap();
+        assert_eq!(dial(&client_dir).err(), Some(DialError::Unreachable));
+        assert!(paired(&client_dir), "host.json must survive untrusted dials while awaiting queued vouch");
+
         // 2. Peer commits Call::Trust -> dial succeeds, streams >1 MiB cleanly, and clears grace.
         trusted.store(true, Ordering::SeqCst);
         let mut line = dial(&client_dir).expect("trusted dial succeeds");
@@ -408,6 +537,87 @@ mod tests {
         trusted.store(false, Ordering::SeqCst);
         assert_eq!(dial(&client_dir).err(), Some(DialError::Unpaired));
         assert!(!paired(&client_dir), "revoked device must unpair immediately after grace cleared");
+
+        drop(listening);
+        let _ = std::fs::remove_dir_all(&host_dir);
+        let _ = std::fs::remove_dir_all(&client_dir);
+    }
+
+    #[test]
+    fn stale_host_reach_reconnects_via_discovered_fallback_and_heals_host_json() {
+        use std::{pin::Pin, sync::Arc};
+        use tokio::io::AsyncWriteExt;
+
+        struct TrustAllGate;
+        impl crate::Gate for TrustAllGate {
+            fn trusts(&self, _device: &DeviceId) -> bool {
+                true
+            }
+            fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+                true
+            }
+            fn speak(
+                &self,
+                _device: DeviceId,
+                _hears: crate::Hears,
+                mut says: crate::Says,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async move {
+                    let _ = says.write_all(b"reconnected").await;
+                    let _ = says.shutdown().await;
+                })
+            }
+            fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+                false
+            }
+        }
+
+        let host_dir = folder("stale-host");
+        let client_dir = folder("stale-client");
+        let listening = runtime()
+            .block_on(crate::listen(&host_dir.join("host.key"), Arc::new(TrustAllGate), &crate::Relays::Off))
+            .expect("listen on loopback");
+        let live_reach = runtime().block_on(listening.linked().reach());
+        let live_loopback = live_reach
+            .iter()
+            .find(|p| p.starts_with("127.0.0.1:"))
+            .expect("loopback in reach")
+            .clone();
+        let host_id = listening.linked().host.clone();
+
+        // Ensure client device.key exists, then write a stale unreachable socket into host.json.
+        let _ = device_of(&client_dir).unwrap();
+        let stale = vec!["127.0.0.1:9".to_owned()];
+        keep(&client_dir, &host_id, &stale).unwrap();
+
+        // Without fallback discovery, dialing the dead port fails fast.
+        let failed = dial_with(
+            &client_dir,
+            Duration::from_millis(80),
+            Duration::from_millis(120),
+            false,
+            |_| None,
+        );
+        assert_eq!(failed.err(), Some(DialError::Unreachable));
+
+        // With fallback discovery supplying the host's live socket, dial succeeds and heals host.json.
+        let expected_id = host_id.clone();
+        let discovered = live_loopback.clone();
+        let mut line = dial_with(
+            &client_dir,
+            Duration::from_millis(80),
+            Duration::from_secs(3),
+            false,
+            move |asked| (*asked == expected_id).then(|| vec![discovered]),
+        )
+        .expect("fallback discovery reconnects");
+        let mut received = Vec::new();
+        std::io::Read::read_to_end(&mut line.read, &mut received).unwrap();
+        assert_eq!(received, b"reconnected");
+        drop(line);
+
+        let healed = reach_of(&client_dir);
+        assert_eq!(healed.first(), Some(&live_loopback), "live discovered socket should be persisted first: {healed:?}");
 
         drop(listening);
         let _ = std::fs::remove_dir_all(&host_dir);

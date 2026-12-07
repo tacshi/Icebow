@@ -557,6 +557,51 @@ pub fn segmented_fill(
     segmented_of(name, ways, chosen, on_choose, true)
 }
 
+/// A compact icon-only segmented control for docked toolbars where space is shared with a file
+/// stepper, preserving full accessible labels per segment.
+pub fn segmented_icons(
+    name: &'static str,
+    ways: Vec<(&'static str, Icon, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    let seg_h = if is_desktop() { 22.0 } else { tokens::control() - 6.0 };
+    let way = move |(key, glyph, says): (&'static str, Icon, &'static str)| {
+        let on = move || chosen() == key;
+        tab()
+            .selected(on)
+            .accessibility_label(says)
+            .on_press(move || on_choose(key))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .h(px(seg_h))
+            .px_2()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.text_color(|| theme().foreground))
+            .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
+            .focus_visible(focus_ring)
+            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .child(icon(glyph, 13.5))
+    };
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(name)
+        .flex_row()
+        .self_start()
+        .flex_shrink_0()
+        .gap_0p5()
+        .p(px(2.0))
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| tokens::ink(Ink::Segment))
+        .child(ways.into_iter().map(way).collect::<Vec<_>>())
+        .into_element()
+}
+
 /// A segmented control with text labels alone, when icons beside them would duplicate a neighbouring
 /// control or crowd a narrow pane.
 pub fn segmented_words(
@@ -1646,21 +1691,51 @@ pub fn pick(
     chosen: impl Fn() -> SharedString + Copy + 'static,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> AnyElement {
+    pick_with(false, name, all, chosen, on_pick)
+}
+
+/// Borderless soft-tinted compact picker trigger for Stage sub-toolbars, avoiding stacked boxes.
+pub fn quiet_pick(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
+    pick_with(true, name, all, chosen, on_pick)
+}
+
+fn pick_with(
+    quiet: bool,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
     let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
     let listed = signal(false);
+    let trigger_h = if quiet {
+        if is_desktop() { 26.0 } else { 30.0 }
+    } else {
+        tokens::control()
+    };
     let trigger = nsh_base::button()
-        .h(px(tokens::control()))
+        .h(px(trigger_h))
         .max_w(px(240.0))
         .min_w(px(0.0))
         .flex_row()
         .items_center()
         .gap_1p5()
-        .pl_2p5()
-        .pr_2()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .style_when(move || !quiet, |s| {
+            s.pl_2p5()
+                .pr_2()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+        })
+        .style_when(move || quiet, |s| {
+            s.pl_2().pr_1p5().rounded(|| tokens::corner(Corner::Small)).bg(|| theme().muted.opacity(0.6))
+        })
         .text_color(|| theme().foreground)
         .transition_all()
         .duration(motion::INSTANT)
@@ -1668,8 +1743,14 @@ pub fn pick(
         .hover(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("{}: {}", name(), says()))))
-        .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+        .child(
+            label(says, if quiet { Type::Meta } else { Type::Step })
+                .style_when(move || quiet, |s| s.font_weight(FontWeight::MEDIUM))
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 13.0)));
     if grouped() {
         // The value at the row's end, as the system's pop-up buttons show it.
         let trigger = view()

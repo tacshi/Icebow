@@ -36,10 +36,10 @@ pub fn open_in(
     };
     let main = part()
         .gap_1p5()
-        .pl_2p5()
-        .pr_2p5()
-        .child(icon(Icon::External, 14.0))
-        .child(label(says, Type::Step).number_of_lines(1))
+        .pl_2()
+        .pr_2()
+        .child(icon(Icon::External, 13.0))
+        .child(label(says, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1))
         .on_press(move || {
             if let Some((key, _)) = first() {
                 on_open(&key);
@@ -123,18 +123,24 @@ pub fn open_in(
     };
     let rest = when(
         move || places().len() > 1,
-        move || view().flex_row().h_full().child(view().w(px(1.0)).h_full().bg(|| theme().border)).child(others()),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .h_full()
+                .child(view().w(px(1.0)).h(px(12.0)).bg(|| theme().border.opacity(0.6)))
+                .child(others())
+        },
     );
+    let bar_h = if is_desktop() { 26.0 } else { Size::Sm.height() };
     view()
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .h(px(Size::Sm.height()))
+        .h(px(bar_h))
         .overflow_hidden()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted.opacity(0.6))
         .text_color(|| theme().foreground)
         .child(main)
         .child(rest)

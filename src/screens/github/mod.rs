@@ -187,15 +187,23 @@ fn lookup_detail(g: &GitHubCache, repo: &str, kind: GitHubKind, number: u64) -> 
 
 fn fetch_detail(host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
     let repo = project_repo_slug(host, &project);
+    let call = Call::GitHubDetail { project, kind, number };
     host.github().update(|g| {
         let cached = lookup_detail(g, &repo, kind, number);
         g.detail_target = Some((repo, kind, number));
         g.detail = cached;
         g.detail_loading = true;
+        g.detail_request = Some(call.clone());
+        g.detail_interrupted = false;
+        g.detail_error = None;
         g.asked = None;
     });
-    if !host.ask(Call::GitHubDetail { project, kind, number }) {
-        host.github().update(|g| g.detail_loading = false);
+    if !host.ask(call) {
+        host.github().update(|g| {
+            g.detail_loading = false;
+            g.detail_interrupted = true;
+            g.detail_error = Some("Waiting for connection to the host\u{2026}".to_owned());
+        });
     }
 }
 
@@ -324,12 +332,20 @@ impl Surface for GitHubSurface {
         let url = computed(move || {
             let item = desk.opened_github_item()?;
             let repo = project_repo_slug(item.host, &item.project);
-            let detail = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number))?;
-            let url = match detail {
-                GitHubDetail::Pull(p) => p.summary.url,
-                GitHubDetail::Issue(i) => i.summary.url,
-            };
-            (!url.is_empty()).then_some(url)
+            if let Some(detail) = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number)) {
+                let url = match detail {
+                    GitHubDetail::Pull(p) => p.summary.url,
+                    GitHubDetail::Issue(i) => i.summary.url,
+                };
+                if !url.is_empty() {
+                    return Some(url);
+                }
+            }
+            if !repo.is_empty() {
+                let seg = if item.kind == GitHubKind::Issue { "issues" } else { "pull" };
+                return Some(format!("https://github.com/{repo}/{seg}/{}", item.number));
+            }
+            None
         });
         let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || {
             if let Some(item) = untracked(|| desk.opened_github_item()) {
@@ -422,21 +438,28 @@ fn browse(host: Host, open: Open, next: Browse) {
     let fresh = before.is_none_or(|b| {
         b.project != next.project || b.kind != next.kind || b.state != next.state || b.query != next.query
     });
-    host.github().update(|g| {
-        if fresh {
-            g.list = None;
-        }
-        g.list_loading = true;
-    });
     let call = Call::GitHubList {
         project: next.project.clone(),
         kind: next.kind,
         state: next.state.clone(),
         query: next.query.clone(),
     };
+    host.github().update(|g| {
+        if fresh {
+            g.list = None;
+        }
+        g.list_loading = true;
+        g.list_request = Some(call.clone());
+        g.list_interrupted = false;
+        g.list_error = None;
+    });
     open.set(Some(GitHubPage::Browse(next)));
     if !host.ask(call) {
-        host.github().update(|g| g.list_loading = false);
+        host.github().update(|g| {
+            g.list_loading = false;
+            g.list_interrupted = true;
+            g.list_error = Some("Waiting for connection to the host\u{2026}".to_owned());
+        });
     }
 }
 
@@ -591,7 +614,13 @@ pub(super) fn close(host: Host, open: Open) {
     open.set(None);
     host.github().update(|g| {
         g.list_loading = false;
+        g.list_request = None;
+        g.list_interrupted = false;
+        g.list_error = None;
         g.detail_loading = false;
+        g.detail_request = None;
+        g.detail_interrupted = false;
+        g.detail_error = None;
         g.asked = None;
     });
 }
@@ -643,15 +672,14 @@ pub(super) fn toggle_auto_wake(host: Host, session: &SessionId, auto_wake: bool)
 }
 
 pub(super) fn dismiss_offer(host: Host, session: &SessionId) {
-    let _ = host.ask(Call::GitHubDismissOffer { session: session.clone() });
+    let _ = host.dismiss_pr_offer(session);
 }
 
 /// Acts on what PR Watch offers: work it hands to the session's agent leaves the offer behind,
 /// while the pull request or its checks opened to look at keep it until it is done.
 pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, offer: &PrOffer) {
     let send_text = |text: String| {
-        let saying = Saying { text, session: Some(session.id.clone()), ..Saying::default() };
-        if host.ask(Call::Send(saying)) {
+        if host.send_to(&session.id, text) {
             dismiss_offer(host, &session.id);
         }
     };
@@ -676,19 +704,35 @@ pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, off
             ));
         }
         PrOffer::ChecksAwaitingApproval { url, .. } => {
-            if !url.is_empty() {
-                drop(open_url(url.clone()));
+            let fallback_url = session
+                .pr_watch
+                .as_ref()
+                .map(|w| w.url.as_str())
+                .filter(|u| !u.is_empty())
+                .or_else(|| {
+                    session
+                        .links
+                        .iter()
+                        .find(|l| l.kind == GitHubKind::PullRequest && !l.url.is_empty())
+                        .map(|l| l.url.as_str())
+                });
+            let target = if !url.is_empty() { Some(url.as_str()) } else { fallback_url };
+            if let Some(target) = target {
+                drop(open_url(target.to_owned()));
+            } else {
+                host.say("Could not find a GitHub URL for those checks.");
             }
         }
         PrOffer::ReadyToMerge { pr, .. } => {
             if let Some(link) = session.links.iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == *pr) {
                 open_link(host, open, link, &session.projects);
-            } else if let Some(url) = session.pr_watch.as_ref().map(|w| &w.url).filter(|u| !u.is_empty()) {
+            } else {
+                let url = session.pr_watch.as_ref().map(|w| w.url.clone()).unwrap_or_default();
                 let link = GitHubLink {
                     kind: GitHubKind::PullRequest,
                     number: *pr,
                     title: String::new(),
-                    url: url.clone(),
+                    url,
                     state: String::new(),
                     repo: String::new(),
                     head_sha: None,
@@ -1026,15 +1070,25 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
             view().flex_row().items_center().gap_2().child(search).child(view().flex_shrink_0().child(state_toggle)),
         );
 
-    let listed = computed(move || host.github().with(|g| (g.list.clone(), g.list_loading)));
+    let listed = computed(move || host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone())));
     let items = dynamic(move || {
-        let (list, loading) = listed.get();
+        let (list, loading, list_error) = listed.get();
         let kind = kind.get();
         let all = all.get();
         if loading && list.is_none() {
             return quiet("Loading from GitHub\u{2026}");
         }
         let Some(list) = list else {
+            if let Some(why) = list_error.filter(|w| !w.trim().is_empty()) {
+                return view()
+                    .flex_1()
+                    .py_6()
+                    .px_6()
+                    .items_center()
+                    .justify_center()
+                    .child(label(why, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+                    .into_element();
+            }
             return quiet("Could not load GitHub items. Make sure `gh auth login` is signed in.");
         };
         let quota_note = (!list.note.is_empty()).then(|| {
@@ -2252,10 +2306,7 @@ fn refresh(host: Host, open: Open) {
     let Some(now) = untracked(browsed(open)) else { return };
     browse(host, open, now.clone());
     if let Some(Picked { project, kind, number }) = now.picked {
-        host.github().update(|g| g.detail_loading = true);
-        if !host.ask(Call::GitHubDetail { project, kind, number }) {
-            host.github().update(|g| g.detail_loading = false);
-        }
+        fetch_detail(host, project, kind, number);
     }
 }
 

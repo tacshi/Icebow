@@ -396,7 +396,7 @@ pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     } else {
                         format!("{} \u{00b7} {}", src.label, src.placeholder)
                     };
-                    Offer { key, glyph: Icon::Command, title: format!("@{}:", src.prefix).into(), under: hint.into() }
+                    Offer { key, glyph: Icon::Plugin, title: format!("@{}:", src.prefix).into(), under: hint.into() }
                 }
                 Offered::SourceItem(item) => {
                     let under = if item.subtitle.is_empty() {
@@ -406,7 +406,7 @@ pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     };
                     Offer {
                         key,
-                        glyph: Icon::Command,
+                        glyph: Icon::Plugin,
                         title: format!("@{}:{}", item.prefix, item.id).into(),
                         under: under.into(),
                     }

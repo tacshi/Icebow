@@ -12,6 +12,7 @@ use std::{
 
 use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, TailscaleStatus};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::shared::{Change, Shared};
@@ -22,9 +23,17 @@ const DEVICE_NAME: usize = 40;
 const UNASKED: &str = "unasked:";
 const VOUCHED: &str = "vouched:";
 const VOUCHED_FOR: &str = "vouched-for:";
+const PENDING_VOUCH: &str = "vouch-pending:";
 const REFUSED: &str = "refused:";
 const DISOWN: &str = "disown:";
 const DISOWN_AGAIN: Duration = Duration::from_secs(60);
+const VOUCH_AGAIN: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingVouch {
+    device: DeviceId,
+    name: String,
+}
 const TAILSCALE_TTL: Duration = Duration::from_secs(15);
 const NETWORK_CHANGE_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -43,6 +52,7 @@ pub(super) struct Pairing {
     last_network_change: Mutex<Option<Instant>>,
     here: Mutex<HashMap<DeviceId, u32>>,
     disowning: AtomicBool,
+    vouching: AtomicBool,
 }
 
 impl Pairing {
@@ -55,6 +65,7 @@ impl Pairing {
             last_network_change: Mutex::new(None),
             here: Mutex::new(HashMap::new()),
             disowning: AtomicBool::new(false),
+            vouching: AtomicBool::new(false),
         })
     }
 
@@ -77,6 +88,7 @@ impl Pairing {
         }
         *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
         self.refresh_tailscale(true);
+        self.vouch_later();
     }
 
     pub(super) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
@@ -247,7 +259,7 @@ impl Pairing {
         }
     }
 
-    pub(super) fn present(&self, device: &DeviceId, came: bool) {
+    pub(super) fn present(self: &Arc<Self>, device: &DeviceId, came: bool) {
         let mut here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let connections = here.entry(device.clone()).or_default();
         *connections = if came { *connections + 1 } else { connections.saturating_sub(1) };
@@ -256,6 +268,10 @@ impl Pairing {
         }
         drop(here);
         self.tell_devices();
+        if came && vouch::computer_screened_by(self.shared.home(), device).is_some() {
+            self.vouch_later();
+            self.disown_later();
+        }
     }
 
     pub(super) fn name_device(&self, device: &DeviceId, name: &str) -> Result<()> {
@@ -305,6 +321,7 @@ impl Pairing {
         }
         self.tell_devices();
         for computer in self.computers() {
+            let _ = self.store().unset(&format!("{PENDING_VOUCH}{}:{}", computer.id.0, device.0));
             self.store().set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
         }
         self.disown_later();
@@ -334,21 +351,82 @@ impl Pairing {
     }
 
     pub(super) async fn introduce(
-        &self,
+        self: &Arc<Self>,
         of: &DeviceId,
         computer: &HostId,
         device: &DeviceId,
         name: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(there) = self.computers().into_iter().find(|known| known.id == *computer) else {
             bail!("This computer is not paired with that one.")
         };
-        let vouch = Call::Vouch { device: device.clone(), name: name.trim().to_owned(), of: of.clone() };
-        let name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
-        match vouch::ask(self.shared.home(), computer, name, vouch).await {
-            Ok(_) => Ok(()),
-            Err(why) => bail!("{} did not take this device: {why:#}", there.name),
+        if !alton_link::valid_host(&HostId(device.0.clone())) {
+            bail!("That is not a valid device key.")
         }
+        let cleaned_name = name.trim().to_owned();
+        let vouch = Call::Vouch { device: device.clone(), name: cleaned_name.clone(), of: of.clone() };
+        let host_name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+        let pending_key = format!("{PENDING_VOUCH}{}:{}", computer.0, of.0);
+        match vouch::deliver(self.shared.home(), computer, host_name, vouch).await? {
+            alton_client::Delivered::Taken(_) => {
+                let _ = self.store().unset(&pending_key);
+                Ok(false)
+            }
+            alton_client::Delivered::Refused(why) => bail!("{} did not take this device: {why}", there.name),
+            alton_client::Delivered::Unreached(_) => {
+                let payload = serde_json::to_string(&PendingVouch { device: device.clone(), name: cleaned_name })?;
+                self.store().set(&pending_key, &payload)?;
+                self.vouch_later();
+                Ok(true)
+            }
+        }
+    }
+
+    pub(super) fn vouch_later(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let has_pending = self.store().settings_under(PENDING_VOUCH).is_ok_and(|p| !p.is_empty());
+        if !has_pending || self.vouching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        handle.spawn(async move {
+            loop {
+                let kept = host.store().settings_under(PENDING_VOUCH).unwrap_or_default();
+                let known: Vec<HostId> = host.computers().into_iter().map(|computer| computer.id).collect();
+                let host_name = host.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+                for (key, raw) in &kept {
+                    let (computer, of) = key[PENDING_VOUCH.len()..].split_once(':').unwrap_or_default();
+                    let computer = HostId(computer.to_owned());
+                    let of_id = DeviceId(of.to_owned());
+                    let Ok(pending) = serde_json::from_str::<PendingVouch>(raw) else {
+                        let _ = host.store().unset(key);
+                        continue;
+                    };
+                    if !known.contains(&computer) || !host.trusts(&of_id) {
+                        let _ = host.store().unset(key);
+                        continue;
+                    }
+                    let call = Call::Vouch { device: pending.device, name: pending.name, of: of_id };
+                    let settled = matches!(
+                        vouch::deliver(host.shared.home(), &computer, host_name.clone(), call).await,
+                        Ok(alton_client::Delivered::Taken(_) | alton_client::Delivered::Refused(_))
+                    );
+                    if settled {
+                        let _ = host.store().unset(key);
+                    }
+                }
+                let left =
+                    |host: &Pairing| host.store().settings_under(PENDING_VOUCH).is_ok_and(|left| !left.is_empty());
+                if !left(&host) {
+                    host.vouching.store(false, Ordering::Release);
+                    if !left(&host) || host.vouching.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                tokio::time::sleep(VOUCH_AGAIN).await;
+            }
+        });
     }
 
     pub(super) fn vouch(&self, by: &DeviceId, device: &DeviceId, name: &str, of: &DeviceId) -> Result<()> {

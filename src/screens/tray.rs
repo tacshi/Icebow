@@ -649,6 +649,7 @@ fn pull_request(session: &SessionSummary) -> Option<GitHubLink> {
 
 fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRequestChipStatus, String) {
     let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
+    let watch_offer = watch.and_then(|w| w.pending_offer.as_ref());
     let ci_state =
         session.ci.as_ref().filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number)).map(|ci| ci.state);
     if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
@@ -657,11 +658,15 @@ fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRe
         (PullRequestChipStatus::Closed, format!("PR #{} \u{b7} Closed", pr.number))
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
         (PullRequestChipStatus::Conflicts, format!("PR #{} \u{b7} Conflicts", pr.number))
-    } else if ci_state == Some(CiState::Failed) {
+    } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(alton_proto::PrOffer::FixCi { .. })) {
         (PullRequestChipStatus::Failed, format!("PR #{} \u{b7} Failed", pr.number))
-    } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty()) {
+    } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty())
+        || matches!(watch_offer, Some(alton_proto::PrOffer::ChecksAwaitingApproval { .. }))
+    {
         (PullRequestChipStatus::AwaitingApproval, format!("PR #{} \u{b7} Awaiting approval", pr.number))
-    } else if watch.is_some_and(|w| w.ready_to_merge) {
+    } else if watch.is_some_and(|w| w.ready_to_merge)
+        || matches!(watch_offer, Some(alton_proto::PrOffer::ReadyToMerge { .. }))
+    {
         (PullRequestChipStatus::Clear, format!("PR #{} \u{b7} Ready", pr.number))
     } else if ci_state == Some(CiState::Passed) {
         (PullRequestChipStatus::Clear, format!("PR #{} \u{b7} Passed", pr.number))
@@ -681,9 +686,23 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
         && pr.number == ci_pr.number
     {
         let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
+        let settled_offer = watch.and_then(|w| w.pending_offer.as_ref()).is_some_and(|offer| {
+            matches!(
+                offer,
+                alton_proto::PrOffer::FixCi { .. }
+                    | alton_proto::PrOffer::ChecksAwaitingApproval { .. }
+                    | alton_proto::PrOffer::ReadyToMerge { .. }
+            )
+        });
         if pr.state.eq_ignore_ascii_case("merged")
             || pr.state.eq_ignore_ascii_case("closed")
-            || watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting)
+            || settled_offer
+            || watch.is_some_and(|w| {
+                w.conflicts
+                    || w.mergeable == Mergeability::Conflicting
+                    || w.ready_to_merge
+                    || !w.awaiting_approval.is_empty()
+            })
         {
             return None;
         }
@@ -1063,6 +1082,37 @@ mod tests {
 
         session.links[0].state = "merged".into();
         assert!(running_checks(&session).is_none(), "merged PR never shows Running");
+    }
+
+    #[test]
+    fn pr_watch_fix_ci_offer_stops_running_spinner_and_shows_failed_chip() {
+        let mut session = session();
+        let pr = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 144,
+            title: "Fix W1174 Issues On RockyMac".into(),
+            url: "https://github.com/tacshi/Leaflet/pull/144".into(),
+            state: "open".into(),
+            repo: "tacshi/Leaflet".into(),
+            head_sha: Some("abc1234".into()),
+            draft: false,
+        };
+        session.links = vec![pr.clone()];
+        session.ci = Some(ci(CiState::Running, Some(144)));
+        session.pr_watch = Some(PrWatchState {
+            number: 144,
+            pending_offer: Some(alton_proto::PrOffer::FixCi {
+                failed: vec!["Windows".into()],
+                url: "https://github.com/tacshi/Leaflet/actions/runs/1".into(),
+            }),
+            ..Default::default()
+        });
+
+        assert!(running_checks(&session).is_none(), "FixCi offer must stop stale Running chip spinner");
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Failed, "PR #144 \u{b7} Failed".into())
+        );
     }
 
     #[test]

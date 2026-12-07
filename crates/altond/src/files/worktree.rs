@@ -18,10 +18,10 @@ pub(crate) struct Worktree {
 }
 
 impl Worktree {
-    /// A session's worktree on a branch of its own, `wt/{session}`, that Alton makes.
+    /// A session's worktree on a branch of its own, `{session}`, that Alton makes.
     pub(crate) fn of(home: &Path, session: &str, name: &str, origin: PathBuf) -> Self {
         let at = home.join("worktrees").join(session).join(name);
-        Self { origin, at, branch: format!("wt/{session}"), made: true }
+        Self { origin, at, branch: session.to_owned(), made: true }
     }
 
     /// A session's worktree on a branch the person chose, which Alton never deletes.
@@ -305,7 +305,7 @@ impl Worktree {
             return Vec::new();
         };
         if session.starts_with('w') {
-            vec![format!("wt/{session}"), format!("alton/{session}")]
+            vec![session.to_owned(), format!("wt/{session}"), format!("alton/{session}")]
         } else {
             Vec::new()
         }
@@ -371,8 +371,8 @@ mod tests {
         let worktree = Worktree::of(&home, "w7", "repo", repo.clone());
         assert_eq!(worktree.make_from(Base::Trunk).unwrap().as_deref(), Some("main"), "it says where it started");
         assert_eq!(word(git(&worktree.at).args(["rev-parse", "HEAD"])).unwrap(), main, "it starts from the base");
-        assert_eq!(word(git(&worktree.at).args(["branch", "--show-current"])).unwrap(), "wt/w7");
-        let upstream = out(git(&repo).args(["rev-parse", "--abbrev-ref", "wt/w7@{upstream}"]));
+        assert_eq!(word(git(&worktree.at).args(["branch", "--show-current"])).unwrap(), "w7");
+        let upstream = out(git(&repo).args(["rev-parse", "--abbrev-ref", "w7@{upstream}"]));
         assert!(upstream.is_err(), "its first push makes a branch of its own name");
         let _ = std::fs::remove_dir_all(home);
     }
@@ -550,7 +550,7 @@ mod tests {
         let mut worktree = Worktree::of(&home, "w65", "repo", repo.clone());
         worktree.make_from(Base::Trunk).unwrap();
 
-        // Agent creates a new feature branch inside the worktree instead of renaming `wt/w65`.
+        // Agent creates a new feature branch inside the worktree instead of renaming `w65`.
         run(&worktree.at, &["switch", "--quiet", "-c", "fast-debug"]);
         run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "speed up debug"]);
         worktree.branch = "fast-debug".into();
@@ -561,7 +561,7 @@ mod tests {
         let landed = worktree.made_branch().expect("the switched branch");
         assert!(worktree.forget_branch(Some(&landed)));
         assert_eq!(word(git(&repo).args(["branch", "--list", "fast-debug"])).unwrap(), "");
-        assert_eq!(word(git(&repo).args(["branch", "--list", "wt/w65"])).unwrap(), "", "orphaned wt/w65 goes");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "w65"])).unwrap(), "", "orphaned w65 goes");
         assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk is never deleted");
         let _ = std::fs::remove_dir_all(home);
     }
@@ -674,8 +674,8 @@ mod tests {
         assert!(!wt.at.exists());
 
         let recorded = std::fs::read_to_string(&log).unwrap();
-        assert!(recorded.contains("setup:wt/w91:wt/w91"), "{recorded}");
-        assert!(recorded.contains("teardown:wt/w91"), "{recorded}");
+        assert!(recorded.contains("setup:w91:w91"), "{recorded}");
+        assert!(recorded.contains("teardown:w91"), "{recorded}");
         let _ = std::fs::remove_dir_all(home);
     }
 

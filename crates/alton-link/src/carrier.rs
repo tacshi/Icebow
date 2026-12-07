@@ -275,19 +275,44 @@ pub(crate) fn name_of(id: EndpointId) -> String {
     id.to_string()
 }
 
+pub(crate) fn collect_near_addrs(
+    port: u16,
+    outward: Option<IpAddr>,
+    bound: impl IntoIterator<Item = IpAddr>,
+) -> Vec<String> {
+    let mut near = Vec::new();
+    let mut push_unique = |addr: SocketAddr| {
+        let text = addr.to_string();
+        if !near.contains(&text) {
+            near.push(text);
+        }
+    };
+    if let Some(ip) = outward
+        && !ip.is_loopback()
+        && !ip.is_unspecified()
+    {
+        push_unique(SocketAddr::new(ip, port));
+    }
+    for ip in bound {
+        if let IpAddr::V4(v4) = ip.to_canonical()
+            && !v4.is_loopback()
+            && !v4.is_unspecified()
+            && !on_tailnet(IpAddr::V4(v4))
+        {
+            push_unique(SocketAddr::from((v4, port)));
+        }
+    }
+    push_unique(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    near
+}
+
 pub(crate) fn near(endpoint: &Endpoint) -> Vec<String> {
     let Some(port) = port_of(endpoint) else { return Vec::new() };
-    let mut near = Vec::new();
     let outward = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-        .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).and_then(|()| socket.local_addr()));
-    if let Ok(outward) = outward
-        && !outward.ip().is_loopback()
-        && !outward.ip().is_unspecified()
-    {
-        near.push(SocketAddr::new(outward.ip(), port).to_string());
-    }
-    near.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)).to_string());
-    near
+        .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).and_then(|()| socket.local_addr()))
+        .ok()
+        .map(|addr| addr.ip());
+    collect_near_addrs(port, outward, endpoint.addr().ip_addrs().map(SocketAddr::ip))
 }
 
 pub(crate) fn on_tailnet(ip: IpAddr) -> bool {
@@ -473,16 +498,26 @@ pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<E
     Ok(resolved)
 }
 
-/// Alternate default n0 public relay addresses to try when dialing a public-relay host whose
-/// cached relay URL is stale and which has not yet published its current relay to n0 DNS/Pkarr.
+/// Whether dialing a host with cached `relays` should fall back to n0 public relays + Pkarr/DNS
+/// when direct/cached addresses do not answer (true unless the host pinned a custom `Relays::Own`).
+pub(crate) fn allows_public_fallback(relays: &Relays) -> bool {
+    !matches!(relays, Relays::Own(_))
+}
+
+/// Public discovery and alternate default n0 relay addresses to try when cached addresses fail:
+/// includes an empty-addrs [`EndpointAddr`] (so `iroh` awaits `PkarrResolver` + `DnsAddressLookup`
+/// instead of short-circuiting on stale cached addresses) plus all other default n0 relays.
 pub(crate) fn public_fallback_addrs(base: &EndpointAddr) -> Vec<EndpointAddr> {
     let already: Vec<RelayUrl> = base.relay_urls().cloned().collect();
-    iroh::defaults::prod::default_relay_map()
-        .urls::<Vec<RelayUrl>>()
-        .into_iter()
-        .filter(|url| !already.iter().any(|existing| existing == url))
-        .map(|url| EndpointAddr::new(base.id).with_relay_url(url))
-        .collect()
+    let mut addrs = vec![EndpointAddr::new(base.id)];
+    addrs.extend(
+        iroh::defaults::prod::default_relay_map()
+            .urls::<Vec<RelayUrl>>()
+            .into_iter()
+            .filter(|url| !already.iter().any(|existing| existing == url))
+            .map(|url| EndpointAddr::new(base.id).with_relay_url(url)),
+    );
+    addrs
 }
 
 #[cfg(test)]
@@ -559,9 +594,16 @@ mod tests {
         let host = HostId(name_of(SecretKey::generate().public()));
         let addr = address(&host, &public).unwrap();
         let fallbacks = public_fallback_addrs(&addr);
-        assert_eq!(fallbacks.len(), 3, "should try the other 3 default n0 relays");
+        assert_eq!(fallbacks.len(), 4, "should include an id-only lookup plus the other 3 default n0 relays");
         assert!(
-            fallbacks.iter().all(|fb| { fb.relay_urls().next().is_some_and(|u| !u.to_string().contains("aps1-1")) })
+            fallbacks.iter().any(|fb| fb.ip_addrs().next().is_none() && fb.relay_urls().next().is_none()),
+            "must include an empty-addrs EndpointAddr so iroh awaits Pkarr/DNS lookup"
+        );
+        assert!(
+            fallbacks
+                .iter()
+                .filter(|fb| fb.relay_urls().next().is_some())
+                .all(|fb| fb.relay_urls().next().is_some_and(|u| !u.to_string().contains("aps1-1")))
         );
     }
 
@@ -573,5 +615,25 @@ mod tests {
         assert_eq!(classify_addr(&TransportAddr::Ip("192.168.1.240:55399".parse().unwrap())), Transport::Local);
         assert_eq!(classify_addr(&TransportAddr::Ip("127.0.0.1:55399".parse().unwrap())), Transport::Local);
         assert_eq!(classify_addr(&TransportAddr::Ip("203.0.113.10:55399".parse().unwrap())), Transport::Direct);
+    }
+
+    #[test]
+    fn lan_interface_discovery_keeps_outward_and_all_non_tailnet_ipv4s_without_duplicates() {
+        let addrs = collect_near_addrs(
+            55399,
+            Some("172.24.0.1".parse().unwrap()),
+            [
+                "172.24.0.1".parse().unwrap(),
+                "192.168.1.88".parse().unwrap(),
+                "100.77.132.90".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+                "fe80::1".parse().unwrap(),
+            ],
+        );
+        assert_eq!(addrs, vec!["172.24.0.1:55399", "192.168.1.88:55399", "127.0.0.1:55399"]);
+        assert!(allows_public_fallback(&Relays::Public));
+        assert!(allows_public_fallback(&Relays::Tailscale));
+        assert!(allows_public_fallback(&Relays::Off));
+        assert!(!allows_public_fallback(&Relays::Own("https://relay.example.com".into())));
     }
 }

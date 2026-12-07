@@ -449,10 +449,29 @@ pub(crate) struct OpenedGitHubItem {
     pub number: u64,
 }
 
+/// Picks the index of an online paired computer to fail over to when a client-only/mobile device's
+/// current computer is offline and has no session open (unless the user explicitly selected it).
+fn pick_failover_host_index(
+    own: bool,
+    current_idx: usize,
+    current_has_open_session: bool,
+    pinned_offline_idx: Option<usize>,
+    connected: &[bool],
+) -> Option<usize> {
+    if own || current_has_open_session || connected.get(current_idx).copied().unwrap_or(false) {
+        return None;
+    }
+    if pinned_offline_idx == Some(current_idx) {
+        return None;
+    }
+    connected.iter().position(|&online| online).filter(|&idx| idx != current_idx)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
     shown: Signal<PathBuf>,
+    pinned_offline: Stored<Option<PathBuf>>,
     shared: Shared,
     drafts: Drafts,
     unfolded: Signal<Vec<Folds>>,
@@ -493,14 +512,17 @@ impl Desk {
         let own_now = prefs.local_host() == LocalHost::On;
         let initial_hosts = if own_now {
             vec![Host::start(Place::Here(home.clone()), shared)]
-        } else if alton_link::paired(&home) {
-            vec![Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared)]
         } else {
-            let paired: Vec<Host> = alton_link::others(&home)
-                .into_iter()
-                .filter(|folder| alton_link::paired(folder))
-                .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared))
-                .collect();
+            let mut paired = Vec::new();
+            if alton_link::paired(&home) {
+                paired.push(Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared));
+            }
+            paired.extend(
+                alton_link::others(&home)
+                    .into_iter()
+                    .filter(|folder| alton_link::paired(folder))
+                    .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared)),
+            );
             if paired.is_empty() {
                 vec![Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared)]
             } else {
@@ -513,6 +535,7 @@ impl Desk {
         let desk = Self {
             hosts: signal(initial_hosts),
             shown: signal(shown),
+            pinned_offline: stored(None),
             shared,
             drafts: shared.drafts(),
             unfolded: signal(Vec::new()),
@@ -641,6 +664,28 @@ impl Desk {
                 Link::NoHost if desk.starting.get_untracked() == Starting::Idle => desk.start_host(),
                 Link::Connected if desk.starting.get_untracked() != Starting::Idle => desk.starting.set(Starting::Idle),
                 _ => {}
+            }
+        });
+        effect(move || {
+            let own = desk.own.get();
+            let hosts = desk.hosts();
+            let shown = desk.shown.get();
+            let connected: Vec<bool> = hosts.iter().map(Host::connected).collect();
+            let current_idx = hosts.iter().position(|h| *h.place().home() == shown).unwrap_or(0);
+            let current_open = hosts.get(current_idx).is_some_and(|h| h.shown_session().is_some());
+            if connected.get(current_idx).copied().unwrap_or(false) {
+                desk.pinned_offline.replace(None);
+                return;
+            }
+            let pinned_idx = desk
+                .pinned_offline
+                .get()
+                .and_then(|pinned| hosts.iter().position(|h| *h.place().home() == pinned));
+            if let Some(next_idx) =
+                pick_failover_host_index(own, current_idx, current_open, pinned_idx, &connected)
+                && let Some(online) = hosts.get(next_idx).copied()
+            {
+                untracked(|| desk.show(&online));
             }
         });
         effect(move || {
@@ -844,6 +889,9 @@ impl Desk {
         if let Some(item) = self.github_item.get_untracked() {
             item.host.github().update(|g| {
                 g.detail_loading = false;
+                g.detail_request = None;
+                g.detail_interrupted = false;
+                g.detail_error = None;
                 g.asked = None;
             });
             self.github_item.set(None);
@@ -1443,6 +1491,11 @@ impl Desk {
     }
 
     pub(crate) fn work_on(&self, host: &Host) {
+        if untracked(|| !host.connected()) {
+            self.pinned_offline.replace(Some(host.place().home().clone()));
+        } else {
+            self.pinned_offline.replace(None);
+        }
         if untracked(|| self.current()) != *host {
             batch(|| {
                 host.work_in_no_folder();
@@ -2026,9 +2079,11 @@ impl Desk {
             let name = computer.name.clone();
             let met = off_thread(move || alton_client::introduce(&home, &by, &computer, &called, own)).await;
             match met {
-                Some(Ok(_)) => {
+                Some(Ok(joined)) => {
                     desk.look_async().await;
-                    desk.current().say(format!("This device now sees {name} too."));
+                    if !joined.pending {
+                        desk.current().say(format!("This device now sees {name} too."));
+                    }
                 }
                 Some(Err(why)) if first => {
                     desk.current().say(format!("{vouches} could not add {name} to this device: {why}"))
@@ -2060,6 +2115,12 @@ impl Desk {
     pub(crate) fn forget(&self, host: &Host) {
         if *host == self.first() {
             host.unpair();
+            if let Some(other) =
+                self.hosts.get_untracked().into_iter().skip(1).find(|kept| kept.has_host())
+            {
+                self.pinned_offline.replace(None);
+                self.show(&other);
+            }
         } else {
             self.remove(host);
         }
@@ -2084,6 +2145,10 @@ impl Desk {
             match answer {
                 Some(Ok(paired)) => {
                     desk.look();
+                    if !hosts && !untracked(|| desk.current().connected()) {
+                        desk.pinned_offline.replace(None);
+                        desk.shown.set(paired.folder.clone());
+                    }
                     let name = paired.name.unwrap_or_else(|| "The other computer".to_owned());
                     let says = if hosts {
                         format!("{name} and this computer now see each other\u{2019}s sessions.")

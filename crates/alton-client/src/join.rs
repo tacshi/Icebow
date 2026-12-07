@@ -18,6 +18,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub struct Joined {
     pub folder: PathBuf,
     pub name: Option<String>,
+    pub pending: bool,
 }
 
 fn heard<T>(updates: &Receiver<Update>, mut wanted: impl FnMut(&Update) -> Option<T>) -> Result<T, String> {
@@ -145,7 +146,7 @@ pub fn join(home: &Path, code: &str, name: &str, hosts: bool) -> Result<Joined, 
     if let Some(own) = own {
         bring(own, &folder, &other, &updates, called.clone(), name)?;
     }
-    Ok(Joined { folder, name: called })
+    Ok(Joined { folder, name: called, pending: false })
 }
 
 pub fn introduce(home: &Path, via: &Host, computer: &Computer, name: &str, hosts: bool) -> Result<Joined, String> {
@@ -157,12 +158,17 @@ pub fn introduce(home: &Path, via: &Host, computer: &Computer, name: &str, hosts
     }
     let existed = folder.exists();
     let device = alton_link::device_of(&folder).map_err(|why| format!("This device could not keep its key: {why}."))?;
-    crate::ask(via, Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() })?;
+    let res = crate::ask(via, Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() })?;
+    if !hosts && res["queued"] == true {
+        alton_link::keep_pending_vouch(&folder, &computer.id, &computer.reach, &computer.name)
+            .map_err(|why| format!("This device could not keep that computer: {why}."))?;
+        return Ok(Joined { folder, name: Some(computer.name.clone()), pending: true });
+    }
     alton_link::pair_with(&folder, &computer.id, &computer.reach, &computer.name)
         .map_err(|why| format!("This device could not keep that computer: {why}."))?;
     let (other, updates, called) = reached(&folder, name, !existed)?;
     if let Some(own) = own {
         bring(own, &folder, &other, &updates, called.clone(), name)?;
     }
-    Ok(Joined { folder, name: called.or_else(|| Some(computer.name.clone())) })
+    Ok(Joined { folder, name: called.or_else(|| Some(computer.name.clone())), pending: false })
 }

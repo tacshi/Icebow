@@ -16,6 +16,7 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
     Default,
+    Soft,
     Primary,
     Ghost,
     Danger,
@@ -133,6 +134,11 @@ fn dressed(variant: Variant, size: Size) -> ButtonElement {
             .text_color(|| theme().foreground)
             .hover(|s| s.bg(|| theme().muted))
             .active(move |s| s.bg(|| theme().border).scale(scale)),
+        Variant::Soft => element
+            .bg(|| theme().muted.opacity(0.65))
+            .text_color(|| theme().foreground)
+            .hover(|s| s.bg(|| theme().muted))
+            .active(move |s| s.bg(|| theme().border).scale(scale)),
         Variant::Primary => element
             .bg(|| theme().primary)
             .text_color(|| theme().primary_foreground)
@@ -156,7 +162,7 @@ fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: 
     let content = label(content, size.text()).number_of_lines(1);
     match variant {
         Variant::Primary => content.font_weight(STRONG),
-        Variant::Default | Variant::Ghost | Variant::Danger => content.font_weight(FontWeight::MEDIUM),
+        Variant::Default | Variant::Soft | Variant::Ghost | Variant::Danger => content.font_weight(FontWeight::MEDIUM),
     }
 }
 

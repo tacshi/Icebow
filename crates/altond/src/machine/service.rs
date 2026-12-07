@@ -196,7 +196,96 @@ fn shell_path() -> Option<OsString> {
     (!path.is_empty()).then(|| path.into())
 }
 
-#[cfg(not(unix))]
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_path_value(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("Path")
+            .or_else(|| trimmed.strip_prefix("PATH"))
+            .or_else(|| trimmed.strip_prefix("path"))
+        else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let Some(val) = rest
+            .strip_prefix("REG_EXPAND_SZ")
+            .or_else(|| rest.strip_prefix("REG_SZ"))
+            .filter(|after| after.is_empty() || after.starts_with(char::is_whitespace))
+        else {
+            continue;
+        };
+        let value = val.trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand_windows_env_vars(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            let mut var = String::new();
+            let mut closed = false;
+            for next in chars.by_ref() {
+                if next == '%' {
+                    closed = true;
+                    break;
+                }
+                var.push(next);
+            }
+            if closed && !var.is_empty() {
+                if let Some(val) = lookup(&var) {
+                    out.push_str(&val);
+                } else {
+                    out.push('%');
+                    out.push_str(&var);
+                    out.push('%');
+                }
+            } else {
+                out.push('%');
+                out.push_str(&var);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn shell_path() -> Option<OsString> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let query = |key: &str| -> Option<String> {
+        let mut cmd = Command::new("reg");
+        cmd.args(["query", key, "/v", "Path"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let output = cmd.output().ok().filter(|o| o.status.success())?;
+        let raw = parse_reg_path_value(&String::from_utf8_lossy(&output.stdout))?;
+        Some(expand_windows_env_vars(&raw, |name| std::env::var(name).ok()))
+    };
+    let mut parts = Vec::new();
+    if let Some(user) = query(r"HKCU\Environment") {
+        parts.push(user);
+    }
+    if let Some(machine) = query(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment") {
+        parts.push(machine);
+    }
+    (!parts.is_empty()).then(|| OsString::from(parts.join(";")))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn shell_path() -> Option<OsString> {
     None
 }
@@ -345,6 +434,21 @@ mod tests {
         let own = joined(&["/usr/bin", "/bin", ""]);
         assert_eq!(merged(&theirs, &own), joined(&["/opt/homebrew/bin", "/usr/bin", "/bin"]));
         assert_eq!(merged(OsStr::new(""), &own), joined(&["/usr/bin", "/bin"]));
+    }
+
+    #[test]
+    fn windows_registry_path_parses_and_expands_placeholders() {
+        let sample = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\GitHub CLI;%USERPROFILE%\\scoop\\shims\r\n\r\n";
+        let parsed = parse_reg_path_value(sample).expect("parsed REG_EXPAND_SZ Path");
+        let expanded = expand_windows_env_vars(&parsed, |var| match var {
+            "LOCALAPPDATA" => Some(r"C:\Users\Rocky\AppData\Local".into()),
+            "USERPROFILE" => Some(r"C:\Users\Rocky".into()),
+            _ => None,
+        });
+        assert_eq!(
+            expanded,
+            r"C:\Users\Rocky\AppData\Local\Programs\GitHub CLI;C:\Users\Rocky\scoop\shims"
+        );
     }
 
     #[cfg(target_os = "macos")]

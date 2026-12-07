@@ -4,7 +4,7 @@ use std::{
 };
 
 use alton_link::DialError;
-use alton_proto::{Answer, Bytes, Call, Frame, Hello, Reader, SessionId, agree, encode, try_encode};
+use alton_proto::{Answer, Bytes, Call, Frame, Hello, HostId, Reader, SessionId, agree, encode, try_encode};
 use serde_json::Value;
 
 use crate::client::{Host, VERSIONS, next};
@@ -15,6 +15,7 @@ struct Asking {
     line: alton_link::Line,
     reader: Reader,
     asked: u64,
+    linked_home: Option<(PathBuf, HostId)>,
 }
 
 impl Drop for Asking {
@@ -26,16 +27,23 @@ impl Drop for Asking {
 impl Asking {
     fn open(host: &Host) -> Result<Self, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
-        let line = match host {
-            Host::Here(home) => alton_link::reach_locally(home)
-                .map_err(|_| "Alton\u{2019}s host is not running on this computer.".to_owned())?,
-            Host::Linked { home, .. } => alton_link::dial(home).map_err(|why| match why {
-                DialError::Unpaired => "This device is not paired with that computer.".to_owned(),
-                DialError::Device(why) => format!("This device could not start: {why}."),
-                _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
-            })?,
+        let (line, linked_home) = match host {
+            Host::Here(home) => (
+                alton_link::reach_locally(home)
+                    .map_err(|_| "Alton\u{2019}s host is not running on this computer.".to_owned())?,
+                None,
+            ),
+            Host::Linked { home, .. } => {
+                let target = alton_link::host_of(home).map(|id| (home.clone(), id));
+                let line = alton_link::dial(home).map_err(|why| match why {
+                    DialError::Unpaired => "This device is not paired with that computer.".to_owned(),
+                    DialError::Device(why) => format!("This device could not start: {why}."),
+                    _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
+                })?;
+                (line, target)
+            }
         };
-        let mut asking = Self { line, reader: Reader::default(), asked: 0 };
+        let mut asking = Self { line, reader: Reader::default(), asked: 0, linked_home };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
         asking.line.write.write_all(&encode(&hello)).map_err(gone)?;
@@ -71,6 +79,11 @@ impl Asking {
                 Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),
                 Ok(Frame::Res { id, answer: Answer::Error(why) }) if id == self.asked => {
                     return Delivered::Refused(why);
+                }
+                Ok(Frame::Reach { reach }) => {
+                    if let Some((home, host)) = &self.linked_home {
+                        alton_link::keep_reach(home, host, &reach);
+                    }
                 }
                 Ok(Frame::Bye { reason }) | Err(reason) => return Delivered::Unreached(reason),
                 Ok(_) => {}

@@ -90,6 +90,7 @@ pub enum Icon {
     BellOff,
     Pin,
     Command,
+    Plugin,
     Archive,
 }
 
@@ -207,7 +208,7 @@ impl Icon {
                 r#"<path stroke="none" fill="currentColor" fill-rule="evenodd" d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/>"#
             }
             Icon::Antigravity => {
-                r##"<defs><mask id="ag-m" maskUnits="userSpaceOnUse" x="0" y="1" width="24" height="23"><path stroke="none" fill="#fff" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></mask><filter id="ag-f1" x="-3.288" y="-11.917" width="19.838" height="17.587" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="1.117"/></filter><filter id="ag-f2" x="4.251" y="-13.493" width="38.9" height="38.565" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5.4"/></filter><filter id="ag-f3" x="-21.889" y="-10.592" width="40.955" height="36.517" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4.591"/></filter><filter id="ag-f4" x="-19.099" y="-10.278" width="36.632" height="36.595" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4.591"/></filter><filter id="ag-f5" x=".981" y="8.758" width="33.533" height="34.087" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4.363"/></filter><filter id="ag-f6" x="-6.143" y="-21.659" width="35.978" height="35.276" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.954"/></filter><filter id="ag-f7" x="-11.96" y="-.46" width="45.114" height="46.523" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.531"/></filter><filter id="ag-f8" x="10.485" y=".58" width="25.094" height="24.054" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.159"/></filter><filter id="ag-f9" x="5.833" y="-12.467" width="33.508" height="30.007" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2.669"/></filter><filter id="ag-f10" x="-8.355" y="-8.876" width="22.194" height="26.151" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="3.303"/></filter></defs><path stroke="none" fill="#3186FF" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/><g stroke="none" mask="url(#ag-m)"><g filter="url(#ag-f1)"><path d="M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z" fill="#FFE432"/></g><g filter="url(#ag-f2)"><path d="M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z" fill="#FC413D"/></g><g filter="url(#ag-f3)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"/></g><g filter="url(#ag-f3)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"/></g><g filter="url(#ag-f4)"><path d="M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z" fill="#00B95C"/></g><g filter="url(#ag-f5)"><path d="M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z" fill="#3186FF"/></g><g filter="url(#ag-f6)"><path d="M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z" fill="#FBBC04"/></g><g filter="url(#ag-f7)"><path d="M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z" fill="#3186FF"/></g><g filter="url(#ag-f8)"><path d="M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z" fill="#749BFF"/></g><g filter="url(#ag-f9)"><path d="M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z" fill="#FC413D"/></g><g filter="url(#ag-f10)"><path d="M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z" fill="#FFEE48"/></g></g>"##
+                r##"<defs><radialGradient id="ag-g" gradientUnits="userSpaceOnUse" cx="3.5" cy="9.5" r="11.5"><stop offset="0" stop-color="#00B95C"/><stop offset="0.55" stop-color="#00B95C" stop-opacity="0.85"/><stop offset="1" stop-color="#00B95C" stop-opacity="0"/></radialGradient><radialGradient id="ag-r" gradientUnits="userSpaceOnUse" cx="20.5" cy="6.5" r="11"><stop offset="0" stop-color="#FC413D"/><stop offset="0.55" stop-color="#FC413D" stop-opacity="0.88"/><stop offset="1" stop-color="#FC413D" stop-opacity="0"/></radialGradient><radialGradient id="ag-y" gradientUnits="userSpaceOnUse" cx="11.2" cy="1.2" r="8.5"><stop offset="0" stop-color="#FFE432"/><stop offset="0.45" stop-color="#FBBC04" stop-opacity="0.92"/><stop offset="1" stop-color="#FBBC04" stop-opacity="0"/></radialGradient></defs><path stroke="none" fill="#3186FF" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/><path stroke="none" fill="url(#ag-g)" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/><path stroke="none" fill="url(#ag-r)" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/><path stroke="none" fill="url(#ag-y)" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/>"##
             }
             Icon::OpenCode => {
                 r#"<path stroke="none" fill="currentColor" fill-opacity="0.45" d="M8 12h8v6H8z"/><path stroke="none" fill="currentColor" fill-rule="evenodd" d="M4 2h16v20H4zM8 6v12h8V6z"/>"#
@@ -322,6 +323,9 @@ impl Icon {
                 r#"<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#
             }
             Icon::Command => r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>"#,
+            Icon::Plugin => {
+                r#"<rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/>"#
+            }
             Icon::Archive => {
                 r#"<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>"#
             }
@@ -412,5 +416,43 @@ mod tests {
             assert!(url.starts_with("data:image/svg+xml,"), "{icon:?} source must be an SVG data URL");
             assert!(url.contains("viewBox%3D%220%200%2024%2024%22"), "{icon:?} must preserve 24x24 viewBox");
         }
+    }
+
+    #[test]
+    fn antigravity_logo_avoids_unsupported_svg_masks_and_filters_and_keeps_arch_cutouts_transparent() {
+        let body = Icon::Antigravity.body();
+        assert!(
+            !body.contains("<mask") && !body.contains("<filter") && !body.contains("feGaussianBlur"),
+            "NSH element::svg drops <mask> and <filter>, which turns unclipped blur blobs into a solid square"
+        );
+        let markup = Icon::Antigravity.bar_symbol();
+        let drawing = nsh_core::svg::drawing(&markup).expect("valid vector drawing");
+        assert!(!drawing.ops.is_empty());
+        let raster = nsh_core::svg::rasterize_scaled(markup.as_bytes(), 1.0).expect("valid 24x24 raster");
+        assert_eq!((raster.width, raster.height), (24, 24));
+        let rgba_at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * 24 + x) * 4) as usize;
+            raster.pixels[i..i + 4].try_into().unwrap()
+        };
+        // Upper corners and the hollow under the arch must be transparent, while the arch apex and legs are opaque.
+        assert_eq!(rgba_at(1, 1)[3], 0, "top-left outside arch must be transparent");
+        assert_eq!(rgba_at(22, 1)[3], 0, "top-right outside arch must be transparent");
+        assert_eq!(rgba_at(12, 22)[3], 0, "hollow under arch must be transparent");
+        let crown = rgba_at(12, 3);
+        let left_mid = rgba_at(6, 11);
+        let right_mid = rgba_at(17, 10);
+        let right_foot = rgba_at(19, 19);
+        assert!(crown[3] > 200 && crown[0] > 200 && crown[1] > 160, "arch crown should be opaque yellow: {crown:?}");
+        assert!(left_mid[3] > 200 && left_mid[1] > left_mid[0], "left shoulder should carry green glow: {left_mid:?}");
+        assert!(right_mid[3] > 200 && right_mid[0] > right_mid[1], "right shoulder should carry red glow: {right_mid:?}");
+        assert!(right_foot[3] > 200 && right_foot[2] > right_foot[0], "lower foot should carry blue base: {right_foot:?}");
+    }
+
+    #[test]
+    fn plugin_icon_is_distinct_from_command_palette_icon_and_draws_cleanly() {
+        assert_ne!(Icon::Plugin, Icon::Command);
+        assert_ne!(Icon::Plugin.body(), Icon::Command.body());
+        let drawing = nsh_core::svg::drawing(&Icon::Plugin.bar_symbol()).expect("valid plugin icon SVG");
+        assert!(!drawing.ops.is_empty());
     }
 }

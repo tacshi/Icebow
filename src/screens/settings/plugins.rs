@@ -1,12 +1,15 @@
-//! Settings → Plugins: manage installed host plugins, inspect health scorecards, edit
-//! schema-driven config fields, and store write-only OS Keychain secrets.
+//! Settings → Plugins: visual plugin capability overview, one-tap agent plugin creator with starter
+//! recipes, stdio MCP server quick-connect (`Call::AddMcpPlugin`), local folder installer, and
+//! installed plugin management (health scorecards, Stage shortcuts, config fields, Keychain secrets).
+
+use std::collections::BTreeMap;
 
 use alton_proto::{
     Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus, PluginSummary,
     PluginTier,
 };
-use nsh_base::theme;
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_base::{input, theme};
+use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
 use serde_json::Value;
 
 use super::Open;
@@ -14,21 +17,404 @@ use crate::{
     desk::Desk,
     stage::SurfaceId,
     ui::{
-        Pick, STRONG, Size, Type, Variant, button, danger_row_button, group_of, kept_field, label, note, pick,
-        plugin_install_bar, plugin_scorecard_strip, plugin_secret_field, pressable, row_button, rule, setting, spaced,
-        toggle,
+        Corner, Ink, Pick, STRONG, Size, Type, Variant, button, corner, danger_row_button, fingers, group_of, ink,
+        kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip, plugin_secret_field,
+        pressable, row_button, rule, segmented_words, setting, spaced, toggle,
     },
 };
+
+const ADD_MCP: &str = "mcp";
+const ADD_FOLDER: &str = "folder";
+
+const STARTERS: &[(&str, &str)] = &[
+    (
+        "\u{2726} @linear: issue lookup",
+        "Create an Alton plugin (`alton-plugin.json`) that adds a `@linear:` live context source so I can reference \
+         Linear issues inline, stores `LINEAR_API_KEY` in the host Keychain, tests it, and proposes it with `propose_plugin`.",
+    ),
+    (
+        "\u{2726} Deploy Stage canvas",
+        "Create an Alton plugin (`alton-plugin.json`) with an interactive offline Right Stage Canvas dashboard showing \
+         git branch/deploy status and quick actions, tests it, and proposes it with `propose_plugin`.",
+    ),
+    (
+        "\u{2726} Morning CI schedule",
+        "Create an Alton plugin (`alton-plugin.json`) with a durable morning schedule that checks open PR CI health \
+         and posts a summary card when checks fail, tests it, and proposes it with `propose_plugin`.",
+    ),
+    (
+        "\u{2726} /release-notes",
+        "Create a declarative Alton plugin (`alton-plugin.json`) that adds a `/release-notes` spell command summarizing \
+         commits since the latest tag into clean user-facing notes, and proposes it with `propose_plugin`.",
+    ),
+];
+
+const DEFAULT_CREATOR_PROMPT: &str = "Help me create an Alton host plugin (`alton-plugin.json`). Ask what `/spells`, \
+    `@prefix:` context chips, Right Stage Canvas, MCP bridge, or background schedule I want, scaffold and test it, \
+    and install it via `propose_plugin`.";
+
+/// Converts a human plugin name or command into a valid `1..=40` char Alton plugin id (`[a-z][a-z0-9_-]*`).
+pub(crate) fn slugify_plugin_id(name: &str, command: &[String]) -> String {
+    let seed = if !name.trim().is_empty() {
+        name.trim()
+    } else {
+        command
+            .iter()
+            .rev()
+            .find(|tok| !tok.starts_with('-'))
+            .map_or("mcp-plugin", String::as_str)
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("mcp-plugin")
+    };
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in seed.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if (ch == '-' || ch == '_' || ch == ' ' || ch == '.' || ch == '@') && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        return "mcp-plugin".to_owned();
+    }
+    if !out.as_bytes()[0].is_ascii_lowercase() {
+        out = format!("p-{out}");
+        out.truncate(40);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    out
+}
+
+/// Splits a command line string into argv tokens, honoring single and double quotes.
+pub(crate) fn split_command_line(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
+fn capability_tile(tag: &'static str, tag_hex: u32, title: &'static str, detail: &'static str) -> View {
+    let accent = rgb(tag_hex);
+    view()
+        .flex_1()
+        .min_w(px(132.0))
+        .p_3()
+        .gap_1()
+        .rounded(|| corner(Corner::Medium))
+        .bg(|| theme().muted.opacity(0.5))
+        .child(mono(tag, Type::Micro).font_weight(STRONG).text_color(move || accent))
+        .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM))
+        .child(label(detail, Type::Micro).text_color(|| theme().muted_foreground))
+}
+
+fn capability_badge(text_str: String, hex: Option<u32>) -> View {
+    let shared = SharedString::from(text_str);
+    let base = view().px_2().py_0p5().rounded(|| corner(Corner::Small));
+    match hex {
+        Some(c) => base
+            .bg(move || rgb(c).opacity(0.13))
+            .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(move || rgb(c))),
+        None => base
+            .bg(|| theme().muted)
+            .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground)),
+    }
+}
+
+fn mcp_text_field(value: Signal<String>, placeholder: &'static str, a11y: &'static str, code_font: bool) -> impl IntoElement {
+    let size = if fingers() { 16.0 } else { 13.5 };
+    input()
+        .value(move || value.get())
+        .on_change(move |t: &str| value.set(t.to_owned()))
+        .auto_capitalize(AutoCapitalize::None)
+        .auto_correct(false)
+        .placeholder(placeholder)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(a11y)
+        .h(px(34.0))
+        .px_2p5()
+        .text_size(px(size))
+        .style_when(move || code_font, |s| s.font_family("ui-monospace"))
+        .rounded(|| corner(Corner::Small))
+        .bg(|| theme().muted.opacity(0.55))
+}
 
 pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
     let host = move || desk.current();
     let plugins = move || host().settings().map(|s| s.plugins).unwrap_or_default();
     let expanded: Signal<Option<String>> = signal(None);
+    let add_mode: Signal<&'static str> = signal(ADD_MCP);
     let install_path = signal(String::new());
+    let mcp_name = signal(String::new());
+    let mcp_command = signal(String::new());
+    let mcp_secret = signal(String::new());
 
-    let intro = "Plugins run on your host computer inside capability-gated sandboxes and project native cards, \
-                 /spells, @prefix: context chips, and offline Stage Canvases across your devices.";
+    let start_creator_chat = move |prompt: &'static str| {
+        let current = host();
+        batch(|| {
+            current.close_session();
+            desk.show(&current);
+        });
+        desk.draft().set(prompt.to_owned());
+        open.set(None);
+    };
 
+    // 1. Visual capability anatomy tiles
+    let anatomy = view()
+        .gap_2p5()
+        .mb_5()
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_baseline()
+                .justify_between()
+                .gap_1()
+                .child(label("What plugins add to Alton", Type::Step).font_weight(STRONG))
+                .child(
+                    label("Runs once on this computer \u{00b7} works from desktop & phone", Type::Micro)
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .child(capability_tile("/spells", 0x3B82F6, "Slash commands", "Reusable prompt workflows"))
+                .child(capability_tile("@prefix:", 0x16A34A, "Live context chips", "@linear:, @sentry:, docs"))
+                .child(capability_tile("Stage Canvas", 0xD97706, "Interactive panels", "Dashboards & custom tools"))
+                .child(capability_tile("Schedules & MCP", 0x8B5CF6, "Background & tools", "Cron checks & Keychain")),
+        );
+
+    // 2. Primary Creation Hero: Build with an Agent
+    let starter_chips: Vec<AnyElement> = STARTERS
+        .iter()
+        .copied()
+        .map(|(caption, prompt)| {
+            button(Variant::Soft, Size::Xs, caption).on_press(move || start_creator_chat(prompt)).into_element()
+        })
+        .collect();
+
+    let creator_card = view()
+        .mb_6()
+        .p_4()
+        .gap_3()
+        .rounded(|| corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border.opacity(0.65))
+        .bg(|| theme().muted.opacity(0.28))
+        .test_id("plugins-creator-card")
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(200.0))
+                        .gap_1()
+                        .child(label("Create a plugin with an agent", Type::Body).font_weight(STRONG))
+                        .child(note(
+                            "Describe what you want \u{2014} the agent scaffolds alton-plugin.json, tests it, and shows a one-tap install card.",
+                        )),
+                )
+                .child(
+                    button(Variant::Primary, Size::Sm, "+ New plugin chat")
+                        .test_id("plugins-new-chat")
+                        .on_press(move || start_creator_chat(DEFAULT_CREATOR_PROMPT)),
+                ),
+        )
+        .child(
+            view()
+                .gap_1p5()
+                .child(
+                    label("STARTERS", Type::Micro)
+                        .font_weight(STRONG)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips)),
+        );
+
+    // 3. Add an existing MCP server or local folder
+    let install_section = when(
+        move || !host().elsewhere(),
+        move || {
+            let submit_mcp = move || {
+                let command = split_command_line(&mcp_command.get_untracked());
+                if command.is_empty() {
+                    return;
+                }
+                let raw_name = mcp_name.get_untracked().trim().to_owned();
+                let id = slugify_plugin_id(&raw_name, &command);
+                let name = (!raw_name.is_empty()).then_some(raw_name);
+                let mut secret_env = BTreeMap::new();
+                let raw_sec = mcp_secret.get_untracked().trim().to_owned();
+                if !raw_sec.is_empty() {
+                    secret_env.insert(raw_sec.clone(), raw_sec.to_ascii_lowercase());
+                }
+                mcp_name.set(String::new());
+                mcp_command.set(String::new());
+                mcp_secret.set(String::new());
+                host().command(Call::AddMcpPlugin { id, name, command, env: BTreeMap::new(), secret_env });
+            };
+
+            let submit_folder = move || {
+                let raw = install_path.get_untracked().trim().to_owned();
+                if raw.is_empty() {
+                    return;
+                }
+                install_path.set(String::new());
+                host().command(Call::AddPlugin { path: raw });
+            };
+
+            let switcher = segmented_words(
+                "Add plugin source",
+                vec![(ADD_MCP, "Connect MCP server"), (ADD_FOLDER, "From local folder")],
+                move || add_mode.get(),
+                move |next| add_mode.set(next),
+            );
+
+            let mcp_box = when(
+                move || add_mode.get() == ADD_MCP,
+                move || {
+                    view()
+                        .gap_2()
+                        .p_3()
+                        .rounded(|| corner(Corner::Medium))
+                        .border_1()
+                        .border_color(|| theme().border.opacity(0.6))
+                        .bg(|| theme().card)
+                        .test_id("plugins-mcp-form")
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .w(px(140.0))
+                                        .flex_grow(1.0)
+                                        .child(mcp_text_field(mcp_name, "Name (e.g. Sentry)", "MCP plugin name", false)),
+                                )
+                                .child(
+                                    view()
+                                        .min_w(px(210.0))
+                                        .flex_grow(2.0)
+                                        .child(mcp_text_field(
+                                            mcp_command,
+                                            "npx -y @sentry/mcp-server",
+                                            "MCP server command",
+                                            true,
+                                        )),
+                                )
+                                .child(
+                                    view().w(px(148.0)).flex_grow(1.0).child(mcp_text_field(
+                                        mcp_secret,
+                                        "Secret ENV key",
+                                        "Optional secret environment variable",
+                                        true,
+                                    )),
+                                )
+                                .child(
+                                    button(Variant::Soft, Size::Md, "Add")
+                                        .test_id("plugins-add-mcp")
+                                        .disabled(move || mcp_command.with(|s| s.trim().is_empty()))
+                                        .on_press(submit_mcp),
+                                ),
+                        )
+                        .child(note(
+                            "Wraps any stdio MCP server into a sandboxed Alton plugin with OS Keychain secret injection.",
+                        ))
+                },
+            );
+
+            let folder_box = when(
+                move || add_mode.get() == ADD_FOLDER,
+                move || {
+                    let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
+                        Box::new(move || {
+                            spawn(async move {
+                                let dialog =
+                                    OpenDialog::folders().title("Select plugin folder").button_label("Select");
+                                if let Ok(Some(mut folders)) = pick_paths(dialog).await
+                                    && let Some(chosen) = folders.pop()
+                                {
+                                    install_path.set(chosen.to_string_lossy().into_owned());
+                                }
+                            });
+                        }) as Box<dyn Fn()>
+                    });
+                    view()
+                        .gap_2()
+                        .p_3()
+                        .rounded(|| corner(Corner::Medium))
+                        .border_1()
+                        .border_color(|| theme().border.opacity(0.6))
+                        .bg(|| theme().card)
+                        .child(plugin_install_bar(install_path, submit_folder, browse_clone))
+                        .child(note("Point at a local folder containing alton-plugin.json."))
+                },
+            );
+
+            view()
+                .mb_6()
+                .gap_2p5()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(label("Add an existing server or folder", Type::Step).font_weight(STRONG))
+                        .child(switcher),
+                )
+                .child(mcp_box)
+                .child(folder_box)
+        },
+    );
+
+    // 4. Installed plugins list with capability pills and Stage quick-open
     let render_plugin = move |plugin: ReadSignal<PluginSummary>, _| {
         let id = plugin.with_untracked(|p| p.id.clone());
         let id_stored = stored(id.clone());
@@ -49,9 +435,9 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             plugin.with(|p| {
                 let tier = match p.tier {
                     PluginTier::Declarative => "Declarative",
-                    PluginTier::Subprocess if p.sandboxed => "Subprocess (sandboxed)",
+                    PluginTier::Subprocess if p.sandboxed => "Sandboxed",
                     PluginTier::Subprocess => "Subprocess",
-                    PluginTier::Mcp if p.sandboxed => "MCP Bridge (sandboxed)",
+                    PluginTier::Mcp if p.sandboxed => "MCP Bridge \u{00b7} Sandboxed",
                     PluginTier::Mcp => "MCP Bridge",
                     PluginTier::Unknown => "Plugin",
                 };
@@ -59,6 +445,8 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     "Disabled"
                 } else if p.scorecard.breaker_open {
                     "Circuit breaker open"
+                } else if p.scorecard.calls_ok > 0 {
+                    return SharedString::from(format!("{tier} \u{00b7} {}ms", p.scorecard.p50_latency_ms));
                 } else if p.running {
                     "Running"
                 } else {
@@ -68,15 +456,78 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             })
         };
 
+        let dot_color = move || {
+            plugin.with(|p| {
+                if !p.enabled {
+                    theme().muted_foreground.opacity(0.45)
+                } else if p.scorecard.breaker_open || !p.trouble.is_empty() {
+                    theme().destructive
+                } else {
+                    ink(Ink::Live)
+                }
+            })
+        };
+
+        let badges = dynamic(move || {
+            let p = plugin.get();
+            let mut pills: Vec<AnyElement> = Vec::new();
+            for src in &p.sources {
+                pills.push(capability_badge(format!("@{}:", src.prefix), Some(0x16A34A)).into_element());
+            }
+            for cmd in &p.commands {
+                pills.push(capability_badge(format!("/{}", cmd.name), Some(0x3B82F6)).into_element());
+            }
+            for canvas in &p.canvases {
+                pills.push(capability_badge(format!("Stage: {canvas}"), Some(0xD97706)).into_element());
+            }
+            if !p.tools.is_empty() {
+                pills.push(capability_badge(format!("{} tools", p.tools.len()), Some(0x8B5CF6)).into_element());
+            }
+            if !p.schedules.is_empty() {
+                pills.push(capability_badge(format!("{} schedules", p.schedules.len()), None).into_element());
+            }
+            if !p.secrets.is_empty() {
+                let all_set = p.secrets.iter().all(|s| s.configured);
+                let text = if all_set { "Keychain: set \u{2713}".to_owned() } else { "Keychain: needs secret".to_owned() };
+                pills.push(capability_badge(text, None).into_element());
+            }
+            if pills.is_empty() {
+                return view().into_element();
+            }
+            view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills).into_element()
+        });
+
         let header_left = pressable()
             .flex_1()
             .min_w_0()
-            .py_2()
+            .py_2p5()
             .gap_0p5()
             .test_id(&format!("settings-plugin-{id}"))
             .on_press(toggle_open)
-            .child(label(title, Type::Step).font_weight(STRONG))
-            .child(label(summary, Type::Micro).text_color(|| theme().muted_foreground));
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
+                    .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
+                    .child(label(summary, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+            )
+            .child(view().pl(px(15.0)).child(badges));
+
+        let pid_stage = stored(id.clone());
+        let quick_stage = when(
+            move || plugin.with(|p| p.enabled && !p.canvases.is_empty()),
+            move || {
+                let p_id = pid_stage.get();
+                button(Variant::Soft, Size::Xs, "Open Stage").on_press(move || {
+                    if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
+                        open.set(None);
+                        desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
+                    }
+                })
+            },
+        );
 
         let pid_toggle = stored(id.clone());
         let enabled_switch = toggle(
@@ -91,7 +542,8 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap_2p5()
+                .gap_2()
+                .child(quick_stage)
                 .child(
                     pressable().px_1p5().py_1().on_press(toggle_open).child(
                         label(move || if is_open() { "Hide" } else { "Details" }, Type::Meta)
@@ -142,26 +594,24 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
 
             let canvases_row = {
                 let pid_canvas = stored(pid.clone());
-                let canvases = move || plugin.with(|p| p.canvases.clone());
-                when(
-                    move || !canvases().is_empty(),
-                    move || {
-                        let one_canvas = move |cid: ReadSignal<String>, _| {
-                            let slug = cid.get_untracked();
-                            let p_id = pid_canvas.get();
-                            let caption = format!("Open Stage: {slug}");
-                            button(Variant::Default, Size::Sm, caption).on_press(move || {
-                                open.set(None);
-                                desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
-                            })
-                        };
-                        view().flex_row().flex_wrap().items_center().gap_2().child(each(
-                            canvases,
-                            |c: &String| c.clone(),
-                            one_canvas,
-                        ))
-                    },
-                )
+                let canvases = move || plugin.with(|p| p.canvases.len() > 1);
+                when(canvases, move || {
+                    let list = move || plugin.with(|p| p.canvases.clone());
+                    let one_canvas = move |cid: ReadSignal<String>, _| {
+                        let slug = cid.get_untracked();
+                        let p_id = pid_canvas.get();
+                        let caption = format!("Open Stage: {slug}");
+                        button(Variant::Soft, Size::Xs, caption).on_press(move || {
+                            open.set(None);
+                            desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
+                        })
+                    };
+                    view().flex_row().flex_wrap().items_center().gap_2().child(each(
+                        list,
+                        |c: &String| c.clone(),
+                        one_canvas,
+                    ))
+                })
             };
 
             let config_fields = {
@@ -312,6 +762,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .gap_3()
                 .pt_1()
                 .pb_3()
+                .pl(px(15.0))
                 .child(when(has_desc, move || note(desc)))
                 .child(scorecard)
                 .child(schedules_row)
@@ -325,42 +776,43 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
         view().child(header).child(details).child(rule())
     };
 
-    let install_section = when(
-        move || !host().elsewhere(),
-        move || {
-            let submit = move || {
-                let raw = install_path.get_untracked().trim().to_owned();
-                if raw.is_empty() {
-                    return;
-                }
-                install_path.set(String::new());
-                host().command(Call::AddPlugin { path: raw });
-            };
-            let browse: Option<Box<dyn Fn()>> = is_desktop().then(|| {
-                Box::new(move || {
-                    spawn(async move {
-                        let dialog = OpenDialog::folders().title("Select plugin folder").button_label("Select");
-                        if let Ok(Some(mut folders)) = pick_paths(dialog).await
-                            && let Some(chosen) = folders.pop()
-                        {
-                            install_path.set(chosen.to_string_lossy().into_owned());
-                        }
-                    });
-                }) as Box<dyn Fn()>
-            });
-            group_of("Install plugin folder", spaced(plugin_install_bar(install_path, submit, browse)))
-        },
-    );
-
     view()
-        .child(view().mb_6().child(note(intro)))
+        .child(anatomy)
+        .child(creator_card)
+        .child(install_section)
         .child(group_of(
             "Installed plugins",
             spaced(
                 view()
-                    .child(when(move || plugins().is_empty(), || note("No plugins installed on this host yet.")))
+                    .child(when(
+                        move || plugins().is_empty(),
+                        || note("No plugins installed yet \u{2014} pick a starter above or connect an MCP server."),
+                    ))
                     .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin)),
             ),
         ))
-        .child(install_section)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugify_plugin_id_produces_valid_alton_plugin_slugs() {
+        let cmd = vec!["npx".to_owned(), "-y".to_owned(), "@sentry/mcp-server".to_owned()];
+        assert_eq!(slugify_plugin_id("Sentry Triage", &cmd), "sentry-triage");
+        assert_eq!(slugify_plugin_id("", &cmd), "mcp-server");
+        assert_eq!(slugify_plugin_id("123 Tool!", &[]), "p-123-tool");
+        let long = "a".repeat(60);
+        assert_eq!(slugify_plugin_id(&long, &[]).len(), 40);
+    }
+
+    #[test]
+    fn split_command_line_handles_quotes_and_flags() {
+        assert_eq!(
+            split_command_line(r#"npx -y @modelcontextprotocol/server-filesystem "/Users/ada/My Docs""#),
+            vec!["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/ada/My Docs"]
+        );
+        assert_eq!(split_command_line("   "), Vec::<String>::new());
+    }
 }

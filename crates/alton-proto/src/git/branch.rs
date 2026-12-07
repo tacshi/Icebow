@@ -8,7 +8,7 @@ use crate::ProjectId;
 pub enum Branching {
     /// In the folder itself, on the branch it has checked out.
     Here,
-    /// On a new branch, `wt/{session}`, in a folder of its own.
+    /// On a new branch, `{session}`, in a folder of its own.
     New { from: Base },
     /// On a branch that is there already, here or on the remote, in a folder of its own: in the
     /// first repository chosen, the others staying as they are.

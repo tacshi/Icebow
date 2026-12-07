@@ -1337,6 +1337,7 @@ mod roles {
         let initial = next_settings(&updates);
         assert!(initial.roles.iter().any(|r| r.handle == "reviewer" && !r.ready && r.agent.is_none()));
         assert!(initial.roles.iter().any(|r| r.handle == "brainstormer" && !r.ready && r.agent.is_none()));
+        assert!(initial.roles.iter().any(|r| r.handle == "debugger" && !r.ready && r.agent.is_none()));
 
         // Configure @reviewer to use reviewer-acp.
         let mut rev = initial.roles.iter().find(|r| r.handle == "reviewer").unwrap().to_spec();
@@ -1355,7 +1356,7 @@ mod roles {
             Update::Settings(s) if !s.roles.iter().any(|r| r.handle == "brainstormer") => Some((**s).clone()),
             _ => None,
         });
-        assert_eq!(after_del.roles.len(), 1);
+        assert_eq!(after_del.roles.len(), 2);
 
         // Restore defaults brings @brainstormer back while preserving @reviewer's configured agent.
         assert!(client.does(Call::RestoreDefaultRoles {}));
