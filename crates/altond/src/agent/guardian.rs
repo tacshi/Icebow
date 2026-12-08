@@ -525,8 +525,8 @@ fn classify_file_tool(call: &Value, kind: &str, allowed_roots: &[PathBuf]) -> Cl
     if paths.is_empty() {
         // Read/search without explicit paths (e.g., workspace-wide grep) is safe; edits require known paths.
         return if matches!(kind, "read" | "search") {
-            let title = call["title"].as_str().unwrap_or(kind);
-            Classification::Safe(compact_summary(title))
+            let summary = super::shape::call_title(call, None).unwrap_or_else(|| kind.to_owned());
+            Classification::Safe(compact_summary(&summary))
         } else {
             Classification::Ambiguous
         };
@@ -535,6 +535,7 @@ fn classify_file_tool(call: &Value, kind: &str, allowed_roots: &[PathBuf]) -> Cl
     if roots.is_empty() {
         return Classification::Ambiguous;
     }
+    let mut first_resolved = None;
     for raw in &paths {
         let Some(resolved) = resolve_target_path(raw, &roots[0]) else {
             return Classification::HardGate;
@@ -545,9 +546,13 @@ fn classify_file_tool(call: &Value, kind: &str, allowed_roots: &[PathBuf]) -> Cl
         if !roots.iter().any(|root| resolved.starts_with(root)) {
             return Classification::HardGate;
         }
+        if first_resolved.is_none() {
+            first_resolved = Some(resolved);
+        }
     }
-    let title = call["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(kind);
-    Classification::Safe(compact_summary(title))
+    let fallback = first_resolved.as_deref().and_then(|p| p.to_str());
+    let summary = super::shape::call_title(call, fallback).unwrap_or_else(|| kind.to_owned());
+    Classification::Safe(compact_summary(&summary))
 }
 
 fn extract_paths(call: &Value) -> Vec<String> {
@@ -969,9 +974,10 @@ async fn run_classifier(script: &str, params: &Value, allowed_roots: &[PathBuf])
         return Verdict::Ask;
     };
     let summary = if reply.reason.trim().is_empty() {
-        compact_summary(
-            always::command_line(params).or_else(|| params["toolCall"]["title"].as_str()).unwrap_or("request"),
-        )
+        let fallback = always::command_line(params)
+            .map(str::to_owned)
+            .or_else(|| super::shape::call_title(&params["toolCall"], None));
+        compact_summary(fallback.as_deref().unwrap_or("request"))
     } else {
         compact_summary(&reply.reason)
     };
@@ -1386,6 +1392,127 @@ mod tests {
                 .expect("lexical traversal resolves to canonical target");
         let canon_wt = std::fs::canonicalize(&wt).unwrap();
         assert!(!escaped.starts_with(&canon_wt));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn file_tool_summaries_use_specific_verbs_and_clean_paths_instead_of_generic_file() {
+        let tmp = std::env::temp_dir().join(format!("alton-guardian-summary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join("crates/alton-link/src")).unwrap();
+        let carrier = repo.join("crates/alton-link/src/carrier.rs");
+        std::fs::write(&carrier, "pub fn ok() {}\n").unwrap();
+        let notes = repo.join("notes.md");
+        std::fs::write(&notes, "hi\n").unwrap();
+
+        let roots = vec![repo.clone()];
+        let carrier_str = carrier.to_string_lossy().into_owned();
+        let notes_str = notes.to_string_lossy().into_owned();
+        let shown_path = |path: &Path| {
+            let home = crate::projects::home_dir();
+            match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+                Some(rest) if !rest.as_os_str().is_empty() => {
+                    format!("~/{}", rest.to_string_lossy().replace('\\', "/"))
+                }
+                _ => path.to_string_lossy().into_owned(),
+            }
+        };
+
+        let edit_climbing = json!({
+            "toolCall": {
+                "name": "edit_file",
+                "kind": "edit",
+                "title": "File ../../../../.alton/worktrees/w1203/Alton/crates/alton-link/src/carrier.rs",
+                "rawInput": { "Path": carrier_str }
+            }
+        });
+        assert_eq!(
+            classify(&edit_climbing, &roots),
+            Classification::Safe(compact_summary(&format!("Edit {}", shown_path(&carrier))))
+        );
+
+        let read_rel = json!({
+            "toolCall": {
+                "name": "read_file",
+                "kind": "read",
+                "title": "File crates/alton-link/src/carrier.rs",
+                "rawInput": { "Path": carrier_str }
+            }
+        });
+        assert_eq!(classify(&read_rel, &roots), Classification::Safe("Read crates/alton-link/src/carrier.rs".into()));
+        assert_eq!(review_read_only(&read_rel, &roots), Verdict::Allow("Read crates/alton-link/src/carrier.rs".into()));
+
+        let write_req = json!({
+            "toolCall": {
+                "name": "write_file",
+                "kind": "edit",
+                "title": "File notes.md",
+                "rawInput": { "Path": notes_str, "Content": "hello\n" }
+            }
+        });
+        assert_eq!(classify(&write_req, &roots), Classification::Safe("Write notes.md".into()));
+
+        let append_req = json!({
+            "toolCall": {
+                "name": "write_file",
+                "kind": "edit",
+                "title": "File notes.md",
+                "rawInput": { "Path": notes_str, "Append": true, "Content": "more\n" }
+            }
+        });
+        assert_eq!(classify(&append_req, &roots), Classification::Safe("Append notes.md".into()));
+
+        let unnamed_write = json!({
+            "toolCall": {
+                "kind": "edit",
+                "title": "File notes.md",
+                "rawInput": { "Path": notes_str, "Content": "hello\n" }
+            }
+        });
+        assert_eq!(classify(&unnamed_write, &roots), Classification::Safe("Write notes.md".into()));
+
+        let unnamed_edit = json!({
+            "toolCall": {
+                "kind": "edit",
+                "title": "File notes.md",
+                "locations": [{ "path": notes_str }]
+            }
+        });
+        assert_eq!(classify(&unnamed_edit, &roots), Classification::Safe("Edit notes.md".into()));
+
+        let search_dir = json!({
+            "toolCall": {
+                "name": "list_dir",
+                "kind": "search",
+                "title": "File crates/alton-link/src",
+                "rawInput": { "DirectoryPath": repo.join("crates/alton-link/src").to_string_lossy() }
+            }
+        });
+        assert_eq!(classify(&search_dir, &roots), Classification::Safe("Search crates/alton-link/src".into()));
+
+        let bare_file_title = json!({
+            "toolCall": {
+                "name": "edit_file",
+                "kind": "edit",
+                "title": "File",
+                "rawInput": { "Path": notes_str }
+            }
+        });
+        assert_eq!(
+            classify(&bare_file_title, &roots),
+            Classification::Safe(compact_summary(&format!("Edit {}", shown_path(&notes))))
+        );
+
+        let search_no_path = json!({
+            "toolCall": {
+                "name": "grep_search",
+                "kind": "search",
+                "title": "File"
+            }
+        });
+        assert_eq!(classify(&search_no_path, &roots), Classification::Safe("Search".into()));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
