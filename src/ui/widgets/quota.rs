@@ -663,10 +663,47 @@ fn glance_meter(
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(bar)
 }
 
-/// The collapsed meter for one agent: its single summary window (5-hour, preferring Gemini for
-/// multi-pool agents, falling back to weekly, then binding/credits).
+/// One stacked `tag … %` / bar meter inside a lone provider's 5h + 7d collapsed strip.
+fn labeled_window_meter(tag: &'static str, window: &QuotaWindow, meter_id: &str) -> View {
+    let spent = window.remaining_pct == 0;
+    let tone = QuotaTone::of_window(window.remaining_pct, spent);
+    let pct = label(SharedString::from(format!("{}%", window.remaining_pct)), Type::Micro)
+        .font_weight(STRONG)
+        .tabular_nums()
+        .number_of_lines(1)
+        .text_color(move || tone.text_color());
+    let head = view()
+        .flex_row()
+        .items_center()
+        .min_h(px(13.0))
+        .gap_1()
+        .justify_between()
+        .child(label(tag, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+        .child(pct);
+    let bar = quota_meter(window.remaining_pct, spent, None).test_id(meter_id);
+    view().flex_1().min_w(px(0.0)).gap_1().child(head).child(bar)
+}
+
+/// The collapsed meter for one agent: when `single` and the agent reports both 5-hour and weekly
+/// windows, lays both out on one line (`glyph | 5h … % / bar | 7d … % / bar`); otherwise shows its
+/// single summary window (5-hour, preferring Gemini for multi-pool agents, falling back to weekly,
+/// then binding/credits).
 fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
     let Some(quota) = &entry.quota else { return unknown_cell(entry) };
+    if single && let Some((five_h, weekly)) = quota.summary_window_pair() {
+        let glyph = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0));
+        let id_5h = format!("quota-meter-{}-5h", entry.id);
+        let id_7d = format!("quota-meter-{}-7d", entry.id);
+        return view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .child(glyph)
+            .child(labeled_window_meter("5h", five_h, &id_5h))
+            .child(labeled_window_meter("7d", weekly, &id_7d));
+    }
     let meter_id = format!("quota-meter-{}", entry.id);
     match quota.summary_window() {
         Some(window) => {
@@ -705,6 +742,12 @@ fn unknown_cell(entry: &QuotaEntry) -> View {
 }
 
 fn entries_summary(entries: &[QuotaEntry]) -> String {
+    if let [entry] = entries
+        && let Some(quota) = &entry.quota
+        && let Some((five_h, weekly)) = quota.summary_window_pair()
+    {
+        return format!("{} 5-hour {}% left, weekly {}% left", entry.name, five_h.remaining_pct, weekly.remaining_pct);
+    }
     entries
         .iter()
         .map(|entry| {
@@ -1231,6 +1274,108 @@ mod tests {
         app.press("id:quota-toggle").unwrap();
         app.wait_for("Antigravity").unwrap();
         app.wait_for("100%").unwrap();
+    }
+
+    #[test]
+    fn single_provider_collapsed_strip_shows_five_hour_and_weekly_on_one_line() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SinglePairHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![QuotaEntry {
+                    id: "codex".into(),
+                    name: "Codex".into(),
+                    glyph: Icon::OpenAi,
+                    quota: Some(AgentQuota {
+                        checked_ms: 1_000_000,
+                        windows: vec![
+                            QuotaWindow {
+                                id: "codex:primary".into(),
+                                label: "5-hour".into(),
+                                remaining_pct: 100,
+                                window_mins: 300,
+                                resets_at_ms: 0,
+                                ..Default::default()
+                            },
+                            QuotaWindow {
+                                id: "codex:secondary".into(),
+                                label: "Weekly".into(),
+                                remaining_pct: 60,
+                                window_mins: 10_080,
+                                resets_at_ms: 0,
+                                ..Default::default()
+                            },
+                        ],
+                        ..AgentQuota::default()
+                    }),
+                }]
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+            })
+        }
+
+        let codex_entry = QuotaEntry {
+            id: "codex".into(),
+            name: "Codex".into(),
+            glyph: Icon::OpenAi,
+            quota: Some(AgentQuota {
+                checked_ms: 1_000_000,
+                windows: vec![
+                    QuotaWindow {
+                        id: "codex:primary".into(),
+                        label: "5-hour".into(),
+                        remaining_pct: 100,
+                        window_mins: 300,
+                        ..Default::default()
+                    },
+                    QuotaWindow {
+                        id: "codex:secondary".into(),
+                        label: "Weekly".into(),
+                        remaining_pct: 60,
+                        window_mins: 10_080,
+                        ..Default::default()
+                    },
+                ],
+                ..AgentQuota::default()
+            }),
+        };
+        assert_eq!(quota_button_spoken(&[codex_entry]), "Agent quota: Codex 5-hour 100% left, weekly 60% left");
+
+        let mut config = EngineConfig::new(Root::of::<SinglePairHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quota-toggle").unwrap();
+        app.wait_for("5h").unwrap();
+        app.wait_for("100%").unwrap();
+        app.wait_for("7d").unwrap();
+        app.wait_for("60%").unwrap();
+        assert_eq!(app.screen().count("Codex").unwrap(), 0, "collapsed strip should not show provider name");
+
+        // Both meters sit on one horizontal row with matching widths.
+        let bar_5h = app.screen().layout("id:quota-meter-codex-5h").unwrap().unwrap().bounds;
+        let bar_7d = app.screen().layout("id:quota-meter-codex-7d").unwrap().unwrap().bounds;
+        assert!(
+            (bar_5h.origin.y.0 - bar_7d.origin.y.0).abs() < 0.5,
+            "5h and 7d bars should share one row: 5h={bar_5h:?}, 7d={bar_7d:?}"
+        );
+        assert!(
+            bar_5h.origin.x.0 + bar_5h.size.width.0 < bar_7d.origin.x.0,
+            "5h bar should sit to the left of 7d bar: 5h={bar_5h:?}, 7d={bar_7d:?}"
+        );
+        assert!(
+            (bar_5h.size.width.0 - bar_7d.size.width.0).abs() < 0.5,
+            "5h and 7d bars should match width: 5h={bar_5h:?}, 7d={bar_7d:?}"
+        );
+
+        app.press("id:quota-toggle").unwrap();
+        app.wait_for("Codex").unwrap();
+        app.wait_for("5-hour").unwrap();
+        app.wait_for("Weekly").unwrap();
     }
 
     #[test]
