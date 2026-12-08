@@ -271,6 +271,220 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
     })
 }
 
+#[cfg(unix)]
+fn peer_bridge_socket(home: &Path) -> PathBuf {
+    home.join("altond.peer.sock")
+}
+
+fn peer_bridge_loopback(home: &Path) -> PathBuf {
+    home.join("altond.peer")
+}
+
+fn write_peer_loopback_atomically(home: &Path, kept: &Loopback) -> Result<()> {
+    let bytes = serde_json::to_vec(kept)?;
+    let file = peer_bridge_loopback(home);
+    carrier::write_private(&file, &bytes)
+}
+
+/// Spawns an authenticated local-only peer bridge in `home` so a local UI client dialing
+/// `<home>/hosts/<peer>` can multiplex over an already-established reverse/peer QUIC connection
+/// held by the local `altond` daemon when `peer`'s inbound relay or firewall is unreachable.
+pub(crate) fn spawn_peer_bridge<F, Fut>(home: &Path, mut stop_rx: tokio::sync::watch::Receiver<bool>, open_peer: F)
+where
+    F: Fn(HostId) -> Fut + Send + Sync + 'static,
+    Fut:
+        std::future::Future<Output = Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>> + Send + 'static,
+{
+    let home = home.to_path_buf();
+    let open_peer = std::sync::Arc::new(open_peer);
+    #[cfg(unix)]
+    if Local::of_this_machine() == Local::Socket {
+        use std::os::unix::fs::PermissionsExt;
+        let sock_path = peer_bridge_socket(&home);
+        let _ = std::fs::remove_file(&sock_path);
+        let Ok(std_listener) = std::os::unix::net::UnixListener::bind(&sock_path) else { return };
+        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        if std_listener.set_nonblocking(true).is_err() {
+            let _ = std::fs::remove_file(&sock_path);
+            return;
+        }
+        let Ok(listener) = tokio::net::UnixListener::from_std(std_listener) else {
+            let _ = std::fs::remove_file(&sock_path);
+            return;
+        };
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = stop_rx.changed() => {
+                        if changed.is_err() || *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        };
+                        let open_peer = open_peer.clone();
+                        tokio::spawn(async move {
+                            let (mut r, mut w) = stream.into_split();
+                            handle_peer_bridge_client(&mut r, &mut w, open_peer).await;
+                        });
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&sock_path);
+        });
+        return;
+    }
+
+    let Ok(std_listener) = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return };
+    if std_listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    let Ok(addr) = std_listener.local_addr() else { return };
+    let secret = carrier::secret();
+    let kept = Loopback { port: addr.port(), secret: secret.clone() };
+    if write_peer_loopback_atomically(&home, &kept).is_err() {
+        return;
+    }
+    let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
+        let _ = std::fs::remove_file(peer_bridge_loopback(&home));
+        return;
+    };
+    let file_path = peer_bridge_loopback(&home);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    };
+                    let (open_peer, secret) = (open_peer.clone(), secret.clone());
+                    tokio::spawn(async move {
+                        let mut said = vec![0; secret.len()];
+                        let heard = tokio::time::timeout(SAYS_SECRET, stream.read_exact(&mut said)).await;
+                        if !matches!(heard, Ok(Ok(_))) || !same(&said, secret.as_bytes()) {
+                            return;
+                        }
+                        if stream.write_all(&[1]).await.is_err() {
+                            return;
+                        }
+                        let (mut r, mut w) = stream.into_split();
+                        handle_peer_bridge_client(&mut r, &mut w, open_peer).await;
+                    });
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&file_path);
+    });
+}
+
+async fn handle_peer_bridge_client<R, W, F, Fut>(read: &mut R, write: &mut W, open_peer: std::sync::Arc<F>)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+    F: Fn(HostId) -> Fut + Send + Sync + 'static,
+    Fut:
+        std::future::Future<Output = Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>> + Send + 'static,
+{
+    let Ok(Ok(len)) = tokio::time::timeout(SAYS_SECRET, read.read_u16()).await else { return };
+    if len == 0 || len > 256 {
+        return;
+    }
+    let mut raw = vec![0u8; len as usize];
+    if !matches!(tokio::time::timeout(SAYS_SECRET, read.read_exact(&mut raw)).await, Ok(Ok(_))) {
+        return;
+    }
+    let Ok(host_str) = String::from_utf8(raw) else { return };
+    let Some((mut quic_send, mut quic_recv)) = open_peer(HostId(host_str)).await else {
+        let _ = write.write_all(&[0]).await;
+        return;
+    };
+    if write.write_all(&[1]).await.is_err() {
+        return;
+    }
+    let mut local_io = tokio::io::join(read, write);
+    let mut quic_io = tokio::io::join(&mut quic_recv, &mut quic_send);
+    let _ = tokio::io::copy_bidirectional(&mut local_io, &mut quic_io).await;
+    let _ = quic_send.finish();
+}
+
+/// Attempts to open a control [`Line`] to `target` via the local machine's running `altond`
+/// bidirectional peer connection when `peer_home` is `<alton_home>/hosts/<peer>`.
+pub(crate) fn reach_peer_via_local_daemon(peer_home: &Path, target: &HostId) -> Option<Line> {
+    let hosts_dir = peer_home.parent()?;
+    if hosts_dir.file_name().and_then(|n| n.to_str()) != Some("hosts") {
+        return None;
+    }
+    let root_home = hosts_dir.parent()?;
+    let host_bytes = target.0.as_bytes();
+    let len = u16::try_from(host_bytes.len()).ok()?;
+
+    #[cfg(unix)]
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(peer_bridge_socket(root_home)) {
+        stream.set_read_timeout(Some(SAYS_SECRET)).ok()?;
+        stream.set_write_timeout(Some(SAYS_SECRET)).ok()?;
+        stream.write_all(&len.to_be_bytes()).ok()?;
+        stream.write_all(host_bytes).ok()?;
+        let mut status = [0u8; 1];
+        stream.read_exact(&mut status).ok()?;
+        if status[0] != 1 {
+            return None;
+        }
+        stream.set_read_timeout(None).ok()?;
+        stream.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
+        let (write, end) = (stream.try_clone().ok()?, stream.try_clone().ok()?);
+        return Some(Line {
+            read: Box::new(stream),
+            write: Box::new(write),
+            hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
+            way: None,
+        });
+    }
+
+    let kept: Loopback = serde_json::from_slice(&std::fs::read(peer_bridge_loopback(root_home)).ok()?).ok()?;
+    let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, kept.port));
+    let mut stream = TcpStream::connect_timeout(&addr, LOCAL_CONNECT_WAIT).ok()?;
+    stream.set_read_timeout(Some(SAYS_SECRET)).ok()?;
+    stream.set_write_timeout(Some(SAYS_SECRET)).ok()?;
+    stream.write_all(kept.secret.as_bytes()).ok()?;
+    let mut taken = [0u8; 1];
+    stream.read_exact(&mut taken).ok()?;
+    if taken[0] != 1 {
+        return None;
+    }
+    stream.write_all(&len.to_be_bytes()).ok()?;
+    stream.write_all(host_bytes).ok()?;
+    let mut status = [0u8; 1];
+    stream.read_exact(&mut status).ok()?;
+    if status[0] != 1 {
+        return None;
+    }
+    stream.set_read_timeout(None).ok()?;
+    stream.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
+    let (write, end) = (stream.try_clone().ok()?, stream.try_clone().ok()?);
+    Some(Line {
+        read: Box::new(stream),
+        write: Box::new(write),
+        hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
+        way: None,
+    })
+}
+
+/// Attempts to open a control [`Line`] to the paired computer configured in `peer_home`
+/// (`<alton_home>/hosts/<peer>`) over the local machine's running `altond` bidirectional peer link.
+pub fn dial_via_local_daemon(peer_home: &Path) -> Option<Line> {
+    let target = crate::dial::host_of(peer_home)?;
+    reach_peer_via_local_daemon(peer_home, &target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,10 +11,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     carrier::{
         ALPN, Open, Relays, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
-        default_public_relay_urls, endpoint, id_of, identity, public_client_endpoint, relays_of, resolve_address,
-        runtime, send_open,
+        cached_client_endpoint, default_public_relay_urls, id_of, identity, recover_client_endpoint, relays_of,
+        resolve_address, runtime, send_open,
     },
     doors::Way,
+    local::reach_peer_via_local_daemon,
     nearby, tailscale,
 };
 
@@ -161,12 +162,14 @@ struct FromHost {
     heard: tokio::sync::mpsc::Receiver<Vec<u8>>,
     rest: Vec<u8>,
     cursor: usize,
-    connection: iroh::endpoint::Connection,
+    connection_to_close: Option<iroh::endpoint::Connection>,
 }
 
 impl Drop for FromHost {
     fn drop(&mut self) {
-        self.connection.close(0u32.into(), b"bye");
+        if let Some(conn) = &self.connection_to_close {
+            conn.close(0u32.into(), b"bye");
+        }
     }
 }
 
@@ -209,6 +212,81 @@ struct Dialed {
     recv: iroh::endpoint::RecvStream,
     taken: bool,
     discovered_reach: Vec<String>,
+}
+
+pub(crate) fn line_from_quic_streams(
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+    dedicated_connection: Option<iroh::endpoint::Connection>,
+    ephemeral_ep_to_close: Option<iroh::Endpoint>,
+) -> Line {
+    let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    let (to_host, mut said) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut chunk = vec![0; 8192];
+        loop {
+            tokio::select! {
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                res = recv.read(&mut chunk) => match res {
+                    Ok(Some(read)) => {
+                        if heard.send(chunk[..read].to_vec()).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                },
+            }
+        }
+        let _ = recv.stop(0u32.into());
+        if let Some(ep) = ephemeral_ep_to_close {
+            ep.close().await;
+        }
+    });
+    let mut stop_send = stop_tx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = stop_send.changed() => {
+                    if changed.is_err() || *stop_send.borrow() {
+                        break;
+                    }
+                }
+                next = said.recv() => match next {
+                    Some(bytes) => {
+                        if send.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+            }
+        }
+        let _ = send.finish();
+    });
+    let way = dedicated_connection.as_ref().cloned().map(Way);
+    let for_hangup = dedicated_connection.clone();
+    let hang_up = move || {
+        let _ = stop_tx.send(true);
+        if let Some(conn) = &for_hangup {
+            conn.close(0u32.into(), b"bye");
+        }
+    };
+    Line {
+        read: Box::new(FromHost {
+            heard: from_host,
+            rest: Vec::new(),
+            cursor: 0,
+            connection_to_close: dedicated_connection,
+        }),
+        write: Box::new(ToHost(to_host)),
+        hang_up: Box::new(hang_up),
+        way,
+    }
 }
 
 async fn connect_control(
@@ -309,6 +387,16 @@ impl DialOptions {
             relay_only: false,
         }
     }
+    fn uses_custom_test_endpoint(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.test_relay_map.is_some() || self.test_lookup.is_some() || self.relay_only
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
 }
 
 async fn open_client_endpoint(
@@ -318,7 +406,7 @@ async fn open_client_endpoint(
     options: &DialOptions,
 ) -> anyhow::Result<iroh::Endpoint> {
     #[cfg(test)]
-    if options.test_relay_map.is_some() || options.test_lookup.is_some() || options.relay_only {
+    if options.uses_custom_test_endpoint() {
         use std::sync::Arc;
         let _ = rustls::crypto::ring::default_provider().install_default();
         let allow_tailnet = *relays == Relays::Tailscale;
@@ -338,12 +426,8 @@ async fn open_client_endpoint(
         }
         return Ok(builder.bind().await?);
     }
-    let _ = options;
-    if *relays == Relays::Public {
-        public_client_endpoint(key, with_lookup).await
-    } else {
-        endpoint(key, false, relays, None).await
-    }
+    let _ = (with_lookup, options);
+    cached_client_endpoint(key, relays).await
 }
 
 async fn await_race_winner(
@@ -421,8 +505,9 @@ where
         };
 
         let options = Arc::new(options);
+        let ephemeral_eps = options.uses_custom_test_endpoint();
         let to = resolve_address(&host, &reach).await.map_err(|_| DialError::Unpaired)?;
-        let primary_ep = open_client_endpoint(key.clone(), &relays, relays == Relays::Public, &options)
+        let primary_ep = open_client_endpoint(key.clone(), &relays, true, &options)
             .await
             .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
 
@@ -436,7 +521,24 @@ where
             _ => None,
         };
 
+        let mut upgraded_public_ep: Option<(usize, iroh::Endpoint)> = None;
         if winner.is_none() {
+            // Syncthing-style bidirectional peer fallback: if the local machine's `altond` already
+            // holds a reverse QUIC connection from `host` (e.g. PC -> Mac connected while Mac -> PC
+            // inbound relay/firewall is blocked), multiplex directly over that live connection.
+            let bridge_home = home_owned.clone();
+            let bridge_host = host.clone();
+            if let Ok(Some(bridged)) =
+                tokio::task::spawn_blocking(move || reach_peer_via_local_daemon(&bridge_home, &bridge_host)).await
+            {
+                race.abort_all();
+                if ephemeral_eps {
+                    let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
+                    let _ = detach_close_all_except(opened, None);
+                }
+                return Ok(bridged);
+            }
+
             let fallback_started = Instant::now();
             let lan_ep = primary_ep.clone();
             let lan_host = host.clone();
@@ -461,37 +563,39 @@ where
                     && allows_public_fallback(&relays)
                     && std::env::var_os("ALTON_DISABLE_PUBLIC_FALLBACK").is_none());
 
-            // Stage A: bind a dedicated clean Endpoint with empty RemoteStateActor paths so iroh
-            // genuinely awaits Pkarr/DNS address lookup rather than short-circuiting on cached paths.
+            // Reuse `primary_ep` whenever it is already in `Relays::Public` so we NEVER register two
+            // `Endpoint`s with the same `device.key` on any relay (`Status::SameEndpointIdConnected`).
+            // Only bind/fetch a single `Relays::Public` endpoint when upgrading from a non-relay mode
+            // (`Tailscale` / `Off`, where `primary_ep` uses `RelayMode::Disabled`).
             if can_use_public_fallback {
-                let key_a = key.clone();
-                let opts_a = options.clone();
-                let eps_a = endpoints.clone();
-                let slot = next_slot.fetch_add(1, Ordering::Relaxed);
-                let target_id = to.id;
-                race.spawn(async move {
-                    let discovery_ep = open_client_endpoint(key_a, &Relays::Public, true, &opts_a).await?;
-                    eps_a.lock().unwrap_or_else(|e| e.into_inner()).push((slot, discovery_ep.clone()));
-                    connect_candidate(discovery_ep, slot, iroh::EndpointAddr::new(target_id), Vec::new()).await
-                });
+                if relays == Relays::Public {
+                    upgraded_public_ep = Some((0, primary_ep.clone()));
+                } else if let Ok(pub_ep) = open_client_endpoint(key.clone(), &Relays::Public, true, &options).await {
+                    let slot = next_slot.fetch_add(1, Ordering::Relaxed);
+                    endpoints.lock().unwrap_or_else(|e| e.into_inner()).push((slot, pub_ep.clone()));
+                    upgraded_public_ep = Some((slot, pub_ep.clone()));
+                    let target_id = to.id;
+                    race.spawn(async move {
+                        connect_candidate(pub_ep, slot, iroh::EndpointAddr::new(target_id), Vec::new()).await
+                    });
+                }
             }
 
             let stage_a_budget = options.discovery_head_start.min(options.fallback_patience);
             winner = await_race_winner(&mut race, stage_a_budget).await;
 
-            // Stage B: if Pkarr/DNS itself is blocked or delayed across networks, probe each
-            // alternate public relay concurrently on its own separate Endpoint so no RemoteStateActor
-            // shares >1 connect and hung relays never serialize endpoint setup.
-            if winner.is_none() && can_use_public_fallback {
+            // Stage B: if Pkarr/DNS is blocked or delayed across networks, inject alternate public
+            // relay candidates onto the SAME single public `Endpoint` (`RemoteStateActor` Multipath)
+            // so hung relays never serialize setup AND `SameEndpointIdConnected` never evicts our key.
+            if winner.is_none()
+                && can_use_public_fallback
+                && let Some((pub_slot, pub_ep)) = &upgraded_public_ep
+            {
                 for url in alternate_relay_urls(&to, &options.relay_pool) {
-                    let key_b = key.clone();
-                    let opts_b = options.clone();
-                    let eps_b = endpoints.clone();
-                    let slot = next_slot.fetch_add(1, Ordering::Relaxed);
+                    let relay_ep = pub_ep.clone();
+                    let slot = *pub_slot;
                     let target_id = to.id;
                     race.spawn(async move {
-                        let relay_ep = open_client_endpoint(key_b, &Relays::Public, false, &opts_b).await?;
-                        eps_b.lock().unwrap_or_else(|e| e.into_inner()).push((slot, relay_ep.clone()));
                         let candidate = iroh::EndpointAddr::new(target_id).with_relay_url(url);
                         connect_candidate(relay_ep, slot, candidate, Vec::new()).await
                     });
@@ -509,18 +613,36 @@ where
 
         let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
         let Some(dialed) = winner else {
-            let _ = detach_close_all_except(opened, None);
+            if ephemeral_eps {
+                let _ = detach_close_all_except(opened, None);
+            } else {
+                recover_client_endpoint(&key, &relays, &primary_ep).await;
+                if let Some((slot, pub_ep)) = &upgraded_public_ep
+                    && *slot != 0
+                {
+                    recover_client_endpoint(&key, &Relays::Public, pub_ep).await;
+                }
+            }
+            let bridge_home = home_owned.clone();
+            let bridge_host = host_for_clear.clone();
+            if let Ok(Some(bridged)) =
+                tokio::task::spawn_blocking(move || reach_peer_via_local_daemon(&bridge_home, &bridge_host)).await
+            {
+                return Ok(bridged);
+            }
             return Err(DialError::Unreachable);
         };
 
-        let active_ep = detach_close_all_except(opened, Some(dialed.ep_index)).expect("winning endpoint index exists");
+        let active_ep = if ephemeral_eps { detach_close_all_except(opened, Some(dialed.ep_index)) } else { None };
 
-        let Dialed { connection, mut send, mut recv, taken, discovered_reach, .. } = dialed;
+        let Dialed { connection, send, recv, taken, discovered_reach, .. } = dialed;
         if !taken {
             connection.close(0u32.into(), b"bye");
-            tokio::spawn(async move {
-                active_ep.close().await;
-            });
+            if let Some(ep) = active_ep {
+                tokio::spawn(async move {
+                    ep.close().await;
+                });
+            }
             if awaiting_vouch || joining_until_ms.is_some_and(|until| now_ms() < until) {
                 return Err(DialError::Unreachable);
             }
@@ -531,33 +653,7 @@ where
         if awaiting_vouch || joining_until_ms.is_some() || healed != reach_for_clear {
             let _ = keep(&home_owned, &host_for_clear, &healed);
         }
-        let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-        let (to_host, mut said) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-        tokio::spawn(async move {
-            let mut chunk = vec![0; 8192];
-            while let Ok(Some(read)) = recv.read(&mut chunk).await {
-                if heard.send(chunk[..read].to_vec()).await.is_err() {
-                    break;
-                }
-            }
-            active_ep.close().await;
-        });
-        tokio::spawn(async move {
-            while let Some(bytes) = said.recv().await {
-                if send.write_all(&bytes).await.is_err() {
-                    break;
-                }
-            }
-        });
-        let way = Way(connection.clone());
-        let for_read = connection.clone();
-        let hang_up = move || connection.close(0u32.into(), b"bye");
-        Ok(Line {
-            read: Box::new(FromHost { heard: from_host, rest: Vec::new(), cursor: 0, connection: for_read }),
-            write: Box::new(ToHost(to_host)),
-            hang_up: Box::new(hang_up),
-            way: Some(way),
-        })
+        Ok(line_from_quic_streams(send, recv, Some(connection), active_ep))
     })
 }
 
@@ -1044,5 +1140,102 @@ mod tests {
         reader.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);
         assert!(!missed.load(Ordering::SeqCst), "concurrent reader observed missing or partial host.json");
+    }
+
+    #[test]
+    fn slow_relay_handshake_beyond_head_starts_completes_without_duplicate_same_key_relay_eviction() {
+        use iroh::{RelayMap, RelayUrl, address_lookup::memory::MemoryLookup};
+        use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+        use std::{pin::Pin, str::FromStr, sync::Arc};
+        use tokio::io::AsyncWriteExt;
+
+        struct SlowControlGate;
+        impl crate::Gate for SlowControlGate {
+            fn trusts(&self, _device: &DeviceId) -> bool {
+                std::thread::sleep(Duration::from_millis(90));
+                true
+            }
+            fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+                true
+            }
+            fn speak(
+                &self,
+                _device: DeviceId,
+                _hears: crate::Hears,
+                mut says: crate::Says,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async move {
+                    let _ = says.write_all(b"no-eviction").await;
+                    let _ = says.shutdown().await;
+                })
+            }
+            fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+                false
+            }
+        }
+
+        let spawn_relay = || {
+            runtime().block_on(async {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let mut cfg = ServerConfig::default();
+                cfg.relay = Some(RelayConfig::new("127.0.0.1:0".parse::<SocketAddr>().unwrap()));
+                let server = Server::spawn(cfg).await.expect("spawn local relay");
+                let url = RelayUrl::from_str(&format!("http://{}", server.http_addr().unwrap())).unwrap();
+                (server, url)
+            })
+        };
+
+        let (home_server, home_url) = spawn_relay();
+        let (other_server, other_url) = spawn_relay();
+
+        let host_dir = folder("slow-relay-host");
+        let client_dir = folder("slow-relay-client");
+        let listening = runtime()
+            .block_on(crate::listen(
+                &host_dir.join("host.key"),
+                Arc::new(SlowControlGate),
+                &crate::Relays::Own(home_url.to_string()),
+            ))
+            .expect("host listens on home_url");
+        let _ = runtime().block_on(listening.linked().reach());
+        let host_id = listening.linked().host.clone();
+
+        let _ = device_of(&client_dir).unwrap();
+        keep(&client_dir, &host_id, &[home_url.to_string(), crate::carrier::PUBLIC_RELAY_HINT.to_owned()]).unwrap();
+
+        let relay_map = RelayMap::from_iter([home_url.clone(), other_url.clone()]);
+        let mut line = dial_with_options(
+            &client_dir,
+            DialOptions {
+                head_start: Duration::from_millis(20),
+                discovery_head_start: Duration::from_millis(20),
+                fallback_patience: Duration::from_secs(3),
+                allow_public_upgrade: true,
+                relay_pool: vec![home_url.clone(), other_url.clone()],
+                test_relay_map: Some(relay_map),
+                test_lookup: Some(MemoryLookup::new()),
+                relay_only: true,
+            },
+            |_| None,
+        )
+        .expect("slow relay dial succeeds");
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut line.read, &mut got).unwrap();
+        assert_eq!(got, b"no-eviction");
+        drop(line);
+
+        let home_evictions = home_server.metrics().server.clients_inactive_added.get();
+        assert_eq!(
+            home_evictions, 0,
+            "dialing must never register multiple Endpoints with the same device.key on the same relay (got {home_evictions} SameEndpointIdConnected evictions)"
+        );
+
+        runtime().block_on(async {
+            listening.close().await;
+            let _ = home_server.shutdown().await;
+            let _ = other_server.shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&host_dir);
+        let _ = std::fs::remove_dir_all(&client_dir);
     }
 }

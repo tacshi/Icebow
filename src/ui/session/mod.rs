@@ -87,8 +87,7 @@ fn project_line(folders: &[SharedString]) -> SharedString {
 /// Whether `branch` is this session's own auto-created worktree branch (`<id>`, or legacy
 /// `wt/<id>` / `alton/<id>`).
 pub(crate) fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
-    !id.is_empty()
-        && (branch == id || branch.strip_prefix("wt/").or_else(|| branch.strip_prefix("alton/")) == Some(id))
+    !id.is_empty() && (branch == id || branch.strip_prefix("wt/").or_else(|| branch.strip_prefix("alton/")) == Some(id))
 }
 
 /// A custom or switched worktree branch that differs from the session's own auto-created branch.
@@ -106,8 +105,7 @@ fn row_name(face: &Face) -> SharedString {
     let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
-    let parts =
-        [face.title.as_str(), project.trim(), branch.as_str(), from, spoken(face.state), pinned, beside, muted];
+    let parts = [face.title.as_str(), project.trim(), branch.as_str(), from, spoken(face.state), pinned, beside, muted];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -499,9 +497,8 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .number_of_lines(1_u32)
         .flex_shrink(1.0)
         .min_w(px(0.0));
-    let own_worktree = move || {
-        face.with(|face| face.worktree_branch.as_deref().is_some_and(|b| is_own_worktree_branch(&face.id, b)))
-    };
+    let own_worktree =
+        move || face.with(|face| face.worktree_branch.as_deref().is_some_and(|b| is_own_worktree_branch(&face.id, b)));
     let id_branch = when(own_worktree, || icon(Icon::Branch, 11.0).flex_shrink_0());
     let id = view()
         .flex_row()
@@ -1210,5 +1207,89 @@ mod tests {
                 <= custom_row.bounds.origin.x.0 + custom_row.bounds.size.width.0,
             "custom branch stays within the 300px sidebar row"
         );
+    }
+
+    #[test]
+    fn stopped_selected_session_row_on_windows_fires_settle_from_hover_and_context_menu() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static HOVER_SETTLED: AtomicUsize = AtomicUsize::new(0);
+        static MENU_SETTLED: AtomicUsize = AtomicUsize::new(0);
+        static ROW_PRESSED: AtomicUsize = AtomicUsize::new(0);
+        HOVER_SETTLED.store(0, Ordering::SeqCst);
+        MENU_SETTLED.store(0, Ordering::SeqCst);
+        ROW_PRESSED.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn WindowsSettleHarness() -> impl IntoElement {
+            let w159 = move || Face {
+                state: SessionState::Stopped,
+                folders: vec!["Leaflet".into()],
+                id: "w159".into(),
+                worktree_branch: Some("alton/w159".into()),
+                from: None,
+                title: "Fix W1174 Issues On RockyMac".into(),
+                computer: "This PC".into(),
+                agents: vec!["Antigravity".into()],
+                when: "1d".into(),
+                settles: true,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let swipes =
+                    RowSwipes { open_row: signal(None), leading: Rc::new(|| None), trailing: Rc::new(Vec::new) };
+                let row = SessionRow(w159).listed_with_swipes(
+                    "session-w159",
+                    || true,
+                    || {
+                        ROW_PRESSED.fetch_add(1, Ordering::SeqCst);
+                    },
+                    || {
+                        HOVER_SETTLED.fetch_add(1, Ordering::SeqCst);
+                    },
+                    Some(swipes),
+                );
+                let wrapped = offering(
+                    row,
+                    || {
+                        vec![
+                            Act { key: "pin", name: "Pin", symbol: "pin" },
+                            Act { key: "settle", name: "Settle", symbol: "checkmark.circle" },
+                            Act { key: "archive", name: "Archive", symbol: "archivebox" },
+                        ]
+                    },
+                    |key| {
+                        if key == "settle" {
+                            MENU_SETTLED.fetch_add(1, Ordering::SeqCst);
+                        }
+                    },
+                );
+                view().flex_1().w(px(300.0)).p_2().child(wrapped)
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<WindowsSettleHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(320.0), Points(240.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w159").unwrap();
+
+        // 1) Hovering the selected Stopped row reveals the Settle icon button and pressing it fires on_settle.
+        app.hover("id:session-w159").unwrap();
+        app.press("label:Settle").unwrap();
+        assert_eq!(HOVER_SETTLED.load(Ordering::SeqCst), 1, "hover Settle icon button must fire on_settle on Windows");
+
+        // 2) Right-clicking the row opens the context menu and selecting Settle fires on_act("settle").
+        app.right_click("id:session-w159").unwrap();
+        app.wait_for("text:/^Settle$/").unwrap();
+        app.press("text:/^Settle$/").unwrap();
+        assert_eq!(MENU_SETTLED.load(Ordering::SeqCst), 1, "context menu Settle must fire on_act on Windows");
     }
 }

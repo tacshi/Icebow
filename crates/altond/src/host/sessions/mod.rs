@@ -737,6 +737,31 @@ impl Sessions {
         Ok(())
     }
 
+    pub(super) fn settle_explicit(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        self.ci.forget(session);
+        let _ = self.ci.dismiss_pr_offer(session);
+        let (newly_settled, settled, should_clear) = {
+            let mut store = self.store();
+            let was_settled = store.is_settled_or_archived(session).unwrap_or(false);
+            let event = store.settle_explicit(session)?;
+            let clear = event.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
+            (!was_settled && event.is_some(), event, clear)
+        };
+        if let Some(event) = settled {
+            self.terminals.forget(session);
+            self.tell(Change::Shell(event));
+            if newly_settled {
+                self.plugins.emit_hook("session.settled", Some(session), json!({ "session": session.0 }));
+            }
+        }
+        if should_clear {
+            self.settle_role_children(session);
+            self.clear_worktrees(session);
+            self.cascade_settle_children(session);
+        }
+        Ok(())
+    }
+
     /// Settles `session` only if it is a resting pure-helper session (no running background tasks,
     /// no pending CI/PR offers, and no human-authored turns), then cascades to its own children.
     pub(super) fn settle_helper(self: &Arc<Self>, session: &SessionId) -> Result<()> {

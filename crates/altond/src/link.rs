@@ -25,6 +25,10 @@ impl Gate for OnLink {
     fn opens(&self, device: &DeviceId, port: u16) -> bool {
         self.0.trusts(device) && (self.0.serves(port) || (port >= 1024 && self.0.allows_tunnels()))
     }
+
+    fn peer_present(&self, device: &DeviceId, came: bool) {
+        self.0.present(device, came);
+    }
 }
 
 pub(crate) async fn listen(host: Arc<Host>, terminals: Arc<Terminals>, relays: &Relays) -> Result<Listening> {

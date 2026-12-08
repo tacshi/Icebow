@@ -337,3 +337,61 @@ fn a_large_history_arrives_as_one_complete_snapshot_even_after_reconnecting() {
     assert_eq!(snapshot.len(), 321);
     assert_eq!(snapshot[0].title, title);
 }
+
+#[test]
+fn manual_settle_reconciles_stopped_or_desynced_sessions_and_refuses_running_ones() {
+    let home = home("manual-settle");
+    let first = host(&home, 5_000);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    // 1) Attempting to settle a live Running session surfaces `Update::Refused` (never silently dropped).
+    client.send("Still running work", &[], None, None);
+    let live = sessions_when(&updates, |s| s.iter().any(|x| x.state == SessionState::Running));
+    let w1 = live[0].id.clone();
+    assert!(client.settle(&w1));
+    let refused = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(refused.contains("going"), "unexpected refusal message: {refused}");
+    drop(client);
+    drop(first);
+
+    // 2) Seed a session with a non-standard resting state ('interrupted') that maps to
+    // `SessionState::Stopped` (`settled = 0`) and an already-settled session (`settled = 1`),
+    // then verify manual `Call::Settle` settles `w2` and re-emits `Update::Sessions` for `w3`.
+    {
+        let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO sessions (id, title, state, says, updated_ms, settled, archived)
+             VALUES (2, 'Fix W1174 Issues On RockyMac', 'interrupted', 'Stopped', 100, 0, 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions (id, title, state, says, updated_ms, settled, archived)
+             VALUES (3, 'Already settled in DB', 'stopped', 'Stopped', 90, 1, 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let _second = host(&home, 5);
+    let (client2, updates2) = device(&home);
+    connected(&updates2);
+    let initial = sessions_when(&updates2, |s| s.iter().any(|x| x.id.0 == "w2"));
+    let w2_summary = initial.iter().find(|x| x.id.0 == "w2").unwrap();
+    assert_eq!(w2_summary.state, SessionState::Stopped);
+    assert!(!w2_summary.settled);
+
+    assert!(client2.settle(&alton_proto::SessionId("w2".into())));
+    let after_w2 = sessions_when(&updates2, |s| s.iter().any(|x| x.id.0 == "w2" && x.settled));
+    assert!(after_w2.iter().any(|x| x.id.0 == "w2" && x.settled));
+
+    assert!(client2.settle(&alton_proto::SessionId("w3".into())));
+    until(&updates2, |update| match update {
+        Update::Sessions(s) if s.first().is_some_and(|x| x.id.0 == "w3" && x.settled) => Some(()),
+        _ => None,
+    });
+}

@@ -548,6 +548,21 @@ impl Connection {
                 | Call::GitHubCiLogs { .. }
                 | Call::GitHubRequestApproval { .. }
                 | Call::StartDevServer { .. }
+                | Call::ConfigureRole { .. }
+                | Call::ProposePlugin { .. }
+                | Call::AddPlugin { .. }
+                | Call::AddMcpPlugin { .. }
+                | Call::RemovePlugin { .. }
+                | Call::ReloadPlugin { .. }
+                | Call::SetPluginEnabled { .. }
+                | Call::SetPluginConfig { .. }
+                | Call::QueryPluginSource { .. }
+                | Call::PluginCardAction { .. }
+                | Call::PluginCall { .. }
+                | Call::PluginToolCall { .. }
+                | Call::UninstallAgent { .. }
+                | Call::SignOutAgent { .. }
+                | Call::UseResetTicket { .. }
         )
     }
 

@@ -28,6 +28,7 @@ const REFUSED: &str = "refused:";
 const DISOWN: &str = "disown:";
 const DISOWN_AGAIN: Duration = Duration::from_secs(60);
 const VOUCH_AGAIN: Duration = Duration::from_secs(15);
+const PEER_LINK_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingVouch {
@@ -55,6 +56,8 @@ pub(super) struct Pairing {
     disowning: AtomicBool,
     vouching: AtomicBool,
     vouch_notify: Arc<tokio::sync::Notify>,
+    peer_linking: AtomicBool,
+    peer_notify: Arc<tokio::sync::Notify>,
 }
 
 fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
@@ -73,6 +76,8 @@ impl Pairing {
             disowning: AtomicBool::new(false),
             vouching: AtomicBool::new(false),
             vouch_notify: Arc::new(tokio::sync::Notify::new()),
+            peer_linking: AtomicBool::new(false),
+            peer_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -98,6 +103,8 @@ impl Pairing {
         self.tell(Change::Settings);
         self.refresh_tailscale(true);
         self.vouch_later();
+        self.maintain_peer_links();
+        self.peer_notify.notify_one();
     }
 
     pub(super) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
@@ -245,12 +252,14 @@ impl Pairing {
         let screen = alton_link::pair_with(&folder, host, reach, name.trim())?;
         alton_link::keep_screen(&folder, asking);
         self.tell_devices();
+        self.peer_notify.notify_one();
         Ok(screen)
     }
 
     pub(super) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
         self.store().trust(device, name.trim())?;
         self.tell_devices();
+        self.peer_notify.notify_one();
         Ok(())
     }
 
@@ -260,15 +269,32 @@ impl Pairing {
         Ok(json!({ "code": invitation.code.digits(), "long": invitation.long.to_text() }))
     }
 
+    fn trusts_paired_host(&self, device: &DeviceId) -> bool {
+        let host_id = HostId(device.0.clone());
+        if !alton_link::valid_host(&host_id) {
+            return false;
+        }
+        let folder = alton_link::other(self.shared.home(), &host_id);
+        if alton_link::awaiting_vouch(&folder) || alton_link::host_of(&folder).as_ref() != Some(&host_id) {
+            return false;
+        }
+        let Some(screen) = alton_link::screen_of(&folder) else {
+            return false;
+        };
+        self.store().trusts(&screen).unwrap_or(false)
+    }
+
     pub(super) fn trusts(&self, device: &DeviceId) -> bool {
-        self.store().trusts(device).unwrap_or(false)
+        self.store().trusts(device).unwrap_or(false) || self.trusts_paired_host(device)
     }
 
     pub(super) fn devices(&self) -> Result<Vec<Device>> {
         let here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut devices = self.store().devices()?;
         for device in &mut devices {
-            device.here = here.contains_key(&device.id);
+            let host_here = vouch::computer_screened_by(self.shared.home(), &device.id)
+                .is_some_and(|computer| here.contains_key(&DeviceId(computer.0)));
+            device.here = here.contains_key(&device.id) || host_here;
         }
         Ok(devices)
     }
@@ -324,6 +350,9 @@ impl Pairing {
         }
         self.forget_vouched(device)?;
         if let Some(computer) = vouch::computer_screened_by(self.shared.home(), device) {
+            if let Some(linked) = self.linked_ref() {
+                linked.disconnect(&DeviceId(computer.0.clone()));
+            }
             let folder = alton_link::other(self.shared.home(), &computer);
             let _ = std::fs::remove_dir_all(&folder);
             let vouched: Vec<DeviceId> = self
@@ -406,6 +435,7 @@ impl Pairing {
                 self.store().set(&pending_key, &payload)?;
                 self.vouch_notify.notify_one();
                 self.vouch_later();
+                self.peer_notify.notify_one();
                 Ok((true, fresh_reach))
             }
         }
@@ -541,6 +571,40 @@ impl Pairing {
                     continue;
                 }
                 tokio::time::sleep(DISOWN_AGAIN).await;
+            }
+        });
+    }
+
+    /// Maintains Syncthing-style bidirectional peer connections (`Open::Reverse`) to paired
+    /// computers so whichever side can dial out (`PC -> Mac` or `Mac -> PC`) makes both computers
+    /// reachable in both directions without needing two independent inbound relays/holes.
+    fn maintain_peer_links(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        if self.peer_linking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        handle.spawn(async move {
+            loop {
+                if let Some(linked) = host.linked_ref() {
+                    let computers = host.computers();
+                    let mut attempts = tokio::task::JoinSet::new();
+                    for computer in computers {
+                        let folder = alton_link::other(host.shared.home(), &computer.id);
+                        if alton_link::awaiting_vouch(&folder) {
+                            continue;
+                        }
+                        let linked = linked.clone();
+                        attempts.spawn(async move {
+                            let _ = linked.ensure_peer_link(&computer.id, &computer.reach).await;
+                        });
+                    }
+                    while attempts.join_next().await.is_some() {}
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(PEER_LINK_EVERY) => {}
+                    _ = host.peer_notify.notified() => {}
+                }
             }
         });
     }
