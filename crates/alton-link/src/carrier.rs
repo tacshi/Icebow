@@ -405,6 +405,18 @@ pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) ->
     Ok(builder.bind().await?)
 }
 
+/// Binds a throwaway relay-only [`Endpoint`] with a fresh key, for checking whether a host is
+/// reachable through its relay the way a remote computer would reach it.
+pub(crate) async fn relay_probe_endpoint(relays: &Relays) -> Result<Endpoint> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Ok(Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::generate())
+        .relay_mode(relays.mode())
+        .clear_ip_transports()
+        .bind()
+        .await?)
+}
+
 type ClientEndpointPool = std::sync::Mutex<std::collections::HashMap<([u8; 32], String), Endpoint>>;
 
 fn client_endpoint_pool() -> &'static ClientEndpointPool {

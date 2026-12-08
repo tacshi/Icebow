@@ -69,6 +69,8 @@ const OPEN_WAIT: Duration = Duration::from_secs(10);
 const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
 const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
 const PROBE_CONNECT_WAIT: Duration = Duration::from_secs(3);
+const SELF_PROBE_ONLINE: Duration = Duration::from_secs(15);
+const SELF_PROBE_WAIT: Duration = Duration::from_secs(15);
 const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
@@ -102,6 +104,33 @@ impl Linked {
     /// Whether the underlying iroh endpoint currently has an active, established connection to at least one relay.
     pub fn has_connected_relay(&self) -> bool {
         carrier::has_connected_relay(&self.endpoint)
+    }
+
+    /// Whether a stranger can reach this host through the relay it believes it is homed on.
+    ///
+    /// `home_relay_status` only reports this endpoint's side of the relay session. When another
+    /// process registers the same key, `iroh-relay` deactivates this session with
+    /// `SameEndpointIdConnected` but keeps answering its pings, so the endpoint still reports
+    /// connected while every packet for this host goes elsewhere. This dials the host from a fresh
+    /// relay-only endpoint, as a remote computer would. Returns `None` when the answer is unknown:
+    /// no connected home relay, or the probe could not reach a relay itself.
+    pub async fn reachable_through_relay(&self) -> Option<bool> {
+        let home = carrier::connected_relay_urls(&self.endpoint).into_iter().next()?;
+        let probe = carrier::relay_probe_endpoint(&self.relays).await.ok()?;
+        let reached = if tokio::time::timeout(SELF_PROBE_ONLINE, probe.online()).await.is_err() {
+            None
+        } else {
+            let to = iroh::EndpointAddr::new(self.endpoint.id()).with_relay_url(home);
+            match tokio::time::timeout(SELF_PROBE_WAIT, probe.connect(to, ALPN)).await {
+                Ok(Ok(connection)) => {
+                    connection.close(0u32.into(), b"probe");
+                    Some(true)
+                }
+                _ => Some(false),
+            }
+        };
+        probe.close().await;
+        reached
     }
 
     /// Number of currently connected trusted remote devices on this link.
@@ -832,6 +861,51 @@ mod tests {
             assert!(recovered.linked().has_connected_relay(), "freshly rebound listener must attach to live relay");
 
             recovered.close().await;
+            let _ = server.shutdown().await;
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn self_probe_catches_a_relay_session_taken_over_by_another_process_with_the_same_key() {
+        let dir = std::env::temp_dir().join(format!("alton-listen-twin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        carrier::runtime().block_on(async {
+            let mut cfg = ServerConfig::default();
+            cfg.relay = Some(RelayConfig::new("127.0.0.1:0".parse::<SocketAddr>().unwrap()));
+            let server = Server::spawn(cfg).await.expect("spawn live relay");
+            let relays = Relays::Own(format!("http://{}", server.http_addr().unwrap()));
+
+            let listening = listen(&dir.join("host.key"), Arc::new(NoopGate), &relays).await.unwrap();
+            let linked = listening.linked();
+            let _ = linked.reach().await;
+            assert_eq!(linked.reachable_through_relay().await, Some(true));
+
+            // A second process with the same key registers on the relay: the relay routes to it and
+            // only deactivates the listener's session, which keeps answering pings.
+            let twin = carrier::endpoint(carrier::identity(&dir.join("host.key")).unwrap(), false, &relays, None)
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), twin.online()).await.expect("twin online");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(linked.has_connected_relay(), "the displaced session still reports connected");
+            assert_eq!(linked.reachable_through_relay().await, Some(false));
+
+            twin.close().await;
+            let mut back = false;
+            for _ in 0..40 {
+                if linked.reachable_through_relay().await == Some(true) {
+                    back = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            assert!(back, "the listener is reachable again once the twin leaves the relay");
+
+            listening.close().await;
             let _ = server.shutdown().await;
         });
 
