@@ -123,6 +123,67 @@ async fn asked_to_stop() -> Result<()> {
 const LINK_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const LINK_RETRY_MAX: Duration = Duration::from_secs(30);
 const LINK_HEALTH_INTERVAL: Duration = Duration::from_secs(30);
+/// Health ticks between self-probes through the home relay (4 x 30s = every 2 minutes).
+const RELAY_PROBE_TICKS: u32 = 4;
+/// Consecutive failed self-probes before the link re-listens.
+const RELAY_PROBE_FAILURES: u32 = 2;
+
+/// Counts consecutive failed self-probes; says whether the link should re-listen.
+fn relay_probe_says_relisten(reached: Option<bool>, failures: &mut u32) -> bool {
+    match reached {
+        Some(true) => *failures = 0,
+        Some(false) => *failures = failures.saturating_add(1),
+        None => {}
+    }
+    if *failures >= RELAY_PROBE_FAILURES {
+        *failures = 0;
+        return true;
+    }
+    false
+}
+
+/// Dials this host through its own relay now and then, as a remote computer would, to catch a
+/// relay session that still reports connected but no longer receives anything.
+#[derive(Default)]
+struct RelayProbe {
+    running: Option<tokio::task::JoinHandle<Option<bool>>>,
+    ticks: u32,
+    failures: u32,
+}
+
+impl RelayProbe {
+    /// Collects a finished probe and starts the next when due. Returns whether to re-listen.
+    async fn on_tick(&mut self, linked: &alton_link::Linked) -> bool {
+        if self.running.as_ref().is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(done) = self.running.take()
+        {
+            let reached = done.await.ok().flatten();
+            if reached == Some(false) {
+                host_log!("link could not be reached through its own relay");
+            }
+            if relay_probe_says_relisten(reached, &mut self.failures) {
+                self.reset();
+                return true;
+            }
+        }
+        self.ticks = self.ticks.saturating_add(1);
+        let relayed = matches!(linked.relays(), alton_link::Relays::Public | alton_link::Relays::Own(_));
+        if self.running.is_none() && self.ticks >= RELAY_PROBE_TICKS && relayed && linked.has_connected_relay() {
+            self.ticks = 0;
+            let linked = linked.clone();
+            self.running = Some(tokio::spawn(async move { linked.reachable_through_relay().await }));
+        }
+        false
+    }
+
+    fn reset(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.abort();
+        }
+        self.ticks = 0;
+        self.failures = 0;
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StrandedLinkAction {
@@ -191,6 +252,7 @@ fn supervise_link(
             InitialLink::Tried(None) => (None, Some(LINK_RETRY_INITIAL)),
         };
         let mut unrelayed_checks = 0u32;
+        let mut relay_probe = RelayProbe { ticks: RELAY_PROBE_TICKS - 1, ..RelayProbe::default() };
         let mut health_tick =
             tokio::time::interval_at(tokio::time::Instant::now() + LINK_HEALTH_INTERVAL, LINK_HEALTH_INTERVAL);
         health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -227,12 +289,17 @@ fn supervise_link(
                     let action = {
                         let Some(listening) = current.as_ref() else { continue };
                         let linked = listening.linked();
-                        evaluate_link_health(
+                        let action = evaluate_link_health(
                             linked.relays(),
                             linked.has_connected_relay(),
                             linked.active_connections(),
                             &mut unrelayed_checks,
-                        )
+                        );
+                        if relay_probe.on_tick(&linked).await && action == StrandedLinkAction::Healthy {
+                            StrandedLinkAction::Relisten
+                        } else {
+                            action
+                        }
                     };
                     match action {
                         StrandedLinkAction::Healthy => {}
@@ -242,6 +309,7 @@ fn supervise_link(
                             }
                         }
                         StrandedLinkAction::Relisten => {
+                            relay_probe.reset();
                             let wanted = relays_of(fixed_relays.clone(), &host);
                             if let Some(previous) = current.take() {
                                 previous.close().await;
@@ -272,6 +340,7 @@ fn supervise_link(
                         previous.close().await;
                     }
                     unrelayed_checks = 0;
+                    relay_probe.reset();
                     match link::listen(host.clone(), terminals.clone(), &next).await {
                         Ok(listening) => {
                             current = Some(listening);
@@ -410,8 +479,20 @@ mod tests {
 
     use super::{
         LINK_RETRY_INITIAL, LINK_RETRY_MAX, StrandedLinkAction, evaluate_link_health, next_link_retry_delay,
-        utc_timestamp,
+        relay_probe_says_relisten, utc_timestamp,
     };
+
+    #[test]
+    fn two_failed_relay_self_probes_in_a_row_relisten_and_unknown_results_change_nothing() {
+        let mut failures = 0;
+        assert!(!relay_probe_says_relisten(Some(false), &mut failures));
+        assert!(!relay_probe_says_relisten(None, &mut failures));
+        assert!(relay_probe_says_relisten(Some(false), &mut failures));
+        assert_eq!(failures, 0);
+        assert!(!relay_probe_says_relisten(Some(false), &mut failures));
+        assert!(!relay_probe_says_relisten(Some(true), &mut failures));
+        assert!(!relay_probe_says_relisten(Some(false), &mut failures));
+    }
 
     #[test]
     fn utc_timestamp_formats_known_instants() {

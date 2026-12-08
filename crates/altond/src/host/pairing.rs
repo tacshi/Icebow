@@ -585,6 +585,8 @@ impl Pairing {
         }
         let host = self.clone();
         handle.spawn(async move {
+            // Last outcome per computer, so host.log records each change and not every attempt.
+            let mut linked_last: HashMap<HostId, &'static str> = HashMap::new();
             loop {
                 if let Some(linked) = host.linked_ref() {
                     let computers = host.computers();
@@ -594,12 +596,28 @@ impl Pairing {
                         if alton_link::awaiting_vouch(&folder) {
                             continue;
                         }
+                        if !host.trusts(&DeviceId(computer.id.0.clone())) {
+                            if linked_last.insert(computer.id.clone(), "untrusted") != Some("untrusted") {
+                                crate::host_log!(
+                                    "peer link to {} skipped: this host does not trust that computer's key",
+                                    computer.name
+                                );
+                            }
+                            continue;
+                        }
                         let linked = linked.clone();
                         attempts.spawn(async move {
-                            let _ = linked.ensure_peer_link(&computer.id, &computer.reach).await;
+                            let up = linked.ensure_peer_link(&computer.id, &computer.reach).await;
+                            (computer, up)
                         });
                     }
-                    while attempts.join_next().await.is_some() {}
+                    while let Some(attempt) = attempts.join_next().await {
+                        let Ok((computer, up)) = attempt else { continue };
+                        let now = if up { "up" } else { "down" };
+                        if linked_last.insert(computer.id.clone(), now) != Some(now) {
+                            crate::host_log!("peer link to {} is {now}", computer.name);
+                        }
+                    }
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(PEER_LINK_EVERY) => {}
