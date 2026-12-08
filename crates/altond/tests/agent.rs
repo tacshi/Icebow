@@ -683,6 +683,21 @@ fn antigravity_runs_routine_commit_push_and_pr_create_without_asking_but_still_a
     );
 }
 
+#[test]
+fn antigravity_lazy_mcp_claims_auto_allow_without_cards_while_other_servers_still_prompt() {
+    let (_home, _host, device, updates, storefront) = bench("lazy-mcp-claim");
+    let run = "Call lazy MCP as Antigravity asks:\n\
+               alton:claim:split\n\
+               alton:release_claim:inline\n\
+               github:claim:split";
+    device.send(run, std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let other = asked(&updates, &session);
+    assert_eq!(other.what.as_deref(), Some("MCP Tool claim"), "only the non-Alton MCP server prompts");
+    assert!(device.choose(&session, &other.id, "deny"));
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told allow, then allow, then deny.");
+}
+
 /// A session set to plan mode, whose agent then asks to carry out its plan in its second turn.
 fn propose(device: &Client, updates: &Receiver<Update>, project: &Project) -> (SessionId, Request) {
     device.send("Look around", std::slice::from_ref(&project.id), None, None);

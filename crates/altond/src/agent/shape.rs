@@ -1323,6 +1323,15 @@ mod tests {
         let named = json!({ "claudeCode": { "toolName": "mcp__alton__list_computers" } });
         let by_name = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "List computers", "kind": "other", "rawInput": { "all": true }, "_meta": named });
         assert_eq!(turn.shown(&by_name), [Shown::Busy(Some("Looking at your computers\u{2026}".into()))]);
+        let lazy_claim = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t3",
+            "name": "call_mcp_tool",
+            "title": "MCP Tool claim",
+            "kind": "other",
+            "rawInput": { "ServerName": "alton", "ToolName": "claim", "Arguments": { "what": "the screen", "why": "check UI" } }
+        });
+        assert_eq!(turn.shown(&lazy_claim), [Shown::Busy(Some("Claiming it\u{2026}".into()))]);
     }
 
     #[test]

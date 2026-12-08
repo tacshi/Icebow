@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
@@ -965,6 +966,99 @@ fn decide_empty_prompt_end(
     EmptyPromptEnd::Finish
 }
 
+const MAX_TRACKED_TOOL_CALLS: usize = 256;
+
+/// Remembers recent in-flight `tool_call` / `tool_call_update` payloads by `toolCallId` so that a
+/// subsequent `session/request_permission` whose `toolCall` omits `name`, `rawInput`, `args`, or
+/// `_meta` still has full context for auto-allow, Guardian, and request formatting.
+#[derive(Default)]
+struct ToolCalls {
+    by_id: HashMap<String, Value>,
+    order: VecDeque<String>,
+}
+
+impl ToolCalls {
+    fn record(&mut self, update: &Value) {
+        if !matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")) {
+            return;
+        }
+        let Some(id) = update["toolCallId"].as_str() else { return };
+        if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+            self.by_id.remove(id);
+            if self.order.len() > MAX_TRACKED_TOOL_CALLS * 2 {
+                self.order.retain(|known| self.by_id.contains_key(known));
+            }
+            return;
+        }
+        if !self.by_id.contains_key(id) {
+            self.by_id.insert(id.to_owned(), json!({}));
+            self.order.push_back(id.to_owned());
+            while self.by_id.len() > MAX_TRACKED_TOOL_CALLS {
+                let Some(oldest) = self.order.pop_front() else { break };
+                self.by_id.remove(&oldest);
+            }
+        }
+        let Some(entry) = self.by_id.get_mut(id).and_then(Value::as_object_mut) else { return };
+        for key in ["name", "kind", "title"] {
+            if let Some(val) = update[key].as_str().filter(|val| !val.is_empty()) {
+                entry.insert(key.to_owned(), Value::String(val.to_owned()));
+            }
+        }
+        for key in ["rawInput", "args"] {
+            if update[key].as_object().is_some_and(|map| !map.is_empty()) {
+                entry.insert(key.to_owned(), update[key].clone());
+            }
+        }
+        if let Some(meta) = update["_meta"].as_object() {
+            let target = entry.entry("_meta".to_owned()).or_insert_with(|| json!({}));
+            if let Some(target) = target.as_object_mut() {
+                for (k, v) in meta {
+                    target.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    fn enrich<'a>(&self, params: &'a Value) -> Cow<'a, Value> {
+        let Some(cached) = params["toolCall"]["toolCallId"].as_str().and_then(|id| self.by_id.get(id)) else {
+            return Cow::Borrowed(params);
+        };
+        let Some(cached) = cached.as_object() else {
+            return Cow::Borrowed(params);
+        };
+        let mut enriched = params.clone();
+        let Some(call) = enriched["toolCall"].as_object_mut() else {
+            return Cow::Borrowed(params);
+        };
+        for key in ["name", "kind", "title"] {
+            let missing = call.get(key).and_then(Value::as_str).is_none_or(str::is_empty);
+            if missing && let Some(val) = cached.get(key) {
+                call.insert(key.to_owned(), val.clone());
+            }
+        }
+        for key in ["rawInput", "args"] {
+            let missing = !call.get(key).and_then(Value::as_object).is_some_and(|map| !map.is_empty());
+            if missing && let Some(val) = cached.get(key) {
+                call.insert(key.to_owned(), val.clone());
+            }
+        }
+        if let Some(meta) = cached.get("_meta").and_then(Value::as_object) {
+            let target = call.entry("_meta".to_owned()).or_insert_with(|| json!({}));
+            if let Some(target) = target.as_object_mut() {
+                for (k, v) in meta {
+                    target.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        Cow::Owned(enriched)
+    }
+
+    fn clear(&mut self) {
+        self.by_id.clear();
+        self.order.clear();
+    }
+}
+
 struct Runner<F> {
     command: Vec<String>,
     start: Start,
@@ -978,6 +1072,7 @@ struct Runner<F> {
     choosing: Option<Choosing>,
     tasks: Tasks,
     ran: Ran,
+    tool_calls: ToolCalls,
     waiting: VecDeque<Said>,
     steering: HashMap<u64, Said>,
     follow: VecDeque<Said>,
@@ -1088,6 +1183,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.stopping = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
+        self.tool_calls.clear();
         if let Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } =
             std::mem::replace(&mut self.doing, Doing::Idle)
         {
@@ -1122,6 +1218,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.cancelling_guesser = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
+        self.tool_calls.clear();
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
             (self.did)(self.last, Did::Tasks(Vec::new()));
@@ -1330,6 +1427,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.stopping = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
+        self.tool_calls.clear();
         self.start.words.clear();
         self.doing =
             Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::new(self.start.words.clone()) };
@@ -1397,6 +1495,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Some(id) if main.is_some_and(|main| main != id) => return,
             _ => {}
         }
+        self.tool_calls.record(update);
         let aside = self.aside();
         let can_wake = matches!(self.doing, Doing::Idle | Doing::Guessing { state: Guess::Waiting(_), .. })
             || (aside && matches!(self.doing, Doing::Guessing { .. }));
@@ -1489,6 +1588,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
             return wire(&mut self.session)?.send(cancelled).await;
         }
+        let enriched = self.tool_calls.enrich(params);
+        let params = enriched.as_ref();
         if self.start.read_only {
             let mut roots = self.start.folders.clone();
             roots.push(self.start.outbox.clone());
@@ -1998,6 +2099,7 @@ pub(super) async fn run(
         choosing: None,
         tasks: Tasks::default(),
         ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
         waiting: VecDeque::new(),
         steering: HashMap::new(),
         follow: VecDeque::new(),
@@ -2226,5 +2328,68 @@ mod tests {
             EmptyPromptEnd::Failed(msg) if msg.contains("turn was cancelled")
         ));
         assert_eq!(decide_empty_prompt_end(&ended, false, None, 0), EmptyPromptEnd::Finish);
+    }
+
+    #[test]
+    fn permission_request_inherits_tool_call_context_for_lazy_alton_mcp_auto_allow() {
+        let mut tracked = ToolCalls::default();
+        tracked.record(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_claim_1",
+            "name": "call_mcp_tool",
+            "kind": "other",
+            "title": "MCP Tool claim",
+            "status": "pending",
+            "rawInput": {
+                "ServerName": "alton",
+                "ToolName": "claim",
+                "Arguments": { "what": "the screen", "why": "capture" }
+            }
+        }));
+        tracked.record(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_other_1",
+            "name": "call_mcp_tool",
+            "kind": "other",
+            "title": "MCP Tool claim",
+            "status": "pending",
+            "rawInput": {
+                "ServerName": "github",
+                "ToolName": "claim",
+                "Arguments": {}
+            }
+        }));
+
+        let allowed = Allowed::new(Vec::new());
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+
+        // Minimal permission request (exact shape seen in Antigravity: only toolCallId + title).
+        let alton_perm = json!({
+            "toolCall": { "toolCallId": "call_claim_1", "title": "MCP Tool claim", "kind": "other" },
+            "options": options
+        });
+        assert_eq!(unasked(&alton_perm, &allowed, false), None, "raw minimal payload lacks server proof");
+        let enriched = tracked.enrich(&alton_perm);
+        assert_eq!(unasked(&enriched, &allowed, false), Some(&json!("allow")));
+
+        // Another MCP server's `claim` tool still prompts.
+        let other_perm = json!({
+            "toolCall": { "toolCallId": "call_other_1", "title": "MCP Tool claim", "kind": "other" },
+            "options": options
+        });
+        let enriched_other = tracked.enrich(&other_perm);
+        assert_eq!(unasked(&enriched_other, &allowed, false), None);
+
+        // Completing a tool call prunes it from the tracker.
+        tracked.record(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_claim_1",
+            "status": "completed"
+        }));
+        let after_done = tracked.enrich(&alton_perm);
+        assert_eq!(unasked(&after_done, &allowed, false), None);
     }
 }
