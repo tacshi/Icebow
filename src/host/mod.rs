@@ -438,8 +438,29 @@ struct Fleeting {
 
 const STARTING_ID: &str = "__starting__";
 
+/// Stable identity for the currently shown session view. Stays constant across the optimistic
+/// start -> real `SessionId` handoff so the mobile `NavStack` and desktop pane do not remount
+/// or slide a second time when the host assigns the real id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ShownPage {
+    Session(SessionId),
+    Started(u64),
+}
+
+impl ShownPage {
+    pub(crate) fn key(&self, host: Host) -> String {
+        match self {
+            Self::Session(id) => format!("{}/{}", host.place().home().display(), id.0),
+            Self::Started(seq) => format!("{}/{STARTING_ID}:{seq}", host.place().home().display()),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct PendingStart {
+    /// Monotonic sequence identifying this optimistic start's page so it keeps the same
+    /// `NavPage` / pane identity once the host assigns the real `SessionId`.
+    seq: u64,
     /// Set once the host answers with `Update::Started(id)`, until `Update::Sessions` includes `id`.
     session: Option<SessionId>,
     summary: SessionSummary,
@@ -450,11 +471,13 @@ struct PendingStart {
 }
 
 /// Applies `Update::Started(session)` to any pending optimistic start, returning whether the UI
-/// should open `session`.
+/// should open `session` and, when the optimistic start was still shown, the page sequence that
+/// should remain attached to `session`.
 ///
 /// When the person already left the starting session (`shown == false`), the pending start is
 /// cleared without pulling them back to `session`.
-fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, known: bool) -> bool {
+fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, known: bool) -> (bool, Option<u64>) {
+    let promoted = starting.as_ref().filter(|pending| pending.shown).map(|pending| pending.seq);
     let follow = starting.as_ref().is_none_or(|pending| pending.shown);
     if !follow || known {
         *starting = None;
@@ -462,7 +485,36 @@ fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, kno
         pending.session = Some(session.clone());
         pending.summary.id = session.clone();
     }
-    follow
+    (follow, promoted)
+}
+
+fn resolve_shown_page(
+    shown_id: Option<&SessionId>,
+    starting: Option<&PendingStart>,
+    started_view: Option<&(SessionId, u64)>,
+) -> Option<ShownPage> {
+    let id = shown_id?;
+    if let Some((_, seq)) = started_view.filter(|(view_id, _)| view_id == id) {
+        return Some(ShownPage::Started(*seq));
+    }
+    if let Some(pending) = starting.filter(|pending| pending.shown && pending.summary.id == *id) {
+        return Some(ShownPage::Started(pending.seq));
+    }
+    Some(ShownPage::Session(id.clone()))
+}
+
+fn resolve_page_session_id(
+    page: &ShownPage,
+    starting: Option<&PendingStart>,
+    started_view: Option<&(SessionId, u64)>,
+) -> Option<SessionId> {
+    match page {
+        ShownPage::Session(id) => Some(id.clone()),
+        ShownPage::Started(seq) => started_view
+            .filter(|(_, view_seq)| view_seq == seq)
+            .map(|(id, _)| id.clone())
+            .or_else(|| starting.filter(|pending| pending.seq == *seq).map(|pending| pending.summary.id.clone())),
+    }
 }
 
 pub(crate) type CanvasArrival = (CanvasScope, String, String, CanvasFocus, u64);
@@ -509,6 +561,11 @@ pub(crate) struct Host {
     /// Optimistic summary shown while a newly submitted session is starting, so the composer does
     /// not flash back to the empty start page before `Update::Started` and `Update::Sessions` land.
     starting: Signal<Option<PendingStart>>,
+    /// Monotonic counter giving each optimistic start a distinct page identity.
+    start_seq: Stored<u64>,
+    /// Remembers `(real_id, seq)` while the user stays on a session promoted from an optimistic
+    /// start, so `shown_page()` stays `ShownPage::Started(seq)` after `starting` clears.
+    started_view: Signal<Option<(SessionId, u64)>>,
     drafts: Drafts,
     trouble: Signal<Option<SharedString>>,
     sending: Signal<bool>,
@@ -617,6 +674,8 @@ impl Host {
                 outgoing: stored(HashMap::new()),
                 quiet_sends: stored(Vec::new()),
                 starting: signal(None),
+                start_seq: stored(0),
+                started_view: signal(None),
                 side_by_side: shared.side_by_side,
                 wrap_lines: shared.wrap_lines,
                 changes_full_screen: shared.changes_full_screen,
@@ -742,6 +801,7 @@ impl Host {
         self.unfolded.with(HashMap::clear);
         self.open_as(None);
         self.starting.set(None);
+        self.started_view.set(None);
         self.outgoing.with(HashMap::clear);
         self.quiet_sends.with(Vec::clear);
     }
@@ -1205,6 +1265,23 @@ impl Host {
                 let pending = starting.as_ref().filter(|pending| pending.shown)?;
                 (pending.session == open).then(|| pending.summary.clone())
             })
+        })
+    }
+
+    /// Stable page identity for [`Self::shown_session`]: stays constant when an optimistic start
+    /// resolves to its real `SessionId` and enters `sessions`.
+    pub(crate) fn shown_page(&self) -> Option<ShownPage> {
+        let shown_id = self.shown_session().map(|session| session.id);
+        self.starting.with(|starting| {
+            self.started_view.with(|view| resolve_shown_page(shown_id.as_ref(), starting.as_ref(), view.as_ref()))
+        })
+    }
+
+    /// The live `SessionId` backing `page`, updating in place when a [`ShownPage::Started`] page
+    /// receives its real id from the host.
+    pub(crate) fn page_session_id(&self, page: &ShownPage) -> Option<SessionId> {
+        self.starting.with(|starting| {
+            self.started_view.with(|view| resolve_page_session_id(page, starting.as_ref(), view.as_ref()))
         })
     }
 

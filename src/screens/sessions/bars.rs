@@ -307,14 +307,13 @@ impl Bars {
         [simulator, terminal::bar_button(stage, move || active_term().shells())]
     }
 
-    pub(super) fn session(self, host: Host, id: SessionId) -> PageBar {
+    pub(super) fn session(self, host: Host, id: impl Fn() -> SessionId + Copy + 'static) -> PageBar {
         let desk = self.desk;
-        let id = stored(id);
         let title = move || match away(desk) {
             away if !away.is_empty() => away,
-            _ => host.session(&id.get()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
+            _ => host.session(&id()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
         };
-        let results = tray::bar_button(move || Some((host, id.get())));
+        let results = tray::bar_button(move || Some((host, id())));
         PageBar::new(title).trail([results, self.computer(), self.new_session()])
     }
 }

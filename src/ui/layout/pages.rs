@@ -70,7 +70,7 @@ impl PageBar {
 }
 
 pub fn stack<O>(under: NavPage, over: impl IntoChild<O>) -> impl IntoElement {
-    nav_stack().flex_1().child(under).child(over)
+    nav_stack().flex_1().min_h(px(0.0)).child(under).child(over)
 }
 
 /// A page of a stack, under the system's `bar` where it draws one (phones).
@@ -80,7 +80,7 @@ pub fn stacked<M>(
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
 ) -> NavPage {
-    let content = view().flex_1().bg(tokens::page()).child(content);
+    let content = view().flex_1().min_h(px(0.0)).bg(tokens::page()).child(content);
     // Laid out under the system's bar, its top is where the bar ends.
     let content = match use_context::<Overhead>().filter(|_| bar.is_some()) {
         Some(overhead) => content.on_layout(move |laid: &Bounds<Points>| overhead.set_reach(laid.origin.y.0)),

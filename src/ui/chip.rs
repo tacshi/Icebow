@@ -103,9 +103,9 @@ fn clear_where_chip() -> ButtonElement {
         .child(icon(Icon::Close, 12.0))
 }
 
-/// Pairs `where_chip`'s trigger with an inline clear button inside one pill when folders are
-/// chosen, so clearing back to Just chat reads as part of the target chip rather than a separate
-/// button beside it.
+/// Pairs `where_chip`'s trigger with an inline clear button when folders are chosen, staying
+/// borderless like the sibling chips under the Line while a quiet hairline pairs the clear
+/// action with the folder trigger.
 pub fn where_chip_group<T: IntoElement>(
     trigger: T,
     has_folders: impl Fn() -> bool + Copy + 'static,
@@ -127,7 +127,6 @@ pub fn where_chip_group<T: IntoElement>(
         .rounded(|| tokens::corner(Corner::Small))
         .bg(|| theme().background.opacity(BACKED))
         .backdrop_blur(px(8.0))
-        .style_when(has_folders, |s| s.border_1().border_color(|| theme().border.opacity(0.75)))
         .child(trigger)
         .child(clear)
 }
@@ -203,14 +202,6 @@ impl PullRequestChipStatus {
         }
     }
 
-    fn chip_border(self) -> AdaptiveColor {
-        match self {
-            Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText).opacity(0.22),
-            Self::Failed => GitHubTone::Danger.fg().opacity(0.22),
-            _ => theme().border.opacity(0.0),
-        }
-    }
-
     fn glyph_fg(self) -> AdaptiveColor {
         match self {
             Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionText),
@@ -234,8 +225,6 @@ pub fn pull_request_chip(
         .gap_1p5()
         .px_2()
         .rounded(|| tokens::corner(Corner::Small))
-        .border_1()
-        .border_color(move || status().chip_border())
         .bg(move || status().chip_bg())
         .style_when(move || !status().tinted(), |s| s.backdrop_blur(px(8.0)))
         .text_color(move || status().chip_fg())

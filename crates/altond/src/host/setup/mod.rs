@@ -1540,8 +1540,6 @@ mod tests {
 
         let has = Has {
             tools: true,
-            browser: false,
-            desktop: false,
             git: false,
             github: false,
             handed: Path::new("/alton/handed/w1"),

@@ -100,23 +100,23 @@ fn what_alton_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_word
     app.press("text:/^Use Alton\u{2019}s words$/")?;
     app.wait_for_gone("text:/^Yours$/", GONE)?;
     let back = kept(&app, "label:Tidying up after a merge")?;
-    assert!(back.starts_with("Once work is merged"), "{back}");
+    assert!(back.starts_with("After merge"), "{back}");
     // Toggle off and back on with the switch (consistent with Agents).
-    app.press("id:instruction-browsing >> label:Use Looking at web pages")?;
-    app.wait_for("id:instruction-browsing >> text:/^Off$/")?;
-    assert_eq!(app.screen().count("label:Looking at web pages")?, 0, "a piece turned off stays folded");
-    app.press("id:instruction-browsing >> label:Use Looking at web pages")?;
-    app.wait_for_gone("id:instruction-browsing >> text:/^Off$/", GONE)?;
+    app.press("id:instruction-pictures >> label:Use Showing pictures")?;
+    app.wait_for("id:instruction-pictures >> text:/^Off$/")?;
+    assert_eq!(app.screen().count("label:Showing pictures")?, 0, "a piece turned off stays folded");
+    app.press("id:instruction-pictures >> label:Use Showing pictures")?;
+    app.wait_for_gone("id:instruction-pictures >> text:/^Off$/", GONE)?;
     // Delete a seed template from its unfolded details, then restore it.
-    app.press("id:instruction-browsing >> text:/^Looking at web pages$/")?;
-    app.wait_for("id:instruction-browsing >> text:/^Delete$/")?;
-    app.press("id:instruction-browsing >> text:/^Delete$/")?;
-    app.wait_for_gone("id:instruction-browsing", GONE)?;
+    app.press("id:instruction-pictures >> text:/^Showing pictures$/")?;
+    app.wait_for("id:instruction-pictures >> text:/^Delete$/")?;
+    app.press("id:instruction-pictures >> text:/^Delete$/")?;
+    app.wait_for_gone("id:instruction-pictures", GONE)?;
     app.wait_for("text:/^Restore removed \\(1\\)$/")?;
     app.press("text:/^Restore removed \\(1\\)$/")?;
-    app.wait_for("label:Restore Looking at web pages")?;
-    app.press("label:Restore Looking at web pages")?;
-    app.wait_for("id:instruction-browsing")?;
+    app.wait_for("label:Restore Showing pictures")?;
+    app.press("label:Restore Showing pictures")?;
+    app.wait_for("id:instruction-pictures")?;
     app.wait_for_gone("text:/^Restore removed/", GONE)?;
     let mut phone = bench.app(PHONE);
     phone.wait_for("label:Settings")?;
