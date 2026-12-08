@@ -492,6 +492,12 @@ impl Agent {
             self.waiting = Some(id.clone());
             return self.ask_to_run();
         }
+        if let Some((_, lines)) = said.split_once("Call lazy MCP as Antigravity asks:") {
+            self.running = lines.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+            self.told.clear();
+            self.waiting = Some(id.clone());
+            return self.ask_lazy_mcp();
+        }
         if asked.contains("allow") {
             let mut options = json!([
                 { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
@@ -741,6 +747,52 @@ test tides ... ok
         ]);
         let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
         send(&json!({ "jsonrpc": "2.0", "id": "ask-run", "method": "session/request_permission", "params": params }));
+    }
+
+    /// Asks to call lazy-loaded MCP tools via `call_mcp_tool` as Antigravity does: either with a
+    /// preceding `tool_call` + minimal permission payload (`split`) or inline `rawInput` (`inline`).
+    fn ask_lazy_mcp(&mut self) {
+        let Some(spec) = self.running.front() else {
+            let Some(prompt) = self.waiting.take() else { return };
+            let told: Vec<&str> = self.told.iter().map(|(_, chose)| chose.as_str()).collect();
+            self.says(&format!("I was told {}.", told.join(", then ")));
+            return answer(&prompt, json!({ "stopReason": "end_turn" }));
+        };
+        let parts: Vec<&str> = spec.split(':').collect();
+        let (server, tool, mode) = (
+            parts.first().copied().unwrap_or("alton"),
+            parts.get(1).copied().unwrap_or("claim"),
+            parts.get(2).copied().unwrap_or("split"),
+        );
+        let id = format!("mcp_{}", self.told.len() + 1);
+        let title = format!("MCP Tool {tool}");
+        let raw_input = json!({ "ServerName": server, "ToolName": tool, "Arguments": {} });
+        let call = if mode == "split" {
+            self.update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "name": "call_mcp_tool",
+                "status": "pending",
+                "kind": "other",
+                "title": title,
+                "rawInput": raw_input
+            }));
+            json!({ "toolCallId": id, "kind": "other", "title": title })
+        } else {
+            json!({
+                "toolCallId": id,
+                "name": "call_mcp_tool",
+                "kind": "other",
+                "title": title,
+                "rawInput": raw_input
+            })
+        };
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
+        send(&json!({ "jsonrpc": "2.0", "id": "ask-mcp", "method": "session/request_permission", "params": params }));
     }
 
     /// Says what the form came back with, and ends its turn; called off, its turn stops.
@@ -1021,6 +1073,13 @@ test tides ... ok
                     self.told.push((line, chose));
                 }
                 self.ask_to_run();
+            }
+            None if *id == "ask-mcp" => {
+                let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing").to_owned();
+                if let Some(spec) = self.running.pop_front() {
+                    self.told.push((spec, chose));
+                }
+                self.ask_lazy_mcp();
             }
             None if id.as_str().is_some_and(|id| id.starts_with("plan-ask-")) => self.looked_around(&message["result"]),
             None if *id == "ask-form" => self.answered(&message["result"]),

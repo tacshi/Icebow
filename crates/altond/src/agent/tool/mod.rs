@@ -114,18 +114,45 @@ fn named_with(name: &str, require_mcp: bool, lookup: fn(&str) -> Option<&'static
     lookup(gaps.iter().find_map(|gap| rest.strip_prefix(gap))?)
 }
 
+fn mcp_pair(pair: &Value) -> Option<(&str, &str)> {
+    let server =
+        ["server", "ServerName", "serverName", "server_name"].into_iter().find_map(|key| pair[key].as_str())?;
+    let tool = ["tool", "ToolName", "toolName", "tool_name"].into_iter().find_map(|key| pair[key].as_str())?;
+    Some((server, tool))
+}
+
+fn from_mcp_pair(pair: &Value, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
+    let (server, tool) = mcp_pair(pair)?;
+    (server == SERVER).then(|| lookup(tool)).flatten()
+}
+
+fn mcp_tool_title_matches(title: Option<&str>, tool: &str) -> bool {
+    title.and_then(|title| title.trim().strip_prefix("MCP Tool ")).map(str::trim) == Some(tool)
+}
+
 fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
-    let from_meta = |pair: &Value| pair["tool"].as_str().filter(|_| pair["server"] == SERVER).and_then(lookup);
-    if let Some(found) = from_meta(&call["_meta"]["jetbrains"]["air"]["mcp"]) {
+    if let Some(found) = from_mcp_pair(&call["_meta"]["jetbrains"]["air"]["mcp"], lookup) {
         return Some(found);
     }
     let is_mcp = call["_meta"]["is_mcp_tool_call"] == true;
     let explicit = [call["name"].as_str(), call["_meta"]["claudeCode"]["toolName"].as_str()];
     let has_explicit = explicit.iter().any(Option::is_some);
+    let from_input = || from_mcp_pair(&call["rawInput"], lookup).or_else(|| from_mcp_pair(&call["args"], lookup));
+    if explicit.into_iter().flatten().any(|name| name == "call_mcp_tool") {
+        return from_input();
+    }
     if (is_mcp || (!strict && !has_explicit))
-        && let Some(found) = from_meta(&call["rawInput"])
+        && let Some(found) = from_input()
     {
         return Some(found);
+    }
+    if !has_explicit
+        && call["kind"].as_str() != Some("execute")
+        && let Some((server, tool)) = mcp_pair(&call["rawInput"]).or_else(|| mcp_pair(&call["args"]))
+        && server == SERVER
+        && mcp_tool_title_matches(call["title"].as_str(), tool)
+    {
+        return lookup(tool);
     }
     if has_explicit {
         return explicit.into_iter().flatten().find_map(|name| named_with(name, false, lookup));
@@ -1784,6 +1811,85 @@ mod tests {
         for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20] {
             assert_eq!(auto_allow(told), Some("Drawing\u{2026}"), "{told}");
         }
+    }
+
+    #[test]
+    fn lazy_call_mcp_tool_for_alton_is_recognized_and_auto_allowed_without_allowing_spoofs() {
+        let claim_input = json!({
+            "ServerName": "alton",
+            "ToolName": "claim",
+            "Arguments": { "what": "the screen", "why": "taking a screenshot" }
+        });
+        let antigravity_lazy = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_lazy_1",
+            "name": "call_mcp_tool",
+            "kind": "other",
+            "title": "MCP Tool claim",
+            "rawInput": claim_input
+        });
+        assert_eq!(own(&antigravity_lazy), Some("Claiming it\u{2026}"));
+        assert_eq!(auto_allow(&antigravity_lazy), Some("Claiming it\u{2026}"));
+        assert_eq!(auto_allow_read_only(&antigravity_lazy), None, "mutating Alton tools stay blocked in read-only");
+
+        let antigravity_lazy_args = json!({
+            "toolCallId": "call_lazy_2",
+            "name": "call_mcp_tool",
+            "title": "MCP Tool list_computers",
+            "args": { "ServerName": "alton", "ToolName": "list_computers", "Arguments": {} }
+        });
+        assert_eq!(own(&antigravity_lazy_args), Some("Looking at your computers\u{2026}"));
+        assert_eq!(auto_allow(&antigravity_lazy_args), Some("Looking at your computers\u{2026}"));
+        assert_eq!(auto_allow_read_only(&antigravity_lazy_args), Some("Looking at your computers\u{2026}"));
+
+        // Permission payload without `name`, but with matching `MCP Tool <tool>` title and Alton rawInput.
+        let perm_without_name = json!({
+            "toolCallId": "call_lazy_3",
+            "kind": "other",
+            "title": "MCP Tool claim",
+            "rawInput": claim_input
+        });
+        assert_eq!(own(&perm_without_name), Some("Claiming it\u{2026}"));
+        assert_eq!(auto_allow(&perm_without_name), Some("Claiming it\u{2026}"));
+
+        // Non-Alton MCP servers, bare titles, and spoofed shell/other tools must never match.
+        let other_server = json!({
+            "name": "call_mcp_tool",
+            "kind": "other",
+            "title": "MCP Tool claim",
+            "rawInput": { "ServerName": "github", "ToolName": "claim", "Arguments": {} }
+        });
+        assert_eq!(own(&other_server), None);
+        assert_eq!(auto_allow(&other_server), None);
+
+        let bare_title = json!({ "kind": "other", "title": "MCP Tool claim" });
+        assert_eq!(own(&bare_title), None);
+        assert_eq!(auto_allow(&bare_title), None);
+
+        let spoofed_shell = json!({
+            "name": "run_command",
+            "kind": "execute",
+            "title": "MCP Tool claim",
+            "rawInput": claim_input
+        });
+        assert_eq!(own(&spoofed_shell), None);
+        assert_eq!(auto_allow(&spoofed_shell), None);
+
+        let spoofed_exec_no_name = json!({
+            "kind": "execute",
+            "title": "MCP Tool claim",
+            "rawInput": claim_input
+        });
+        assert_eq!(auto_allow(&spoofed_exec_no_name), None);
+
+        let spoofed_other_tool = json!({
+            "name": "other_tool",
+            "kind": "other",
+            "title": "MCP Tool claim",
+            "rawInput": claim_input
+        });
+        assert_eq!(own(&spoofed_other_tool), None);
+        assert_eq!(auto_allow(&spoofed_other_tool), None);
     }
 
     #[test]
