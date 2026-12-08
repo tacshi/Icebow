@@ -573,7 +573,7 @@ impl Host {
             return None;
         }
         let open = self.open_session()?;
-        (open.state == SessionState::Done).then_some(open.next).flatten().map(Into::into)
+        prediction_for(&open)
     }
 
     pub(crate) fn go_back(&self, going: Going) {
@@ -983,6 +983,78 @@ impl Host {
     }
 }
 
+fn prediction_for(open: &SessionSummary) -> Option<SharedString> {
+    if open.pr_watch.as_ref().and_then(|watch| watch.pending_offer.as_ref()).is_some_and(|offer| {
+        !matches!(offer, alton_proto::PrOffer::ResolveConflicts { .. } | alton_proto::PrOffer::Unknown)
+    }) {
+        return None;
+    }
+    (open.state == SessionState::Done).then(|| open.next.clone()).flatten().map(Into::into)
+}
+
 pub(super) fn normalize_open_branch(session_id: &str, branch: String) -> String {
     if crate::ui::is_own_worktree_branch(session_id, &branch) { session_id.to_owned() } else { branch }
+}
+
+#[cfg(test)]
+mod tests {
+    use alton_proto::{PrOffer, PrWatchState, SessionId, SessionState, SessionSummary};
+
+    use super::prediction_for;
+
+    fn done_session(next: Option<&str>, offer: Option<PrOffer>) -> SessionSummary {
+        SessionSummary {
+            id: SessionId("w1".into()),
+            title: String::new(),
+            asked: None,
+            projects: Vec::new(),
+            state: SessionState::Done,
+            says: String::new(),
+            updated_ms: 0,
+            settled: false,
+            next: next.map(str::to_owned),
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            agents: Vec::new(),
+            since_ms: 0,
+            turns: 0,
+            archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: offer.map(|pending_offer| PrWatchState {
+                number: 146,
+                pending_offer: Some(pending_offer),
+                ..PrWatchState::default()
+            }),
+            paused: None,
+            from: None,
+            role: None,
+            role_hooks_muted: false,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn hides_composer_prediction_while_pr_watch_offer_card_is_visible() {
+        let with_fix_ci =
+            done_session(Some("Fix CI"), Some(PrOffer::FixCi { failed: vec!["Check".into()], url: String::new() }));
+        assert_eq!(prediction_for(&with_fix_ci), None);
+
+        let without_offer = done_session(Some("Fix CI"), None);
+        assert_eq!(prediction_for(&without_offer).as_deref(), Some("Fix CI"));
+
+        let resolve_conflicts = done_session(Some("Fix CI"), Some(PrOffer::ResolveConflicts { base: "main".into() }));
+        assert_eq!(prediction_for(&resolve_conflicts).as_deref(), Some("Fix CI"));
+    }
 }

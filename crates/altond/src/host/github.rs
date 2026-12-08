@@ -323,23 +323,30 @@ impl GitHub {
         Ok(sha)
     }
 
-    /// Reads the trimmed failing CI log tail for `session`.
+    /// Reads the trimmed failing CI log tail for `session` (or its parent when called from a
+    /// `@role` sidecar).
     pub(super) async fn ci_logs(
         &self,
         session: &SessionId,
         check: Option<&str>,
         tail_lines: Option<u32>,
     ) -> Result<String> {
-        let folder = self.session_folder(session)?;
-        let from_ci = self.shared.store().ci(session)?.map(|c| c.commit).filter(|s| !s.is_empty());
+        let target = self
+            .shared
+            .store()
+            .summary(session)?
+            .and_then(|s| s.role.map(|r| r.parent))
+            .unwrap_or_else(|| session.clone());
+        let folder = self.session_folder(&target)?;
+        let from_ci = self.shared.store().ci(&target)?.map(|c| c.commit).filter(|s| !s.is_empty());
         let from_watch =
-            github_db::pr_watch(&self.shared, session)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
+            github_db::pr_watch(&self.shared, &target)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
         let commit = from_ci.or(from_watch);
         let commit = match commit {
             Some(sha) => sha,
             None => {
                 let pr_num =
-                    self.shared.store().summary(session)?.and_then(|s| {
+                    self.shared.store().summary(&target)?.and_then(|s| {
                         s.links.into_iter().find(|l| l.kind == GitHubKind::PullRequest).map(|l| l.number)
                     });
                 match pr_num {

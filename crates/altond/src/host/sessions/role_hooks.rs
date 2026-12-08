@@ -55,7 +55,9 @@ impl Sessions {
         });
     }
 
-    /// When PR Watch sees CI checks fail on the session's PR: the roles hooked to `OnCiFail`.
+    /// When PR Watch sees CI checks fail on the session's PR: automatically starts roles hooked
+    /// to `OnCiFail` in `Auto` mode. Roles in `Offer` mode are surfaced directly on PR Watch's
+    /// unified `CI failed` offer card rather than emitting a second timeline card.
     pub(in crate::host) fn role_hooks_ci_failed(
         self: &Arc<Self>,
         session: SessionId,
@@ -67,7 +69,7 @@ impl Sessions {
     ) {
         let host = Arc::clone(self);
         tokio::spawn(async move {
-            let hooked = host.hooked(&session, RoleHookEvent::OnCiFail).unwrap_or_default();
+            let hooked = auto_ci_roles(host.hooked(&session, RoleHookEvent::OnCiFail).unwrap_or_default());
             if hooked.is_empty() {
                 return;
             }
@@ -78,7 +80,7 @@ impl Sessions {
             let fp = hasher.finish();
             let pending: Vec<_> = hooked
                 .into_iter()
-                .filter(|(handle, _, _)| {
+                .filter(|(handle, _)| {
                     crate::store::roles::note_hook_diff(&mut host.shared.store(), &session, &format!("{handle}:ci"), fp)
                         .unwrap_or(false)
                 })
@@ -94,13 +96,8 @@ impl Sessions {
             } else {
                 None
             };
-            let why = if failed.is_empty() {
-                format!("CI failed on PR #{pr}")
-            } else {
-                format!("CI failed on PR #{pr}: {}", failed.join(", "))
-            };
             tokio::task::spawn_blocking(move || {
-                for (handle, spec, mode) in pending {
+                for (handle, spec) in pending {
                     let asked = spec.default_ask.trim();
                     let asked = if asked.is_empty() {
                         "Diagnose the failing CI check and identify the root cause."
@@ -108,7 +105,9 @@ impl Sessions {
                         asked
                     };
                     let ask = format_ci_failure_prompt(asked, pr, &failed, &url, log_tail.as_deref());
-                    host.set_going(&session, RoleHookEvent::OnCiFail, (&handle, &spec, mode), &why, ask);
+                    let invoke =
+                        InvokeRole { session: Some(session.clone()), role: handle, text: ask, ..InvokeRole::default() };
+                    let _ = host.invoke_role(&invoke, Screen::Own);
                 }
             });
         });
@@ -222,6 +221,13 @@ impl Sessions {
     }
 }
 
+fn auto_ci_roles(hooked: Vec<(String, RoleSpec, RoleHookMode)>) -> Vec<(String, RoleSpec)> {
+    hooked
+        .into_iter()
+        .filter_map(|(handle, spec, mode)| (mode == RoleHookMode::Auto).then_some((handle, spec)))
+        .collect()
+}
+
 fn cap_tail(text: &str, max_bytes: usize) -> String {
     let trimmed = text.trim();
     if trimmed.len() <= max_bytes {
@@ -289,7 +295,18 @@ impl Diff {
 mod tests {
     use std::process::Command;
 
-    use super::{Diff, cap_tail, format_ci_failure_prompt};
+    use super::{Diff, RoleHookMode, RoleSpec, auto_ci_roles, cap_tail, format_ci_failure_prompt};
+
+    #[test]
+    fn ci_fail_hooks_only_auto_run_auto_mode_and_skip_offer_cards() {
+        let roles = vec![
+            ("debugger".into(), RoleSpec::default(), RoleHookMode::Offer),
+            ("auto-dbg".into(), RoleSpec::default(), RoleHookMode::Auto),
+            ("off-dbg".into(), RoleSpec::default(), RoleHookMode::Off),
+        ];
+        let running: Vec<String> = auto_ci_roles(roles).into_iter().map(|(h, _)| h).collect();
+        assert_eq!(running, vec!["auto-dbg"]);
+    }
 
     #[test]
     fn ci_failure_prompt_includes_pr_checks_and_capped_log_tail() {
