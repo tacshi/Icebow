@@ -18,7 +18,10 @@ pub use dial::{
 };
 pub use doors::{Doors, PortProbe, Way, probe_local, probe_local_async};
 pub use listen::{Gate, Hears, Invitation, Linked, Listening, Reached, Says, listen};
-pub use local::{Local, LocalDoor, home, machine_name, open_locally, other, others, own_program, reach_locally};
+pub use local::{
+    Local, LocalDoor, dial_via_local_daemon, home, machine_name, open_locally, other, others, own_program,
+    reach_locally,
+};
 pub use nearby::ask_leave_to_look;
 pub use pairing::{PairError, pair, push_action_tag, push_host_key, verify_push_action};
 pub use tailscale::{detect as detect_tailscale, merge_endpoint_ips as merge_tailscale_ips};

@@ -148,6 +148,7 @@ pub(crate) const PROBE_DENIED: u8 = 2;
 #[serde(tag = "open", rename_all = "snake_case")]
 pub(crate) enum Open {
     Control {},
+    Reverse {},
     Pair {
         name: String,
         #[serde(default)]
@@ -379,9 +380,8 @@ pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, por
     if *relays == Relays::Public {
         if accepts {
             builder = builder.address_lookup(PkarrPublisher::n0_dns());
-        } else {
-            builder = builder.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
         }
+        builder = builder.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
     }
     if let Some(port) = port {
         builder = builder.bind_addr((Ipv4Addr::UNSPECIFIED, port)).ok().context("that is not a port to listen on")?;
@@ -392,9 +392,7 @@ pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, por
     Ok(builder.bind().await?)
 }
 
-/// Binds a fresh client-only public-relay [`Endpoint`] for fallback discovery (`with_lookup = true`)
-/// or single-relay probing (`with_lookup = false`), keeping each fallback attempt on its own clean
-/// `RemoteStateActor`.
+/// Binds a client-only public-relay [`Endpoint`] with Pkarr/DNS discovery when `with_lookup` is set.
 pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) -> Result<Endpoint> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = Endpoint::builder(presets::Minimal)
@@ -405,6 +403,81 @@ pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) ->
         builder = builder.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
     }
     Ok(builder.bind().await?)
+}
+
+type ClientEndpointPool = std::sync::Mutex<std::collections::HashMap<([u8; 32], String), Endpoint>>;
+
+fn client_endpoint_pool() -> &'static ClientEndpointPool {
+    static POOL: OnceLock<ClientEndpointPool> = OnceLock::new();
+    POOL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Returns a shared, long-lived client [`Endpoint`] for `(key, relays)` so repeated or concurrent
+/// dials reuse an already-online relay session and never trigger `Status::SameEndpointIdConnected`
+/// self-eviction on `iroh-relay`.
+pub(crate) async fn cached_client_endpoint(key: SecretKey, relays: &Relays) -> Result<Endpoint> {
+    let cache_key = (key.to_bytes(), relays.name().to_owned());
+    {
+        let mut pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = pool.get(&cache_key) {
+            if !existing.is_closed() {
+                return Ok(existing.clone());
+            }
+            pool.remove(&cache_key);
+        }
+    }
+    let fresh = if *relays == Relays::Public {
+        public_client_endpoint(key, true).await?
+    } else {
+        endpoint(key, false, relays, None).await?
+    };
+    let raced = {
+        let mut pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = pool.get(&cache_key).filter(|ep| !ep.is_closed()).cloned() {
+            Some(existing)
+        } else {
+            pool.insert(cache_key, fresh.clone());
+            None
+        }
+    };
+    if let Some(raced) = raced {
+        fresh.close().await;
+        return Ok(raced);
+    }
+    Ok(fresh)
+}
+
+/// Nudges a cached client [`Endpoint`] after a failed dial; if its configured relay is disconnected,
+/// evicts and awaits `close()` synchronously so the next retry binds cleanly without overlapping two
+/// same-key relay registrations.
+pub(crate) async fn recover_client_endpoint(key: &SecretKey, relays: &Relays, ep: &Endpoint) {
+    if matches!(relays, Relays::Public | Relays::Own(_)) && !has_connected_relay(ep) {
+        let cache_key = (key.to_bytes(), relays.name().to_owned());
+        let removed = {
+            let mut pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+            if pool.get(&cache_key).is_some_and(|cached| !cached.is_closed()) { pool.remove(&cache_key) } else { None }
+        };
+        if let Some(dead) = removed {
+            dead.close().await;
+        }
+    } else {
+        ep.network_change().await;
+    }
+}
+
+pub(crate) fn connected_relay_urls(endpoint: &Endpoint) -> Vec<RelayUrl> {
+    use iroh::Watcher as _;
+    endpoint
+        .home_relay_status()
+        .get()
+        .into_iter()
+        .filter(iroh::endpoint::RelayStatus::is_connected)
+        .map(|status| status.url().clone())
+        .collect()
+}
+
+pub(crate) fn has_connected_relay(endpoint: &Endpoint) -> bool {
+    !connected_relay_urls(endpoint).is_empty()
 }
 
 pub(crate) fn port_of(endpoint: &Endpoint) -> Option<u16> {
@@ -534,7 +607,7 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str
     match relays {
         Relays::Public => {
             let mut added_relay = false;
-            for connected in endpoint.addr().relay_urls() {
+            for connected in connected_relay_urls(endpoint) {
                 let text = connected.to_string();
                 if !reach.contains(&text) {
                     reach.push(text);
@@ -548,9 +621,9 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str
         Relays::Own(own) => {
             let configured = relay(own).map(|(url, _)| url);
             let mut added_relay = false;
-            for connected in endpoint.addr().relay_urls() {
+            for connected in connected_relay_urls(endpoint) {
                 let text = match &configured {
-                    Some(url) if url == connected => own.clone(),
+                    Some(url) if *url == connected => own.clone(),
                     _ => connected.to_string(),
                 };
                 if !reach.contains(&text) {
@@ -619,10 +692,18 @@ pub(crate) fn relays_of(reach: &[String]) -> Relays {
 pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
     let id = EndpointId::from_str(&host.0).ok().context("that is not a host's key")?;
     let relays = relays_of(reach);
+    let has_non_loopback = reach.iter().any(|place| {
+        place == PUBLIC_RELAY_HINT
+            || relay(place).is_some()
+            || tailscale::parse_magic_dns(place).is_some()
+            || place
+                .parse::<SocketAddr>()
+                .is_ok_and(|sock| !sock.ip().is_loopback() && allows_ip_for_relays(sock.ip(), &relays))
+    });
     let mut address = EndpointAddr::new(id);
     for place in reach {
         if let Ok(place) = place.parse::<SocketAddr>() {
-            if allows_ip_for_relays(place.ip(), &relays) {
+            if allows_ip_for_relays(place.ip(), &relays) && (!has_non_loopback || !place.ip().is_loopback()) {
                 address = address.with_ip_addr(place);
             }
         } else if let Some((relay, _)) = relay(place) {
@@ -740,7 +821,7 @@ mod tests {
     fn a_pairing_codes_places_are_addresses_and_a_relay() {
         let host = HostId(name_of(SecretKey::generate().public()));
         let reach =
-            ["127.0.0.1:4433".to_owned(), "192.168.1.20:4433".to_owned(), "https://relay.example.com/".to_owned()];
+            ["10.0.0.5:4433".to_owned(), "192.168.1.20:4433".to_owned(), "https://relay.example.com/".to_owned()];
         let address = address(&host, &reach).unwrap();
         assert_eq!(address.ip_addrs().count(), 2);
         assert_eq!(address.relay_urls().map(ToString::to_string).collect::<Vec<_>>(), ["https://relay.example.com/"]);
@@ -907,5 +988,26 @@ mod tests {
         let relay_key = path_sort_key(CandidatePathKind::Relay, Duration::from_millis(2), false).unwrap();
         assert!(lan_key < relay_key, "LAN primary path must still beat relay backup path");
         assert!(should_switch_path(Some(relay_key), lan_key));
+    }
+
+    #[test]
+    fn remote_reach_strips_peer_loopback_while_preserving_pure_loopback_reach() {
+        let host = HostId(name_of(SecretKey::generate().public()));
+        let remote_reach = vec![
+            "192.168.1.240:61880".to_owned(),
+            "203.211.106.43:61880".to_owned(),
+            "127.0.0.1:61880".to_owned(),
+            "https://aps1-1.relay.n0.iroh.link./".to_owned(),
+        ];
+        let addr = address(&host, &remote_reach).unwrap();
+        assert!(
+            !addr.ip_addrs().any(|sock| sock.ip().is_loopback()),
+            "remote reach with WAN/LAN/relay entries must strip peer 127.0.0.1 so dialer never probes its own loopback: {:?}",
+            addr
+        );
+
+        let local_only = vec!["127.0.0.1:61880".to_owned()];
+        let local_addr = address(&host, &local_only).unwrap();
+        assert_eq!(local_addr.ip_addrs().map(ToString::to_string).collect::<Vec<_>>(), vec!["127.0.0.1:61880"]);
     }
 }

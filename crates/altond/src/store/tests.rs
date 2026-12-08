@@ -597,3 +597,37 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
 
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn manual_settle_handles_nonstandard_stopped_state_and_reemits_when_already_settled() {
+    let (folder, mut store) = fresh("settle-stopped-desync");
+    let Event::Session { session, .. } =
+        store.start("Fix W1174", "Running", &[], Taken { agent: "agy", choice: "auto", hops: 0 }, None).unwrap()
+    else {
+        panic!("expected session");
+    };
+    let id = row(&session.id).unwrap();
+
+    // 1. A non-'running'/'waiting' DB state string renders as SessionState::Stopped in summary(),
+    // so manual settling must still commit settled = 1 and normalize state to 'stopped'.
+    store.db.execute("UPDATE sessions SET state = 'interrupted' WHERE id = ?1", [id]).unwrap();
+    let before = store.summary(&session.id).unwrap().unwrap();
+    assert_eq!(before.state, SessionState::Stopped);
+    assert!(!before.settled);
+
+    let settled_ev = store.settled(&session.id).unwrap().expect("must settle any SessionState::Stopped row");
+    let Event::Session { session: after, .. } = settled_ev else { panic!("expected session event") };
+    assert!(after.settled);
+    assert_eq!(after.state, SessionState::Stopped);
+
+    // 2. Explicit manual settle (`settle_explicit`) on a session already marked settled = 1 in SQLite
+    // must still emit an Event::Session so a desynced UI reconciles immediately instead of staying stuck in Done.
+    let resync_ev = store
+        .settle_explicit(&session.id)
+        .unwrap()
+        .expect("explicit settle on already-settled session must emit reconciling Event::Session");
+    let Event::Session { session: resynced, .. } = resync_ev else { panic!("expected session event") };
+    assert!(resynced.settled);
+
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -683,7 +683,7 @@ impl Store {
                 "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL
-                 WHERE id = ?1 AND state IN ('done', 'stopped') RETURNING items",
+                 WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,
             )
@@ -745,7 +745,7 @@ impl Store {
         let held: Option<String> = self
             .db
             .query_row(
-                "SELECT held FROM sessions WHERE id = ?1 AND state IN ('done', 'stopped')",
+                "SELECT held FROM sessions WHERE id = ?1 AND state NOT IN ('running', 'waiting')",
                 [row(session)?],
                 |row| row.get(0),
             )
@@ -877,7 +877,7 @@ fn parse_paused_row(found: rusqlite::Result<(i64, String)>) -> Option<(SessionId
 fn update_resting_agent(db: &Connection, id: i64, name: &str, choice: &str) -> Result<bool> {
     let switched = db.execute(
         "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL
-         WHERE id = ?1 AND state IN ('done', 'stopped')",
+         WHERE id = ?1 AND state NOT IN ('running', 'waiting')",
         params![id, name, choice],
     )?;
     Ok(switched > 0)

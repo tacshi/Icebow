@@ -242,3 +242,85 @@ fn pairing_join_repairs_missing_screen_file_so_vouching_works() {
     let _ = std::fs::remove_dir_all(&mac_dir);
     let _ = std::fs::remove_dir_all(&pc_dir);
 }
+
+#[test]
+fn paired_computer_remains_reachable_over_reverse_peer_link_when_inbound_reach_is_blocked() {
+    let mac_dir = home("reverse-link-mac");
+    let pc_dir = home("reverse-link-pc");
+    let phone_dir = home("reverse-link-iphone");
+    std::fs::create_dir_all(&phone_dir).unwrap();
+
+    let mac = linked_host(&mac_dir);
+    let pc = linked_host(&pc_dir);
+    pair_two_hosts(&mac_dir, &pc_dir);
+
+    let pc_id = alton_link::own_host(&pc_dir).expect("PC host id");
+    let mac_to_pc = alton_link::other(&mac_dir, &pc_id);
+
+    // Simulate "PC can see Mac, Mac cannot see PC": overwrite Mac's stored reach for PC with an
+    // unreachable closed port while PC retains Mac's live reach and runs headless `altond`.
+    alton_link::keep_reach(&mac_to_pc, &pc_id, &["127.0.0.1:9".to_owned()]);
+    assert_eq!(alton_link::reach_of(&mac_to_pc), vec!["127.0.0.1:9".to_owned()]);
+
+    // Wait for PC's `maintain_peer_links` to establish the `Open::Reverse` bidirectional link to
+    // Mac so Mac reports PC's device as `here: true` even with zero UI client open on PC.
+    let (mac_local, mac_local_updates) = common::device(&mac_dir);
+    common::connected(&mac_local_updates);
+    common::eventually(|| {
+        assert!(mac_local.ask(Call::Devices {}));
+        until_within(&mac_local_updates, Duration::from_secs(2), |u| match u {
+            Update::Devices(devs) => Some(devs.iter().any(|d| d.here)),
+            _ => None,
+        })
+        .then_some(())
+    });
+
+    // 1) One-shot daemon/client RPCs from Mac to PC succeed immediately over the local daemon's
+    // reverse peer bridge despite `mac_to_pc` having unreachable `["127.0.0.1:9"]` reach.
+    let linked_pc_host = Host::Linked { home: mac_to_pc.clone(), code: None, name: "RockyMac".into() };
+    let started = Instant::now();
+    let settings =
+        alton_client::ask(&linked_pc_host, Call::Settings {}).expect("Settings succeeds over reverse peer link");
+    assert!(started.elapsed() < Duration::from_secs(2), "reverse bridge ask_once took {:?}", started.elapsed());
+    assert!(settings.is_object(), "expected Settings JSON object, got {settings}");
+
+    // 2) Mac's persistent UI `Client::connect` to `hosts/<pc>` ALSO connects over `altond`'s
+    // reverse peer bridge once primary dial times out its head-start against `127.0.0.1:9`.
+    let (mac_ui_to_pc, mac_ui_pc_updates) = {
+        let (tx, rx) = channel();
+        let client = Client::connect(linked_pc_host, move |u| {
+            let _ = tx.send(u);
+        });
+        (client, rx)
+    };
+    until_within(&mac_ui_pc_updates, Duration::from_secs(8), |u| (*u == Update::Link(Link::Connected)).then_some(()));
+
+    // 3) An iPhone paired ONLY to Mac can still introduce itself to PC because Mac delivers
+    // `Call::Vouch` to PC over the reverse peer link!
+    let mac_ticket = invite_long(&mac_dir);
+    let (phone_mac, phone_mac_updates) = {
+        let (tx, rx) = channel();
+        let client = Client::connect(
+            Host::Linked { home: phone_dir.clone(), code: Some(mac_ticket), name: "iPhone".into() },
+            move |u| {
+                let _ = tx.send(u);
+            },
+        );
+        (client, rx)
+    };
+    common::connected(&phone_mac_updates);
+    let stale_pc =
+        Computer { id: pc_id.clone(), name: "ROCKYPC".into(), unasked: false, reach: vec!["127.0.0.1:9".into()] };
+    let joined = alton_client::introduce_via(&phone_dir, &phone_mac.asker(), &stale_pc, "iPhone", false)
+        .expect("Mac vouches iPhone to PC over reverse peer link");
+    assert!(!joined.pending, "vouch must be delivered synchronously over reverse peer link, not queued");
+
+    drop(phone_mac);
+    drop(mac_ui_to_pc);
+    drop(mac_local);
+    drop(pc);
+    drop(mac);
+    let _ = std::fs::remove_dir_all(&mac_dir);
+    let _ = std::fs::remove_dir_all(&pc_dir);
+    let _ = std::fs::remove_dir_all(&phone_dir);
+}

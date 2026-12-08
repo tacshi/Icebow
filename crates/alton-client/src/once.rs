@@ -35,11 +35,14 @@ impl Asking {
             ),
             Host::Linked { home, .. } => {
                 let target = alton_link::host_of(home).map(|id| (home.clone(), id));
-                let line = alton_link::dial(home).map_err(|why| match why {
-                    DialError::Unpaired => "This device is not paired with that computer.".to_owned(),
-                    DialError::Device(why) => format!("This device could not start: {why}."),
-                    _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
-                })?;
+                let line = match alton_link::dial_via_local_daemon(home) {
+                    Some(bridged) => bridged,
+                    None => alton_link::dial(home).map_err(|why| match why {
+                        DialError::Unpaired => "This device is not paired with that computer.".to_owned(),
+                        DialError::Device(why) => format!("This device could not start: {why}."),
+                        _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
+                    })?,
+                };
                 (line, target)
             }
         };

@@ -142,7 +142,7 @@ fn evaluate_link_health(
         return StrandedLinkAction::Healthy;
     }
     *unrelayed_checks = unrelayed_checks.saturating_add(1);
-    if *unrelayed_checks >= 2 && active_connections == 0 {
+    if (*unrelayed_checks >= 2 && active_connections == 0) || *unrelayed_checks >= 4 {
         *unrelayed_checks = 0;
         StrandedLinkAction::Relisten
     } else {
@@ -447,6 +447,17 @@ mod tests {
             evaluate_link_health(&alton_link::Relays::Public, false, 0, &mut checks),
             StrandedLinkAction::Relisten
         );
+        assert_eq!(checks, 0);
+        // Even with an active LAN device connected, remaining completely off relays for 4 checks
+        // forces a re-listen so the host cannot stay permanently unreachable across networks.
+        for expected in [
+            StrandedLinkAction::NudgeNetwork,
+            StrandedLinkAction::NudgeNetwork,
+            StrandedLinkAction::NudgeNetwork,
+            StrandedLinkAction::Relisten,
+        ] {
+            assert_eq!(evaluate_link_health(&alton_link::Relays::Public, false, 1, &mut checks), expected);
+        }
         assert_eq!(checks, 0);
         // Healthy or non-relay modes reset counter and take no action.
         checks = 1;

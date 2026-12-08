@@ -456,6 +456,31 @@ impl Store {
         Ok(Some(event))
     }
 
+    pub(crate) fn settle_explicit(&mut self, session: &SessionId) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if mark_session_settled(&tx, id)? {
+            let event = changed(&tx, id)?;
+            tx.commit()?;
+            return Ok(Some(event));
+        }
+        let existing: Option<(String, bool)> = tx
+            .query_row("SELECT state, settled != 0 FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((state, already_settled)) = existing else {
+            bail!("no session {}", session.0);
+        };
+        if !matches!(state_named(&state), SessionState::Done | SessionState::Stopped) {
+            bail!("A session that is going cannot be settled. Stop it first, or wait for it to finish.");
+        }
+        if already_settled {
+            let event = changed(&tx, id)?;
+            tx.commit()?;
+            return Ok(Some(event));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn add_child(&mut self, parent: &SessionId, host: &HostId, child: &SessionId) -> Result<()> {
         insert_session_child(&self.db, row(parent)?, &host.0, &child.0)
     }
@@ -802,7 +827,7 @@ fn query_session_landings(db: &Connection, id: i64) -> Result<Vec<Landing>> {
 fn query_unsettled_sessions(db: &Connection) -> Result<Vec<SessionId>> {
     let mut of = db.prepare(
         "SELECT id FROM sessions AS s
-         WHERE state IN ('done', 'stopped') AND settled = 0 AND archived = 0
+         WHERE state NOT IN ('running', 'waiting') AND settled = 0 AND archived = 0
            AND (settled_turns IS NULL
                 OR EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND turn > s.settled_turns AND files > 0))
          ORDER BY id",
@@ -950,7 +975,7 @@ fn grow_brought_session(
         .query_row(
             "UPDATE sessions SET items = items + ?2, turns = turns + ?3, settled = 0, settled_turns = turns + ?3,
                     archived = 0, updated_ms = ?4, since_ms = ?4, says = coalesce(nullif(?5, ''), says)
-             WHERE id = ?1 AND state IN ('done', 'stopped')
+             WHERE id = ?1 AND state NOT IN ('running', 'waiting')
                AND turns = (SELECT turns FROM brought WHERE session_id = ?1)
              RETURNING items - ?2",
             params![id, more.len() as i64, turns, touched_ms as i64, says],
@@ -1234,7 +1259,11 @@ fn apply_pin_transition(tx: &Transaction<'_>, id: i64, key: &str, pinned: bool) 
 
 fn mark_session_settled(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     let now = tx.execute(
-        "UPDATE sessions SET settled = 1, settled_turns = turns WHERE id = ?1 AND settled = 0 AND state IN ('done', 'stopped')",
+        "UPDATE sessions
+         SET settled = 1,
+             settled_turns = turns,
+             state = CASE WHEN state = 'done' THEN 'done' ELSE 'stopped' END
+         WHERE id = ?1 AND settled = 0 AND state NOT IN ('running', 'waiting')",
         [id],
     )?;
     Ok(now > 0)
