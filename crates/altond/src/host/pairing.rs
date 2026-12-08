@@ -54,6 +54,7 @@ pub(super) struct Pairing {
     here: Mutex<HashMap<DeviceId, u32>>,
     disowning: AtomicBool,
     vouching: AtomicBool,
+    vouch_notify: Arc<tokio::sync::Notify>,
 }
 
 fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
@@ -71,6 +72,7 @@ impl Pairing {
             here: Mutex::new(HashMap::new()),
             disowning: AtomicBool::new(false),
             vouching: AtomicBool::new(false),
+            vouch_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -221,7 +223,8 @@ impl Pairing {
             bail!("That is not a valid computer address.")
         }
         let folder = alton_link::other(self.shared.home(), host);
-        if alton_link::paired(&folder) && alton_link::screen_of(&folder).as_ref() != Some(asking) {
+        let existing_screen = alton_link::screen_of(&folder);
+        if alton_link::paired(&folder) && existing_screen.as_ref().is_some_and(|kept| kept != asking) {
             bail!("That computer is already paired with this host.")
         }
         if vouch::computer_screened_by(self.shared.home(), asking).is_some_and(|other| other != *host) {
@@ -235,7 +238,7 @@ impl Pairing {
             .into_iter()
             .find(|device| device.id == *asking)
             .is_some_and(|device| now_ms.saturating_sub(device.added_ms) <= 60_000);
-        if !alton_link::paired(&folder) && !fresh {
+        if (!alton_link::paired(&folder) || existing_screen.is_none()) && !fresh {
             bail!("A computer can only be joined right after it is paired.")
         }
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
@@ -286,6 +289,7 @@ impl Pairing {
         drop(here);
         self.tell_devices();
         if came && vouch::computer_screened_by(self.shared.home(), device).is_some() {
+            self.vouch_notify.notify_one();
             self.vouch_later();
             self.disown_later();
         }
@@ -373,7 +377,7 @@ impl Pairing {
         computer: &HostId,
         device: &DeviceId,
         name: &str,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Vec<String>)> {
         let Some(there) = self.computers().into_iter().find(|known| known.id == *computer) else {
             bail!("This computer is not paired with that one.")
         };
@@ -384,17 +388,25 @@ impl Pairing {
         let vouch = Call::Vouch { device: device.clone(), name: cleaned_name.clone(), of: of.clone() };
         let host_name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
         let pending_key = format!("{PENDING_VOUCH}{}:{}", computer.0, of.0);
-        match vouch::deliver(self.shared.home(), computer, host_name, vouch).await? {
+        let delivered = vouch::deliver(self.shared.home(), computer, host_name, vouch).await?;
+        let fresh_reach = alton_link::reach_of(&alton_link::other(self.shared.home(), computer));
+        match delivered {
             alton_client::Delivered::Taken(_) => {
                 let _ = self.store().unset(&pending_key);
-                Ok(false)
+                crate::host_log!("vouched {cleaned_name} to {}", there.name);
+                Ok((false, fresh_reach))
             }
-            alton_client::Delivered::Refused(why) => bail!("{} did not take this device: {why}", there.name),
-            alton_client::Delivered::Unreached(_) => {
+            alton_client::Delivered::Refused(why) => {
+                crate::host_log!("{} refused vouch for {cleaned_name}: {why}", there.name);
+                bail!("{} did not take this device: {why}", there.name)
+            }
+            alton_client::Delivered::Unreached(why) => {
+                crate::host_log!("queued pending vouch for {cleaned_name} to {} ({why})", there.name);
                 let payload = serde_json::to_string(&PendingVouch { device: device.clone(), name: cleaned_name })?;
                 self.store().set(&pending_key, &payload)?;
+                self.vouch_notify.notify_one();
                 self.vouch_later();
-                Ok(true)
+                Ok((true, fresh_reach))
             }
         }
     }
@@ -423,11 +435,19 @@ impl Pairing {
                         let _ = host.store().unset(key);
                         continue;
                     }
+                    let target_name = pending.name.clone();
                     let call = Call::Vouch { device: pending.device, name: pending.name, of: of_id };
-                    let settled = matches!(
-                        vouch::deliver(host.shared.home(), &computer, host_name.clone(), call).await,
-                        Ok(alton_client::Delivered::Taken(_) | alton_client::Delivered::Refused(_))
-                    );
+                    let settled = match vouch::deliver(host.shared.home(), &computer, host_name.clone(), call).await {
+                        Ok(alton_client::Delivered::Taken(_)) => {
+                            crate::host_log!("delivered queued vouch for {target_name} to {}", computer.0);
+                            true
+                        }
+                        Ok(alton_client::Delivered::Refused(why)) => {
+                            crate::host_log!("queued vouch for {target_name} to {} refused: {why}", computer.0);
+                            true
+                        }
+                        Ok(alton_client::Delivered::Unreached(_)) | Err(_) => false,
+                    };
                     if settled {
                         let _ = host.store().unset(key);
                     }
@@ -441,7 +461,10 @@ impl Pairing {
                     }
                     continue;
                 }
-                tokio::time::sleep(VOUCH_AGAIN).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(VOUCH_AGAIN) => {}
+                    _ = host.vouch_notify.notified() => {}
+                }
             }
         });
     }

@@ -963,9 +963,12 @@ impl Host {
     pub(crate) fn now_ms(&self) -> f64 {
         self.now_ms.get()
     }
+
+    pub(crate) fn asker(&self) -> alton_client::Asker {
+        self.client.with(|client| client.asker())
+    }
 }
 
 pub(super) fn normalize_open_branch(session_id: &str, branch: String) -> String {
     if crate::ui::is_own_worktree_branch(session_id, &branch) { session_id.to_owned() } else { branch }
 }
-

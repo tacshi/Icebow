@@ -158,3 +158,15 @@ fn open_branch_strips_legacy_worktree_prefixes_while_preserving_plain_id_and_cus
     assert_eq!(send::normalize_open_branch("w1198", "wt/w1199".into()), "wt/w1199");
 }
 
+#[test]
+fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_join() {
+    let pc = Device { id: DeviceId("pc".into()), name: "ROCKYPC".into(), added_ms: 1, here: true };
+    let prev = vec![pc.clone()];
+    let next = vec![pc];
+
+    // Local host only needs to re-query when device IDs actually change.
+    assert!(!Host::should_refresh_computers_on_devices(false, &prev, &next));
+    // Remote client (e.g. iPhone paired to Mac) must re-query so `Call::Join`'s `Event::Devices`
+    // immediately reveals the newly joined computer even though `Open::Pair` already added its ID.
+    assert!(Host::should_refresh_computers_on_devices(true, &prev, &next));
+}

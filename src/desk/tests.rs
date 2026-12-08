@@ -277,8 +277,8 @@ fn connected_host_propagates_fresher_reach_to_already_paired_offline_peers() {
     let pc_id = HostId("b".repeat(64));
     let pc_folder = PathBuf::from("/phone/hosts/rockypc");
     let peers = vec![
-        PeerReachSlot { folder: PathBuf::from("/phone"), host: mac_id.clone(), connected: true },
-        PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: false },
+        PeerReachSlot { folder: PathBuf::from("/phone"), host: mac_id.clone(), connected: true, awaiting_vouch: false },
+        PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: false, awaiting_vouch: false },
     ];
     let fresh_reach = vec!["203.211.106.43:61880".to_owned(), "https://aps1-1.relay.n0.iroh.link./".to_owned()];
     let computers =
@@ -293,9 +293,60 @@ fn connected_host_propagates_fresher_reach_to_already_paired_offline_peers() {
 
     // Once the peer connects directly, last_synced resets so a subsequent offline reach change syncs again.
     let connected_peers = vec![
-        PeerReachSlot { folder: PathBuf::from("/phone"), host: mac_id, connected: true },
-        PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: true },
+        PeerReachSlot { folder: PathBuf::from("/phone"), host: mac_id, connected: true, awaiting_vouch: false },
+        PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: true, awaiting_vouch: false },
     ];
     assert!(stale_peer_reach_updates(&connected_peers, &computers, &mut last_synced).is_empty());
     assert_eq!(stale_peer_reach_updates(&peers, &computers, &mut last_synced), vec![(pc_folder, pc_id, fresh_reach)]);
+}
+
+#[test]
+fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_and_refreshes_computers() {
+    use std::{
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
+
+    use alton_proto::HostId;
+
+    use super::{MeetTracker, meet_retry_delay};
+
+    assert_eq!(meet_retry_delay(0), Duration::ZERO);
+    assert_eq!(meet_retry_delay(1), Duration::from_secs(10));
+    assert_eq!(meet_retry_delay(2), Duration::from_secs(20));
+    assert_eq!(meet_retry_delay(3), Duration::from_secs(40));
+    assert_eq!(meet_retry_delay(6), Duration::from_secs(300));
+
+    let mac_folder = PathBuf::from("/phone");
+    let pc_id = HostId("b".repeat(64));
+    let t0 = Instant::now();
+    let mut tracker = MeetTracker::default();
+
+    // First introduction runs immediately and deduplicates while in-flight.
+    assert_eq!(tracker.try_begin(&pc_id, t0), Some(true));
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(1)), None);
+
+    // Transient failure backs off 10s (not 300s!) and then retries.
+    tracker.finish(&pc_id, false, false, t0 + Duration::from_secs(2));
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(11)), None);
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(12)), Some(false));
+
+    // Reconnecting the voucher host clears retry backoff immediately.
+    tracker.finish(&pc_id, false, false, t0 + Duration::from_secs(13));
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(14)), None);
+    tracker.on_host_connectivity(&mac_folder, false);
+    tracker.on_host_connectivity(&mac_folder, true);
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(14)), Some(true));
+
+    // Pending vouch cools down gently (20s) so awaiting_vouch peers can re-vouch if needed.
+    tracker.finish(&pc_id, true, true, t0 + Duration::from_secs(15));
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(34)), None);
+    assert_eq!(tracker.try_begin(&pc_id, t0 + Duration::from_secs(35)), Some(false));
+
+    // Periodic Call::Computers refresh fires after 15s when a peer is offline, 60s when all online.
+    assert!(!tracker.due_computers_refresh(&mac_folder, true, t0));
+    assert!(!tracker.due_computers_refresh(&mac_folder, true, t0 + Duration::from_secs(14)));
+    assert!(tracker.due_computers_refresh(&mac_folder, true, t0 + Duration::from_secs(15)));
+    assert!(!tracker.due_computers_refresh(&mac_folder, false, t0 + Duration::from_secs(74)));
+    assert!(tracker.due_computers_refresh(&mac_folder, false, t0 + Duration::from_secs(75)));
 }

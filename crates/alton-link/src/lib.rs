@@ -13,8 +13,8 @@ mod ticket;
 pub use carrier::{Relays, Transport, valid_host};
 pub use code::Code;
 pub use dial::{
-    DialError, Line, device_of, dial, host_name, host_of, keep_host_name, keep_pending_vouch, keep_reach, keep_screen,
-    own_host, pair_with, paired, reach_of, screen_of, unpair,
+    DialError, Line, awaiting_vouch, device_of, dial, host_name, host_of, keep_host_name, keep_pending_vouch,
+    keep_reach, keep_screen, own_host, pair_with, paired, reach_of, screen_of, unpair,
 };
 pub use doors::{Doors, PortProbe, Way, probe_local, probe_local_async};
 pub use listen::{Gate, Hears, Invitation, Linked, Listening, Reached, Says, listen};

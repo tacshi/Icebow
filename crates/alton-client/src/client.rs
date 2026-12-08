@@ -68,7 +68,7 @@ struct Asked {
     asking: Asking,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum Asking {
     /// It carries what the person said.
     Said,
@@ -83,6 +83,8 @@ enum Asking {
         canvas: String,
         call_id: String,
     },
+    /// A request-reply call awaited directly by a caller on the already-open connection.
+    Reply(std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>),
     Other,
 }
 
@@ -173,6 +175,9 @@ impl Shared {
                 Asking::Said => said.push(Said(asked.id)),
                 Asking::PluginCall { scope, plugin, canvas, call_id } => {
                     plugin_calls.push(DroppedPluginCall { scope, plugin, canvas, call_id });
+                }
+                Asking::Reply(reply) => {
+                    let _ = reply.send(Err(UNANSWERED.to_owned()));
                 }
                 _ => {}
             }
@@ -345,9 +350,29 @@ impl Client {
         }
     }
 
+    /// Returns a `Send` handle that sends request-reply calls directly over this client's existing
+    /// connection without dialing a new link.
+    pub fn asker(&self) -> Asker {
+        Asker(self.shared.clone())
+    }
+
     /// Probes whether a loopback TCP port is listening on this host.
     pub fn probe_port(&self, remote_port: u16) -> PortProbe {
         self.port_prober().probe(remote_port)
+    }
+}
+
+/// Thread-safe handle for sending request-reply calls over a [`Client`]'s live connection.
+#[derive(Clone)]
+pub struct Asker(Arc<Shared>);
+
+impl Asker {
+    pub fn ask(&self, call: Call, timeout: Duration) -> Result<serde_json::Value, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if self.0.awaited(call, Asking::Reply(tx)).is_none() {
+            return Err("The connection to the host is not open.".to_owned());
+        }
+        rx.recv_timeout(timeout).map_err(|_| "The other computer did not answer.".to_owned())?
     }
 }
 
@@ -815,6 +840,14 @@ impl Keeper {
 
     fn answered(&mut self, id: u64, answer: Answer) {
         let Some(asked) = self.shared.answered(id) else { return };
+        if let Asking::Reply(reply) = asked.asking {
+            let outcome = match answer {
+                Answer::Ok(value) => Ok(value),
+                Answer::Error(why) => Err(why),
+            };
+            let _ = reply.send(outcome);
+            return;
+        }
         match answer {
             Answer::Ok(value) => {
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
@@ -822,7 +855,7 @@ impl Keeper {
                     emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Ok(result) });
                     return;
                 }
-                if asked.asking == Asking::Said {
+                if matches!(asked.asking, Asking::Said) {
                     emit(&self.hear, Update::Taken(Said(id)));
                 }
                 if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
@@ -1017,14 +1050,14 @@ impl Keeper {
                 {
                     emit(&self.hear, Update::Files { session: SessionId(by.to_owned()), from, files });
                 }
-                if asked.asking == Asking::JobFiles {
+                if matches!(asked.asking, Asking::JobFiles) {
                     if let (Some(job), Some(from), Ok(files)) =
                         (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
                         && let Some(from) = self.result_address(from)
                     {
                         emit(&self.hear, Update::JobFiles { job: alton_proto::JobId(job.to_owned()), from, files });
                     }
-                } else if (asked.asking == Asking::StartJob || value.get("handed").is_none())
+                } else if (matches!(asked.asking, Asking::StartJob) || value.get("handed").is_none())
                     && let Some(job) = value["job"].as_str()
                 {
                     emit(&self.hear, Update::JobStarted(alton_proto::JobId(job.to_owned())));
@@ -1040,10 +1073,10 @@ impl Keeper {
                     emit(&self.hear, Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file) });
                 }
             }
-            Answer::Error(why) if asked.asking == Asking::Said => {
+            Answer::Error(why) if matches!(asked.asking, Asking::Said) => {
                 emit(&self.hear, Update::Unsent { said: Said(id), why })
             }
-            Answer::Error(_) if asked.asking == Asking::Push => emit(&self.hear, Update::Pushes(false)),
+            Answer::Error(_) if matches!(asked.asking, Asking::Push) => emit(&self.hear, Update::Pushes(false)),
             Answer::Error(why) => {
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
                     emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });

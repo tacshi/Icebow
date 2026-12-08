@@ -969,8 +969,8 @@ impl Host {
             }
             Call::Introduce { host, device, name } => {
                 let Some(asking) = from else { bail!("This computer\u{2019}s own screen sees its computers already.") };
-                let queued = pairing.introduce(asking, &host, &device, &name).await?;
-                Ok(json!({ "introduced": host, "queued": queued }))
+                let (queued, reach) = pairing.introduce(asking, &host, &device, &name).await?;
+                Ok(json!({ "introduced": host, "queued": queued, "reach": reach }))
             }
             Call::Vouch { device, name, of } => {
                 let Some(asking) = from else { bail!("Only another computer vouches for a device.") };
