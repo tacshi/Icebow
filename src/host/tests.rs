@@ -72,8 +72,9 @@ fn svg_sketches_rasterize_to_png_for_copy_and_save() {
     assert_eq!(picture_file_name("", "png"), "Picture.png");
 }
 
-fn pending_start(shown: bool) -> PendingStart {
+fn pending_start(seq: u64, shown: bool) -> PendingStart {
     PendingStart {
+        seq,
         session: None,
         summary: SessionSummary {
             role_hooks_muted: false,
@@ -121,32 +122,97 @@ fn switching_away_from_a_starting_session_prevents_jumping_back_when_it_starts()
 
     // Still viewing the optimistic starting session (not yet in sessions list): follow and keep
     // the optimistic summary keyed by the real id until `Update::Sessions` arrives.
-    let mut starting = Some(pending_start(true));
-    assert!(resolve_started(&mut starting, &w136, false));
+    let mut starting = Some(pending_start(1, true));
+    assert_eq!(resolve_started(&mut starting, &w136, false), (true, Some(1)));
     let pending = starting.as_ref().expect("pending summary kept until sessions list includes it");
     assert_eq!(pending.session.as_ref(), Some(&w136));
     assert_eq!(pending.summary.id, w136);
 
     // Still viewing the optimistic starting session, and `Update::Sessions` already included it:
-    // follow and clear `starting`.
-    let mut starting = Some(pending_start(true));
-    assert!(resolve_started(&mut starting, &w136, true));
+    // follow, preserve the started page sequence, and clear `starting`.
+    let mut starting = Some(pending_start(2, true));
+    assert_eq!(resolve_started(&mut starting, &w136, true), (true, Some(2)));
     assert!(starting.is_none());
 
     // Already switched away (`shown == false`) before the host answered: do not jump back, and
     // clear `starting` immediately whether or not `Update::Sessions` has arrived yet.
-    let mut starting = Some(pending_start(false));
-    assert!(!resolve_started(&mut starting, &w136, false));
+    let mut starting = Some(pending_start(3, false));
+    assert_eq!(resolve_started(&mut starting, &w136, false), (false, None));
     assert!(starting.is_none());
 
-    let mut starting = Some(pending_start(false));
-    assert!(!resolve_started(&mut starting, &w136, true));
+    let mut starting = Some(pending_start(4, false));
+    assert_eq!(resolve_started(&mut starting, &w136, true), (false, None));
     assert!(starting.is_none());
 
     // No pending optimistic start (e.g., fork or GitHub start): follow the started session.
     let mut starting = None;
-    assert!(resolve_started(&mut starting, &w136, false));
+    assert_eq!(resolve_started(&mut starting, &w136, false), (true, None));
     assert!(starting.is_none());
+}
+
+#[test]
+fn optimistic_start_keeps_one_stable_page_identity_through_started_and_sessions_updates() {
+    let starting_id = SessionId(STARTING_ID.to_owned());
+    let w164 = SessionId("w164".to_owned());
+    let w200 = SessionId("w200".to_owned());
+
+    // Phase 1: optimistic start before `Update::Started`.
+    let mut starting = Some(pending_start(7, true));
+    let mut started_view: Option<(SessionId, u64)> = None;
+    let page = resolve_shown_page(Some(&starting_id), starting.as_ref(), started_view.as_ref());
+    assert_eq!(page, Some(ShownPage::Started(7)));
+    assert_eq!(
+        resolve_page_session_id(&ShownPage::Started(7), starting.as_ref(), started_view.as_ref()),
+        Some(starting_id.clone())
+    );
+
+    // Phase 2: `Update::Started(w164)` arrives before `Update::Sessions`.
+    let (follow, promoted) = resolve_started(&mut starting, &w164, false);
+    assert!(follow);
+    assert_eq!(promoted, Some(7));
+    started_view = promoted.map(|seq| (w164.clone(), seq));
+    assert_eq!(
+        resolve_shown_page(Some(&w164), starting.as_ref(), started_view.as_ref()),
+        Some(ShownPage::Started(7)),
+        "page identity must stay Started(7) so NavStack does not slide a second time"
+    );
+    assert_eq!(
+        resolve_page_session_id(&ShownPage::Started(7), starting.as_ref(), started_view.as_ref()),
+        Some(w164.clone())
+    );
+
+    // Phase 3: `Update::Sessions` includes w164 and clears `starting`.
+    starting = None;
+    assert_eq!(
+        resolve_shown_page(Some(&w164), starting.as_ref(), started_view.as_ref()),
+        Some(ShownPage::Started(7)),
+        "clearing starting after Update::Sessions must not change the page identity"
+    );
+    assert_eq!(
+        resolve_page_session_id(&ShownPage::Started(7), starting.as_ref(), started_view.as_ref()),
+        Some(w164.clone())
+    );
+
+    // Leaving w164 clears `started_view`; opening another session or re-opening w164 uses Session(id).
+    started_view = None;
+    assert_eq!(resolve_shown_page(None, starting.as_ref(), started_view.as_ref()), None);
+    assert_eq!(
+        resolve_shown_page(Some(&w164), starting.as_ref(), started_view.as_ref()),
+        Some(ShownPage::Session(w164.clone()))
+    );
+    assert_eq!(
+        resolve_shown_page(Some(&w200), starting.as_ref(), started_view.as_ref()),
+        Some(ShownPage::Session(w200))
+    );
+
+    // Order 2: `Update::Sessions` already included w164 when `Update::Started(w164)` arrives.
+    let mut starting = Some(pending_start(8, true));
+    let (follow, promoted) = resolve_started(&mut starting, &w164, true);
+    assert!(follow);
+    assert!(starting.is_none());
+    let started_view = promoted.map(|seq| (w164.clone(), seq));
+    assert_eq!(resolve_shown_page(Some(&w164), starting.as_ref(), started_view.as_ref()), Some(ShownPage::Started(8)));
+    assert_eq!(resolve_page_session_id(&ShownPage::Started(8), starting.as_ref(), started_view.as_ref()), Some(w164));
 }
 
 #[test]

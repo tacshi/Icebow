@@ -37,7 +37,7 @@ use super::{
 };
 use crate::{
     desk::{self, Desk, Offered},
-    host::{Host, Saved, this_device},
+    host::{Host, Saved, ShownPage, this_device},
     scanner::scans,
     stage::SurfaceId,
     timeline::{self, Block, Going, is_picture, is_video},
@@ -660,7 +660,7 @@ struct Known {
     desk: Desk,
     /// The computer and the session the words are said in; `None` for the Line's, written on the
     /// computer it speaks to.
-    said_in: Option<(Host, SessionId)>,
+    said_in: Option<(Host, Rc<dyn Fn() -> SessionId>)>,
 }
 
 impl Known {
@@ -705,17 +705,30 @@ impl Mentions for Known {
 
     fn open_file(&self, path: &str) {
         if let Some((host, session)) = &self.said_in {
+            let session = untracked(|| session());
             if host.elsewhere() && is_desktop() {
-                self.desk.open_remote_path(*host, session, path, None, None);
+                self.desk.open_remote_path(*host, &session, path, None, None);
             } else {
-                host.open_file(session, path);
+                host.open_file(&session, path);
             }
         }
     }
 }
 
-fn opened(desk: Desk, host: Host, id: SessionId, field: LineField, gh: github::Open) -> impl IntoElement {
-    opened_feed(desk, host, id, field, gh, false)
+fn page_session_id(host: Host, page: ShownPage) -> Memo<SessionId> {
+    let initial = untracked(|| host.page_session_id(&page).unwrap_or_else(|| SessionId(String::new())));
+    let last = stored(initial);
+    computed(move || match host.page_session_id(&page) {
+        Some(current) => {
+            last.replace(current.clone());
+            current
+        }
+        None => last.get(),
+    })
+}
+
+fn opened(desk: Desk, host: Host, id: Memo<SessionId>, field: LineField, gh: github::Open) -> impl IntoElement {
+    opened_feed_live(desk, host, move || id.get(), field, gh, false)
 }
 
 pub(super) fn opened_feed(
@@ -727,7 +740,17 @@ pub(super) fn opened_feed(
     in_stage: bool,
 ) -> AnyElement {
     let id = stored(id);
-    let id = move || id.get();
+    opened_feed_live(desk, host, move || id.get(), field, gh, in_stage)
+}
+
+fn opened_feed_live(
+    desk: Desk,
+    host: Host,
+    id: impl Fn() -> SessionId + Copy + 'static,
+    field: LineField,
+    gh: github::Open,
+    in_stage: bool,
+) -> AnyElement {
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
         open_session_link(desk, host, Some(id()), url, message, modifiers)
     })));
@@ -861,7 +884,7 @@ pub(super) fn opened_feed(
     );
     let quoting = Quoting::new();
     provide_context(quoting);
-    provide_context(Unfolded(host.unfolded(&id())));
+    provide_context(Unfolded(host.unfolded(&untracked(id))));
     provide_context(RoleCards {
         status: Rc::new(move |child: &SessionId| {
             let summary = host.session(child)?;
@@ -930,7 +953,7 @@ pub(super) fn opened_feed(
         .child(draft_hint)
         .child(history(
             move || blocks.get(),
-            Some(Rc::new(Known { desk, said_in: Some((host, id())) })),
+            Some(Rc::new(Known { desk, said_in: Some((host, Rc::new(id))) })),
             move |quote| {
                 let target = untracked(of).role.map(|r| r.parent).unwrap_or_else(id);
                 host.ask_about(&target, quote);
@@ -1166,7 +1189,7 @@ fn column(
     settings_open: Open,
 ) -> impl IntoElement {
     let host = computed(move || desk.current());
-    let open = computed(move || desk.current().shown_session().map(|session| session.id));
+    let open = computed(move || desk.current().shown_page());
     let filling = computed(move || filling(desk));
     let welcoming = computed(move || settings::welcome_step(desk));
     let list = dynamic(move || {
@@ -1196,20 +1219,21 @@ fn column(
     #[derive(Clone, PartialEq)]
     #[allow(clippy::large_enum_variant)]
     enum Page {
-        Opened(Host, SessionId),
+        Opened(Host, ShownPage),
         Composing,
     }
     let page = computed(move || match open.get() {
-        Some(id) => Some(Page::Opened(host.get(), id)),
+        Some(shown) => Some(Page::Opened(host.get(), shown)),
         None if bars.is_some() && composing.get() => Some(Page::Composing),
         None => None,
     });
     let session = dynamic(move || {
         let target = page.get();
         untracked(|| match target {
-            Some(Page::Opened(host, id)) => {
-                let key = format!("{}/{}", host.place().home().display(), id.0);
-                let bar = bars.map(|bars| bars.session(host, id.clone()));
+            Some(Page::Opened(host, shown)) => {
+                let key = shown.key(host);
+                let id = page_session_id(host, shown);
+                let bar = bars.map(|bars| bars.session(host, move || id.get()));
                 Some(stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh)))
             }
             Some(Page::Composing) => {
@@ -1419,15 +1443,15 @@ fn pane(
 ) -> impl IntoElement {
     #[derive(Clone, PartialEq)]
     enum Pane {
-        Opened(Host, SessionId),
+        Opened(Host, ShownPage),
         Welcome(&'static str),
         Start,
         Nothing(Host, Showing),
     }
     let shown = computed(move || {
         let host = desk.current();
-        if let Some(session) = host.shown_session() {
-            return Pane::Opened(host, session.id);
+        if let Some(page) = host.shown_page() {
+            return Pane::Opened(host, page);
         }
         if let Some(step) = settings::welcome_step(desk) {
             return Pane::Welcome(step);
@@ -1440,7 +1464,10 @@ fn pane(
     dynamic(move || {
         let shown = shown.get();
         untracked(|| match shown {
-            Pane::Opened(host, id) => opened(desk, host, id, field, gh).into_element(),
+            Pane::Opened(host, page) => {
+                let id = page_session_id(host, page);
+                opened(desk, host, id, field, gh).into_element()
+            }
             Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
             Pane::Start => start(desk, field).into_element(),
             Pane::Nothing(host, other) => nothing(desk, host, field, composing, settings_open, other),

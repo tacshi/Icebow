@@ -190,7 +190,10 @@ impl Host {
         if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !Self::is_session_known(sessions, id))) {
             self.saved.update(|all| all.retain(|(id, _, _), _| Self::is_session_known(sessions, id)));
         }
-        self.unfolded.with(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        let starting_active = self.starting.with_untracked(Option::is_some);
+        self.unfolded.with(|all| {
+            all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
+        });
     }
 
     fn hear_sessions(&self, sessions: Vec<SessionSummary>) {
@@ -267,10 +270,19 @@ impl Host {
         batch(|| {
             let known = self.sessions.with_untracked(|all| Self::is_session_known(all, &session));
             let mut follow = true;
+            let mut promoted_seq = None;
             if self.starting.with_untracked(Option::is_some) {
                 self.starting.update(|starting| {
-                    follow = resolve_started(starting, &session, known);
+                    (follow, promoted_seq) = resolve_started(starting, &session, known);
                 });
+            }
+            if let Some(seq) = promoted_seq {
+                self.unfolded.with(|all| {
+                    if let Some(folds) = all.remove(&SessionId(STARTING_ID.to_owned())) {
+                        all.entry(session.clone()).or_insert(folds);
+                    }
+                });
+                self.started_view.set(Some((session.clone(), seq)));
             }
             if follow {
                 self.open_as(Some(session));

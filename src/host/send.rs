@@ -538,6 +538,9 @@ impl Host {
         self.drafts.follow(self.place().home(), to.clone());
         self.shells.scope(to.clone());
         self.tray.set(None);
+        if self.started_view.with_untracked(|view| view.as_ref().is_some_and(|(id, _)| to.as_ref() != Some(id))) {
+            self.started_view.set(None);
+        }
         self.open.set(to);
     }
 
@@ -666,6 +669,10 @@ impl Host {
             if starts {
                 let title = Self::starting_title(&taken);
                 if !title.is_empty() {
+                    let seq = self.start_seq.with(|seq| {
+                        *seq += 1;
+                        *seq
+                    });
                     let summary = Self::optimistic_summary(
                         title,
                         chosen_names,
@@ -673,7 +680,8 @@ impl Host {
                         Self::worktree_branch_of(branching),
                         unix_ms() as u64,
                     );
-                    self.starting.set(Some(PendingStart { session: None, summary, shown: true }));
+                    self.started_view.set(None);
+                    self.starting.set(Some(PendingStart { seq, session: None, summary, shown: true }));
                 }
             }
             taken
