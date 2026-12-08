@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use alton_client::{Host, RunOptions, RunResult};
-use alton_proto::{Base, Branching, Call, Hello, PROTOCOL, SessionId, SessionState};
+use alton_proto::{Base, Branching, Call, Hello, PROTOCOL, ProxyMode, ProxySettings, SessionId, SessionState};
 use altond::Config;
 
 #[cfg(target_os = "macos")]
@@ -10,7 +10,7 @@ use altond::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | hello | --version]
+const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
 
   serve       run the host: answer this machine's Alton app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -34,6 +34,8 @@ const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | log
   relay       choose how devices on other networks reach this host: iroh's public relays (the
               default), Tailscale (`tailscale`), a relay of your own by its address as alton-relay
               prints it, or same network only (`off`)
+  proxy       show or set this host's outbound proxy: `system` (default), `none`, or a custom URL
+              like `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080` with optional `--no-proxy`
   hello       print the first frame this daemon sends to a device
   --version   print the daemon's version and the protocol it speaks
 
@@ -98,6 +100,109 @@ fn relay(relays: &str) -> Result<String, String> {
         alton_client::Update::Relays(kept) => Some(format!("Relays: {kept}.")),
         _ => None,
     })
+}
+
+enum ProxyCliAction {
+    Show,
+    Update { mode: Option<ProxyMode>, url: Option<String>, no_proxy: Option<String> },
+}
+
+fn parse_proxy_args(args: &[String]) -> Result<ProxyCliAction, String> {
+    let usage = "usage: altond proxy [system | none | <url>] [--no-proxy <list>]";
+    if args.is_empty() {
+        return Ok(ProxyCliAction::Show);
+    }
+    let mut mode = None;
+    let mut url = None;
+    let mut no_proxy = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--no-proxy" => {
+                let raw = args.get(i + 1).ok_or_else(|| format!("missing value after --no-proxy\n{usage}"))?;
+                no_proxy = Some(raw.clone());
+                i += 2;
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown proxy flag `{flag}`\n{usage}"));
+            }
+            pos => {
+                if mode.is_some() || url.is_some() {
+                    return Err(format!("unexpected argument `{pos}`\n{usage}"));
+                }
+                if let Some(parsed_mode) = ProxyMode::parse(pos) {
+                    if parsed_mode == ProxyMode::Custom {
+                        return Err(format!(
+                            "pass a proxy URL (e.g. http://127.0.0.1:7890) instead of `custom`\n{usage}"
+                        ));
+                    }
+                    mode = Some(parsed_mode);
+                } else {
+                    let valid = ProxySettings::validate_url(pos)?;
+                    mode = Some(ProxyMode::Custom);
+                    url = Some(valid);
+                }
+                i += 1;
+            }
+        }
+    }
+    Ok(ProxyCliAction::Update { mode, url, no_proxy })
+}
+
+fn format_proxy_summary(proxy: &ProxySettings) -> String {
+    match proxy.mode {
+        ProxyMode::System => "Proxy: system.".to_owned(),
+        ProxyMode::None => "Proxy: none (direct).".to_owned(),
+        ProxyMode::Custom => {
+            let redacted = ProxySettings::redact_url(&proxy.url);
+            if proxy.no_proxy.is_empty() {
+                format!("Proxy: {redacted}.")
+            } else {
+                format!("Proxy: {redacted} (bypass: {}).", proxy.no_proxy)
+            }
+        }
+    }
+}
+
+fn proxy_cmd(args: &[String]) -> Result<String, String> {
+    match parse_proxy_args(args)? {
+        ProxyCliAction::Show => ask(Call::Settings {}, |update| match update {
+            alton_client::Update::Settings(settings) => Some(format_proxy_summary(&settings.proxy)),
+            _ => None,
+        }),
+        ProxyCliAction::Update { mode, url, no_proxy } => {
+            let mut next = if url.is_some() && no_proxy.is_some() {
+                ProxySettings {
+                    mode: mode.unwrap_or(ProxyMode::Custom),
+                    url: url.unwrap_or_default(),
+                    no_proxy: no_proxy.unwrap_or_default(),
+                }
+            } else {
+                let current_json = ask(Call::Settings {}, |update| match update {
+                    alton_client::Update::Settings(settings) => serde_json::to_string(&settings.proxy).ok(),
+                    _ => None,
+                })?;
+                let mut current: ProxySettings = serde_json::from_str(&current_json)
+                    .map_err(|err| format!("Could not read proxy settings: {err}"))?;
+                if let Some(m) = mode {
+                    current.mode = m;
+                }
+                if let Some(u) = url {
+                    current.url = u;
+                }
+                if let Some(np) = no_proxy {
+                    current.no_proxy = np;
+                }
+                current
+            };
+            next = next.normalized()?;
+            let encoded = serde_json::to_string(&next).map_err(|err| err.to_string())?;
+            ask(Call::Set { key: "proxy".to_owned(), value: encoded }, |update| match update {
+                alton_client::Update::Settings(settings) => Some(format_proxy_summary(&settings.proxy)),
+                _ => None,
+            })
+        }
+    }
 }
 
 fn name(name: &str) -> Result<String, String> {
@@ -858,6 +963,7 @@ async fn main() -> std::process::ExitCode {
         }
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
+        [command, rest @ ..] if command == "proxy" => Some(proxy_cmd(rest)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {
             let code = code.join(" ");
             Some(tokio::task::spawn_blocking(move || pair(&code)).await.unwrap_or_else(|why| Err(why.to_string())))
@@ -991,5 +1097,25 @@ mod tests {
         assert_eq!(prof.label.as_deref(), Some("Codex Worker"));
         assert_eq!(prof.env.get("OPENAI_BASE_URL"), Some(&Some("https://proxy.local".into())));
         assert_eq!(prof.disabled_tools, vec!["start_session"]);
+
+        assert!(matches!(parse_proxy_args(&s(&[])).unwrap(), ProxyCliAction::Show));
+        assert!(matches!(
+            parse_proxy_args(&s(&["none"])).unwrap(),
+            ProxyCliAction::Update { mode: Some(ProxyMode::None), url: None, no_proxy: None }
+        ));
+        assert!(matches!(
+            parse_proxy_args(&s(&["system"])).unwrap(),
+            ProxyCliAction::Update { mode: Some(ProxyMode::System), url: None, no_proxy: None }
+        ));
+        match parse_proxy_args(&s(&["127.0.0.1:7890", "--no-proxy", "localhost,.local"])).unwrap() {
+            ProxyCliAction::Update { mode, url, no_proxy } => {
+                assert_eq!(mode, Some(ProxyMode::Custom));
+                assert_eq!(url.as_deref(), Some("http://127.0.0.1:7890"));
+                assert_eq!(no_proxy.as_deref(), Some("localhost,.local"));
+            }
+            ProxyCliAction::Show => panic!("expected update"),
+        }
+        assert!(parse_proxy_args(&s(&["ftp://bad:21"])).is_err());
+        assert!(parse_proxy_args(&s(&["--bogus"])).is_err());
     }
 }

@@ -34,6 +34,193 @@ impl KeepAwake {
     }
 }
 
+/// How Alton routes outbound network traffic (relays, agent downloads, GitHub, pushes, and agents).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    /// Follow the operating system and environment proxy settings.
+    #[default]
+    System,
+    /// Connect directly, ignoring system and environment proxy settings.
+    None,
+    /// Route outbound traffic through an explicit custom proxy URL.
+    Custom,
+}
+
+impl ProxyMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::None => "none",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub const fn is_system(self) -> bool {
+        matches!(self, Self::System)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "system" | "auto" | "os" | "default" => Some(Self::System),
+            "none" | "off" | "direct" | "no" | "no_proxy" | "no-proxy" => Some(Self::None),
+            "custom" | "manual" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Outbound proxy configuration: system proxy, direct (no proxy), or a custom proxy URL with
+/// optional bypass list (`no_proxy`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProxySettings {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    /// Custom proxy URL used when `mode == ProxyMode::Custom`, e.g. `http://127.0.0.1:7890`
+    /// or `socks5://127.0.0.1:1080`. Preserved across mode switches so toggling back to Custom
+    /// does not lose the configured address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// Comma-separated hosts, domains, or CIDRs that bypass the custom proxy
+    /// (e.g. `localhost, 127.0.0.1, .local`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub no_proxy: String,
+}
+
+impl ProxySettings {
+    pub fn is_default(&self) -> bool {
+        self.mode == ProxyMode::System && self.url.is_empty() && self.no_proxy.is_empty()
+    }
+
+    /// Validates and normalizes a proxy URL. Bare `host:port` values default to `http://`.
+    pub fn validate_url(raw: &str) -> Result<String, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a proxy URL, such as http://127.0.0.1:7890 or socks5://127.0.0.1:1080.".to_owned());
+        }
+        if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Proxy URL cannot contain spaces or control characters.".to_owned());
+        }
+        let (scheme, rest) = match trimmed.split_once("://") {
+            Some((scheme, rest)) => {
+                let lower = scheme.to_ascii_lowercase();
+                match lower.as_str() {
+                    "http" | "https" | "socks5" | "socks5h" | "socks4" | "socks4a" => (lower, rest),
+                    _ => {
+                        return Err(format!(
+                            "Unsupported proxy scheme `{scheme}://`. Use http://, https://, socks5://, or socks5h://."
+                        ));
+                    }
+                }
+            }
+            None => {
+                if trimmed.contains(":/") {
+                    return Err("Proxy URL must start with http://, https://, socks5://, or socks5h://.".to_owned());
+                }
+                ("http".to_owned(), trimmed)
+            }
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = match authority.rsplit_once('@') {
+            Some((_, hp)) => hp,
+            None => authority,
+        };
+        if host_port.is_empty() {
+            return Err("Proxy URL must include a host name or IP address.".to_owned());
+        }
+        let (host, port_str) = if let Some(after_open) = host_port.strip_prefix('[') {
+            let Some((ipv6, tail)) = after_open.split_once(']') else {
+                return Err("Proxy URL has an unclosed IPv6 bracket `[`.".to_owned());
+            };
+            if ipv6.is_empty() {
+                return Err("Proxy URL must include a host name or IP address.".to_owned());
+            }
+            let port = if tail.is_empty() {
+                None
+            } else if let Some(p) = tail.strip_prefix(':') {
+                Some(p)
+            } else {
+                return Err("Proxy URL has an invalid host or port.".to_owned());
+            };
+            (ipv6, port)
+        } else if let Some((h, p)) = host_port.rsplit_once(':') {
+            (h, Some(p))
+        } else {
+            (host_port, None)
+        };
+        if host.is_empty() {
+            return Err("Proxy URL must include a host name or IP address.".to_owned());
+        }
+        if let Some(p) = port_str {
+            match p.parse::<u16>() {
+                Ok(n) if n > 0 => {}
+                _ => return Err(format!("Proxy port `{p}` must be a number between 1 and 65535.")),
+            }
+        }
+        Ok(format!("{scheme}://{rest}"))
+    }
+
+    pub fn is_http_url(url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        lower.starts_with("http://") || lower.starts_with("https://")
+    }
+
+    pub fn is_socks_url(url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        lower.starts_with("socks5://")
+            || lower.starts_with("socks5h://")
+            || lower.starts_with("socks4://")
+            || lower.starts_with("socks4a://")
+    }
+
+    /// Returns `url` with embedded `user:pass@` credentials replaced by `<redacted>@`.
+    pub fn redact_url(raw: &str) -> String {
+        let trimmed = raw.trim();
+        let Some((scheme, rest)) = trimmed.split_once("://") else {
+            return trimmed.to_owned();
+        };
+        let split_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(split_at);
+        if let Some((_, host_port)) = authority.rsplit_once('@') {
+            format!("{scheme}://<redacted>@{host_port}{suffix}")
+        } else {
+            trimmed.to_owned()
+        }
+    }
+
+    /// Normalizes a comma-, semicolon-, or newline-separated bypass list into a clean comma-separated
+    /// string, deduplicating entries case-insensitively while preserving order.
+    pub fn normalize_no_proxy(raw: &str) -> String {
+        let mut seen = Vec::<String>::new();
+        for part in raw.split([',', ';', '\n', '\r']) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                continue;
+            }
+            if !seen.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+                seen.push(trimmed.to_owned());
+            }
+        }
+        seen.join(",")
+    }
+
+    /// Validates and returns a normalized copy of these proxy settings.
+    pub fn normalized(&self) -> Result<Self, String> {
+        let no_proxy = Self::normalize_no_proxy(&self.no_proxy);
+        let url = match self.mode {
+            ProxyMode::Custom => Self::validate_url(&self.url)?,
+            ProxyMode::System | ProxyMode::None => {
+                if self.url.trim().is_empty() {
+                    String::new()
+                } else {
+                    Self::validate_url(&self.url)?
+                }
+            }
+        };
+        Ok(Self { mode: self.mode, url, no_proxy })
+    }
+}
+
 /// Which installation of a known agent Alton runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -568,6 +755,9 @@ pub struct HostSettings {
     /// Static hardware, OS, and coarse capability summary for this host machine.
     #[serde(default, skip_serializing_if = "MachineInfo::is_empty")]
     pub machine: MachineInfo,
+    /// Outbound proxy configuration for this host (system, none, or custom URL + bypass list).
+    #[serde(default, skip_serializing_if = "ProxySettings::is_default")]
+    pub proxy: ProxySettings,
 }
 
 impl HostSettings {
@@ -820,6 +1010,52 @@ mod tests {
         assert_eq!(AgentSource::parse("custom_path"), Some(AgentSource::Custom));
         assert_eq!(AgentSource::parse("bogus"), None);
         assert!(HostSettings::default().prefers_global_agents());
+    }
+
+    #[test]
+    fn proxy_settings_validate_normalize_and_redact() {
+        for mode in [ProxyMode::System, ProxyMode::None, ProxyMode::Custom] {
+            assert_eq!(ProxyMode::parse(mode.as_str()), Some(mode));
+            let wire = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<ProxyMode>(&wire).unwrap(), mode);
+        }
+        assert_eq!(ProxyMode::parse("off"), Some(ProxyMode::None));
+        assert_eq!(ProxyMode::parse("direct"), Some(ProxyMode::None));
+        assert_eq!(ProxyMode::parse("auto"), Some(ProxyMode::System));
+        assert_eq!(ProxyMode::parse("manual"), Some(ProxyMode::Custom));
+        assert_eq!(ProxyMode::parse("wat"), None);
+
+        assert_eq!(ProxySettings::validate_url("127.0.0.1:7890"), Ok("http://127.0.0.1:7890".into()));
+        assert_eq!(ProxySettings::validate_url("HTTP://127.0.0.1:7890"), Ok("http://127.0.0.1:7890".into()));
+        assert_eq!(
+            ProxySettings::validate_url("socks5h://alice:secret@127.0.0.1:1080"),
+            Ok("socks5h://alice:secret@127.0.0.1:1080".into())
+        );
+        assert_eq!(ProxySettings::validate_url("http://[::1]:7890"), Ok("http://[::1]:7890".into()));
+        assert!(ProxySettings::validate_url("").is_err());
+        assert!(ProxySettings::validate_url("ftp://127.0.0.1:21").is_err());
+        assert!(ProxySettings::validate_url("http://127.0.0.1:99999").is_err());
+        assert!(ProxySettings::validate_url("http://127.0.0.1:0").is_err());
+        assert!(ProxySettings::validate_url("http://").is_err());
+        assert!(ProxySettings::validate_url("http://[::1:7890").is_err());
+        assert!(ProxySettings::validate_url("http://bad host:7890").is_err());
+
+        assert_eq!(
+            ProxySettings::redact_url("http://alice:secret@proxy.corp:8080"),
+            "http://<redacted>@proxy.corp:8080"
+        );
+        assert_eq!(ProxySettings::redact_url("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+        assert_eq!(
+            ProxySettings::normalize_no_proxy(" localhost ; 127.0.0.1, LOCALHOST , .local \n"),
+            "localhost,127.0.0.1,.local"
+        );
+
+        let custom_empty = ProxySettings { mode: ProxyMode::Custom, url: String::new(), no_proxy: String::new() };
+        assert!(custom_empty.normalized().is_err());
+
+        let older: HostSettings = serde_json::from_str(r#"{"name":"Mac"}"#).unwrap();
+        assert_eq!(older.proxy, ProxySettings::default());
+        assert!(older.proxy.is_default());
     }
 
     #[test]

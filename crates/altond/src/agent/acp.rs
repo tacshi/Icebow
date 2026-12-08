@@ -183,6 +183,7 @@ impl Wire {
     fn start(command: &[String], folder: Option<&Path>, env: &[(&str, OsString)]) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
         let mut child = Command::new(program);
+        crate::http::apply_proxy_env(&mut child);
         child
             .args(arguments)
             .envs(Dialect::spawn_env(command))

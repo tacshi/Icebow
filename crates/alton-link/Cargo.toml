@@ -19,6 +19,7 @@ spake2 = "0.4"
 hmac = "0.12"
 sha2 = "0.10"
 getrandom = "0.3"
+url = "2"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
@@ -28,7 +29,7 @@ nsh = { package = "nsh-platform-android", version = "0.8.1", default-features = 
 ndk-context = "0.1.1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 
 [target.'cfg(not(any(target_vendor = "apple", target_os = "android", windows)))'.dependencies]
 mdns-sd = { version = "0.22", default-features = false }

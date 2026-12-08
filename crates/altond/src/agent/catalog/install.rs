@@ -98,6 +98,7 @@ fn curl_proto(address: &str, allow_file: bool) -> Result<&'static str> {
 async fn read_json(address: &str) -> Result<Value> {
     let proto = curl_proto(address, address.starts_with("file://"))?;
     let mut curl = Command::new("curl");
+    crate::http::apply_curl_proxy(&mut curl);
     curl.args([
         "--fail",
         "--silent",
@@ -370,6 +371,7 @@ impl Download {
         let proto = curl_proto(&self.address, self.local)?;
         let heard = to.with_extension("headers");
         let mut curl = Command::new("curl");
+        crate::http::apply_curl_proxy(&mut curl);
         curl.args([
             "--fail",
             "--silent",
@@ -514,6 +516,7 @@ async fn npm_install(package: &str, program: &str, into: &Path, called: &str) ->
         bail!("Installing {called} takes npm, which comes with Node.js. Install Node.js, then try again.")
     };
     let mut install = Command::new(npm);
+    crate::http::apply_proxy_env(&mut install);
     install.args(["install", "--global", "--no-fund", "--no-audit", "--prefix"]).arg(into).arg("--").arg(package);
     run(install, INSTALLING, "npm").await.with_context(|| format!("npm could not install {called}"))?;
     let within = if cfg!(windows) { PathBuf::from(format!("{program}.cmd")) } else { Path::new("bin").join(program) };

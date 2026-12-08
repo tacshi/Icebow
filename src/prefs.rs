@@ -4,6 +4,7 @@ use std::{
     sync::OnceLock,
 };
 
+use alton_proto::{ProxyMode, ProxySettings};
 use nsh_core::prelude::*;
 
 const LOOK: &str = "appearance";
@@ -23,6 +24,9 @@ const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
 const SPELL_CHECK: &str = "spell_check";
 const WELCOMED: &str = "welcomed";
+const PROXY_MODE: &str = "proxy_mode";
+const PROXY_URL: &str = "proxy_url";
+const PROXY_NO_PROXY: &str = "proxy_no_proxy";
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,6 +459,9 @@ struct Chosen {
     spell_check: bool,
     /// The steps of setting Alton up done or passed by.
     welcomed: Vec<String>,
+    proxy_mode: ProxyMode,
+    proxy_url: String,
+    proxy_no_proxy: String,
 }
 
 impl Default for Chosen {
@@ -477,6 +484,9 @@ impl Default for Chosen {
             quota_strip: true,
             spell_check: true,
             welcomed: Vec::new(),
+            proxy_mode: ProxyMode::System,
+            proxy_url: String::new(),
+            proxy_no_proxy: String::new(),
         }
     }
 }
@@ -547,6 +557,19 @@ impl Chosen {
                 (MUTED, key) if !key.is_empty() && !chosen.muted.iter().any(|existing| existing == key) => {
                     chosen.muted.push(key.to_owned());
                 }
+                (PROXY_MODE, mode) => {
+                    if let Some(parsed) = ProxyMode::parse(mode) {
+                        chosen.proxy_mode = parsed;
+                    }
+                }
+                (PROXY_URL, url) => {
+                    if let Ok(valid) = ProxySettings::validate_url(url) {
+                        chosen.proxy_url = valid;
+                    }
+                }
+                (PROXY_NO_PROXY, no_proxy) => {
+                    chosen.proxy_no_proxy = ProxySettings::normalize_no_proxy(no_proxy);
+                }
                 _ => {}
             }
         }
@@ -609,10 +632,23 @@ impl Chosen {
         for key in &self.muted {
             out.push_str(&format!("{MUTED}={}\n", clean_line(key)));
         }
+        if !self.proxy_mode.is_system() {
+            out.push_str(&format!("{PROXY_MODE}={}\n", self.proxy_mode.as_str()));
+        }
+        if !self.proxy_url.trim().is_empty() {
+            out.push_str(&format!("{PROXY_URL}={}\n", clean_line(self.proxy_url.trim())));
+        }
+        if !self.proxy_no_proxy.trim().is_empty() {
+            out.push_str(&format!("{PROXY_NO_PROXY}={}\n", clean_line(self.proxy_no_proxy.trim())));
+        }
         let tmp = folder.join("prefs.tmp");
         if std::fs::write(&tmp, out).is_ok() {
             let _ = std::fs::rename(&tmp, folder.join("prefs"));
         }
+    }
+
+    fn proxy(&self) -> ProxySettings {
+        ProxySettings { mode: self.proxy_mode, url: self.proxy_url.clone(), no_proxy: self.proxy_no_proxy.clone() }
     }
 }
 
@@ -662,6 +698,7 @@ impl Prefs {
     pub(crate) fn start(folder: PathBuf) -> Self {
         let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
+        alton_link::set_proxy(chosen.proxy());
         Self { chosen: signal(chosen), folder: stored(folder) }
     }
 
@@ -881,6 +918,24 @@ impl Prefs {
         });
     }
 
+    pub(crate) fn proxy(&self) -> ProxySettings {
+        self.chosen.with(Chosen::proxy)
+    }
+
+    pub(crate) fn set_proxy(&self, settings: ProxySettings) -> bool {
+        let clean = settings.normalized().unwrap_or(settings);
+        let changed = self.chosen.with_untracked(|chosen| chosen.proxy() != clean);
+        if changed {
+            let saved = clean.clone();
+            self.keep(|chosen| {
+                chosen.proxy_mode = saved.mode;
+                chosen.proxy_url = saved.url;
+                chosen.proxy_no_proxy = saved.no_proxy;
+            });
+        }
+        alton_link::set_proxy(clean) || changed
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
@@ -967,6 +1022,9 @@ mod tests {
                     quota_strip: false,
                     spell_check: false,
                     welcomed: vec!["agents".to_owned()],
+                    proxy_mode: ProxyMode::Custom,
+                    proxy_url: "http://127.0.0.1:7890".to_owned(),
+                    proxy_no_proxy: "localhost,.local".to_owned(),
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -993,6 +1051,9 @@ mod tests {
                 quota_strip: true,
                 spell_check: true,
                 welcomed: Vec::new(),
+                proxy_mode: ProxyMode::System,
+                proxy_url: String::new(),
+                proxy_no_proxy: String::new(),
             }
         );
         std::fs::write(

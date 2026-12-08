@@ -7,7 +7,8 @@ use std::{rc::Rc, time::Duration};
 
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, AgentSource, Call, Device, DeviceId, Fetched, HostId,
-    HostSettings, KeepAwake, Permissions, Project, ProjectId, SessionState, THIS_COMPUTER, TailscaleStatus,
+    HostSettings, KeepAwake, Permissions, Project, ProjectId, ProxyMode, ProxySettings, SessionState, THIS_COMPUTER,
+    TailscaleStatus,
 };
 use nsh_base::{dialog, input, theme};
 use nsh_core::{
@@ -88,7 +89,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "General",
             Icon::Sliders,
             None,
-            "local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon downloads files saved folder",
+            "local host client remote mode computer name machine hardware gpu specs note sleep keep awake power proxy network http https socks socks5 bypass no proxy system custom menu bar tray icon downloads files saved folder",
         ));
     }
     parts.push(part(
@@ -158,7 +159,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         paired,
         glyph,
         workspace,
-        "phones computers pair pairing code relay tailscale tailnet away remove face id unlock password",
+        "phones computers pair pairing code relay tailscale tailnet away remove face id unlock password proxy network",
     ));
     parts.push(part(
         ABOUT,
@@ -186,6 +187,258 @@ fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString 
         (KeepAwake::WhileBusy, true) => "Holding system awake while work runs.".into(),
         (KeepAwake::WhileBusy, false) => "Idle \u{b7} Keeps awake while sessions are running.".into(),
     }
+}
+
+fn proxy_about(mode: ProxyMode, has_local_host: bool) -> &'static str {
+    match mode {
+        ProxyMode::System => "Follows your operating system and environment proxy settings.",
+        ProxyMode::None => "Connects directly, ignoring system and environment proxy settings.",
+        ProxyMode::Custom if has_local_host => "Routes relays, updates, GitHub, and agents through the proxy below.",
+        ProxyMode::Custom => "Routes remote relay connections through the proxy below.",
+    }
+}
+
+fn proxy_status(mode: ProxyMode, saved: &ProxySettings, system_proxy: &alton_link::SystemProxy) -> (bool, String) {
+    match mode {
+        ProxyMode::System => match system_proxy.primary_display() {
+            Some(display) => (true, format!("Using system proxy \u{b7} {display}")),
+            None => (false, "System proxy \u{b7} Direct (none configured).".to_owned()),
+        },
+        ProxyMode::None => (false, "Direct connection \u{b7} System proxy ignored.".to_owned()),
+        ProxyMode::Custom => {
+            if saved.mode == ProxyMode::Custom && !saved.url.trim().is_empty() {
+                (true, format!("Routing through {}", ProxySettings::redact_url(&saved.url)))
+            } else {
+                (false, "Enter a proxy URL below and save to apply.".to_owned())
+            }
+        }
+    }
+}
+
+fn proxy_group(desk: Desk) -> impl IntoElement {
+    let initial = desk.proxy();
+    let editing_custom = signal(false);
+    let draft_url = signal(initial.url.clone());
+    let draft_no_proxy = signal(initial.no_proxy.clone());
+    let save_error = signal(Option::<String>::None);
+    let system_proxy = signal(alton_link::detect_system_proxy());
+
+    let last_saved = stored(initial);
+    effect(move || {
+        let current = desk.proxy();
+        untracked(|| {
+            if last_saved.with(|prev| *prev != current) {
+                if !editing_custom.get_untracked() || current.mode == ProxyMode::Custom {
+                    draft_url.set(current.url.clone());
+                    draft_no_proxy.set(current.no_proxy.clone());
+                }
+                if current.mode == ProxyMode::Custom {
+                    editing_custom.set(false);
+                }
+                last_saved.replace(current);
+            }
+        });
+    });
+
+    let shown_mode = move || {
+        if editing_custom.get() { ProxyMode::Custom } else { desk.proxy().mode }
+    };
+
+    let choose_mode = move |key: &'static str| {
+        save_error.set(None);
+        let Some(mode) = ProxyMode::parse(key) else { return };
+        let current = desk.proxy();
+        match mode {
+            ProxyMode::System | ProxyMode::None => {
+                editing_custom.set(false);
+                if mode == ProxyMode::System {
+                    alton_link::invalidate_system_proxy_cache();
+                    system_proxy.set(alton_link::detect_system_proxy());
+                }
+                let next = ProxySettings { mode, ..current };
+                if let Err(err) = desk.set_proxy(next) {
+                    save_error.set(Some(err));
+                }
+            }
+            ProxyMode::Custom => {
+                if !current.url.trim().is_empty() {
+                    editing_custom.set(false);
+                    draft_url.set(current.url.clone());
+                    draft_no_proxy.set(current.no_proxy.clone());
+                    let next = ProxySettings { mode: ProxyMode::Custom, ..current };
+                    if let Err(err) = desk.set_proxy(next) {
+                        save_error.set(Some(err));
+                    }
+                } else {
+                    editing_custom.set(true);
+                }
+            }
+        }
+    };
+
+    let save_custom = move || {
+        let next = ProxySettings {
+            mode: ProxyMode::Custom,
+            url: draft_url.get_untracked(),
+            no_proxy: draft_no_proxy.get_untracked(),
+        };
+        match desk.set_proxy(next) {
+            Ok(()) => {
+                save_error.set(None);
+                editing_custom.set(false);
+            }
+            Err(err) => save_error.set(Some(err)),
+        }
+    };
+
+    let modes = vec![("system", "System"), ("none", "No proxy"), ("custom", "Custom")];
+    let mode_control = segmented_words("Proxy", modes, move || shown_mode().as_str(), choose_mode);
+
+    let about = move || SharedString::from(proxy_about(shown_mode(), desk.own().is_some()));
+    let status = move || proxy_status(shown_mode(), &desk.proxy(), &system_proxy.get());
+
+    let custom_editor = when(
+        move || shown_mode() == ProxyMode::Custom,
+        move || {
+            let validation = move || {
+                let raw = draft_url.get();
+                if raw.trim().is_empty() { Ok(None) } else { ProxySettings::validate_url(&raw).map(Some) }
+            };
+            let can_save = move || {
+                let Ok(Some(valid_url)) = validation() else { return false };
+                let current = desk.proxy();
+                let next_no_proxy = ProxySettings::normalize_no_proxy(&draft_no_proxy.get());
+                current.mode != ProxyMode::Custom || current.url != valid_url || current.no_proxy != next_no_proxy
+            };
+            let is_socks = move || validation().ok().flatten().is_some_and(|url| ProxySettings::is_socks_url(&url));
+            let url_input = input()
+                .value(move || draft_url.get())
+                .on_change(move |text: &str| {
+                    save_error.set(None);
+                    draft_url.set(text.to_owned());
+                })
+                .on_submit(move |_: &str| {
+                    if can_save() {
+                        save_custom();
+                    }
+                })
+                .placeholder("http://127.0.0.1:7890 or socks5://127.0.0.1:1080")
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .auto_capitalize(AutoCapitalize::None)
+                .auto_correct(false)
+                .label("Proxy URL")
+                .w_full()
+                .h(px(34.0))
+                .px_3()
+                .text_size(px(13.0))
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card);
+
+            let bypass_input = input()
+                .value(move || draft_no_proxy.get())
+                .on_change(move |text: &str| {
+                    save_error.set(None);
+                    draft_no_proxy.set(text.to_owned());
+                })
+                .on_submit(move |_: &str| {
+                    if can_save() {
+                        save_custom();
+                    }
+                })
+                .placeholder("localhost, 127.0.0.1, .local")
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .auto_capitalize(AutoCapitalize::None)
+                .auto_correct(false)
+                .label("Bypass proxy for")
+                .w_full()
+                .h(px(34.0))
+                .px_3()
+                .text_size(px(13.0))
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card);
+
+            let error_line = dynamic(move || {
+                let err = save_error.get().or_else(|| validation().err());
+                err.map(|msg| label(SharedString::from(msg), Type::Micro).text_color(|| theme().destructive))
+            });
+
+            let socks_note = when(is_socks, || {
+                note(
+                    "SOCKS proxies apply to HTTP requests, downloads, GitHub, and agents. Relays require an http:// or https:// proxy.",
+                )
+            });
+
+            let cancel_btn = when(
+                move || editing_custom.get() && desk.proxy().mode != ProxyMode::Custom,
+                move || {
+                    row_button("Cancel").on_press(move || {
+                        let current = desk.proxy();
+                        draft_url.set(current.url);
+                        draft_no_proxy.set(current.no_proxy);
+                        save_error.set(None);
+                        editing_custom.set(false);
+                    })
+                },
+            );
+
+            view()
+                .child(rule())
+                .child(
+                    view()
+                        .py_3()
+                        .gap_2p5()
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label("Proxy URL", Type::Micro).font_weight(STRONG))
+                                .child(url_input),
+                        )
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label("Bypass proxy for (optional)", Type::Micro).font_weight(STRONG))
+                                .child(bypass_input)
+                                .child(
+                                    label(
+                                        "Comma-separated hosts, domains, or CIDRs that connect directly. Loopback addresses are always bypassed.",
+                                        Type::Micro,
+                                    )
+                                    .text_color(|| theme().muted_foreground),
+                                ),
+                        )
+                        .child(socks_note)
+                        .child(error_line)
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_end()
+                                .gap_2()
+                                .child(cancel_btn)
+                                .child(
+                                    button(Variant::Primary, Size::Sm, "Save")
+                                        .disabled(move || !can_save())
+                                        .on_press(save_custom),
+                                ),
+                        ),
+                )
+        },
+    );
+
+    group_of(
+        "Proxy",
+        view()
+            .child(setting("Outbound proxy", about, mode_control))
+            .child(rule())
+            .child(status_note(move || status().0, move || SharedString::from(status().1)))
+            .child(custom_editor),
+    )
 }
 
 fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
@@ -645,6 +898,7 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         .child(local_host)
         .child(host_groups)
         .child(remote_tools)
+        .child(proxy_group(desk))
         .child(tray)
         .child(writing)
         .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
@@ -2151,7 +2405,8 @@ fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
 }
 
 fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
-    view().child(group_of("Paired with this device", spaced(computers(desk, open))))
+    let mobile_proxy = (!is_desktop()).then(|| proxy_group(desk));
+    view().child(group_of("Paired with this device", spaced(computers(desk, open)))).child(mobile_proxy)
 }
 
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {

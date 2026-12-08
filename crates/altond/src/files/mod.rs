@@ -58,6 +58,7 @@ fn git_program() -> std::ffi::OsString {
 
 fn git(folder: &Path) -> Command {
     let mut git = Command::new(git_program());
+    alton_link::active_subprocess_env().apply_std(&mut git);
     git.arg("-C").arg(folder).args(["-c", "core.quotePath=false", "--literal-pathspecs"]);
     for inherited in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
         git.env_remove(inherited);

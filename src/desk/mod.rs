@@ -9,9 +9,9 @@ use std::{
 
 use alton_client::Link;
 use alton_proto::{
-    AgentCommand, AgentOffer, Call, Computer, FoundFile, HostId, Instruction, Project, ProjectId, Quote, RoleOffer,
-    RoleSpec, RoleSyncEntry, SessionId, SessionSummary, SharedConfig, SyncedPiece, SyncedText, built_in_role_templates,
-    is_effort_option, is_model_option, resolve_option_display_name, valid_role_handle,
+    AgentCommand, AgentOffer, Call, Computer, FoundFile, HostId, Instruction, Project, ProjectId, ProxySettings, Quote,
+    RoleOffer, RoleSpec, RoleSyncEntry, SessionId, SessionSummary, SharedConfig, SyncedPiece, SyncedText,
+    built_in_role_templates, is_effort_option, is_model_option, resolve_option_display_name, valid_role_handle,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -716,6 +716,19 @@ impl Desk {
             }
         });
         effect(move || {
+            let Some(own) = desk.own() else { return };
+            let Some(settings) = own.settings() else { return };
+            untracked(|| {
+                if desk.prefs.set_proxy(settings.proxy) {
+                    for host in desk.hosts.get_untracked() {
+                        if host.elsewhere() {
+                            host.reconnect();
+                        }
+                    }
+                }
+            });
+        });
+        effect(move || {
             let own = desk.own.get();
             let hosts = desk.hosts();
             let shown = desk.shown.get();
@@ -817,6 +830,28 @@ impl Desk {
 
     pub(crate) fn prefs(&self) -> Prefs {
         self.prefs
+    }
+
+    pub(crate) fn proxy(&self) -> ProxySettings {
+        self.own().and_then(|own| own.settings()).map(|settings| settings.proxy).unwrap_or_else(|| self.prefs.proxy())
+    }
+
+    pub(crate) fn set_proxy(&self, settings: ProxySettings) -> Result<(), String> {
+        let clean = settings.normalized()?;
+        let changed = self.prefs.set_proxy(clean.clone());
+        if let Some(own) = self.own()
+            && let Ok(encoded) = serde_json::to_string(&clean)
+        {
+            own.set("proxy", &encoded);
+        }
+        if changed {
+            for host in self.hosts.get_untracked() {
+                if host.elsewhere() {
+                    host.reconnect();
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn stage(&self) -> Stage {

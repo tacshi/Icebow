@@ -63,6 +63,7 @@ fn gh() -> std::ffi::OsString {
 
 fn gh_command(folder: &Path, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(gh());
+    crate::http::apply_proxy_env(&mut cmd);
     cmd.args(args)
         .current_dir(folder)
         .env("GH_PROMPT_DISABLED", "1")
