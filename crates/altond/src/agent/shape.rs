@@ -32,6 +32,8 @@ struct Call {
     purpose: Option<String>,
     changes: Option<(usize, usize)>,
     append: bool,
+    writes: bool,
+    patches: bool,
     shown: bool,
     read: Option<String>,
     pictured: usize,
@@ -198,45 +200,144 @@ fn antigravity_purpose(update: &Value) -> Option<Option<&'static str>> {
 }
 
 /// The verb for a file operation whose ACP title says only `File …`, as Antigravity's does.
-fn file_verb(name: &str, kind: &str, append: bool) -> Option<&'static str> {
+fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) -> Option<&'static str> {
     match name {
-        "read_file" | "view_file" | "view_file_outline" | "view_code_item" => Some("Read"),
-        "edit_file" | "replace_file_content" | "multi_replace_file_content" => Some("Edit"),
-        "write_file" | "write_to_file" => Some(if append { "Append" } else { "Write" }),
-        "delete_file" | "remove_file" => Some("Delete"),
-        "move_file" | "rename_file" => Some("Move"),
-        "list_dir" | "find_by_name" | "grep_search" => Some("Search"),
+        "read_file" | "read_many_files" | "view_file" | "view_file_outline" | "view_code_item" | "read" | "Read" => {
+            Some("Read")
+        }
+        "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "multi_edit"
+        | "apply_patch"
+        | "replace"
+        | "patch"
+        | "edit"
+        | "Edit"
+        | "MultiEdit"
+        | "NotebookEdit" => Some("Edit"),
+        "append_file" => Some("Append"),
+        "write_file" | "write_to_file" | "create_file" | "write" | "Write" => {
+            Some(if append { "Append" } else { "Write" })
+        }
+        "delete_file" | "remove_file" | "delete" => Some("Delete"),
+        "move_file" | "rename_file" | "move" => Some("Move"),
+        "list_dir"
+        | "list_directory"
+        | "find_by_name"
+        | "find_files"
+        | "grep_search"
+        | "grep_files"
+        | "search_file_content"
+        | "glob"
+        | "search"
+        | "find"
+        | "grep"
+        | "Glob"
+        | "Grep"
+        | "LS" => Some("Search"),
         _ => match kind {
             "read" => Some("Read"),
+            "edit" if append => Some("Append"),
+            "edit" if writes && !patches => Some("Write"),
             "edit" => Some("Edit"),
+            "write" => Some(if append { "Append" } else { "Write" }),
             "delete" => Some("Delete"),
             "move" => Some("Move"),
             "search" => Some("Search"),
+            _ if append => Some("Append"),
+            _ if patches => Some("Edit"),
+            _ if writes => Some("Write"),
             _ => None,
         },
     }
 }
 
-/// What a file operation titled only `File …` does, in words: its verb, and its file as the title
-/// names it, unless that climbs out of the folder the agent works in, as `../../.alton/…` does;
-/// then its whole path, home as `~`.
-fn file_said(title: &str, name: &str, kind: &str, append: bool, path: Option<&str>) -> Option<String> {
-    let named = title.trim().strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty())?;
-    let verb = file_verb(name, kind, append).unwrap_or("File");
-    let climbs = named.starts_with("../") || named.starts_with("..\\");
-    let file = match path.filter(|_| climbs) {
-        Some(path) => homely(path, crate::projects::home_dir().as_deref()),
-        None => named.to_owned(),
-    };
-    Some(format!("{verb} {file}"))
+/// First file or directory path carried by a tool call's `rawInput` or `locations`.
+fn call_path(call: &Value) -> Option<&str> {
+    const KEYS: &[&str] =
+        &["file_path", "Path", "path", "filePath", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath"];
+    KEYS.iter().find_map(|key| call["rawInput"][key].as_str().map(str::trim).filter(|path| !path.is_empty())).or_else(
+        || {
+            call["locations"]
+                .as_array()?
+                .iter()
+                .find_map(|loc| loc["path"].as_str().map(str::trim).filter(|path| !path.is_empty()))
+        },
+    )
+}
+
+/// Whether `call`'s `rawInput` carries diff/patch targets (`Target`, `Edits`, `old_string`, `edits`).
+fn patches_file(call: &Value) -> bool {
+    let input = &call["rawInput"];
+    ["Target", "Edits", "old_string", "edits"].iter().any(|k| !input[k].is_null())
+}
+
+/// Whether `call`'s `rawInput` carries whole-file content without diff targets.
+fn writes_whole_file(call: &Value) -> bool {
+    let input = &call["rawInput"];
+    let has_content = input["Content"].is_string() || input["content"].is_string();
+    has_content && !patches_file(call)
+}
+
+/// Formats a tool call title, replacing generic `File …` or bare `File` titles with a specific
+/// verb (`Read`, `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`) and resolving climbing
+/// `../` paths against `path`, home as `~`.
+fn format_file_title(
+    raw_title: Option<&str>,
+    name: &str,
+    kind: &str,
+    append: bool,
+    writes: bool,
+    patches: bool,
+    path: Option<&str>,
+) -> Option<String> {
+    let title = raw_title.map(str::trim).filter(|t| !t.is_empty());
+    let verb = file_verb(name, kind, append, writes, patches);
+    match title {
+        Some(title) if !title.eq_ignore_ascii_case("file") => {
+            let Some(named) = title.strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty()) else {
+                return Some(title.to_owned());
+            };
+            let verb = verb.unwrap_or("File");
+            let climbs = named.starts_with("../") || named.starts_with("..\\");
+            let file = match path.filter(|_| climbs) {
+                Some(path) => homely(path, crate::projects::home_dir().as_deref()),
+                None => named.to_owned(),
+            };
+            Some(format!("{verb} {file}"))
+        }
+        _ => {
+            let verb = verb?;
+            Some(match path {
+                Some(path) => format!("{verb} {}", homely(path, crate::projects::home_dir().as_deref())),
+                None => verb.to_owned(),
+            })
+        }
+    }
+}
+
+/// Human-readable title for a tool call, turning generic `File …` titles into a specific verb
+/// (`Read`, `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`) and replacing climbing `../`
+/// paths with the call's path (or `fallback_path`), home as `~`.
+pub(super) fn call_title(call: &Value, fallback_path: Option<&str>) -> Option<String> {
+    let name = call["name"].as_str().unwrap_or_default();
+    let kind = call["kind"].as_str().unwrap_or_default();
+    let append = call["rawInput"]["Append"] == true || call["rawInput"]["append"] == true;
+    let writes = writes_whole_file(call);
+    let patches = patches_file(call);
+    let direct = call_path(call);
+    let path = direct.filter(|p| !p.starts_with("../") && !p.starts_with("..\\")).or(fallback_path).or(direct);
+    format_file_title(call["title"].as_str(), name, kind, append, writes, patches, path)
 }
 
 /// `path`, with the home folder it is in as `~`.
 fn homely(path: &str, home: Option<&std::path::Path>) -> String {
-    let inside = home.and_then(|home| std::path::Path::new(path).strip_prefix(home).ok());
+    let clean = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let inside = home.and_then(|home| std::path::Path::new(clean).strip_prefix(home).ok());
     match inside {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
-        _ => path.to_owned(),
+        _ => clean.to_owned(),
     }
 }
 
@@ -342,8 +443,16 @@ fn step(call: &Call) -> Option<String> {
     let words = match (&call.purpose, call.kind.as_str()) {
         (Some(purpose), _) => purpose.clone(),
         (None, "execute") => format!("Run {title}"),
-        (None, _) => file_said(title, &call.name, &call.kind, call.append, call.read.as_deref())
-            .unwrap_or_else(|| title.to_owned()),
+        (None, _) => format_file_title(
+            Some(title),
+            &call.name,
+            &call.kind,
+            call.append,
+            call.writes,
+            call.patches,
+            call.read.as_deref(),
+        )
+        .unwrap_or_else(|| title.to_owned()),
     };
     let suffix = changes_suffix(call.changes);
     if suffix.is_empty() || words.ends_with(&suffix) {
@@ -571,8 +680,14 @@ impl Turn {
                 if let Some(title) = update["title"].as_str() {
                     title.clone_into(&mut call.title);
                 }
-                if update["rawInput"]["Append"] == true {
+                if update["rawInput"]["Append"] == true || update["rawInput"]["append"] == true {
                     call.append = true;
+                }
+                if patches_file(update) {
+                    call.patches = true;
+                }
+                if writes_whole_file(update) {
+                    call.writes = true;
                 }
                 if let Some(changes) = diff_changes(update, &call.name, &call.kind) {
                     call.changes = Some(changes);
@@ -587,9 +702,7 @@ impl Turn {
                     Some(None) => call.shown = true,
                     None => {}
                 }
-                if let Some(read) =
-                    ["file_path", "Path", "path"].into_iter().find_map(|k| update["rawInput"][k].as_str())
-                {
+                if let Some(read) = call_path(update) {
                     call.read = Some(read.to_owned());
                 }
                 let named = update["title"].is_string()
@@ -686,12 +799,7 @@ pub(super) fn request(params: &Value, nth: u32) -> Request {
     {
         choices[..=auto].rotate_right(1);
     }
-    let named = call["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(|title| {
-        let text = |key: &str| call[key].as_str().unwrap_or_default();
-        let path = ["file_path", "Path", "path"].into_iter().find_map(|key| call["rawInput"][key].as_str());
-        let append = call["rawInput"]["Append"] == true;
-        file_said(title, text("name"), text("kind"), append, path).unwrap_or_else(|| title.to_owned())
-    });
+    let named = call_title(call, None);
     // What the call is for, as Claude and Codex describe it, and Antigravity sums it up.
     let purpose = ["description", "toolSummary"]
         .iter()
@@ -1702,6 +1810,27 @@ mod tests {
             "content": [{ "type": "diff", "path": "Cargo.toml", "oldText": "a\nold\nc\n", "newText": "a\nb\nc\n" }]
         });
         assert_eq!(turn.shown(&diff_content), [Shown::Step("Write Cargo.toml +1 -1".to_owned())]);
+
+        let bare_file = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c7", "name": "edit_file",
+            "status": "in_progress", "kind": "edit", "title": "File",
+            "rawInput": { "Path": "/repo/src/a.rs" }
+        });
+        assert_eq!(turn.shown(&bare_file), [Shown::Step("Edit /repo/src/a.rs".to_owned())]);
+
+        let unnamed_write = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c8",
+            "status": "in_progress", "kind": "edit", "title": "File out.txt",
+            "rawInput": { "path": "/repo/out.txt", "content": "one\ntwo\n" }
+        });
+        assert_eq!(turn.shown(&unnamed_write), [Shown::Step("Write out.txt +2".to_owned())]);
+
+        let inferred_patch = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c9",
+            "status": "in_progress", "kind": "other", "title": "File src/x.rs",
+            "rawInput": { "file_path": "/repo/src/x.rs", "old_string": "a\n", "new_string": "b\n" }
+        });
+        assert_eq!(turn.shown(&inferred_patch), [Shown::Step("Edit src/x.rs +1 -1".to_owned())]);
     }
 
     #[test]
