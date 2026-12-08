@@ -299,3 +299,58 @@ fn mobile_result_sheet_puts_middle_beside_tools_on_one_row() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+fn stacked_page_constrains_tall_scroll_content_and_keeps_footer_on_screen() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Size as ButtonSize, Variant, button};
+
+    #[component]
+    fn StackedTallBench() -> impl IntoElement {
+        let pressed = signal(false);
+        let tall = scroll()
+            .flex_1()
+            .min_h(px(0.0))
+            .test_id("stacked-scroll")
+            .child(view().h(px(1400.0)).child(label("Tall body", Type::Body)));
+        let foot = view().flex_shrink_0().p_4().child(
+            button(Variant::Primary, ButtonSize::Md, "Continue").test_id("stacked-foot").on_press(move || {
+                pressed.set(true);
+            }),
+        );
+        let body = view().flex_1().min_h(px(0.0)).child(tall).child(foot);
+        let page = stack(stacked("under", Some(PageBar::new(|| "Sessions".into())), || {}, body), None::<View>);
+        let framed = frame(
+            Top::<View>::System,
+            page,
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            None::<View>,
+            None::<View>,
+        );
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(framed)
+            .child(when(move || pressed.get(), move || label("continued", Type::Body)))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<StackedTallBench>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:stacked-foot")?;
+    let foot_bounds = app.screen().layout("id:stacked-foot")?.ok_or("stacked-foot missing")?.bounds;
+    assert!(
+        foot_bounds.origin.y.0 + foot_bounds.size.height.0 <= 844.0 + 0.5,
+        "stacked footer must stay on screen when scroll body is tall: {foot_bounds:?}"
+    );
+    app.press("id:stacked-foot")?;
+    app.wait_for("text:continued")?;
+    Ok(())
+}
