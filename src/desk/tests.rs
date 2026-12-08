@@ -239,3 +239,28 @@ fn mobile_failover_switches_away_from_offline_first_computer_to_online_peer() {
     // All paired computers offline -> stays put.
     assert_eq!(pick_failover_host_index(false, 0, false, None, &[false, false]), None);
 }
+
+#[test]
+fn local_host_retry_backoff_and_dev_daemon_lookup_cover_windows_and_custom_targets() {
+    use std::{path::Path, time::Duration};
+
+    use super::{dev_daemon_candidates, host_retry_delay};
+
+    assert_eq!(host_retry_delay(0), Duration::from_secs(2));
+    assert_eq!(host_retry_delay(1), Duration::from_secs(4));
+    assert_eq!(host_retry_delay(2), Duration::from_secs(8));
+    assert_eq!(host_retry_delay(3), Duration::from_secs(16));
+    assert_eq!(host_retry_delay(4), Duration::from_secs(30));
+    assert_eq!(host_retry_delay(99), Duration::from_secs(30));
+
+    let candidates = dev_daemon_candidates(
+        Path::new("/repo/Alton"),
+        Some(Path::new("/custom/targets")),
+        Some(Path::new("/repo/Alton/.nsh/windows/Alton.exe")),
+        "altond.exe",
+    );
+    assert!(candidates.contains(&Path::new("/custom/targets/debug/altond.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/repo/Alton/target/debug/altond.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/repo/Alton/target/release/altond.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/repo/Alton/build/Alton-x64-debug/altond.exe").to_path_buf()));
+}

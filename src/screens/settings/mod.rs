@@ -192,18 +192,34 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let local_host = is_desktop().then(|| {
         let about = move || -> SharedString {
             if desk.own().is_some() {
-                "Runs Alton\u{2019}s host here so you can work on local folders too.".into()
+                if let Some(why) = desk.start_failed() {
+                    format!("Not running: {why}").into()
+                } else {
+                    "Runs Alton\u{2019}s host here so you can work on local folders too.".into()
+                }
             } else {
                 "Client only. Sessions run on your paired computers; no local host runs here.".into()
             }
         };
+        let retry = when(
+            move || desk.own().is_some() && desk.start_failed().is_some(),
+            move || {
+                view().pt_1p5().child(
+                    row_button("Try again")
+                        .accessibility_label(|| Some("Try starting local host again".into()))
+                        .on_press(move || desk.start_host()),
+                )
+            },
+        );
         group_of(
             "This computer",
-            setting(
-                "Run local host",
-                about,
-                toggle("Run local host", move || desk.own().is_some(), move |on| desk.set_local_host(on)),
-            ),
+            view()
+                .child(setting(
+                    "Run local host",
+                    about,
+                    toggle("Run local host", move || desk.own().is_some(), move |on| desk.set_local_host(on)),
+                ))
+                .child(retry),
         )
     });
 
@@ -1703,8 +1719,8 @@ fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> {
         way(
             "public",
             "Through public relays",
-            "Your devices find this computer from any network, and use your local network or Tailscale directly when \
-             available. Public relays are run by the makers of iroh and carry only encrypted traffic.",
+            "Your devices find this computer from any network, and use your local network directly when available. \
+             Public relays are run by the makers of iroh and carry only encrypted traffic.",
             String::new(),
         ),
         way("tailscale", "Through Tailscale", ts_about, ts_says),
@@ -1719,14 +1735,14 @@ fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> {
 }
 
 fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Option<String> {
-    if tailscale.running && chosen != "off" {
-        let at = tailscale.ips.first()?;
-        let named = tailscale.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
-        return Some(format!(
-            "Tailscale is active at {at}{named}. Paired devices on the same tailnet connect directly without a relay."
-        ));
-    }
     if chosen == "tailscale" {
+        if tailscale.running {
+            let at = tailscale.ips.first()?;
+            let named = tailscale.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
+            return Some(format!(
+                "Tailscale is active at {at}{named}. Paired devices on the same tailnet connect directly without a relay."
+            ));
+        }
         if tailscale.installed {
             return Some(
                 "Tailscale is installed on this computer, but stopped. Start Tailscale so devices away from home can \
@@ -1744,14 +1760,14 @@ fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Option<String> {
 }
 
 fn computer_state(
-    connected: bool,
+    link: &alton_client::Link,
     elsewhere: bool,
-    has_host: bool,
     both: bool,
     transport: Option<alton_client::Transport>,
+    start_failed: bool,
 ) -> String {
-    match (connected, elsewhere) {
-        (true, true) => {
+    match (link, elsewhere) {
+        (alton_client::Link::Connected, true) => {
             let mut parts = vec!["Here now"];
             if let Some(transport) = transport {
                 parts.push(transport.label());
@@ -1761,9 +1777,30 @@ fn computer_state(
             }
             parts.join(" \u{00b7} ")
         }
-        (true, false) => "Alton\u{2019}s host is running".to_owned(),
-        (false, true) if !has_host => "Not paired".to_owned(),
-        (false, _) => "Away".to_owned(),
+        (alton_client::Link::Connected, false) => "Alton\u{2019}s host is running".to_owned(),
+        (alton_client::Link::NoHost, false) if !start_failed => "Starting\u{2026}".to_owned(),
+        (alton_client::Link::NoHost, false) => "Not running".to_owned(),
+        (alton_client::Link::Connecting | alton_client::Link::Lost(_), false) => "Reconnecting\u{2026}".to_owned(),
+        (alton_client::Link::Unpaired, true) => "Not paired".to_owned(),
+        (_, false) => "Not running".to_owned(),
+        (_, true) => "Away".to_owned(),
+    }
+}
+
+fn host_sidebar_detail(
+    settings: Option<&HostSettings>,
+    elsewhere: bool,
+    link: &alton_client::Link,
+    start_failed: bool,
+) -> (bool, String) {
+    if let Some(settings) = settings {
+        return (true, format!("Running \u{00b7} {}", settings.build));
+    }
+    match (elsewhere, link) {
+        (false, alton_client::Link::NoHost) if !start_failed => (false, "Starting\u{2026}".to_owned()),
+        (false, alton_client::Link::NoHost) => (false, "Not running".to_owned()),
+        (_, alton_client::Link::Unpaired) => (false, "Not running".to_owned()),
+        _ => (false, "Reconnecting\u{2026}".to_owned()),
     }
 }
 
@@ -1785,17 +1822,43 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             let _ = desk.devices();
             let both = host.screen().is_some();
             SharedString::from(computer_state(
-                host.connected(),
+                &host.link(),
                 host.elsewhere(),
-                host.has_host(),
                 both,
                 host.transport(),
+                desk.start_failed().is_some(),
             ))
         };
-        let end = host.elsewhere().then(|| {
-            danger_row_button("Remove")
-                .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
-                .on_press(move || desk.forget(&host))
+        let end = if host.elsewhere() {
+            Some(
+                danger_row_button("Remove")
+                    .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
+                    .on_press(move || desk.forget(&host))
+                    .into_element(),
+            )
+        } else {
+            Some(
+                when(
+                    move || !host.connected() && desk.start_failed().is_some(),
+                    move || {
+                        row_button("Try again")
+                            .accessibility_label(move || Some(SharedString::from(format!("Start {}", name()))))
+                            .on_press(move || desk.start_host())
+                    },
+                )
+                .into_element(),
+            )
+        };
+        let local_trouble = (!host.elsewhere()).then(|| {
+            when(
+                move || !host.connected() && desk.start_failed().is_some(),
+                move || {
+                    view()
+                        .pl(px(40.0))
+                        .pb_1p5()
+                        .child(note(move || SharedString::from(desk.start_failed().unwrap_or_default())))
+                },
+            )
         });
         let own = desk.own().is_some_and(|own| own == host);
         let id = stored(if own { Some(HostId(THIS_COMPUTER.to_owned())) } else { host.host_id() });
@@ -1902,6 +1965,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         });
         view()
             .child(listed(Icon::Computer, name, state, move || host.connected(), end))
+            .child(local_trouble)
             .child(asks)
             .child(ssh_field)
             .child(unlock_field)
@@ -2101,17 +2165,15 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
         });
         let host_status = move || {
             let host = desk.own().unwrap_or_else(|| desk.current());
-            match host.settings() {
-                Some(settings) => HostStatus {
-                    name: SharedString::from(settings.name),
-                    detail: SharedString::from(format!("Running \u{00b7} {}", settings.build)),
-                    online: true,
-                },
-                None if host.has_host() => {
-                    HostStatus { name: host.computer_name(), detail: "Reconnecting\u{2026}".into(), online: false }
-                }
-                None => HostStatus { name: "Host".into(), detail: "Not running".into(), online: false },
-            }
+            let settings = host.settings();
+            let (online, detail) =
+                host_sidebar_detail(settings.as_ref(), host.elsewhere(), &host.link(), desk.start_failed().is_some());
+            let name = match settings {
+                Some(settings) => SharedString::from(settings.name),
+                None if host.has_host() => host.computer_name(),
+                None => "Host".into(),
+            };
+            HostStatus { name, detail: SharedString::from(detail), online }
         };
         settings_frame(
             parts(desk),

@@ -62,11 +62,19 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             Some(settings) => {
                 format!("{}: Alton\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
             }
+            None if !host.elsewhere() && host.link() == alton_client::Link::NoHost => match desk.start_failed() {
+                Some(why) => format!("Not running: {why}"),
+                None => "Starting Alton\u{2019}s host\u{2026}".to_owned(),
+            },
             None if host.has_host() => "Not heard from just now.".to_owned(),
             None => "This device has no host yet.".to_owned(),
         })
     };
-    let folder = move || host.settings().map(|settings| settings.home).unwrap_or_default();
+    let folder = move || {
+        host.settings().map(|settings| settings.home).unwrap_or_else(|| {
+            if host.elsewhere() { String::new() } else { host.place().home().to_string_lossy().into_owned() }
+        })
+    };
     let kept = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {

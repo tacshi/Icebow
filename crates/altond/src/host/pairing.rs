@@ -55,6 +55,10 @@ pub(super) struct Pairing {
     vouching: AtomicBool,
 }
 
+fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
+    status.running.then(|| status.dns_name.clone()).flatten()
+}
+
 impl Pairing {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
         Arc::new(Self {
@@ -82,11 +86,13 @@ impl Pairing {
     }
 
     pub(super) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
-        let cached_dns = self.tailscale.lock().unwrap_or_else(|e| e.into_inner()).status.dns_name.clone();
-        if cached_dns.is_some() {
-            linked.set_magic_dns(cached_dns);
-        }
+        let cached_dns = {
+            let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            active_magic_dns(&cache.status)
+        };
+        linked.set_magic_dns(cached_dns);
         *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
+        self.tell(Change::Settings);
         self.refresh_tailscale(true);
         self.vouch_later();
     }
@@ -135,7 +141,7 @@ impl Pairing {
             let detected = tokio::task::spawn_blocking(move || alton_link::detect_tailscale(&endpoint_ips))
                 .await
                 .unwrap_or_default();
-            let dns = detected.dns_name.clone();
+            let dns = active_magic_dns(&detected);
             let changed = {
                 let mut cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
                 let changed = cache.status != detected;
@@ -503,5 +509,27 @@ impl Pairing {
                 tokio::time::sleep(DISOWN_AGAIN).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alton_proto::TailscaleStatus;
+
+    use super::active_magic_dns;
+
+    #[test]
+    fn stopped_tailscale_never_advertises_cached_magic_dns() {
+        let stopped = TailscaleStatus {
+            installed: true,
+            running: false,
+            ips: vec!["100.77.132.90".into()],
+            dns_name: Some("rockymac.taild4099.ts.net".into()),
+            tailnet_name: Some("taild4099.ts.net".into()),
+        };
+        assert_eq!(active_magic_dns(&stopped), None);
+
+        let running = TailscaleStatus { running: true, ..stopped };
+        assert_eq!(active_magic_dns(&running).as_deref(), Some("rockymac.taild4099.ts.net"));
     }
 }

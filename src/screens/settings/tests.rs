@@ -70,19 +70,33 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     assert_eq!(reach_ways(false, &stopped)[1].says.as_str(), "Stopped");
 
     assert_eq!(tailscale_says("public", &absent), None);
+    assert_eq!(tailscale_says("public", &running), None);
     assert!(tailscale_says("tailscale", &absent).unwrap().contains("not found"));
     assert!(tailscale_says("tailscale", &stopped).unwrap().contains("but stopped"));
-    let active = tailscale_says("public", &running).unwrap();
+    let active = tailscale_says("tailscale", &running).unwrap();
     assert!(active.contains("100.77.132.90 (rockypc.tail1234.ts.net)"), "{active}");
     assert_eq!(tailscale_says("off", &running), None);
+    assert!(!ways_running[0].about.contains("Tailscale"), "Public relays description must not imply Tailscale routing");
 
     assert_eq!(
-        computer_state(true, true, true, false, Some(alton_client::Transport::Tailscale)),
+        computer_state(&alton_client::Link::Connected, true, false, Some(alton_client::Transport::Tailscale), false,),
         "Here now \u{00b7} Tailscale"
     );
     assert_eq!(
-        computer_state(true, true, true, true, Some(alton_client::Transport::Relay)),
+        computer_state(&alton_client::Link::Connected, true, true, Some(alton_client::Transport::Relay), false,),
         "Here now \u{00b7} Relay \u{00b7} sees this computer too"
+    );
+    assert_eq!(computer_state(&alton_client::Link::NoHost, false, false, None, false), "Starting\u{2026}");
+    assert_eq!(computer_state(&alton_client::Link::NoHost, false, false, None, true), "Not running");
+    assert_eq!(computer_state(&alton_client::Link::Unreachable, true, false, None, false), "Away");
+    assert_eq!(
+        host_sidebar_detail(None, false, &alton_client::Link::NoHost, false),
+        (false, "Starting\u{2026}".to_owned())
+    );
+    assert_eq!(host_sidebar_detail(None, false, &alton_client::Link::NoHost, true), (false, "Not running".to_owned()));
+    assert_eq!(
+        host_sidebar_detail(None, true, &alton_client::Link::Unreachable, false),
+        (false, "Reconnecting\u{2026}".to_owned())
     );
 }
 

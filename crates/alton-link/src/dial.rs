@@ -1,7 +1,8 @@
 use std::{
     io::{Read, Write},
+    net::SocketAddr,
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use alton_proto::{DeviceId, HostId};
@@ -9,15 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     carrier::{
-        ALPN, Open, Relays, address, allows_public_fallback, endpoint, id_of, identity, public_fallback_addrs,
-        relays_of, resolve_address, runtime, send_open,
+        ALPN, Open, Relays, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
+        default_public_relay_urls, endpoint, id_of, identity, public_client_endpoint, relays_of, resolve_address,
+        runtime, send_open,
     },
     doors::Way,
-    nearby,
+    nearby, tailscale,
 };
 
 const PRIMARY_HEAD_START: Duration = Duration::from_secs(3);
-const FALLBACK_PATIENCE: Duration = Duration::from_secs(8);
+const DISCOVERY_HEAD_START: Duration = Duration::from_millis(1500);
+const FALLBACK_PATIENCE: Duration = Duration::from_secs(14);
 /// Grace window for reverse-paired hosts created via `pair_with` (`Call::Join`), where the remote
 /// computer may not have finished calling `Call::Trust` on its own host yet.
 const JOIN_GRACE: Duration = Duration::from_secs(20);
@@ -195,7 +198,7 @@ impl Write for ToHost {
 }
 
 struct Dialed {
-    used_primary: bool,
+    ep_index: usize,
     connection: iroh::endpoint::Connection,
     send: iroh::endpoint::SendStream,
     recv: iroh::endpoint::RecvStream,
@@ -217,12 +220,25 @@ async fn connect_control(
 
 async fn connect_candidate(
     endpoint: iroh::Endpoint,
-    used_primary: bool,
+    ep_index: usize,
     to: iroh::EndpointAddr,
     discovered_reach: Vec<String>,
 ) -> anyhow::Result<Dialed> {
     let (connection, send, recv, taken) = connect_control(&endpoint, to).await?;
-    Ok(Dialed { used_primary, connection, send, recv, taken, discovered_reach })
+    Ok(Dialed { ep_index, connection, send, recv, taken, discovered_reach })
+}
+
+fn keep_reach_entry_for_relays(entry: &str, relays: &Relays) -> bool {
+    if entry.is_empty() {
+        return false;
+    }
+    if tailscale::parse_magic_dns(entry).is_some() {
+        return *relays == Relays::Tailscale;
+    }
+    if let Ok(sock) = entry.parse::<SocketAddr>() {
+        return allows_ip_for_relays(sock.ip(), relays);
+    }
+    true
 }
 
 fn healed_reach(
@@ -233,7 +249,7 @@ fn healed_reach(
 ) -> Vec<String> {
     let mut next = Vec::new();
     let mut push_unique = |entry: String| {
-        if !entry.is_empty() && !next.contains(&entry) {
+        if keep_reach_entry_for_relays(&entry, relays) && !next.contains(&entry) {
             next.push(entry);
         }
     };
@@ -247,21 +263,120 @@ fn healed_reach(
     {
         push_unique(sock.to_string());
     }
-    for place in before {
-        push_unique(place.clone());
-    }
     if allows_public_fallback(relays)
         && let Some(iroh::TransportAddr::Relay(url)) = selected.as_ref().map(|p| p.remote_addr())
     {
         push_unique(url.to_string());
     }
+    for place in before {
+        push_unique(place.clone());
+    }
     next
 }
 
-pub fn dial(home: &Path) -> Result<Line, DialError> {
-    dial_with(home, PRIMARY_HEAD_START, FALLBACK_PATIENCE, !cfg!(test), nearby::look_host)
+struct DialOptions {
+    head_start: Duration,
+    discovery_head_start: Duration,
+    fallback_patience: Duration,
+    allow_public_upgrade: bool,
+    relay_pool: Vec<iroh::RelayUrl>,
+    #[cfg(test)]
+    test_relay_map: Option<iroh::RelayMap>,
+    #[cfg(test)]
+    test_lookup: Option<iroh::address_lookup::memory::MemoryLookup>,
+    #[cfg(test)]
+    relay_only: bool,
 }
 
+impl DialOptions {
+    fn production() -> Self {
+        Self {
+            head_start: PRIMARY_HEAD_START,
+            discovery_head_start: DISCOVERY_HEAD_START,
+            fallback_patience: FALLBACK_PATIENCE,
+            allow_public_upgrade: !cfg!(test),
+            relay_pool: default_public_relay_urls(),
+            #[cfg(test)]
+            test_relay_map: None,
+            #[cfg(test)]
+            test_lookup: None,
+            #[cfg(test)]
+            relay_only: false,
+        }
+    }
+}
+
+async fn open_client_endpoint(
+    key: iroh::SecretKey,
+    relays: &Relays,
+    with_lookup: bool,
+    options: &DialOptions,
+) -> anyhow::Result<iroh::Endpoint> {
+    #[cfg(test)]
+    if options.test_relay_map.is_some() || options.test_lookup.is_some() || options.relay_only {
+        use std::sync::Arc;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let allow_tailnet = *relays == Relays::Tailscale;
+        let relay_mode = match (&options.test_relay_map, relays) {
+            (Some(map), Relays::Public) => iroh::RelayMode::Custom(map.clone()),
+            _ => relays.mode(),
+        };
+        let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(key)
+            .relay_mode(relay_mode)
+            .path_selector(Arc::new(crate::carrier::AltonPathSelector::new(allow_tailnet)));
+        if options.relay_only {
+            builder = builder.clear_ip_transports();
+        }
+        if with_lookup && let Some(lookup) = &options.test_lookup {
+            builder = builder.address_lookup(lookup.clone());
+        }
+        return Ok(builder.bind().await?);
+    }
+    let _ = options;
+    if *relays == Relays::Public {
+        public_client_endpoint(key, with_lookup).await
+    } else {
+        endpoint(key, false, relays, None).await
+    }
+}
+
+async fn await_race_winner(
+    race: &mut tokio::task::JoinSet<anyhow::Result<Dialed>>,
+    budget: Duration,
+) -> Option<Dialed> {
+    let deadline = Instant::now() + budget;
+    while !race.is_empty() {
+        let Ok(joined) = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), race.join_next()).await
+        else {
+            return None;
+        };
+        match joined {
+            Some(Ok(Ok(dialed))) => return Some(dialed),
+            Some(_) => {}
+            None => return None,
+        }
+    }
+    None
+}
+
+async fn close_all_except(endpoints: Vec<iroh::Endpoint>, keep: Option<usize>) -> Option<iroh::Endpoint> {
+    let mut active = None;
+    for (idx, ep) in endpoints.into_iter().enumerate() {
+        if keep == Some(idx) {
+            active = Some(ep);
+        } else {
+            ep.close().await;
+        }
+    }
+    active
+}
+
+pub fn dial(home: &Path) -> Result<Line, DialError> {
+    dial_with_options(home, DialOptions::production(), nearby::look_host)
+}
+
+#[cfg(test)]
 fn dial_with<F>(
     home: &Path,
     head_start: Duration,
@@ -269,6 +384,18 @@ fn dial_with<F>(
     allow_public_upgrade: bool,
     discover_lan: F,
 ) -> Result<Line, DialError>
+where
+    F: FnOnce(&HostId) -> Option<Vec<String>> + Send + 'static,
+{
+    let mut options = DialOptions::production();
+    options.head_start = head_start;
+    options.discovery_head_start = fallback_patience.min(DISCOVERY_HEAD_START);
+    options.fallback_patience = fallback_patience;
+    options.allow_public_upgrade = allow_public_upgrade;
+    dial_with_options(home, options, discover_lan)
+}
+
+fn dial_with_options<F>(home: &Path, options: DialOptions, discover_lan: F) -> Result<Line, DialError>
 where
     F: FnOnce(&HostId) -> Option<Vec<String>> + Send + 'static,
 {
@@ -282,20 +409,21 @@ where
     let reach_for_clear = reach.clone();
     runtime().block_on(async move {
         let to = resolve_address(&host, &reach).await.map_err(|_| DialError::Unpaired)?;
-        let primary_ep = endpoint(key.clone(), false, &relays, None)
+        let primary_ep = open_client_endpoint(key.clone(), &relays, relays == Relays::Public, &options)
             .await
             .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
 
+        let mut endpoints = vec![primary_ep.clone()];
         let mut race: tokio::task::JoinSet<anyhow::Result<Dialed>> = tokio::task::JoinSet::new();
-        race.spawn(connect_candidate(primary_ep.clone(), true, to.clone(), Vec::new()));
+        race.spawn(connect_candidate(primary_ep.clone(), 0, to.clone(), Vec::new()));
 
-        let mut winner = match tokio::time::timeout(head_start, race.join_next()).await {
+        let mut winner = match tokio::time::timeout(options.head_start, race.join_next()).await {
             Ok(Some(Ok(Ok(dialed)))) => Some(dialed),
             _ => None,
         };
 
-        let mut extra_ep: Option<iroh::Endpoint> = None;
         if winner.is_none() {
+            let fallback_started = Instant::now();
             let lan_ep = primary_ep.clone();
             let lan_host = host.clone();
             let lan_host_lookup = host.clone();
@@ -311,55 +439,56 @@ where
                     anyhow::bail!("no fresh LAN reach discovered");
                 }
                 let lan_addr = address(&lan_host, &fresh)?;
-                connect_candidate(lan_ep, true, lan_addr, fresh).await
+                connect_candidate(lan_ep, 0, lan_addr, fresh).await
             });
 
-            if relays == Relays::Public {
-                for addr in public_fallback_addrs(&to) {
-                    race.spawn(connect_candidate(primary_ep.clone(), true, addr, Vec::new()));
-                }
-            } else if allow_public_upgrade
-                && allows_public_fallback(&relays)
-                && std::env::var_os("ALTON_DISABLE_PUBLIC_FALLBACK").is_none()
-                && let Ok(pub_ep) = endpoint(key, false, &Relays::Public, None).await
+            let can_use_public_fallback = relays == Relays::Public
+                || (options.allow_public_upgrade
+                    && allows_public_fallback(&relays)
+                    && std::env::var_os("ALTON_DISABLE_PUBLIC_FALLBACK").is_none());
+
+            // Stage A: bind a dedicated clean Endpoint with empty RemoteStateActor paths so iroh
+            // genuinely awaits Pkarr/DNS address lookup rather than short-circuiting on cached paths.
+            if can_use_public_fallback
+                && let Ok(discovery_ep) = open_client_endpoint(key.clone(), &Relays::Public, true, &options).await
             {
-                for addr in public_fallback_addrs(&to) {
-                    race.spawn(connect_candidate(pub_ep.clone(), false, addr, Vec::new()));
-                }
-                extra_ep = Some(pub_ep);
+                let idx = endpoints.len();
+                endpoints.push(discovery_ep.clone());
+                race.spawn(connect_candidate(discovery_ep, idx, iroh::EndpointAddr::new(to.id), Vec::new()));
             }
 
-            winner = tokio::time::timeout(fallback_patience, async {
-                while let Some(joined) = race.join_next().await {
-                    if let Ok(Ok(dialed)) = joined {
-                        return Some(dialed);
+            let stage_a_budget = options.discovery_head_start.min(options.fallback_patience);
+            winner = await_race_winner(&mut race, stage_a_budget).await;
+
+            // Stage B: if Pkarr/DNS itself is blocked or delayed across networks, probe each
+            // alternate public relay on its own separate Endpoint so no RemoteStateActor shares >1 connect.
+            if winner.is_none() && can_use_public_fallback {
+                for url in alternate_relay_urls(&to, &options.relay_pool) {
+                    if let Ok(relay_ep) = open_client_endpoint(key.clone(), &Relays::Public, false, &options).await {
+                        let idx = endpoints.len();
+                        endpoints.push(relay_ep.clone());
+                        let candidate = iroh::EndpointAddr::new(to.id).with_relay_url(url);
+                        race.spawn(connect_candidate(relay_ep, idx, candidate, Vec::new()));
                     }
                 }
-                None
-            })
-            .await
-            .ok()
-            .flatten();
+            }
+
+            if winner.is_none() {
+                let remaining = options.fallback_patience.saturating_sub(fallback_started.elapsed());
+                if !remaining.is_zero() {
+                    winner = await_race_winner(&mut race, remaining).await;
+                }
+            }
         }
         race.abort_all();
 
         let Some(dialed) = winner else {
-            primary_ep.close().await;
-            if let Some(ep) = extra_ep {
-                ep.close().await;
-            }
+            let _ = close_all_except(endpoints, None).await;
             return Err(DialError::Unreachable);
         };
 
-        let active_ep = if dialed.used_primary {
-            if let Some(ep) = extra_ep {
-                ep.close().await;
-            }
-            primary_ep
-        } else {
-            primary_ep.close().await;
-            extra_ep.unwrap_or(primary_ep)
-        };
+        let active_ep =
+            close_all_except(endpoints, Some(dialed.ep_index)).await.expect("winning endpoint index exists");
 
         let Dialed { connection, mut send, mut recv, taken, discovered_reach, .. } = dialed;
         if !taken {
@@ -578,11 +707,7 @@ mod tests {
             .block_on(crate::listen(&host_dir.join("host.key"), Arc::new(TrustAllGate), &crate::Relays::Off))
             .expect("listen on loopback");
         let live_reach = runtime().block_on(listening.linked().reach());
-        let live_loopback = live_reach
-            .iter()
-            .find(|p| p.starts_with("127.0.0.1:"))
-            .expect("loopback in reach")
-            .clone();
+        let live_loopback = live_reach.iter().find(|p| p.starts_with("127.0.0.1:")).expect("loopback in reach").clone();
         let host_id = listening.linked().host.clone();
 
         // Ensure client device.key exists, then write a stale unreachable socket into host.json.
@@ -591,25 +716,15 @@ mod tests {
         keep(&client_dir, &host_id, &stale).unwrap();
 
         // Without fallback discovery, dialing the dead port fails fast.
-        let failed = dial_with(
-            &client_dir,
-            Duration::from_millis(80),
-            Duration::from_millis(120),
-            false,
-            |_| None,
-        );
+        let failed = dial_with(&client_dir, Duration::from_millis(80), Duration::from_millis(120), false, |_| None);
         assert_eq!(failed.err(), Some(DialError::Unreachable));
 
         // With fallback discovery supplying the host's live socket, dial succeeds and heals host.json.
         let expected_id = host_id.clone();
         let discovered = live_loopback.clone();
-        let mut line = dial_with(
-            &client_dir,
-            Duration::from_millis(80),
-            Duration::from_secs(3),
-            false,
-            move |asked| (*asked == expected_id).then(|| vec![discovered]),
-        )
+        let mut line = dial_with(&client_dir, Duration::from_millis(80), Duration::from_secs(3), false, move |asked| {
+            (*asked == expected_id).then(|| vec![discovered])
+        })
         .expect("fallback discovery reconnects");
         let mut received = Vec::new();
         std::io::Read::read_to_end(&mut line.read, &mut received).unwrap();
@@ -617,9 +732,146 @@ mod tests {
         drop(line);
 
         let healed = reach_of(&client_dir);
-        assert_eq!(healed.first(), Some(&live_loopback), "live discovered socket should be persisted first: {healed:?}");
+        assert_eq!(
+            healed.first(),
+            Some(&live_loopback),
+            "live discovered socket should be persisted first: {healed:?}"
+        );
 
         drop(listening);
+        let _ = std::fs::remove_dir_all(&host_dir);
+        let _ = std::fs::remove_dir_all(&client_dir);
+    }
+
+    #[test]
+    fn cross_network_stale_relay_recovers_via_clean_discovery_and_relay_sweep() {
+        use iroh::{EndpointAddr, EndpointId, RelayMap, RelayUrl, address_lookup::memory::MemoryLookup};
+        use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+        use std::{pin::Pin, str::FromStr, sync::Arc};
+        use tokio::io::AsyncWriteExt;
+
+        struct CrossOceanGate;
+        impl crate::Gate for CrossOceanGate {
+            fn trusts(&self, _device: &DeviceId) -> bool {
+                true
+            }
+            fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+                true
+            }
+            fn speak(
+                &self,
+                _device: DeviceId,
+                _hears: crate::Hears,
+                mut says: crate::Says,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async move {
+                    let _ = says.write_all(b"across-ocean").await;
+                    let _ = says.shutdown().await;
+                })
+            }
+            fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+                false
+            }
+        }
+
+        let spawn_plain_relay = || {
+            runtime().block_on(async {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let mut cfg = ServerConfig::default();
+                cfg.relay = Some(RelayConfig::new("127.0.0.1:0".parse::<SocketAddr>().unwrap()));
+                let server = Server::spawn(cfg).await.expect("spawn local iroh relay");
+                let url = RelayUrl::from_str(&format!("http://{}", server.http_addr().unwrap())).unwrap();
+                (server, url)
+            })
+        };
+
+        let (stale_server, stale_url) = spawn_plain_relay();
+        let (live_server, live_url) = spawn_plain_relay();
+
+        let host_dir = folder("cross-net-host");
+        let client_dir = folder("cross-net-client");
+        let listening = runtime()
+            .block_on(crate::listen(
+                &host_dir.join("host.key"),
+                Arc::new(CrossOceanGate),
+                &crate::Relays::Own(live_url.to_string()),
+            ))
+            .expect("host listens on live relay");
+        let _ = runtime().block_on(listening.linked().reach());
+        let host_id = listening.linked().host.clone();
+        let host_ep_id = EndpointId::from_str(&host_id.0).unwrap();
+
+        let _ = device_of(&client_dir).unwrap();
+        let polluted_stale_reach = vec![
+            "192.0.2.1:55399".to_owned(),
+            "198.18.0.1:55399".to_owned(),
+            "100.77.132.90:55399".to_owned(),
+            "ts:rockypc.tail1234.ts.net:55399".to_owned(),
+            stale_url.to_string(),
+            crate::carrier::PUBLIC_RELAY_HINT.to_owned(),
+        ];
+        let relay_map = RelayMap::from_iter([stale_url.clone(), live_url.clone()]);
+
+        // Case A: Pkarr/DNS lookup resolves the host's new live relay even though primary_ep's
+        // RemoteStateActor already has stale cached paths.
+        keep(&client_dir, &host_id, &polluted_stale_reach).unwrap();
+        let lookup = MemoryLookup::new();
+        lookup.add_endpoint_info(EndpointAddr::new(host_ep_id).with_relay_url(live_url.clone()));
+        let mut line = dial_with_options(
+            &client_dir,
+            DialOptions {
+                head_start: Duration::from_millis(80),
+                discovery_head_start: Duration::from_secs(4),
+                fallback_patience: Duration::from_secs(5),
+                allow_public_upgrade: true,
+                relay_pool: Vec::new(),
+                test_relay_map: Some(relay_map.clone()),
+                test_lookup: Some(lookup),
+                relay_only: true,
+            },
+            |_| None,
+        )
+        .expect("fresh discovery endpoint resolves live relay across networks");
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut line.read, &mut buf).unwrap();
+        assert_eq!(buf, b"across-ocean");
+        drop(line);
+
+        let healed = reach_of(&client_dir);
+        assert!(healed.contains(&live_url.to_string()), "live relay must be persisted into host.json: {healed:?}");
+        assert!(
+            !healed.iter().any(|e| e.starts_with("198.18.") || e.starts_with("100.77.") || e.starts_with("ts:")),
+            "Fake-IP TUN and Tailscale entries must be purged when healing a Public-relay host: {healed:?}"
+        );
+
+        // Case B: Pkarr/DNS lookup itself is blocked/empty, so per-relay sweep on isolated
+        // endpoints discovers live_url from the relay pool.
+        keep(&client_dir, &host_id, &polluted_stale_reach).unwrap();
+        let mut line = dial_with_options(
+            &client_dir,
+            DialOptions {
+                head_start: Duration::from_millis(80),
+                discovery_head_start: Duration::from_millis(100),
+                fallback_patience: Duration::from_secs(5),
+                allow_public_upgrade: true,
+                relay_pool: vec![stale_url.clone(), live_url.clone()],
+                test_relay_map: Some(relay_map),
+                test_lookup: Some(MemoryLookup::new()),
+                relay_only: true,
+            },
+            |_| None,
+        )
+        .expect("per-relay sweep recovers when Pkarr/DNS is blocked");
+        buf.clear();
+        std::io::Read::read_to_end(&mut line.read, &mut buf).unwrap();
+        assert_eq!(buf, b"across-ocean");
+        drop(line);
+
+        runtime().block_on(async {
+            listening.close().await;
+            let _ = stale_server.shutdown().await;
+            let _ = live_server.shutdown().await;
+        });
         let _ = std::fs::remove_dir_all(&host_dir);
         let _ = std::fs::remove_dir_all(&client_dir);
     }

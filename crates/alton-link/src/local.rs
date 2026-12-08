@@ -114,7 +114,28 @@ struct Loopback {
     secret: String,
 }
 
+const LOCAL_CONNECT_WAIT: Duration = Duration::from_millis(500);
 const SAYS_SECRET: Duration = Duration::from_secs(5);
+
+fn write_loopback_atomically(home: &Path, kept: &Loopback) -> Result<()> {
+    let bytes = serde_json::to_vec(kept)?;
+    let tmp = home.join(format!("altond.local.tmp.{}", std::process::id()));
+    let file = loopback(home);
+    carrier::write_private(&tmp, &bytes)?;
+    for attempt in 0..10 {
+        match std::fs::rename(&tmp, &file) {
+            Ok(()) => return Ok(()),
+            Err(why) if attempt < 9 && why.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(why) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(why).with_context(|| format!("could not write {}", file.display()));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn same(given: &[u8], kept: &[u8]) -> bool {
     given.len() == kept.len() && given.iter().zip(kept).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
@@ -138,12 +159,12 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
     if reach_locally(home).is_ok() {
         bail!("An Alton host is already running here ({}).", home.display())
     }
-    let _ = std::fs::remove_file(loopback(home));
     #[cfg(unix)]
     let _ = std::fs::remove_file(socket(home));
     match how {
         #[cfg(unix)]
         Local::Socket => {
+            let _ = std::fs::remove_file(loopback(home));
             use std::os::unix::fs::PermissionsExt;
             let socket = socket(home);
             let listener = std::os::unix::net::UnixListener::bind(&socket)
@@ -157,14 +178,7 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
                 .context("could not listen on this machine's loopback")?;
             listener.set_nonblocking(true)?;
             let kept = Loopback { port: listener.local_addr()?.port(), secret: carrier::secret() };
-            let file = loopback(home);
-            std::fs::write(&file, "").with_context(|| format!("could not write {}", file.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
-            }
-            std::fs::write(&file, serde_json::to_vec(&kept)?)?;
+            write_loopback_atomically(home, &kept)?;
             Ok(LocalDoor(Listener::Loopback(listener, kept.secret)))
         }
     }
@@ -237,7 +251,8 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
         });
     }
     let kept: Loopback = serde_json::from_slice(&std::fs::read(loopback(home))?)?;
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, kept.port))?;
+    let target = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, kept.port));
+    let mut stream = TcpStream::connect_timeout(&target, LOCAL_CONNECT_WAIT)?;
     stream.set_read_timeout(Some(SAYS_SECRET))?;
     stream.write_all(kept.secret.as_bytes())?;
     let mut taken = [0];
@@ -324,5 +339,48 @@ mod tests {
         assert_eq!(other(&home, &second), home.join("hosts").join("cd34"));
         assert_eq!(others(&home).len(), 2);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reopening_over_stale_loopback_file_never_exposes_empty_or_partial_json() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let home = folder("atomic-loopback");
+        std::fs::create_dir_all(&home).unwrap();
+        let dead_port = {
+            let dead = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            dead.local_addr().unwrap().port()
+        };
+        let stale = Loopback { port: dead_port, secret: "00112233445566778899aabbccddeeff".into() };
+        write_loopback_atomically(&home, &stale).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let saw_corrupt = Arc::new(AtomicBool::new(false));
+        let reader_file = loopback(&home);
+        let reader_stop = stop.clone();
+        let reader_corrupt = saw_corrupt.clone();
+        let reader = std::thread::spawn(move || {
+            while !reader_stop.load(Ordering::Relaxed) {
+                if let Ok(bytes) = std::fs::read(&reader_file)
+                    && serde_json::from_slice::<Loopback>(&bytes).is_err()
+                {
+                    reader_corrupt.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+
+        for _ in 0..25 {
+            let door = open_locally(&home, Local::Loopback).expect("reopen over stale loopback");
+            drop(door);
+            write_loopback_atomically(&home, &stale).unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!saw_corrupt.load(Ordering::SeqCst), "altond.local was observed empty or invalid during open_locally");
     }
 }

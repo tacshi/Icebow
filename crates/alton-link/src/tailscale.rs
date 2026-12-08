@@ -8,7 +8,12 @@ use std::{
 use alton_proto::TailscaleStatus;
 use serde::Deserialize;
 
-use crate::carrier::on_tailnet;
+pub(crate) fn on_tailnet(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => matches!(ip.octets(), [100, 64..=127, _, _]),
+        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
 
 pub(crate) const MAGIC_DNS_PREFIX: &str = "ts:";
 

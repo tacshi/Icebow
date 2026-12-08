@@ -132,6 +132,7 @@ dependencies = [
  "hmac",
  "httparse",
  "iroh",
+ "iroh-relay",
  "libc",
  "mdns-sd",
  "ndk-context",
