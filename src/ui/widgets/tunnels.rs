@@ -155,8 +155,6 @@ pub fn tunnels_card(
                         .flex_shrink_0()
                         .rounded(|| tokens::corner(Corner::Small))
                         .bg(|| theme().muted)
-                        .border_1()
-                        .border_color(|| theme().border.opacity(0.75))
                         .child(
                             mono(port, Type::Micro)
                                 .tabular_nums()
