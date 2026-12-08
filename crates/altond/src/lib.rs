@@ -120,6 +120,14 @@ async fn asked_to_stop() -> Result<()> {
     Ok(tokio::signal::ctrl_c().await?)
 }
 
+const LINK_RETRY_INITIAL: Duration = Duration::from_secs(1);
+const LINK_RETRY_MAX: Duration = Duration::from_secs(30);
+
+enum InitialLink {
+    Pending,
+    Tried(Option<alton_link::Listening>),
+}
+
 struct LinkSupervisor {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
@@ -134,19 +142,54 @@ impl LinkSupervisor {
     }
 }
 
+fn next_link_retry_delay(previous: Option<Duration>) -> Duration {
+    match previous {
+        None => LINK_RETRY_INITIAL,
+        Some(delay) => delay.saturating_mul(2).max(LINK_RETRY_INITIAL).min(LINK_RETRY_MAX),
+    }
+}
+
 fn supervise_link(
     host: Arc<host::Host>,
     terminals: Arc<Terminals>,
     fixed_relays: Option<alton_link::Relays>,
-    initial: Option<alton_link::Listening>,
+    initial: InitialLink,
 ) -> LinkSupervisor {
     let (stop, mut stopped) = tokio::sync::oneshot::channel();
     let changed = host.relays_changed();
     let task = tokio::spawn(async move {
-        let mut current = initial;
+        let (mut current, mut retry_delay) = match initial {
+            InitialLink::Pending => (None, Some(Duration::ZERO)),
+            InitialLink::Tried(Some(listening)) => (Some(listening), None),
+            InitialLink::Tried(None) => (None, Some(LINK_RETRY_INITIAL)),
+        };
         loop {
             tokio::select! {
                 _ = &mut stopped => break,
+                () = async {
+                    match retry_delay {
+                        Some(delay) => tokio::time::sleep(delay).await,
+                        None => std::future::pending().await,
+                    }
+                }, if current.is_none() => {
+                    let wanted = relays_of(fixed_relays.clone(), &host);
+                    match link::listen(host.clone(), terminals.clone(), &wanted).await {
+                        Ok(listening) => {
+                            current = Some(listening);
+                            retry_delay = None;
+                            host_log!("link listening with {}", wanted.name());
+                        }
+                        Err(why) => {
+                            let next_delay = next_link_retry_delay(retry_delay.filter(|d| !d.is_zero()));
+                            retry_delay = Some(next_delay);
+                            host_log!(
+                                "link could not listen with {} (retrying in {}s): {why:#}",
+                                wanted.name(),
+                                next_delay.as_secs()
+                            );
+                        }
+                    }
+                }
                 () = changed.notified() => {
                     if fixed_relays.is_some() {
                         continue;
@@ -161,9 +204,11 @@ fn supervise_link(
                     match link::listen(host.clone(), terminals.clone(), &next).await {
                         Ok(listening) => {
                             current = Some(listening);
+                            retry_delay = None;
                             host_log!("link switched relay mode to {}", next.name());
                         }
                         Err(why) => {
+                            retry_delay = Some(LINK_RETRY_INITIAL);
                             host_log!("link could not re-listen with {}: {why:#}", next.name());
                         }
                     }
@@ -193,14 +238,8 @@ pub async fn serve(config: Config) -> Result<()> {
         terminals.clone(),
     )?;
     host.begin();
-    let fixed_relays = config.relays.clone();
-    let relays = relays_of(config.relays, &host);
-    let link = if config.link {
-        let initial = link::listen(host.clone(), terminals.clone(), &relays).await?;
-        Some(supervise_link(host.clone(), terminals.clone(), fixed_relays, Some(initial)))
-    } else {
-        None
-    };
+    let link =
+        config.link.then(|| supervise_link(host.clone(), terminals.clone(), config.relays, InitialLink::Pending));
     let served = tokio::select! {
         served = server::accept(door, host.clone(), terminals) => served,
         stopped = asked_to_stop() => stopped,
@@ -255,7 +294,7 @@ pub fn start(config: Config) -> Result<Running> {
                             None
                         }
                     };
-                Some(supervise_link(host.clone(), terminals.clone(), fixed_relays, initial))
+                Some(supervise_link(host.clone(), terminals.clone(), fixed_relays, InitialLink::Tried(initial)))
             } else {
                 None
             };
@@ -296,7 +335,9 @@ impl Drop for Running {
 
 #[cfg(test)]
 mod tests {
-    use super::utc_timestamp;
+    use std::time::Duration;
+
+    use super::{LINK_RETRY_INITIAL, LINK_RETRY_MAX, next_link_retry_delay, utc_timestamp};
 
     #[test]
     fn utc_timestamp_formats_known_instants() {
@@ -304,5 +345,13 @@ mod tests {
         assert_eq!(utc_timestamp(1_709_251_199), "2024-02-29T23:59:59Z");
         assert_eq!(utc_timestamp(1_709_251_200), "2024-03-01T00:00:00Z");
         assert_eq!(utc_timestamp(1_796_329_978), "2026-12-03T20:32:58Z");
+    }
+
+    #[test]
+    fn link_retry_backoff_doubles_and_caps_at_thirty_seconds() {
+        assert_eq!(next_link_retry_delay(None), LINK_RETRY_INITIAL);
+        assert_eq!(next_link_retry_delay(Some(Duration::from_secs(1))), Duration::from_secs(2));
+        assert_eq!(next_link_retry_delay(Some(Duration::from_secs(16))), LINK_RETRY_MAX);
+        assert_eq!(next_link_retry_delay(Some(LINK_RETRY_MAX)), LINK_RETRY_MAX);
     }
 }

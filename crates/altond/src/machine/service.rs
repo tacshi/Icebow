@@ -1,13 +1,16 @@
 use std::{
     ffi::{OsStr, OsString},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 #[cfg(unix)]
-const SHELL_ANSWERS: std::time::Duration = std::time::Duration::from_secs(5);
+const SHELL_ANSWERS: Duration = Duration::from_secs(5);
+const SERVE_READY_WAIT: Duration = Duration::from_secs(8);
+const SERVE_READY_POLL: Duration = Duration::from_millis(40);
 
 const LOG: &str = "host.log";
 const PID: &str = "altond.pid";
@@ -61,7 +64,8 @@ pub fn start() -> Result<String> {
     if running {
         return Ok("Alton's host is already running.".to_owned());
     }
-    let process = detached(&program, &home, &path)?;
+    let started = detached(&program, &home, &path)?;
+    let process = wait_until_serving(started, &home)?;
     Ok(format!("Started Alton's host (process {process})."))
 }
 
@@ -116,7 +120,7 @@ fn as_service() -> bool {
     !cfg!(debug_assertions) && std::env::var_os("ALTON_HOME").is_none()
 }
 
-fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<u32> {
+fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<Child> {
     std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(home.join(LOG))?;
     let mut host = Command::new(program);
@@ -128,8 +132,36 @@ fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<u32> {
         std::os::windows::process::CommandExt::creation_flags(&mut host, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         keep_own_handles();
     }
-    let started = host.spawn().with_context(|| format!("could not start {}", program.display()))?;
-    Ok(started.id())
+    host.spawn().with_context(|| format!("could not start {}", program.display()))
+}
+
+fn last_host_log_error(log_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(log_path).ok()?;
+    text.lines().rev().map(str::trim).filter(|line| !line.is_empty()).find_map(|line| {
+        let msg = line.split_once("altond: ").map_or(line, |(_, rest)| rest).trim();
+        (!msg.is_empty() && !msg.starts_with("serving from ")).then(|| msg.to_owned())
+    })
+}
+
+fn wait_until_serving(mut started: Child, home: &Path) -> Result<u32> {
+    let pid = started.id();
+    let deadline = Instant::now() + SERVE_READY_WAIT;
+    while Instant::now() < deadline {
+        if alton_link::reach_locally(home).is_ok() {
+            return Ok(pid);
+        }
+        if let Ok(Some(status)) = started.try_wait() {
+            if alton_link::reach_locally(home).is_ok() {
+                return Ok(pid);
+            }
+            if let Some(why) = last_host_log_error(&home.join(LOG)) {
+                bail!("{why}");
+            }
+            bail!("Alton's host stopped right after starting ({status}).");
+        }
+        std::thread::sleep(SERVE_READY_POLL);
+    }
+    Ok(pid)
 }
 
 #[cfg(windows)]
@@ -445,10 +477,7 @@ mod tests {
             "USERPROFILE" => Some(r"C:\Users\Rocky".into()),
             _ => None,
         });
-        assert_eq!(
-            expanded,
-            r"C:\Users\Rocky\AppData\Local\Programs\GitHub CLI;C:\Users\Rocky\scoop\shims"
-        );
+        assert_eq!(expanded, r"C:\Users\Rocky\AppData\Local\Programs\GitHub CLI;C:\Users\Rocky\scoop\shims");
     }
 
     #[cfg(target_os = "macos")]
@@ -475,5 +504,21 @@ mod tests {
         assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
         let expected = (OPEN_FILES as libc::rlim_t).min(limit.rlim_max);
         assert!(limit.rlim_cur >= expected);
+    }
+
+    #[test]
+    fn extracts_last_meaningful_error_from_host_log() {
+        let log = std::env::temp_dir().join(format!("alton-host-log-test-{}", std::process::id()));
+        std::fs::write(
+            &log,
+            "2026-12-07T08:40:00Z altond: serving from C:\\Users\\Rocky\\.alton\n\
+             2026-12-07T08:40:01Z altond: could not open C:\\Users\\Rocky\\.alton\\state.sqlite: database is locked\n",
+        )
+        .unwrap();
+        assert_eq!(
+            last_host_log_error(&log).as_deref(),
+            Some("could not open C:\\Users\\Rocky\\.alton\\state.sqlite: database is locked")
+        );
+        let _ = std::fs::remove_file(&log);
     }
 }

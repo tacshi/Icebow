@@ -385,17 +385,54 @@ pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
     kept.into_iter().find(|folder| alton_link::host_of(folder).as_ref() == Some(id))
 }
 
+fn dev_daemon_candidates(
+    manifest_dir: &Path,
+    cargo_target_dir: Option<&Path>,
+    own_exe: Option<&Path>,
+    name: &str,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push = |candidate: PathBuf| {
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    };
+    if let Some(target) = cargo_target_dir {
+        push(target.join("debug").join(name));
+        push(target.join("release").join(name));
+    }
+    push(manifest_dir.join("target").join("debug").join(name));
+    push(manifest_dir.join("target").join("release").join(name));
+    for arch in ["x64", "arm64", "x86_64", "aarch64"] {
+        push(manifest_dir.join("build").join(format!("Alton-{arch}-debug")).join(name));
+    }
+    if let Some(exe) = own_exe {
+        for ancestor in exe.ancestors().skip(1).take(4) {
+            push(ancestor.join(name));
+            push(ancestor.join("debug").join(name));
+            push(ancestor.join("release").join(name));
+        }
+    }
+    out
+}
+
 fn daemon() -> Option<PathBuf> {
     let name = if cfg!(windows) { "altond.exe" } else { "altond" };
     let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
     if let Some(named) = std::env::var_os("ALTON_DAEMON") {
         return there(PathBuf::from(named));
     }
-    let beside = alton_link::own_program().and_then(|app| there(app.parent()?.join(name)));
+    let own = alton_link::own_program();
+    let beside = own.as_ref().and_then(|app| there(app.parent()?.join(name)));
     let on_path = || std::env::split_paths(&std::env::var_os("PATH")?).find_map(|folder| there(folder.join(name)));
     let built = || {
-        let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("debug").join(name);
-        there(checkout).filter(|_| cfg!(debug_assertions))
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+        dev_daemon_candidates(Path::new(env!("CARGO_MANIFEST_DIR")), target_dir.as_deref(), own.as_deref(), name)
+            .into_iter()
+            .find_map(there)
     };
     beside.or_else(on_path).or_else(built)
 }
@@ -430,12 +467,19 @@ fn stop_host_running() {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const HOST_ANSWERS: Duration = Duration::from_secs(30);
+const HOST_RETRY_INITIAL: Duration = Duration::from_secs(2);
+const HOST_RETRY_MAX: Duration = Duration::from_secs(30);
+
+fn host_retry_delay(attempts: u32) -> Duration {
+    let factor = 1u32.checked_shl(attempts.min(4)).unwrap_or(16);
+    HOST_RETRY_INITIAL.saturating_mul(factor).min(HOST_RETRY_MAX)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Starting {
     Idle,
-    Asked,
-    Failed(String),
+    Asked { attempts: u32 },
+    Failed { why: String, retry_at: Instant, attempts: u32 },
 }
 
 const LOOKS: Duration = Duration::from_secs(2);
@@ -677,12 +721,9 @@ impl Desk {
                 desk.pinned_offline.replace(None);
                 return;
             }
-            let pinned_idx = desk
-                .pinned_offline
-                .get()
-                .and_then(|pinned| hosts.iter().position(|h| *h.place().home() == pinned));
-            if let Some(next_idx) =
-                pick_failover_host_index(own, current_idx, current_open, pinned_idx, &connected)
+            let pinned_idx =
+                desk.pinned_offline.get().and_then(|pinned| hosts.iter().position(|h| *h.place().home() == pinned));
+            if let Some(next_idx) = pick_failover_host_index(own, current_idx, current_open, pinned_idx, &connected)
                 && let Some(online) = hosts.get(next_idx).copied()
             {
                 untracked(|| desk.show(&online));
@@ -700,6 +741,7 @@ impl Desk {
         spawn(async move {
             loop {
                 timer(LOOKS).await;
+                desk.retry_host_if_due();
                 desk.look_async().await;
                 desk.meet();
             }
@@ -718,19 +760,44 @@ impl Desk {
     }
 
     pub(crate) fn start_host(&self) {
+        self.start_host_attempt(0);
+    }
+
+    fn retry_host_if_due(&self) {
+        if !self.own().is_some_and(|own| own.link() == Link::NoHost) {
+            return;
+        }
+        let due_attempts = self.starting.with_untracked(|starting| match starting {
+            Starting::Failed { retry_at, attempts, .. } if Instant::now() >= *retry_at => Some(*attempts),
+            _ => None,
+        });
+        if let Some(attempts) = due_attempts {
+            self.start_host_attempt(attempts);
+        }
+    }
+
+    fn start_host_attempt(&self, attempts: u32) {
         let Some(own) = self.own() else { return };
         let starting = self.starting;
-        starting.set(Starting::Asked);
+        starting.set(Starting::Asked { attempts });
         let asks = async move {
             let cut_short = || Err("Starting it was cut short.".to_owned());
             let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
             if let Err(why) = started {
-                starting.set(Starting::Failed(why));
+                starting.set(Starting::Failed {
+                    why,
+                    retry_at: Instant::now() + host_retry_delay(attempts),
+                    attempts: attempts.saturating_add(1),
+                });
                 return;
             }
             timer(HOST_ANSWERS).await;
-            if starting.get_untracked() == Starting::Asked && !own.connected() {
-                starting.set(Starting::Failed("It was started, and has not answered.".to_owned()));
+            if starting.get_untracked() == (Starting::Asked { attempts }) && !own.connected() {
+                starting.set(Starting::Failed {
+                    why: "It was started, and has not answered.".to_owned(),
+                    retry_at: Instant::now() + host_retry_delay(attempts),
+                    attempts: attempts.saturating_add(1),
+                });
             }
         };
         self.owner.run(|| drop(spawn(asks)));
@@ -738,8 +805,8 @@ impl Desk {
 
     pub(crate) fn start_failed(&self) -> Option<String> {
         self.starting.with(|starting| match starting {
-            Starting::Failed(why) => Some(why.clone()),
-            Starting::Idle | Starting::Asked => None,
+            Starting::Failed { why, .. } => Some(why.clone()),
+            Starting::Idle | Starting::Asked { .. } => None,
         })
     }
 
@@ -2115,9 +2182,7 @@ impl Desk {
     pub(crate) fn forget(&self, host: &Host) {
         if *host == self.first() {
             host.unpair();
-            if let Some(other) =
-                self.hosts.get_untracked().into_iter().skip(1).find(|kept| kept.has_host())
-            {
+            if let Some(other) = self.hosts.get_untracked().into_iter().skip(1).find(|kept| kept.has_host()) {
                 self.pinned_offline.replace(None);
                 self.show(&other);
             }

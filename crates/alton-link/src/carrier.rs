@@ -2,7 +2,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::Path,
     str::FromStr,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -11,15 +11,20 @@ use anyhow::{Context, Result};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
     address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver},
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{
+        Connection, LocalTransportAddr, RecvStream, SendStream, presets,
+        transports::{Addr, AddrKind, PathSelection, PathSelectionContext, PathSelectionData, PathSelector},
+    },
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::tailscale;
+use crate::tailscale::{self, on_tailnet};
 
 pub(crate) const PUBLIC_RELAY_HINT: &str = "relay:public";
 const MAGIC_DNS_RESOLVE_WAIT: Duration = Duration::from_millis(1500);
+const IPV6_RTT_ADVANTAGE: Duration = Duration::from_millis(3);
+const RTT_SWITCHING_MIN: Duration = Duration::from_millis(5);
 
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -248,9 +253,104 @@ pub(crate) fn id_of(path: &Path) -> Result<String> {
     Ok(name_of(identity(path)?.public()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PathTier {
+    Primary,
+    Backup,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CandidatePathKind {
+    Ip { remote: IpAddr, local: Option<IpAddr>, ipv6: bool },
+    Relay,
+    Other,
+}
+
+pub(crate) fn path_sort_key(kind: CandidatePathKind, rtt: Duration, allow_tailnet: bool) -> Option<(PathTier, i128)> {
+    match kind {
+        CandidatePathKind::Ip { remote, local, ipv6 } => {
+            if !allows_ip_on_path(remote, allow_tailnet)
+                || local.is_some_and(|ip| !allows_ip_on_path(ip, allow_tailnet))
+            {
+                return None;
+            }
+            let bias = if ipv6 { -(IPV6_RTT_ADVANTAGE.as_nanos() as i128) } else { 0 };
+            Some((PathTier::Primary, (rtt.as_nanos() as i128).saturating_add(bias)))
+        }
+        CandidatePathKind::Relay => Some((PathTier::Backup, rtt.as_nanos() as i128)),
+        CandidatePathKind::Other => Some((PathTier::Primary, rtt.as_nanos() as i128)),
+    }
+}
+
+fn should_switch_path(current_key: Option<(PathTier, i128)>, best_key: (PathTier, i128)) -> bool {
+    let Some((current_tier, current_biased)) = current_key else {
+        return true;
+    };
+    if current_tier != best_key.0 { true } else { best_key.1 + RTT_SWITCHING_MIN.as_nanos() as i128 <= current_biased }
+}
+
+/// Custom [`PathSelector`] matching `iroh`'s `BiasedRttPathSelector` while isolating Tailscale
+/// (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) to `Relays::Tailscale` and rejecting Fake-IP TUN
+/// (`198.18.0.0/15`) routes in every mode.
+#[derive(Debug, Clone)]
+pub(crate) struct AltonPathSelector {
+    allow_tailnet: bool,
+}
+
+impl AltonPathSelector {
+    pub(crate) const fn new(allow_tailnet: bool) -> Self {
+        Self { allow_tailnet }
+    }
+}
+
+impl PathSelector for AltonPathSelector {
+    fn select(&self, ctx: &PathSelectionContext<'_>) -> PathSelection {
+        let current = ctx.current();
+        let mut best: Option<(PathSelectionData<'_>, (PathTier, i128))> = None;
+        let mut current_key: Option<(PathTier, i128)> = None;
+
+        for psd in ctx.paths() {
+            let Some(stats) = psd.stats() else { continue };
+            let network_path = psd.network_path();
+            let kind = match network_path.remote() {
+                Addr::Ip(sock) => {
+                    let local = match network_path.local() {
+                        LocalTransportAddr::Ip(ip) => ip,
+                        _ => None,
+                    };
+                    CandidatePathKind::Ip { remote: sock.ip(), local, ipv6: network_path.addr_kind() == AddrKind::IpV6 }
+                }
+                Addr::Relay(..) => CandidatePathKind::Relay,
+                Addr::Custom(..) => CandidatePathKind::Other,
+            };
+            let Some(key) = path_sort_key(kind, stats.rtt, self.allow_tailnet) else {
+                continue;
+            };
+            if Some(network_path) == current && current_key.is_none_or(|c| key < c) {
+                current_key = Some(key);
+            }
+            if best.as_ref().is_none_or(|(_, b)| key < *b) {
+                best = Some((psd, key));
+            }
+        }
+
+        let mut selection = PathSelection::none();
+        if let Some((best_psd, best_key)) = best
+            && should_switch_path(current_key, best_key)
+        {
+            selection.set(&best_psd);
+        }
+        selection
+    }
+}
+
 pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, port: Option<u16>) -> Result<Endpoint> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut builder = Endpoint::builder(presets::Minimal).secret_key(key).relay_mode(relays.mode());
+    let allow_tailnet = *relays == Relays::Tailscale;
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
+        .relay_mode(relays.mode())
+        .path_selector(Arc::new(AltonPathSelector::new(allow_tailnet)));
     if *relays == Relays::Public {
         if accepts {
             builder = builder.address_lookup(PkarrPublisher::n0_dns());
@@ -267,12 +367,44 @@ pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, por
     Ok(builder.bind().await?)
 }
 
+/// Binds a fresh client-only public-relay [`Endpoint`] for fallback discovery (`with_lookup = true`)
+/// or single-relay probing (`with_lookup = false`), keeping each fallback attempt on its own clean
+/// `RemoteStateActor`.
+pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) -> Result<Endpoint> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
+        .relay_mode(RelayMode::Default)
+        .path_selector(Arc::new(AltonPathSelector::new(false)));
+    if with_lookup {
+        builder = builder.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
+    }
+    Ok(builder.bind().await?)
+}
+
 pub(crate) fn port_of(endpoint: &Endpoint) -> Option<u16> {
     endpoint.bound_sockets().iter().find(|bound| bound.is_ipv4()).map(SocketAddr::port)
 }
 
 pub(crate) fn name_of(id: EndpointId) -> String {
     id.to_string()
+}
+
+/// RFC 2544 benchmark range (`198.18.0.0/15`), commonly bound locally by Fake-IP TUN proxies
+/// (Clash, Mihomo, Surge, Sing-box) and never routable across peers.
+pub(crate) fn is_fake_tun_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, _, _]),
+        IpAddr::V6(_) => false,
+    }
+}
+
+pub(crate) fn allows_ip_on_path(ip: IpAddr, allow_tailnet: bool) -> bool {
+    !is_fake_tun_ip(ip) && (allow_tailnet || !on_tailnet(ip))
+}
+
+pub(crate) fn allows_ip_for_relays(ip: IpAddr, relays: &Relays) -> bool {
+    allows_ip_on_path(ip, *relays == Relays::Tailscale)
 }
 
 pub(crate) fn collect_near_addrs(
@@ -290,6 +422,8 @@ pub(crate) fn collect_near_addrs(
     if let Some(ip) = outward
         && !ip.is_loopback()
         && !ip.is_unspecified()
+        && !on_tailnet(ip)
+        && !is_fake_tun_ip(ip)
     {
         push_unique(SocketAddr::new(ip, port));
     }
@@ -298,6 +432,7 @@ pub(crate) fn collect_near_addrs(
             && !v4.is_loopback()
             && !v4.is_unspecified()
             && !on_tailnet(IpAddr::V4(v4))
+            && !is_fake_tun_ip(IpAddr::V4(v4))
         {
             push_unique(SocketAddr::from((v4, port)));
         }
@@ -313,13 +448,6 @@ pub(crate) fn near(endpoint: &Endpoint) -> Vec<String> {
         .ok()
         .map(|addr| addr.ip());
     collect_near_addrs(port, outward, endpoint.addr().ip_addrs().map(SocketAddr::ip))
-}
-
-pub(crate) fn on_tailnet(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => matches!(ip.octets(), [100, 64..=127, _, _]),
-        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
 }
 
 pub(crate) fn is_local_ip(ip: IpAddr) -> bool {
@@ -358,7 +486,7 @@ pub(crate) fn tailnet(endpoint: &Endpoint) -> Vec<SocketAddr> {
 
 pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str>) -> Vec<String> {
     let mut reach = near(endpoint);
-    if *relays != Relays::Off {
+    if *relays == Relays::Tailscale {
         for at in tailnet(endpoint).iter().map(ToString::to_string) {
             if !reach.contains(&at) {
                 reach.push(at);
@@ -458,10 +586,13 @@ pub(crate) fn relays_of(reach: &[String]) -> Relays {
 
 pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
     let id = EndpointId::from_str(&host.0).ok().context("that is not a host's key")?;
+    let relays = relays_of(reach);
     let mut address = EndpointAddr::new(id);
     for place in reach {
         if let Ok(place) = place.parse::<SocketAddr>() {
-            address = address.with_ip_addr(place);
+            if allows_ip_for_relays(place.ip(), &relays) {
+                address = address.with_ip_addr(place);
+            }
         } else if let Some((relay, _)) = relay(place) {
             address = address.with_relay_url(relay);
         }
@@ -470,9 +601,13 @@ pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
 }
 
 /// Builds an [`EndpointAddr`] from `reach`, also resolving any `ts:<magic-dns>:<port>` entries
-/// within a brief timeout so Tailscale MagicDNS works without slowing down LAN or relay dialing.
+/// within a brief timeout when `Relays::Tailscale` is in use.
 pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
+    let relays = relays_of(reach);
     let mut resolved = address(host, reach)?;
+    if relays != Relays::Tailscale {
+        return Ok(resolved);
+    }
     let dns_entries: Vec<(String, u16)> = reach
         .iter()
         .filter_map(|place| tailscale::parse_magic_dns(place))
@@ -492,7 +627,9 @@ pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<E
     };
     if let Ok(addrs) = tokio::time::timeout(MAGIC_DNS_RESOLVE_WAIT, lookup).await {
         for addr in addrs {
-            resolved = resolved.with_ip_addr(addr);
+            if allows_ip_for_relays(addr.ip(), &relays) {
+                resolved = resolved.with_ip_addr(addr);
+            }
         }
     }
     Ok(resolved)
@@ -504,17 +641,26 @@ pub(crate) fn allows_public_fallback(relays: &Relays) -> bool {
     !matches!(relays, Relays::Own(_))
 }
 
+/// Alternate public relay URLs from `pool` that are not already present in `base`.
+pub(crate) fn alternate_relay_urls(base: &EndpointAddr, pool: &[RelayUrl]) -> Vec<RelayUrl> {
+    let already: Vec<RelayUrl> = base.relay_urls().cloned().collect();
+    pool.iter().filter(|url| !already.iter().any(|existing| existing == *url)).cloned().collect()
+}
+
+/// Default n0 public relay URLs for fallback probing.
+pub(crate) fn default_public_relay_urls() -> Vec<RelayUrl> {
+    iroh::defaults::prod::default_relay_map().urls::<Vec<RelayUrl>>()
+}
+
 /// Public discovery and alternate default n0 relay addresses to try when cached addresses fail:
 /// includes an empty-addrs [`EndpointAddr`] (so `iroh` awaits `PkarrResolver` + `DnsAddressLookup`
 /// instead of short-circuiting on stale cached addresses) plus all other default n0 relays.
+#[cfg(test)]
 pub(crate) fn public_fallback_addrs(base: &EndpointAddr) -> Vec<EndpointAddr> {
-    let already: Vec<RelayUrl> = base.relay_urls().cloned().collect();
     let mut addrs = vec![EndpointAddr::new(base.id)];
     addrs.extend(
-        iroh::defaults::prod::default_relay_map()
-            .urls::<Vec<RelayUrl>>()
+        alternate_relay_urls(base, &default_public_relay_urls())
             .into_iter()
-            .filter(|url| !already.iter().any(|existing| existing == url))
             .map(|url| EndpointAddr::new(base.id).with_relay_url(url)),
     );
     addrs
@@ -635,5 +781,79 @@ mod tests {
         assert!(allows_public_fallback(&Relays::Tailscale));
         assert!(allows_public_fallback(&Relays::Off));
         assert!(!allows_public_fallback(&Relays::Own("https://relay.example.com".into())));
+    }
+
+    #[test]
+    fn public_relays_exclude_tailscale_and_fake_tun_addresses_from_reach_and_dialing() {
+        let near = collect_near_addrs(
+            62685,
+            Some("198.18.0.1".parse().unwrap()),
+            [
+                "192.168.1.13".parse().unwrap(),
+                "198.18.0.1".parse().unwrap(),
+                "198.19.10.2".parse().unwrap(),
+                "100.77.132.90".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+            ],
+        );
+        assert_eq!(
+            near,
+            vec!["192.168.1.13:62685", "127.0.0.1:62685"],
+            "RFC 2544 / Fake-IP TUN (198.18.0.0/15) and Tailscale IPs must never appear in near addrs"
+        );
+
+        runtime().block_on(async {
+            let ep = endpoint(SecretKey::generate(), false, &Relays::Off, None).await.unwrap();
+            let pub_reach = reach(&ep, &Relays::Public, Some("rockymac.taild4099.ts.net"));
+            assert!(
+                !pub_reach
+                    .iter()
+                    .any(|entry| entry.starts_with("ts:")
+                        || entry.parse::<SocketAddr>().is_ok_and(|a| on_tailnet(a.ip()))),
+                "Through public relays must not advertise Tailscale IPs or MagicDNS: {pub_reach:?}"
+            );
+            let ts_reach = reach(&ep, &Relays::Tailscale, Some("rockymac.taild4099.ts.net"));
+            assert!(
+                ts_reach.iter().any(|entry| entry.starts_with("ts:rockymac.taild4099.ts.net:")),
+                "Through Tailscale must advertise MagicDNS: {ts_reach:?}"
+            );
+            ep.close().await;
+
+            let host = HostId(name_of(SecretKey::generate().public()));
+            let polluted_public = vec![
+                "192.168.1.13:62685".to_owned(),
+                "198.18.0.1:62685".to_owned(),
+                "100.77.132.90:62685".to_owned(),
+                "ts:localhost.invalid:62685".to_owned(),
+                "https://aps1-1.relay.n0.iroh.link./".to_owned(),
+            ];
+            let resolved = resolve_address(&host, &polluted_public).await.unwrap();
+            let dialed_ips: Vec<String> = resolved.ip_addrs().map(ToString::to_string).collect();
+            assert_eq!(
+                dialed_ips,
+                vec!["192.168.1.13:62685"],
+                "Dialing a Public-relay host must strip cached Tailscale and Fake-IP TUN addresses"
+            );
+        });
+
+        let ts_kind = CandidatePathKind::Ip {
+            remote: "100.77.132.90".parse().unwrap(),
+            local: Some("100.88.1.2".parse().unwrap()),
+            ipv6: false,
+        };
+        let fake_tun_kind = CandidatePathKind::Ip { remote: "198.18.0.1".parse().unwrap(), local: None, ipv6: false };
+        let lan_kind = CandidatePathKind::Ip {
+            remote: "192.168.1.13".parse().unwrap(),
+            local: Some("192.168.1.50".parse().unwrap()),
+            ipv6: false,
+        };
+        assert_eq!(path_sort_key(ts_kind, Duration::from_millis(5), false), None);
+        assert!(path_sort_key(ts_kind, Duration::from_millis(5), true).is_some());
+        assert_eq!(path_sort_key(fake_tun_kind, Duration::from_millis(1), false), None);
+        assert_eq!(path_sort_key(fake_tun_kind, Duration::from_millis(1), true), None);
+        let lan_key = path_sort_key(lan_kind, Duration::from_millis(10), false).unwrap();
+        let relay_key = path_sort_key(CandidatePathKind::Relay, Duration::from_millis(2), false).unwrap();
+        assert!(lan_key < relay_key, "LAN primary path must still beat relay backup path");
+        assert!(should_switch_path(Some(relay_key), lan_key));
     }
 }
