@@ -710,7 +710,7 @@ fn pane(
     let can_act = computed(move || {
         let slot = slot.get();
         let agent = slot.shell.as_ref().and_then(|id| shells.shell(id)).is_some_and(|shell| shell.agent);
-        !agent && (slot.split || slot.shell.is_none())
+        !agent && slot.split
     });
     let can_act = move || can_act.get();
     let shell = computed(move || slot.get().shell);
