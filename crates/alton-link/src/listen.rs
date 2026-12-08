@@ -42,6 +42,7 @@ pub trait Gate: Send + Sync + 'static {
 pub type Reached = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
 
 const RELAY_WAIT: Duration = Duration::from_secs(6);
+const NETWORK_HEALTH_INTERVAL: Duration = Duration::from_secs(15);
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
 const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -71,6 +72,16 @@ pub struct Invitation {
 impl Linked {
     pub fn relays(&self) -> &Relays {
         &self.relays
+    }
+
+    /// Whether the underlying iroh endpoint currently has an active connection to at least one relay.
+    pub fn has_connected_relay(&self) -> bool {
+        self.endpoint.addr().relay_urls().next().is_some()
+    }
+
+    /// Number of currently connected trusted remote devices on this link.
+    pub fn active_connections(&self) -> usize {
+        self.connections.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn disconnect(&self, device: &DeviceId) {
@@ -349,7 +360,37 @@ pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
     }
 }
 
+fn interface_fingerprint(near: &[String], tailnet: &[SocketAddr]) -> Vec<String> {
+    let mut out = near.to_vec();
+    for addr in tailnet {
+        let text = addr.to_string();
+        if !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn should_nudge_network_change(
+    relays: &Relays,
+    has_connected_relay: bool,
+    prev_fingerprint: &[String],
+    next_fingerprint: &[String],
+) -> bool {
+    prev_fingerprint != next_fingerprint || (matches!(relays, Relays::Public | Relays::Own(_)) && !has_connected_relay)
+}
+
 pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<Listening> {
+    listen_with_health_interval(key, gate, relays, NETWORK_HEALTH_INTERVAL).await
+}
+
+async fn listen_with_health_interval(
+    key: &Path,
+    gate: Arc<dyn Gate>,
+    relays: &Relays,
+    health_interval: Duration,
+) -> Result<Listening> {
     let kept = key.with_extension("port");
     let before = std::fs::read_to_string(&kept).ok().and_then(|port| port.trim().parse::<u16>().ok());
     let secret = carrier::identity(key)?;
@@ -415,34 +456,63 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
             let _ = tokio::task::spawn_blocking(move || drop(prev)).await;
         }
     });
+    let mut health_stop = presence_stop.subscribe();
     tokio::spawn(async move {
         let mut addr_watch = watch_endpoint.watch_addr();
+        let mut last_fingerprint =
+            interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
+        let mut health_tick = tokio::time::interval_at(tokio::time::Instant::now() + health_interval, health_interval);
+        health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let refresh_advertised = |ep: &iroh::Endpoint,
+                                  relays: &Relays,
+                                  magic_dns: &Mutex<Option<String>>,
+                                  near_tx: &tokio::sync::watch::Sender<Vec<String>>,
+                                  reach_tx: &tokio::sync::watch::Sender<Vec<String>>| {
+            let next_near = carrier::near(ep);
+            near_tx.send_if_modified(|current| {
+                if *current != next_near {
+                    *current = next_near;
+                    true
+                } else {
+                    false
+                }
+            });
+            let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next = carrier::reach(ep, relays, dns.as_deref());
+            reach_tx.send_if_modified(|current| {
+                if *current != next {
+                    *current = next;
+                    true
+                } else {
+                    false
+                }
+            });
+        };
         loop {
             tokio::select! {
                 _ = watch_endpoint.closed() => break,
+                stopped = health_stop.changed() => {
+                    if stopped.is_err() || *health_stop.borrow() {
+                        break;
+                    }
+                }
                 updated = addr_watch.updated() => {
                     if updated.is_err() {
                         break;
                     }
-                    let next_near = carrier::near(&watch_endpoint);
-                    near_tx.send_if_modified(|current| {
-                        if *current != next_near {
-                            *current = next_near;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let next = carrier::reach(&watch_endpoint, &watch_relays, dns.as_deref());
-                    reach_tx.send_if_modified(|current| {
-                        if *current != next {
-                            *current = next;
-                            true
-                        } else {
-                            false
-                        }
-                    });
+                    last_fingerprint =
+                        interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
+                    refresh_advertised(&watch_endpoint, &watch_relays, &magic_dns, &near_tx, &reach_tx);
+                }
+                _ = health_tick.tick() => {
+                    let next_fingerprint =
+                        interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
+                    let has_relay = watch_endpoint.addr().relay_urls().next().is_some();
+                    if should_nudge_network_change(&watch_relays, has_relay, &last_fingerprint, &next_fingerprint) {
+                        last_fingerprint = next_fingerprint;
+                        watch_endpoint.network_change().await;
+                        refresh_advertised(&watch_endpoint, &watch_relays, &magic_dns, &near_tx, &reach_tx);
+                    }
                 }
             }
         }
@@ -451,4 +521,92 @@ pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<
         Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
     let router = Router::builder(endpoint).accept(ALPN, door).spawn();
     Ok(Listening { linked, router, presence_stop })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::TcpListener, pin::Pin, str::FromStr, sync::Arc};
+
+    use iroh::RelayUrl;
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+
+    use super::*;
+
+    struct NoopGate;
+    impl Gate for NoopGate {
+        fn trusts(&self, _device: &DeviceId) -> bool {
+            false
+        }
+        fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+            false
+        }
+        fn speak(&self, _device: DeviceId, _hears: Hears, _says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async {})
+        }
+        fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn network_health_nudge_fires_on_tailscale_toggle_or_dropped_relay() {
+        let lan = vec!["192.168.1.240:61880".to_owned(), "127.0.0.1:61880".to_owned()];
+        let ts_on = interface_fingerprint(&lan, &["100.77.132.90:61880".parse().unwrap()]);
+        let ts_off = interface_fingerprint(&lan, &[]);
+
+        assert!(
+            should_nudge_network_change(&Relays::Public, true, &ts_on, &ts_off),
+            "Turning Tailscale off while using public relays must nudge iroh to re-probe routes"
+        );
+        assert!(
+            should_nudge_network_change(&Relays::Public, false, &ts_off, &ts_off),
+            "Public relay mode with zero connected relays must nudge iroh to reconnect"
+        );
+        assert!(
+            should_nudge_network_change(&Relays::Own("https://relay.example.com".into()), false, &ts_off, &ts_off),
+            "Custom relay mode with zero connected relays must nudge iroh to reconnect"
+        );
+        assert!(!should_nudge_network_change(&Relays::Public, true, &ts_off, &ts_off));
+        assert!(!should_nudge_network_change(&Relays::Off, false, &ts_off, &ts_off));
+        assert!(!should_nudge_network_change(&Relays::Tailscale, false, &ts_on, &ts_on));
+    }
+
+    #[test]
+    fn linked_reports_relay_connectivity_and_rebind_recovers_after_outage() {
+        let dir = std::env::temp_dir().join(format!("alton-listen-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = reserved.local_addr().unwrap();
+        drop(reserved);
+        let relay_url = RelayUrl::from_str(&format!("http://{addr}")).unwrap();
+
+        carrier::runtime().block_on(async {
+            let listening =
+                listen(&dir.join("host.key"), Arc::new(NoopGate), &Relays::Own(relay_url.to_string())).await.unwrap();
+            let first_host = listening.linked().host.clone();
+            assert!(!listening.linked().has_connected_relay());
+            assert_eq!(listening.linked().active_connections(), 0);
+
+            let mut cfg = ServerConfig::default();
+            cfg.relay = Some(RelayConfig::new(addr));
+            let server = Server::spawn(cfg).await.expect("spawn relay on reserved port");
+
+            // Re-binding cleanly (as LinkSupervisor does when a relay-mode host stays stranded with
+            // zero relays and zero active connections) resets iroh's DNS cache and relay actor backoff
+            // while preserving the exact same HostId.
+            listening.close().await;
+            let recovered =
+                listen(&dir.join("host.key"), Arc::new(NoopGate), &Relays::Own(relay_url.to_string())).await.unwrap();
+            let _ = recovered.linked().reach().await;
+            assert_eq!(recovered.linked().host, first_host);
+            assert!(recovered.linked().has_connected_relay(), "freshly rebound listener must attach to live relay");
+
+            recovered.close().await;
+            let _ = server.shutdown().await;
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

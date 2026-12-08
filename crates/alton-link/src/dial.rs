@@ -360,13 +360,15 @@ async fn await_race_winner(
     None
 }
 
-async fn close_all_except(endpoints: Vec<iroh::Endpoint>, keep: Option<usize>) -> Option<iroh::Endpoint> {
+fn detach_close_all_except(endpoints: Vec<(usize, iroh::Endpoint)>, keep: Option<usize>) -> Option<iroh::Endpoint> {
     let mut active = None;
-    for (idx, ep) in endpoints.into_iter().enumerate() {
+    for (idx, ep) in endpoints {
         if keep == Some(idx) {
             active = Some(ep);
         } else {
-            ep.close().await;
+            tokio::spawn(async move {
+                ep.close().await;
+            });
         }
     }
     active
@@ -408,12 +410,19 @@ where
     let host_for_clear = host.clone();
     let reach_for_clear = reach.clone();
     runtime().block_on(async move {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let options = Arc::new(options);
         let to = resolve_address(&host, &reach).await.map_err(|_| DialError::Unpaired)?;
         let primary_ep = open_client_endpoint(key.clone(), &relays, relays == Relays::Public, &options)
             .await
             .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
 
-        let mut endpoints = vec![primary_ep.clone()];
+        let endpoints = Arc::new(Mutex::new(vec![(0usize, primary_ep.clone())]));
+        let next_slot = Arc::new(AtomicUsize::new(1));
         let mut race: tokio::task::JoinSet<anyhow::Result<Dialed>> = tokio::task::JoinSet::new();
         race.spawn(connect_candidate(primary_ep.clone(), 0, to.clone(), Vec::new()));
 
@@ -449,27 +458,38 @@ where
 
             // Stage A: bind a dedicated clean Endpoint with empty RemoteStateActor paths so iroh
             // genuinely awaits Pkarr/DNS address lookup rather than short-circuiting on cached paths.
-            if can_use_public_fallback
-                && let Ok(discovery_ep) = open_client_endpoint(key.clone(), &Relays::Public, true, &options).await
-            {
-                let idx = endpoints.len();
-                endpoints.push(discovery_ep.clone());
-                race.spawn(connect_candidate(discovery_ep, idx, iroh::EndpointAddr::new(to.id), Vec::new()));
+            if can_use_public_fallback {
+                let key_a = key.clone();
+                let opts_a = options.clone();
+                let eps_a = endpoints.clone();
+                let slot = next_slot.fetch_add(1, Ordering::Relaxed);
+                let target_id = to.id;
+                race.spawn(async move {
+                    let discovery_ep = open_client_endpoint(key_a, &Relays::Public, true, &opts_a).await?;
+                    eps_a.lock().unwrap_or_else(|e| e.into_inner()).push((slot, discovery_ep.clone()));
+                    connect_candidate(discovery_ep, slot, iroh::EndpointAddr::new(target_id), Vec::new()).await
+                });
             }
 
             let stage_a_budget = options.discovery_head_start.min(options.fallback_patience);
             winner = await_race_winner(&mut race, stage_a_budget).await;
 
             // Stage B: if Pkarr/DNS itself is blocked or delayed across networks, probe each
-            // alternate public relay on its own separate Endpoint so no RemoteStateActor shares >1 connect.
+            // alternate public relay concurrently on its own separate Endpoint so no RemoteStateActor
+            // shares >1 connect and hung relays never serialize endpoint setup.
             if winner.is_none() && can_use_public_fallback {
                 for url in alternate_relay_urls(&to, &options.relay_pool) {
-                    if let Ok(relay_ep) = open_client_endpoint(key.clone(), &Relays::Public, false, &options).await {
-                        let idx = endpoints.len();
-                        endpoints.push(relay_ep.clone());
-                        let candidate = iroh::EndpointAddr::new(to.id).with_relay_url(url);
-                        race.spawn(connect_candidate(relay_ep, idx, candidate, Vec::new()));
-                    }
+                    let key_b = key.clone();
+                    let opts_b = options.clone();
+                    let eps_b = endpoints.clone();
+                    let slot = next_slot.fetch_add(1, Ordering::Relaxed);
+                    let target_id = to.id;
+                    race.spawn(async move {
+                        let relay_ep = open_client_endpoint(key_b, &Relays::Public, false, &opts_b).await?;
+                        eps_b.lock().unwrap_or_else(|e| e.into_inner()).push((slot, relay_ep.clone()));
+                        let candidate = iroh::EndpointAddr::new(target_id).with_relay_url(url);
+                        connect_candidate(relay_ep, slot, candidate, Vec::new()).await
+                    });
                 }
             }
 
@@ -482,18 +502,20 @@ where
         }
         race.abort_all();
 
+        let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
         let Some(dialed) = winner else {
-            let _ = close_all_except(endpoints, None).await;
+            let _ = detach_close_all_except(opened, None);
             return Err(DialError::Unreachable);
         };
 
-        let active_ep =
-            close_all_except(endpoints, Some(dialed.ep_index)).await.expect("winning endpoint index exists");
+        let active_ep = detach_close_all_except(opened, Some(dialed.ep_index)).expect("winning endpoint index exists");
 
         let Dialed { connection, mut send, mut recv, taken, discovered_reach, .. } = dialed;
         if !taken {
             connection.close(0u32.into(), b"bye");
-            active_ep.close().await;
+            tokio::spawn(async move {
+                active_ep.close().await;
+            });
             if awaiting_vouch || joining_until_ms.is_some_and(|until| now_ms() < until) {
                 return Err(DialError::Unreachable);
             }
@@ -870,6 +892,111 @@ mod tests {
         runtime().block_on(async {
             listening.close().await;
             let _ = stale_server.shutdown().await;
+            let _ = live_server.shutdown().await;
+        });
+        let _ = std::fs::remove_dir_all(&host_dir);
+        let _ = std::fs::remove_dir_all(&client_dir);
+    }
+
+    #[test]
+    fn stage_b_dials_relays_in_parallel_and_returns_without_blocking_on_losing_endpoint_close() {
+        use iroh::{RelayMap, RelayUrl, address_lookup::memory::MemoryLookup};
+        use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+        use std::{net::TcpListener, pin::Pin, str::FromStr, sync::Arc};
+        use tokio::io::AsyncWriteExt;
+
+        struct FastGate;
+        impl crate::Gate for FastGate {
+            fn trusts(&self, _device: &DeviceId) -> bool {
+                true
+            }
+            fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+                true
+            }
+            fn speak(
+                &self,
+                _device: DeviceId,
+                _hears: crate::Hears,
+                mut says: crate::Says,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async move {
+                    let _ = says.write_all(b"fast-relay").await;
+                    let _ = says.shutdown().await;
+                })
+            }
+            fn opens(&self, _device: &DeviceId, _port: u16) -> bool {
+                false
+            }
+        }
+
+        // Spawn 3 blackhole TCP listeners that accept connections and hold them open silently.
+        let mut blackhole_urls = Vec::new();
+        let mut held_listeners = Vec::new();
+        for _ in 0..3 {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            blackhole_urls.push(RelayUrl::from_str(&format!("http://{addr}")).unwrap());
+            held_listeners.push(listener);
+        }
+
+        let (live_server, live_url) = runtime().block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut cfg = ServerConfig::default();
+            cfg.relay = Some(RelayConfig::new("127.0.0.1:0".parse::<SocketAddr>().unwrap()));
+            let server = Server::spawn(cfg).await.expect("spawn live relay");
+            let url = RelayUrl::from_str(&format!("http://{}", server.http_addr().unwrap())).unwrap();
+            (server, url)
+        });
+
+        let host_dir = folder("parallel-relay-host");
+        let client_dir = folder("parallel-relay-client");
+        let listening = runtime()
+            .block_on(crate::listen(
+                &host_dir.join("host.key"),
+                Arc::new(FastGate),
+                &crate::Relays::Own(live_url.to_string()),
+            ))
+            .expect("host listens on live relay");
+        let _ = runtime().block_on(listening.linked().reach());
+        let host_id = listening.linked().host.clone();
+
+        let _ = device_of(&client_dir).unwrap();
+        keep(&client_dir, &host_id, &[blackhole_urls[0].to_string(), crate::carrier::PUBLIC_RELAY_HINT.to_owned()])
+            .unwrap();
+
+        let mut all_relays = blackhole_urls.clone();
+        all_relays.push(live_url.clone());
+        let relay_map = RelayMap::from_iter(all_relays.clone());
+
+        let started = Instant::now();
+        let mut line = dial_with_options(
+            &client_dir,
+            DialOptions {
+                head_start: Duration::from_millis(40),
+                discovery_head_start: Duration::from_millis(40),
+                fallback_patience: Duration::from_secs(3),
+                allow_public_upgrade: true,
+                relay_pool: all_relays,
+                test_relay_map: Some(relay_map),
+                test_lookup: Some(MemoryLookup::new()),
+                relay_only: true,
+            },
+            |_| None,
+        )
+        .expect("live relay wins despite hung relays ahead of it");
+        let dial_elapsed = started.elapsed();
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut line.read, &mut got).unwrap();
+        assert_eq!(got, b"fast-relay");
+        drop(line);
+        assert!(
+            dial_elapsed < Duration::from_millis(1500),
+            "dial should return immediately once live relay connects, took {dial_elapsed:?}"
+        );
+
+        drop(held_listeners);
+        runtime().block_on(async {
+            listening.close().await;
             let _ = live_server.shutdown().await;
         });
         let _ = std::fs::remove_dir_all(&host_dir);

@@ -270,7 +270,7 @@ pub(crate) fn path_sort_key(kind: CandidatePathKind, rtt: Duration, allow_tailne
     match kind {
         CandidatePathKind::Ip { remote, local, ipv6 } => {
             if !allows_ip_on_path(remote, allow_tailnet)
-                || local.is_some_and(|ip| !allows_ip_on_path(ip, allow_tailnet))
+                || local.is_some_and(|ip| !allows_local_ip_on_path(ip, allow_tailnet))
             {
                 return None;
             }
@@ -401,6 +401,13 @@ pub(crate) fn is_fake_tun_ip(ip: IpAddr) -> bool {
 
 pub(crate) fn allows_ip_on_path(ip: IpAddr, allow_tailnet: bool) -> bool {
     !is_fake_tun_ip(ip) && (allow_tailnet || !on_tailnet(ip))
+}
+
+/// Local source IPs on a validated QUIC path may exit a local Fake-IP TUN default gateway
+/// (`198.18.0.0/15`, e.g. Clash/Surge/Shadowrocket `utun`) to reach a real public `remote`,
+/// while Tailscale `utun` interfaces remain isolated to `Relays::Tailscale`.
+pub(crate) fn allows_local_ip_on_path(ip: IpAddr, allow_tailnet: bool) -> bool {
+    allow_tailnet || !on_tailnet(ip)
 }
 
 pub(crate) fn allows_ip_for_relays(ip: IpAddr, relays: &Relays) -> bool {
@@ -851,6 +858,26 @@ mod tests {
         assert!(path_sort_key(ts_kind, Duration::from_millis(5), true).is_some());
         assert_eq!(path_sort_key(fake_tun_kind, Duration::from_millis(1), false), None);
         assert_eq!(path_sort_key(fake_tun_kind, Duration::from_millis(1), true), None);
+        let public_via_local_fake_tun = CandidatePathKind::Ip {
+            remote: "203.211.106.43".parse().unwrap(),
+            local: Some("198.18.0.1".parse().unwrap()),
+            ipv6: false,
+        };
+        let public_via_local_tailnet = CandidatePathKind::Ip {
+            remote: "203.211.106.43".parse().unwrap(),
+            local: Some("100.88.1.2".parse().unwrap()),
+            ipv6: false,
+        };
+        assert_eq!(
+            path_sort_key(public_via_local_fake_tun, Duration::from_millis(35), false).map(|(tier, _)| tier),
+            Some(PathTier::Primary),
+            "Direct public UDP routed out via a local Fake-IP TUN default route (198.18.0.1) must not be rejected"
+        );
+        assert_eq!(
+            path_sort_key(public_via_local_tailnet, Duration::from_millis(15), false),
+            None,
+            "Paths exiting a local Tailscale interface must remain isolated when allow_tailnet is false"
+        );
         let lan_key = path_sort_key(lan_kind, Duration::from_millis(10), false).unwrap();
         let relay_key = path_sort_key(CandidatePathKind::Relay, Duration::from_millis(2), false).unwrap();
         assert!(lan_key < relay_key, "LAN primary path must still beat relay backup path");

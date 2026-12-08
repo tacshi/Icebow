@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use super::{Place, door_of, place};
 use crate::host::Host;
 
-const REACHING: Duration = Duration::from_secs(12);
+const REACHING: Duration = Duration::from_secs(20);
 const ANSWERING: Duration = Duration::from_secs(12);
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
 const MOST_SESSIONS: usize = 12;

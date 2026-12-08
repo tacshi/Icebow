@@ -527,6 +527,7 @@ pub(crate) struct Desk {
     pairing: Signal<bool>,
     pairing_error: Signal<Option<String>>,
     met: Stored<HashMap<HostId, Instant>>,
+    synced_peer_reach: Stored<HashMap<HostId, Vec<String>>>,
     starting: Signal<Starting>,
     prefs: Prefs,
     stage: Stage,
@@ -591,6 +592,7 @@ impl Desk {
             pairing: signal(false),
             pairing_error: signal(None),
             met: stored(HashMap::new()),
+            synced_peer_reach: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs,
             stage,
@@ -2120,13 +2122,27 @@ impl Desk {
 
     fn meet(&self) {
         let hosts = self.hosts.get_untracked();
+        let peer_slots: Vec<PeerReachSlot> = hosts
+            .iter()
+            .filter(|h| matches!(h.place(), Place::Elsewhere { .. }))
+            .filter_map(|h| {
+                Some(PeerReachSlot { folder: h.place().home().clone(), host: h.host_id()?, connected: h.connected() })
+            })
+            .collect();
         let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
         seen.extend(self.home.with(|home| alton_link::own_host(home)));
+        let mut reach_updates = Vec::new();
         for host in hosts {
             if !matches!(host.place(), Place::Elsewhere { .. }) {
                 continue;
             }
-            for computer in host.computers() {
+            let computers = host.computers();
+            if host.connected() {
+                self.synced_peer_reach.with(|last_synced| {
+                    reach_updates.extend(stale_peer_reach_updates(&peer_slots, &computers, last_synced));
+                });
+            }
+            for computer in computers {
                 let asked = self.met.with(|met| met.get(&computer.id).copied());
                 if seen.contains(&computer.id) || asked.is_some_and(|asked| asked.elapsed() < MEET_AGAIN) {
                     continue;
@@ -2135,6 +2151,18 @@ impl Desk {
                 self.met.with(|met| met.insert(computer.id.clone(), Instant::now()));
                 self.introduce(host, computer, asked.is_none());
             }
+        }
+        if !reach_updates.is_empty() {
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    let _ = off_thread(move || {
+                        for (folder, id, reach) in reach_updates {
+                            alton_link::keep_reach(&folder, &id, &reach);
+                        }
+                    })
+                    .await;
+                }));
+            });
         }
     }
 
@@ -2353,6 +2381,39 @@ fn write_local_copy(
         let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
     }
     Ok(target)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PeerReachSlot {
+    folder: PathBuf,
+    host: HostId,
+    connected: bool,
+}
+
+fn stale_peer_reach_updates(
+    peers: &[PeerReachSlot],
+    computers: &[Computer],
+    last_synced: &mut HashMap<HostId, Vec<String>>,
+) -> Vec<(PathBuf, HostId, Vec<String>)> {
+    let mut updates = Vec::new();
+    for computer in computers {
+        if computer.reach.is_empty() {
+            continue;
+        }
+        let Some(peer) = peers.iter().find(|peer| peer.host == computer.id) else {
+            continue;
+        };
+        if peer.connected {
+            last_synced.remove(&computer.id);
+            continue;
+        }
+        if last_synced.get(&computer.id) == Some(&computer.reach) {
+            continue;
+        }
+        last_synced.insert(computer.id.clone(), computer.reach.clone());
+        updates.push((peer.folder.clone(), computer.id.clone(), computer.reach.clone()));
+    }
+    updates
 }
 
 fn is_quota_link(link: &str) -> bool {
