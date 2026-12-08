@@ -264,3 +264,38 @@ fn local_host_retry_backoff_and_dev_daemon_lookup_cover_windows_and_custom_targe
     assert!(candidates.contains(&Path::new("/repo/Alton/target/release/altond.exe").to_path_buf()));
     assert!(candidates.contains(&Path::new("/repo/Alton/build/Alton-x64-debug/altond.exe").to_path_buf()));
 }
+
+#[test]
+fn connected_host_propagates_fresher_reach_to_already_paired_offline_peers() {
+    use std::{collections::HashMap, path::PathBuf};
+
+    use alton_proto::{Computer, HostId};
+
+    use super::{PeerReachSlot, stale_peer_reach_updates};
+
+    let mac_id = HostId("a".repeat(64));
+    let pc_id = HostId("b".repeat(64));
+    let pc_folder = PathBuf::from("/phone/hosts/rockypc");
+    let peers = vec![
+        PeerReachSlot { folder: PathBuf::from("/phone"), host: mac_id.clone(), connected: true },
+        PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: false },
+    ];
+    let fresh_reach = vec!["203.211.106.43:61880".to_owned(), "https://aps1-1.relay.n0.iroh.link./".to_owned()];
+    let computers =
+        vec![Computer { id: pc_id.clone(), name: "ROCKYPC".into(), unasked: true, reach: fresh_reach.clone() }];
+
+    let mut last_synced = HashMap::new();
+    let updates = stale_peer_reach_updates(&peers, &computers, &mut last_synced);
+    assert_eq!(updates, vec![(pc_folder.clone(), pc_id.clone(), fresh_reach.clone())]);
+
+    // Unchanged reach must not re-schedule disk writes on every periodic look.
+    assert!(stale_peer_reach_updates(&peers, &computers, &mut last_synced).is_empty());
+
+    // Once the peer connects directly, last_synced resets so a subsequent offline reach change syncs again.
+    let connected_peers = vec![
+        PeerReachSlot { folder: PathBuf::from("/phone"), host: mac_id, connected: true },
+        PeerReachSlot { folder: pc_folder.clone(), host: pc_id.clone(), connected: true },
+    ];
+    assert!(stale_peer_reach_updates(&connected_peers, &computers, &mut last_synced).is_empty());
+    assert_eq!(stale_peer_reach_updates(&peers, &computers, &mut last_synced), vec![(pc_folder, pc_id, fresh_reach)]);
+}

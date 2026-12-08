@@ -1169,6 +1169,10 @@ impl Host {
         self.pairing.linked(linked);
     }
 
+    pub(crate) fn poll_tailscale(&self) {
+        self.pairing.poll_tailscale();
+    }
+
     pub(crate) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
         self.pairing.whereabouts()
     }

@@ -122,6 +122,33 @@ async fn asked_to_stop() -> Result<()> {
 
 const LINK_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const LINK_RETRY_MAX: Duration = Duration::from_secs(30);
+const LINK_HEALTH_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StrandedLinkAction {
+    Healthy,
+    NudgeNetwork,
+    Relisten,
+}
+
+fn evaluate_link_health(
+    relays: &alton_link::Relays,
+    has_connected_relay: bool,
+    active_connections: usize,
+    unrelayed_checks: &mut u32,
+) -> StrandedLinkAction {
+    if !matches!(relays, alton_link::Relays::Public | alton_link::Relays::Own(_)) || has_connected_relay {
+        *unrelayed_checks = 0;
+        return StrandedLinkAction::Healthy;
+    }
+    *unrelayed_checks = unrelayed_checks.saturating_add(1);
+    if *unrelayed_checks >= 2 && active_connections == 0 {
+        *unrelayed_checks = 0;
+        StrandedLinkAction::Relisten
+    } else {
+        StrandedLinkAction::NudgeNetwork
+    }
+}
 
 enum InitialLink {
     Pending,
@@ -163,6 +190,10 @@ fn supervise_link(
             InitialLink::Tried(Some(listening)) => (Some(listening), None),
             InitialLink::Tried(None) => (None, Some(LINK_RETRY_INITIAL)),
         };
+        let mut unrelayed_checks = 0u32;
+        let mut health_tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + LINK_HEALTH_INTERVAL, LINK_HEALTH_INTERVAL);
+        health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = &mut stopped => break,
@@ -177,6 +208,7 @@ fn supervise_link(
                         Ok(listening) => {
                             current = Some(listening);
                             retry_delay = None;
+                            unrelayed_checks = 0;
                             host_log!("link listening with {}", wanted.name());
                         }
                         Err(why) => {
@@ -187,6 +219,44 @@ fn supervise_link(
                                 wanted.name(),
                                 next_delay.as_secs()
                             );
+                        }
+                    }
+                }
+                _ = health_tick.tick(), if current.is_some() => {
+                    host.poll_tailscale();
+                    let action = {
+                        let Some(listening) = current.as_ref() else { continue };
+                        let linked = listening.linked();
+                        evaluate_link_health(
+                            linked.relays(),
+                            linked.has_connected_relay(),
+                            linked.active_connections(),
+                            &mut unrelayed_checks,
+                        )
+                    };
+                    match action {
+                        StrandedLinkAction::Healthy => {}
+                        StrandedLinkAction::NudgeNetwork => {
+                            if let Some(listening) = current.as_ref() {
+                                listening.linked().network_change().await;
+                            }
+                        }
+                        StrandedLinkAction::Relisten => {
+                            let wanted = relays_of(fixed_relays.clone(), &host);
+                            if let Some(previous) = current.take() {
+                                previous.close().await;
+                            }
+                            match link::listen(host.clone(), terminals.clone(), &wanted).await {
+                                Ok(listening) => {
+                                    current = Some(listening);
+                                    retry_delay = None;
+                                    host_log!("link re-listening with {} after relay loss", wanted.name());
+                                }
+                                Err(why) => {
+                                    retry_delay = Some(LINK_RETRY_INITIAL);
+                                    host_log!("link could not re-listen with {}: {why:#}", wanted.name());
+                                }
+                            }
                         }
                     }
                 }
@@ -201,6 +271,7 @@ fn supervise_link(
                     if let Some(previous) = current.take() {
                         previous.close().await;
                     }
+                    unrelayed_checks = 0;
                     match link::listen(host.clone(), terminals.clone(), &next).await {
                         Ok(listening) => {
                             current = Some(listening);
@@ -337,7 +408,10 @@ impl Drop for Running {
 mod tests {
     use std::time::Duration;
 
-    use super::{LINK_RETRY_INITIAL, LINK_RETRY_MAX, next_link_retry_delay, utc_timestamp};
+    use super::{
+        LINK_RETRY_INITIAL, LINK_RETRY_MAX, StrandedLinkAction, evaluate_link_health, next_link_retry_delay,
+        utc_timestamp,
+    };
 
     #[test]
     fn utc_timestamp_formats_known_instants() {
@@ -353,5 +427,38 @@ mod tests {
         assert_eq!(next_link_retry_delay(Some(Duration::from_secs(1))), Duration::from_secs(2));
         assert_eq!(next_link_retry_delay(Some(Duration::from_secs(16))), LINK_RETRY_MAX);
         assert_eq!(next_link_retry_delay(Some(LINK_RETRY_MAX)), LINK_RETRY_MAX);
+    }
+
+    #[test]
+    fn stranded_relay_health_nudges_first_then_relistens_only_when_idle() {
+        let mut checks = 0;
+        assert_eq!(
+            evaluate_link_health(&alton_link::Relays::Public, false, 0, &mut checks),
+            StrandedLinkAction::NudgeNetwork
+        );
+        assert_eq!(checks, 1);
+        // Active remote device connected: keep nudging instead of tearing down active connections.
+        assert_eq!(
+            evaluate_link_health(&alton_link::Relays::Public, false, 1, &mut checks),
+            StrandedLinkAction::NudgeNetwork
+        );
+        // Once idle on the second+ check with zero relays, re-listen to reset dead DNS/relay actors.
+        assert_eq!(
+            evaluate_link_health(&alton_link::Relays::Public, false, 0, &mut checks),
+            StrandedLinkAction::Relisten
+        );
+        assert_eq!(checks, 0);
+        // Healthy or non-relay modes reset counter and take no action.
+        checks = 1;
+        assert_eq!(
+            evaluate_link_health(&alton_link::Relays::Public, true, 0, &mut checks),
+            StrandedLinkAction::Healthy
+        );
+        assert_eq!(checks, 0);
+        assert_eq!(
+            evaluate_link_health(&alton_link::Relays::Tailscale, false, 0, &mut checks),
+            StrandedLinkAction::Healthy
+        );
+        assert_eq!(evaluate_link_health(&alton_link::Relays::Off, false, 0, &mut checks), StrandedLinkAction::Healthy);
     }
 }

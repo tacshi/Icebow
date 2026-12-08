@@ -42,6 +42,7 @@ struct TailscaleCache {
     status: TailscaleStatus,
     checked_at: Option<Instant>,
     probing: bool,
+    initialized: bool,
 }
 
 pub(super) struct Pairing {
@@ -142,21 +143,31 @@ impl Pairing {
                 .await
                 .unwrap_or_default();
             let dns = active_magic_dns(&detected);
-            let changed = {
+            let (changed, routing_changed) = {
                 let mut cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
                 let changed = cache.status != detected;
+                let routing_changed =
+                    cache.initialized && (cache.status.running != detected.running || cache.status.ips != detected.ips);
                 cache.status = detected;
                 cache.checked_at = Some(Instant::now());
                 cache.probing = false;
-                changed
+                cache.initialized = true;
+                (changed, routing_changed)
             };
             if let Some(linked) = this.linked_ref() {
                 linked.set_magic_dns(dns);
+                if routing_changed {
+                    linked.network_change().await;
+                }
             }
             if changed {
                 this.tell(Change::Settings);
             }
         });
+    }
+
+    pub(super) fn poll_tailscale(self: &Arc<Self>) {
+        self.refresh_tailscale(false);
     }
 
     pub(super) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
