@@ -4,7 +4,7 @@ use crate::{
     id::{HostId, SessionId},
     job::JobId,
     session::{Project, SessionSummary},
-    settings::{AgentOption, AgentQuota},
+    settings::{AgentOption, AgentQuota, MachineInfo},
 };
 
 pub const THIS_COMPUTER: &str = "here";
@@ -73,6 +73,8 @@ pub struct Described {
     pub unreached: Option<String>,
     #[serde(default)]
     pub system: String,
+    #[serde(default, skip_serializing_if = "MachineInfo::is_empty")]
+    pub machine: MachineInfo,
     #[serde(default)]
     pub agents: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

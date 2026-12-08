@@ -749,7 +749,7 @@ impl Connection {
         match change {
             Change::Settings => {
                 let settings = self.host.settings();
-                self.send(&Frame::Settings(settings)).await?;
+                self.send(&Frame::Settings(Box::new(settings))).await?;
             }
             Change::Shell(event) => {
                 if self.shell.is_some_and(|heard| event.seq() > heard) {

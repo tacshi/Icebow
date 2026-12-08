@@ -62,7 +62,7 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
-    Settings(HostSettings),
+    Settings(Box<HostSettings>),
     Reach {
         reach: Vec<String>,
     },
@@ -1448,7 +1448,7 @@ mod tests {
     #[test]
     fn settings_the_host_sends_unasked_are_the_settings_beside_the_frame() {
         let settings = HostSettings { name: "The studio Mac".into(), agent: "auto".into(), ..HostSettings::default() };
-        let frame = Frame::Settings(settings);
+        let frame = Frame::Settings(Box::new(settings));
         let json = wire(&frame);
         assert_eq!(
             (&json["frame"], &json["name"], &json["agent"]),

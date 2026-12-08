@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
-    KeepAwake, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText,
+    KeepAwake, MachineInfo, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText,
     THIS_COMPUTER, TaskState, is_effort_option, is_model_option, resolve_option_display_name,
 };
 use anyhow::{Result, bail};
@@ -48,6 +48,8 @@ const FAILOVER_ORDER: &str = "failover_order";
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
+const MACHINE_NOTE: &str = "machine_note";
+const MACHINE_NOTE_MAX: usize = 200;
 pub(super) const GITHUB: &str = "github";
 
 /// Whether GitHub integration is enabled on this host (on by default).
@@ -108,6 +110,8 @@ pub(super) struct Setup {
     /// How far bringing sessions in from the agents' own apps has come, while it does.
     bringing: Mutex<Option<alton_proto::Bringing>>,
     plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
+    /// Cached static hardware, OS, and coarse capability summary for this host.
+    machine: Mutex<MachineInfo>,
 }
 
 impl Setup {
@@ -119,6 +123,7 @@ impl Setup {
         terminals: Arc<Terminals>,
     ) -> Arc<Self> {
         let probes = Mutex::new(HashMap::new());
+        let fast_machine = crate::machine::info::detect_fast();
         let setup = Arc::new(Self {
             shared,
             pairing,
@@ -130,8 +135,18 @@ impl Setup {
             wake: WakeLock::new(),
             bringing: Mutex::new(None),
             plugins: std::sync::OnceLock::new(),
+            machine: Mutex::new(fast_machine),
         });
         setup.sync_agent_prefs();
+        let weak = Arc::downgrade(&setup);
+        let _ = std::thread::Builder::new().name("alton-machine-info".into()).spawn(move || {
+            let Some(setup) = weak.upgrade() else { return };
+            let mut snapshot = setup.machine.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if crate::machine::info::enrich(&mut snapshot) {
+                *setup.machine.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+                setup.tell(Change::Settings);
+            }
+        });
         setup
     }
 
@@ -650,9 +665,44 @@ impl Setup {
         Ok(())
     }
 
+    /// Cached static hardware, OS, and capability summary for this host, plus its user note.
+    pub(super) fn machine(&self) -> MachineInfo {
+        let mut info = self.machine.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        info.note = self.store().setting(MACHINE_NOTE).ok().flatten().unwrap_or_default();
+        info
+    }
+
+    fn system_label() -> &'static str {
+        match std::env::consts::OS {
+            "macos" => "macOS",
+            "windows" => "Windows",
+            "linux" => "Linux",
+            other => other,
+        }
+    }
+
+    /// Compact single-line description of this computer for the local agent system prompt.
+    fn machine_line_of(&self, info: &MachineInfo) -> String {
+        let spec = info.summary(Self::system_label());
+        let mut details = vec![spec];
+        if !info.capabilities.is_empty() {
+            details.push(format!("capabilities: {}", info.capabilities.join(", ")));
+        }
+        if !info.note.trim().is_empty() {
+            details.push(format!("note: {}", info.note.trim()));
+        }
+        let body = details.join("; ");
+        let name = self.shared.name().unwrap_or_default();
+        if name.trim().is_empty() { body } else { format!("{} ({body})", name.trim()) }
+    }
+
+    fn machine_line(&self) -> String {
+        self.machine_line_of(&self.machine())
+    }
+
     /// What Alton tells the agent of a session that `has` what it has, in the person's words.
     pub(super) fn told(&self, has: &Has) -> String {
-        self.theirs().told(has)
+        self.theirs().told(has, &self.machine_line())
     }
 
     /// The person's words for what Alton tells the agents it starts here.
@@ -766,12 +816,9 @@ impl Setup {
         let kept = |key: &str| self.store().setting(key).ok().flatten();
         let theirs = self.theirs();
         let probe = self.taking().and_then(|(name, _)| self.probes().get(&name).cloned());
-        let system = match std::env::consts::OS {
-            "macos" => "macOS",
-            "windows" => "Windows",
-            "linux" => "Linux",
-            other => other,
-        };
+        let system = Self::system_label();
+        let machine = self.machine();
+        let machine_line = self.machine_line_of(&machine);
         let disabled = self.disabled_agents();
         let agents = self.agents.offers().into_iter().map(|offer| {
             let probed = match self.probes().get(&offer.name) {
@@ -816,9 +863,10 @@ impl Setup {
             tailscale: self.pairing.tailscale(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
+            machine,
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
-            instructions: theirs.listed(self.shared.home()),
+            instructions: theirs.listed(self.shared.home(), &machine_line),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
             keep_awake: self.keep_awake(),
@@ -1217,6 +1265,19 @@ impl Setup {
             self.tell(Change::Settings);
             return Ok(());
         }
+        if key == MACHINE_NOTE {
+            let clean: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            if clean.chars().count() > MACHINE_NOTE_MAX {
+                bail!("That note is too long: a computer's note is {MACHINE_NOTE_MAX} characters at most.");
+            }
+            if clean.is_empty() {
+                self.store().unset(MACHINE_NOTE)?;
+            } else {
+                self.store().set(MACHINE_NOTE, &clean)?;
+            }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
         if key == GUARDIAN {
             return match value {
                 "true" | "1" | "on" => self.store().set(GUARDIAN, "true"),
@@ -1452,6 +1513,45 @@ mod tests {
         assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
 
         assert!(setup.set(ALLOW_TUNNELS, "true", Screen::Elsewhere).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn machine_info_and_note_flow_into_settings_and_prompt() {
+        let home = std::env::temp_dir().join(format!("mf-setup-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        let initial = setup.settings();
+        assert!(!initial.machine.os_version.is_empty());
+        assert!(!initial.machine.arch.is_empty());
+        assert!(initial.machine.cores > 0);
+        assert!(initial.machine.note.is_empty());
+
+        setup.set(MACHINE_NOTE, "  CUDA\nworkstation  ", Screen::Elsewhere).unwrap();
+        let updated = setup.settings();
+        assert_eq!(updated.machine.note, "CUDA workstation");
+        assert!(updated.instructions.iter().any(|p| p.id == "machine" && p.altons.contains("note: CUDA workstation")));
+
+        let has = Has {
+            tools: true,
+            git: false,
+            github: false,
+            handed: Path::new("/alton/handed/w1"),
+            received: Path::new("/alton/received/w1"),
+        };
+        let prompt = setup.told(&has);
+        assert!(prompt.contains("This computer:") && prompt.contains("note: CUDA workstation"), "{prompt}");
+
+        assert!(setup.set(MACHINE_NOTE, &"x".repeat(MACHINE_NOTE_MAX + 1), Screen::Own).is_err());
+
+        setup.set(MACHINE_NOTE, "", Screen::Own).unwrap();
+        assert!(setup.settings().machine.note.is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

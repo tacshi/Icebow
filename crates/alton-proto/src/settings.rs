@@ -544,6 +544,9 @@ pub struct HostSettings {
     /// Defaults to `false` (global installs are preferred by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prefer_managed_agents: bool,
+    /// Static hardware, OS, and coarse capability summary for this host machine.
+    #[serde(default, skip_serializing_if = "MachineInfo::is_empty")]
+    pub machine: MachineInfo,
 }
 
 impl HostSettings {
@@ -580,6 +583,112 @@ impl TailscaleStatus {
             && self.ips.is_empty()
             && self.dns_name.is_none()
             && self.tailnet_name.is_none()
+    }
+}
+
+/// One GPU observed on a host machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MachineGpu {
+    pub name: String,
+    /// Dedicated VRAM in MiB when discrete/known (`0` for unified/shared memory).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub vram_mb: u64,
+}
+
+impl MachineGpu {
+    pub fn summary(&self) -> String {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return String::new();
+        }
+        if self.vram_mb >= 512 {
+            let gb = (self.vram_mb + 512) / 1024;
+            format!("{name} ({gb} GB)")
+        } else {
+            name.to_owned()
+        }
+    }
+}
+
+/// Static hardware, OS, and coarse capability summary for a host machine.
+/// Intentionally excludes hardware serials, network identifiers, and live utilization metrics.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MachineInfo {
+    /// OS family and version, e.g. `"macOS 15.4"`, `"Windows 11"`, `"Ubuntu 24.04"`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os_version: String,
+    /// Normalized CPU architecture: `"arm64"`, `"x86_64"`, etc.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arch: String,
+    /// CPU brand/model string, e.g. `"Apple M3 Max"` or `"AMD Ryzen 9 7950X"`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cpu: String,
+    /// Logical CPU core count.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cores: u32,
+    /// Total physical RAM in MiB.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub memory_mb: u64,
+    /// Detected GPUs (discrete or primary integrated/Apple Silicon).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<MachineGpu>,
+    /// Coarse local capabilities (e.g. `"cuda"`, `"docker"`, `"ios-sim"`, `"android-emu"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Short user-authored note for this computer (e.g. `"CUDA workstation"`, `"on battery"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl MachineInfo {
+    pub fn is_empty(&self) -> bool {
+        self.os_version.is_empty()
+            && self.arch.is_empty()
+            && self.cpu.is_empty()
+            && self.cores == 0
+            && self.memory_mb == 0
+            && self.gpus.is_empty()
+            && self.capabilities.is_empty()
+            && self.note.is_empty()
+    }
+
+    /// Compact, single-line hardware & OS summary suitable for `list_computers`, the agent
+    /// system prompt, and Settings. Falls back to `fallback_system` (e.g. `"macOS"`) when talking
+    /// to an older host that does not report `MachineInfo`.
+    pub fn summary(&self, fallback_system: &str) -> String {
+        let mut parts = Vec::new();
+
+        let os = if self.os_version.trim().is_empty() { fallback_system.trim() } else { self.os_version.trim() };
+        let arch = self.arch.trim();
+        match (os.is_empty(), arch.is_empty()) {
+            (false, false) => parts.push(format!("{os}, {arch}")),
+            (false, true) => parts.push(os.to_owned()),
+            (true, false) => parts.push(arch.to_owned()),
+            (true, true) => {}
+        }
+
+        let cpu = self.cpu.trim();
+        let core_word = if self.cores == 1 { "core" } else { "cores" };
+        match (cpu.is_empty(), self.cores > 0) {
+            (false, true) => parts.push(format!("{cpu} ({} {core_word})", self.cores)),
+            (false, false) => parts.push(cpu.to_owned()),
+            (true, true) => parts.push(format!("{} {core_word}", self.cores)),
+            (true, false) => {}
+        }
+
+        if self.memory_mb >= 512 {
+            let gb = (self.memory_mb + 512) / 1024;
+            parts.push(format!("{gb} GB RAM"));
+        } else if self.memory_mb > 0 {
+            parts.push(format!("{} MB RAM", self.memory_mb));
+        }
+
+        let gpus: Vec<String> = self.gpus.iter().map(MachineGpu::summary).filter(|s| !s.is_empty()).collect();
+        if !gpus.is_empty() {
+            parts.push(gpus.join(", "));
+        }
+
+        if parts.is_empty() { "?".to_owned() } else { parts.join(" \u{b7} ") }
     }
 }
 
@@ -1592,5 +1701,44 @@ mod role_tests {
         restore.roles.insert("brainstormer".into(), RoleSyncEntry { updated_ms: 6_000, spec: Some(sec.clone()) });
         assert!(mac_then_pc.merge(&restore));
         assert_eq!(mac_then_pc.roles["brainstormer"].spec.as_ref(), Some(&sec));
+    }
+
+    #[test]
+    fn machine_info_summary_and_wire_compat() {
+        let empty = MachineInfo::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.summary("macOS"), "macOS");
+        assert_eq!(empty.summary(""), "?");
+
+        let info = MachineInfo {
+            os_version: "Windows 11".into(),
+            arch: "x86_64".into(),
+            cpu: "AMD Ryzen 9 7950X".into(),
+            cores: 32,
+            memory_mb: 65_536,
+            gpus: vec![MachineGpu { name: "NVIDIA GeForce RTX 4090".into(), vram_mb: 24_564 }],
+            capabilities: vec!["cuda".into(), "docker".into()],
+            note: "Primary CUDA build box".into(),
+        };
+        assert!(!info.is_empty());
+        assert_eq!(
+            info.summary("Windows"),
+            "Windows 11, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
+        );
+
+        let settings = HostSettings {
+            name: "Studio PC".into(),
+            system: "Windows".into(),
+            machine: info.clone(),
+            ..HostSettings::default()
+        };
+        let wire = serde_json::to_value(&settings).unwrap();
+        assert_eq!(serde_json::from_value::<HostSettings>(wire).unwrap().machine, info);
+
+        // Older host payload without `machine` deserializes cleanly.
+        let legacy = serde_json::json!({ "name": "Old Mac", "system": "macOS" });
+        let decoded: HostSettings = serde_json::from_value(legacy).unwrap();
+        assert!(decoded.machine.is_empty());
+        assert_eq!(decoded.machine.summary(&decoded.system), "macOS");
     }
 }

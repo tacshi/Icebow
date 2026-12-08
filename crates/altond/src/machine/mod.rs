@@ -1,5 +1,6 @@
 pub(crate) mod editors;
 pub(crate) mod history;
+pub(crate) mod info;
 pub(crate) mod permissions;
 pub(crate) mod program;
 pub(crate) mod screen;
