@@ -192,18 +192,25 @@ impl Linked {
             Ok(Ok(c)) => Some(c),
             _ => None,
         };
-        if conn.is_none()
-            && !matches!(self.relays, Relays::Public)
-            && carrier::allows_public_fallback(&self.relays)
-            && let Ok(pub_ep) =
-                carrier::cached_client_endpoint(self.endpoint.secret_key().clone(), &Relays::Public).await
-        {
-            conn = match tokio::time::timeout(RELAY_WAIT, pub_ep.connect(addr.clone(), ALPN)).await {
-                Ok(Ok(c)) => Some(c),
-                _ => None,
+        if conn.is_none() {
+            let public_endpoint = if matches!(self.relays, Relays::Public) {
+                Some(self.endpoint.clone())
+            } else if carrier::allows_public_fallback(&self.relays) {
+                carrier::cached_client_endpoint(self.endpoint.secret_key().clone(), &Relays::Public).await.ok()
+            } else {
+                None
             };
-            if conn.is_none() {
+            if let Some(pub_ep) = public_endpoint {
+                if !matches!(self.relays, Relays::Public) {
+                    conn = tokio::time::timeout(RELAY_WAIT, pub_ep.connect(addr.clone(), ALPN))
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                }
                 for url in carrier::alternate_relay_urls(&addr, &carrier::default_public_relay_urls()) {
+                    if conn.is_some() {
+                        break;
+                    }
                     let candidate = iroh::EndpointAddr::new(addr.id).with_relay_url(url);
                     if let Ok(Ok(c)) = tokio::time::timeout(PROBE_CONNECT_WAIT, pub_ep.connect(candidate, ALPN)).await {
                         conn = Some(c);
