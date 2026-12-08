@@ -1805,9 +1805,7 @@ fn host_sidebar_detail(
 }
 
 fn computers(desk: Desk, open: Open) -> impl IntoElement {
-    if let Some(host) = desk.own() {
-        host.ask(Call::Computers {});
-    }
+    desk.refresh_computers();
     let seen = move || desk.hosts();
     let row = move |host: ReadSignal<Host>, _| {
         let host = host.get_untracked();

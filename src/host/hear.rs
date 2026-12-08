@@ -375,11 +375,24 @@ impl Host {
         devices.iter().map(|device| device.id.clone()).collect()
     }
 
+    pub(super) fn should_refresh_computers_on_devices(
+        elsewhere: bool,
+        prev: &[alton_proto::Device],
+        next: &[alton_proto::Device],
+    ) -> bool {
+        // Remote clients must re-query `Call::Computers` on every `Event::Devices` because
+        // `Pairing::join` emits `Event::Devices` with the same `device_ids` right after `Open::Pair`
+        // (when the newly paired computer's `hosts/<id>/host.json` did not exist yet), and peer
+        // presence transitions (`here: false -> true`) also indicate freshly reachable computers.
+        elsewhere || Self::device_ids(prev) != Self::device_ids(next)
+    }
+
     fn hear_devices(&self, devices: Vec<alton_proto::Device>) {
         if devices.len() > self.devices.with_untracked(Vec::len) {
             self.invited.set(None);
         }
-        if self.devices.with_untracked(|prev| Self::device_ids(prev)) != Self::device_ids(&devices) {
+        if self.devices.with_untracked(|prev| Self::should_refresh_computers_on_devices(self.elsewhere, prev, &devices))
+        {
             self.ask(Call::Computers {});
         }
         self.devices.set(devices);

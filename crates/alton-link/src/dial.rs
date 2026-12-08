@@ -23,7 +23,7 @@ const DISCOVERY_HEAD_START: Duration = Duration::from_millis(1500);
 const FALLBACK_PATIENCE: Duration = Duration::from_secs(14);
 /// Grace window for reverse-paired hosts created via `pair_with` (`Call::Join`), where the remote
 /// computer may not have finished calling `Call::Trust` on its own host yet.
-const JOIN_GRACE: Duration = Duration::from_secs(20);
+const JOIN_GRACE: Duration = Duration::from_secs(30);
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -52,6 +52,11 @@ fn kept(home: &Path) -> std::path::PathBuf {
 
 pub fn paired(home: &Path) -> bool {
     kept(home).is_file()
+}
+
+pub fn awaiting_vouch(home: &Path) -> bool {
+    let Ok(kept) = std::fs::read(kept(home)) else { return false };
+    serde_json::from_slice::<Paired>(&kept).is_ok_and(|paired| paired.awaiting_vouch)
 }
 
 pub fn host_of(home: &Path) -> Option<HostId> {
@@ -1001,5 +1006,43 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&host_dir);
         let _ = std::fs::remove_dir_all(&client_dir);
+    }
+
+    #[test]
+    fn updating_host_json_is_atomic_so_concurrent_readers_never_see_empty_or_partial_json() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let home = folder("atomic-host-json");
+        let host = HostId("a".repeat(64));
+        let first = vec!["192.168.1.20:4433".to_owned()];
+        let second = vec!["192.168.1.21:4433".to_owned(), "https://aps1-1.relay.n0.iroh.link./".to_owned()];
+        keep(&home, &host, &first).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let missed = Arc::new(AtomicBool::new(false));
+        let reader_home = home.clone();
+        let reader_host = host.clone();
+        let reader_stop = stop.clone();
+        let reader_missed = missed.clone();
+        let reader = std::thread::spawn(move || {
+            while !reader_stop.load(Ordering::Relaxed) {
+                if host_of(&reader_home).as_ref() != Some(&reader_host) {
+                    reader_missed.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+
+        for i in 0..80 {
+            let reach = if i % 2 == 0 { &second } else { &first };
+            keep_reach(&home, &host, reach);
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!missed.load(Ordering::SeqCst), "concurrent reader observed missing or partial host.json");
     }
 }

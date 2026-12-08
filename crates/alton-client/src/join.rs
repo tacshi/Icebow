@@ -7,12 +7,13 @@ use std::{
 use alton_proto::{Call, Computer, HostId};
 
 use crate::{
-    client::{Client, Host},
+    client::{Asker, Client, Host},
     link::{Link, Update},
     pair,
 };
 
 const PATIENCE: Duration = Duration::from_secs(25);
+const INTRODUCE_PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joined {
@@ -149,26 +150,52 @@ pub fn join(home: &Path, code: &str, name: &str, hosts: bool) -> Result<Joined, 
     Ok(Joined { folder, name: called, pending: false })
 }
 
-pub fn introduce(home: &Path, via: &Host, computer: &Computer, name: &str, hosts: bool) -> Result<Joined, String> {
+fn introduce_with(
+    home: &Path,
+    computer: &Computer,
+    name: &str,
+    hosts: bool,
+    ask: impl FnOnce(Call) -> Result<serde_json::Value, String>,
+) -> Result<Joined, String> {
     let own = if hosts { Some(own_host(home)?) } else { None };
     let itself = own.as_ref().map(|own| own.host.clone()).or_else(|| alton_link::host_of(home));
     let folder = alton_link::other(home, &computer.id);
-    if itself.as_ref() == Some(&computer.id) || alton_link::paired(&folder) {
+    let revouching = !hosts && alton_link::awaiting_vouch(&folder);
+    if itself.as_ref() == Some(&computer.id) || (alton_link::paired(&folder) && !revouching) {
         return Err("This device already sees that computer.".to_owned());
     }
     let existed = folder.exists();
     let device = alton_link::device_of(&folder).map_err(|why| format!("This device could not keep its key: {why}."))?;
-    let res = crate::ask(via, Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() })?;
-    if !hosts && res["queued"] == true {
-        alton_link::keep_pending_vouch(&folder, &computer.id, &computer.reach, &computer.name)
+    let res = ask(Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() })?;
+    let reach: Vec<String> = serde_json::from_value(res["reach"].clone())
+        .ok()
+        .filter(|fresh: &Vec<String>| !fresh.is_empty())
+        .unwrap_or_else(|| computer.reach.clone());
+    if !hosts {
+        if res["queued"] == true {
+            alton_link::keep_pending_vouch(&folder, &computer.id, &reach, &computer.name)
+                .map_err(|why| format!("This device could not keep that computer: {why}."))?;
+            return Ok(Joined { folder, name: Some(computer.name.clone()), pending: true });
+        }
+        alton_link::pair_with(&folder, &computer.id, &reach, &computer.name)
             .map_err(|why| format!("This device could not keep that computer: {why}."))?;
-        return Ok(Joined { folder, name: Some(computer.name.clone()), pending: true });
+        return Ok(Joined { folder, name: Some(computer.name.clone()), pending: false });
     }
-    alton_link::pair_with(&folder, &computer.id, &computer.reach, &computer.name)
+    alton_link::pair_with(&folder, &computer.id, &reach, &computer.name)
         .map_err(|why| format!("This device could not keep that computer: {why}."))?;
     let (other, updates, called) = reached(&folder, name, !existed)?;
     if let Some(own) = own {
         bring(own, &folder, &other, &updates, called.clone(), name)?;
     }
     Ok(Joined { folder, name: called.or_else(|| Some(computer.name.clone())), pending: false })
+}
+
+pub fn introduce(home: &Path, via: &Host, computer: &Computer, name: &str, hosts: bool) -> Result<Joined, String> {
+    introduce_with(home, computer, name, hosts, |call| crate::ask(via, call))
+}
+
+/// Introduces this device to `computer` over an already-connected [`Asker`] to its voucher host,
+/// avoiding a cold secondary dial.
+pub fn introduce_via(home: &Path, via: &Asker, computer: &Computer, name: &str, hosts: bool) -> Result<Joined, String> {
+    introduce_with(home, computer, name, hosts, |call| via.ask(call, INTRODUCE_PATIENCE))
 }

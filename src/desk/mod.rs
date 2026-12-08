@@ -2,7 +2,7 @@
 mod ios;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -483,7 +483,10 @@ enum Starting {
 }
 
 const LOOKS: Duration = Duration::from_secs(2);
-const MEET_AGAIN: Duration = Duration::from_secs(300);
+const MEET_RETRY_INITIAL: Duration = Duration::from_secs(10);
+const MEET_RETRY_MAX: Duration = Duration::from_secs(300);
+const COMPUTERS_REFRESH_IDLE: Duration = Duration::from_secs(60);
+const COMPUTERS_REFRESH_OFFLINE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct OpenedGitHubItem {
@@ -526,7 +529,7 @@ pub(crate) struct Desk {
     own: Signal<bool>,
     pairing: Signal<bool>,
     pairing_error: Signal<Option<String>>,
-    met: Stored<HashMap<HostId, Instant>>,
+    met: Stored<MeetTracker>,
     synced_peer_reach: Stored<HashMap<HostId, Vec<String>>>,
     starting: Signal<Starting>,
     prefs: Prefs,
@@ -591,7 +594,7 @@ impl Desk {
             own: signal(own_now),
             pairing: signal(false),
             pairing_error: signal(None),
-            met: stored(HashMap::new()),
+            met: stored(MeetTracker::default()),
             synced_peer_reach: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs,
@@ -2120,36 +2123,63 @@ impl Desk {
         }
     }
 
+    /// Re-queries `Call::Computers` on every connected host and clears introduction retry backoff
+    /// so newly paired or previously failed transitive peers are picked up immediately.
+    pub(crate) fn refresh_computers(&self) {
+        self.met.with(MeetTracker::reset_retries);
+        for host in self.hosts.get_untracked() {
+            if host.connected() {
+                host.ask(Call::Computers {});
+            }
+        }
+    }
+
     fn meet(&self) {
+        let now = Instant::now();
         let hosts = self.hosts.get_untracked();
+        let own = self.own.get_untracked();
         let peer_slots: Vec<PeerReachSlot> = hosts
             .iter()
             .filter(|h| matches!(h.place(), Place::Elsewhere { .. }))
             .filter_map(|h| {
-                Some(PeerReachSlot { folder: h.place().home().clone(), host: h.host_id()?, connected: h.connected() })
+                let folder = h.place().home().clone();
+                let connected = h.connected();
+                let awaiting_vouch = !connected && alton_link::awaiting_vouch(&folder);
+                Some(PeerReachSlot { folder, host: h.host_id()?, connected, awaiting_vouch })
             })
             .collect();
+        let any_peer_offline = peer_slots.iter().any(|peer| !peer.connected);
         let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
         seen.extend(self.home.with(|home| alton_link::own_host(home)));
+        let mut scheduled_this_tick: HashSet<HostId> = HashSet::new();
         let mut reach_updates = Vec::new();
         for host in hosts {
             if !matches!(host.place(), Place::Elsewhere { .. }) {
                 continue;
             }
-            let computers = host.computers();
-            if host.connected() {
-                self.synced_peer_reach.with(|last_synced| {
-                    reach_updates.extend(stale_peer_reach_updates(&peer_slots, &computers, last_synced));
-                });
+            let connected = host.connected();
+            let host_folder = host.place().home().clone();
+            self.met.with(|met| met.on_host_connectivity(&host_folder, connected));
+            if !connected {
+                continue;
             }
+            if self.met.with(|met| met.due_computers_refresh(&host_folder, any_peer_offline, now)) {
+                host.ask(Call::Computers {});
+            }
+            let computers = host.computers();
+            self.synced_peer_reach.with(|last_synced| {
+                reach_updates.extend(stale_peer_reach_updates(&peer_slots, &computers, last_synced));
+            });
             for computer in computers {
-                let asked = self.met.with(|met| met.get(&computer.id).copied());
-                if seen.contains(&computer.id) || asked.is_some_and(|asked| asked.elapsed() < MEET_AGAIN) {
+                let revouch_pending = !own
+                    && peer_slots.iter().any(|peer| peer.host == computer.id && !peer.connected && peer.awaiting_vouch);
+                if (seen.contains(&computer.id) && !revouch_pending) || scheduled_this_tick.contains(&computer.id) {
                     continue;
                 }
-                seen.push(computer.id.clone());
-                self.met.with(|met| met.insert(computer.id.clone(), Instant::now()));
-                self.introduce(host, computer, asked.is_none());
+                let first = self.met.with(|met| met.try_begin(&computer.id, now));
+                let Some(first) = first else { continue };
+                scheduled_this_tick.insert(computer.id.clone());
+                self.introduce(host, computer, first && !revouch_pending);
             }
         }
         if !reach_updates.is_empty() {
@@ -2167,16 +2197,22 @@ impl Desk {
     }
 
     fn introduce(&self, via: Host, computer: Computer, first: bool) {
-        let (desk, home, own, by, called) =
-            (*self, self.home.get(), self.own.get_untracked(), via.place().host(), device_name());
+        let (desk, home, own, asker, called) =
+            (*self, self.home.get(), self.own.get_untracked(), via.asker(), device_name());
         let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
+        let target_id = computer.id.clone();
         let meets = async move {
             let name = computer.name.clone();
-            let met = off_thread(move || alton_client::introduce(&home, &by, &computer, &called, own)).await;
+            let met = off_thread(move || alton_client::introduce_via(&home, &asker, &computer, &called, own)).await;
+            let (succeeded, pending) = match &met {
+                Some(Ok(joined)) => (true, joined.pending),
+                _ => (false, false),
+            };
+            desk.met.with(|tracker| tracker.finish(&target_id, succeeded, pending, Instant::now()));
             match met {
                 Some(Ok(joined)) => {
                     desk.look_async().await;
-                    if !joined.pending {
+                    if !joined.pending && first {
                         desk.current().say(format!("This device now sees {name} too."));
                     }
                 }
@@ -2193,6 +2229,9 @@ impl Desk {
         let folder = host.place().home().clone();
         if *self.first().place().home() == folder {
             return;
+        }
+        if let Some(id) = host.host_id() {
+            self.met.with(|met| met.forget(&id));
         }
         if let (Some(own), Some(screen)) = (self.own(), host.screen()) {
             own.command(Call::RemoveDevice { device: screen });
@@ -2383,11 +2422,91 @@ fn write_local_copy(
     Ok(target)
 }
 
+#[derive(Debug, Default)]
+struct MeetTracker {
+    in_flight: HashSet<HostId>,
+    attempts: HashMap<HostId, (Instant, u32)>,
+    computers_asked: HashMap<PathBuf, Instant>,
+    was_connected: HashMap<PathBuf, bool>,
+}
+
+fn meet_retry_delay(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::ZERO;
+    }
+    let shift = failures.saturating_sub(1).min(5);
+    MEET_RETRY_INITIAL.saturating_mul(1u32 << shift).min(MEET_RETRY_MAX)
+}
+
+impl MeetTracker {
+    fn on_host_connectivity(&mut self, folder: &PathBuf, connected: bool) {
+        let was = self.was_connected.insert(folder.clone(), connected).unwrap_or(false);
+        if connected && !was {
+            self.attempts.clear();
+            self.computers_asked.remove(folder);
+        }
+    }
+
+    fn due_computers_refresh(&mut self, folder: &PathBuf, any_peer_offline: bool, now: Instant) -> bool {
+        let interval = if any_peer_offline { COMPUTERS_REFRESH_OFFLINE } else { COMPUTERS_REFRESH_IDLE };
+        match self.computers_asked.get_mut(folder) {
+            Some(last) if now.saturating_duration_since(*last) >= interval => {
+                *last = now;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.computers_asked.insert(folder.clone(), now);
+                false
+            }
+        }
+    }
+
+    /// Reserves an introduction attempt for `id`, returning `Some(is_first_attempt)` if eligible.
+    fn try_begin(&mut self, id: &HostId, now: Instant) -> Option<bool> {
+        if self.in_flight.contains(id) {
+            return None;
+        }
+        if let Some(&(at, failures)) = self.attempts.get(id)
+            && now.saturating_duration_since(at) < meet_retry_delay(failures)
+        {
+            return None;
+        }
+        let first = !self.attempts.contains_key(id);
+        self.in_flight.insert(id.clone());
+        Some(first)
+    }
+
+    fn finish(&mut self, id: &HostId, succeeded: bool, pending: bool, now: Instant) {
+        self.in_flight.remove(id);
+        if succeeded && !pending {
+            self.attempts.remove(id);
+        } else if succeeded && pending {
+            // Re-vouch gently while the peer remains offline and `awaiting_vouch == true`.
+            self.attempts.insert(id.clone(), (now, 2));
+        } else {
+            let next_failures = self.attempts.get(id).map_or(1, |&(_, prev)| prev.saturating_add(1));
+            self.attempts.insert(id.clone(), (now, next_failures));
+        }
+    }
+
+    fn forget(&mut self, id: &HostId) {
+        self.in_flight.remove(id);
+        self.attempts.remove(id);
+    }
+
+    fn reset_retries(&mut self) {
+        self.attempts.clear();
+        self.computers_asked.clear();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PeerReachSlot {
     folder: PathBuf,
     host: HostId,
     connected: bool,
+    awaiting_vouch: bool,
 }
 
 fn stale_peer_reach_updates(

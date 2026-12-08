@@ -181,6 +181,9 @@ pub fn valid_host(host: &HostId) -> bool {
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     if let Some(folder) = path.parent() {
         if !folder.exists() {
             std::fs::create_dir_all(folder).with_context(|| format!("could not make {}", folder.display()))?;
@@ -194,6 +197,9 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             }
         }
     }
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     #[cfg(unix)]
     {
         use std::{
@@ -205,14 +211,33 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(path)
-            .with_context(|| format!("could not write {}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        file.write_all(bytes).with_context(|| format!("could not write {}", path.display()))?;
+            .open(&tmp)
+            .with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        if let Err(why) = file.write_all(bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(why).with_context(|| format!("could not write {}", path.display()));
+        }
+        drop(file);
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(path, bytes).with_context(|| format!("could not write {}", path.display()))?;
+        if let Err(why) = std::fs::write(&tmp, bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(why).with_context(|| format!("could not write {}", path.display()));
+        }
+    }
+    for attempt in 0..10 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(why) if attempt < 9 && why.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(why) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(why).with_context(|| format!("could not write {}", path.display()));
+            }
+        }
     }
     Ok(())
 }
