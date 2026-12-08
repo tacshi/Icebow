@@ -1,8 +1,9 @@
-//! Setting Alton up, a step at a time, the first time it opens: where the person's agents work,
-//! the agents themselves, the sessions they had in the agents' own apps, what agents may do on
-//! this computer, and a phone. Each step is a part of Settings shown in its turn: any can be
-//! passed by, and none is asked twice. A phone, or a computer that only looks in, sets up a new
-//! computer it pairs with from here too, but for what only that computer's own screen may allow.
+//! Setting Alton up, a step at a time, the first time it opens on a computer: where the person's
+//! agents work, the agents themselves, the sessions they had in the agents' own apps, what agents
+//! may do on this computer, and a phone. Each step is a part of Settings shown in its turn: any can
+//! be passed by, and none is asked twice. A computer that only looks in sets up a new computer it
+//! pairs with from here too, but for what only that computer's own screen may allow. Phones and
+//! tablets skip this flow and go straight to Sessions (agents and import remain in Settings).
 
 use std::{
     collections::HashSet,
@@ -36,9 +37,12 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const USUAL_DAYS: &str = "30";
 
 /// The steps that set up the host this device works with, in order: all of them on the computer
-/// that runs it, and those another device may do for a new computer it pairs with. None, until
-/// the host has said what it has.
+/// that runs it, and those another computer may do for a new host it pairs with. None on phones
+/// and tablets, or until the host has said what it has.
 fn steps(desk: Desk) -> Vec<&'static str> {
+    if !is_desktop() {
+        return Vec::new();
+    }
     if let Some(own) = desk.own() {
         return if own.settings().is_some() { vec![AGENTS, HISTORY, PERMISSIONS, PHONE] } else { Vec::new() };
     }
