@@ -174,6 +174,7 @@ pub(crate) async fn sign_out(id: &str, server: &[String], prefer_global: bool) -
             continue;
         };
         let mut cmd = tokio::process::Command::new(program);
+        crate::http::apply_proxy_env(&mut cmd);
         cmd.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
         let out = match tokio::time::timeout(ASKED_FOR, cmd.output()).await {
             Ok(Ok(out)) => out,
@@ -206,6 +207,7 @@ pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool) -> Opt
     for argv in status_candidates(id, server, prefer_global) {
         let Some((program, args)) = argv.split_first() else { continue };
         let mut asking = tokio::process::Command::new(program);
+        crate::http::apply_proxy_env(&mut asking);
         asking.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
         let Ok(Ok(told)) = tokio::time::timeout(ASKED_FOR, asking.output()).await else { continue };
         let said = [told.stdout, told.stderr].map(|said| String::from_utf8_lossy(&said).into_owned()).join("\n");

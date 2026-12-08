@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{DeviceId, HostId};
+use alton_proto::{DeviceId, HostId, ProxySettings};
 use anyhow::{Context, Result, bail};
 use iroh::{
     Watcher,
@@ -81,6 +81,7 @@ pub struct Linked {
     pub host: HostId,
     endpoint: iroh::Endpoint,
     relays: Relays,
+    proxy: ProxySettings,
     gate: Arc<dyn Gate>,
     magic_dns: Arc<Mutex<Option<String>>>,
     reach_tx: tokio::sync::watch::Sender<Vec<String>>,
@@ -99,6 +100,10 @@ pub struct Invitation {
 impl Linked {
     pub fn relays(&self) -> &Relays {
         &self.relays
+    }
+
+    pub fn proxy(&self) -> &ProxySettings {
+        &self.proxy
     }
 
     /// Whether the underlying iroh endpoint currently has an active, established connection to at least one relay.
@@ -631,6 +636,7 @@ async fn listen_with_health_interval(
     let kept = key.with_extension("port");
     let before = std::fs::read_to_string(&kept).ok().and_then(|port| port.trim().parse::<u16>().ok());
     let secret = carrier::identity(key)?;
+    let active_proxy = crate::proxy::proxy();
     let endpoint = match before {
         Some(port) => match carrier::endpoint(secret.clone(), true, relays, Some(port)).await {
             Ok(endpoint) => endpoint,
@@ -649,6 +655,7 @@ async fn listen_with_health_interval(
         host,
         endpoint: endpoint.clone(),
         relays: relays.clone(),
+        proxy: active_proxy,
         gate: gate.clone(),
         magic_dns: magic_dns.clone(),
         reach_tx: reach_tx.clone(),

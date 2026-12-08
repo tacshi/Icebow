@@ -101,6 +101,41 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
 }
 
 #[test]
+fn proxy_status_and_about_cover_system_none_and_custom_modes() {
+    let empty_sys = alton_link::SystemProxy::default();
+    let active_sys = alton_link::SystemProxy {
+        http: Some("http://user:secret@127.0.0.1:7890".into()),
+        https: Some("http://user:secret@127.0.0.1:7890".into()),
+        all: None,
+        no_proxy: None,
+    };
+    let default_saved = ProxySettings::default();
+
+    let (live, msg) = proxy_status(ProxyMode::System, &default_saved, &empty_sys);
+    assert!(!live && msg.contains("Direct"), "{msg}");
+
+    let (live, msg) = proxy_status(ProxyMode::System, &default_saved, &active_sys);
+    assert!(live && msg.contains("http://<redacted>@127.0.0.1:7890") && !msg.contains("secret"), "{msg}");
+
+    let (live, msg) = proxy_status(ProxyMode::None, &default_saved, &active_sys);
+    assert!(!live && msg.contains("Direct connection"), "{msg}");
+
+    let (live, msg) = proxy_status(ProxyMode::Custom, &default_saved, &empty_sys);
+    assert!(!live && msg.contains("Enter a proxy URL"), "{msg}");
+
+    let custom_saved = ProxySettings {
+        mode: ProxyMode::Custom,
+        url: "http://alice:pw@proxy.corp:8080".into(),
+        no_proxy: "localhost,.corp".into(),
+    };
+    let (live, msg) = proxy_status(ProxyMode::Custom, &custom_saved, &empty_sys);
+    assert!(live && msg.contains("http://<redacted>@proxy.corp:8080") && !msg.contains("pw"), "{msg}");
+
+    assert!(proxy_about(ProxyMode::Custom, true).contains("agents"));
+    assert!(!proxy_about(ProxyMode::Custom, false).contains("agents"));
+}
+
+#[test]
 fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
     let permission = |id: &str, allowed: Option<bool>, askable: bool| alton_proto::Permission {
         id: id.to_owned(),

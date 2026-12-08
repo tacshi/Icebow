@@ -3,6 +3,7 @@ mod attached;
 mod errand;
 mod files;
 mod host;
+mod http;
 mod link;
 mod machine;
 mod permit;
@@ -329,11 +330,12 @@ fn supervise_link(
                     }
                 }
                 () = changed.notified() => {
-                    if fixed_relays.is_some() {
-                        continue;
-                    }
-                    let next = relays_of(None, &host);
-                    if current.as_ref().is_some_and(|listening| *listening.linked().relays() == next) {
+                    let next = relays_of(fixed_relays.clone(), &host);
+                    let next_proxy = host.proxy();
+                    if current
+                        .as_ref()
+                        .is_some_and(|listening| *listening.linked().relays() == next && *listening.linked().proxy() == next_proxy)
+                    {
                         continue;
                     }
                     if let Some(previous) = current.take() {
@@ -345,7 +347,7 @@ fn supervise_link(
                         Ok(listening) => {
                             current = Some(listening);
                             retry_delay = None;
-                            host_log!("link switched relay mode to {}", next.name());
+                            host_log!("link re-listening with {} (proxy: {})", next.name(), next_proxy.mode.as_str());
                         }
                         Err(why) => {
                             retry_delay = Some(LINK_RETRY_INITIAL);

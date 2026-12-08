@@ -13,8 +13,9 @@ use tokio::sync::Notify;
 
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
-    KeepAwake, MachineInfo, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig, Shell, SyncedPiece, SyncedText,
-    THIS_COMPUTER, TaskState, is_effort_option, is_model_option, resolve_option_display_name,
+    KeepAwake, MachineInfo, ProxyMode, ProxySettings, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig,
+    Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TaskState, is_effort_option, is_model_option,
+    resolve_option_display_name,
 };
 use anyhow::{Result, bail};
 
@@ -38,6 +39,10 @@ use crate::{
 };
 
 const RELAYS: &str = "relays";
+const PROXY: &str = "proxy";
+const PROXY_MODE: &str = "proxy_mode";
+const PROXY_URL: &str = "proxy_url";
+const PROXY_NO_PROXY: &str = "proxy_no_proxy";
 const AGENT: &str = "agent";
 const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
@@ -138,6 +143,7 @@ impl Setup {
             machine: Mutex::new(fast_machine),
         });
         setup.sync_agent_prefs();
+        setup.sync_proxy();
         let weak = Arc::downgrade(&setup);
         let _ = std::thread::Builder::new().name("alton-machine-info".into()).spawn(move || {
             let Some(setup) = weak.upgrade() else { return };
@@ -207,6 +213,60 @@ impl Setup {
         self.pairing.notify_relays_changed();
         self.tell(Change::Settings);
         Ok(())
+    }
+
+    pub(super) fn proxy(&self) -> ProxySettings {
+        let store = self.store();
+        let mode = store.setting(PROXY_MODE).ok().flatten().and_then(|v| ProxyMode::parse(&v)).unwrap_or_default();
+        let url = store.setting(PROXY_URL).ok().flatten().unwrap_or_default();
+        let no_proxy = store.setting(PROXY_NO_PROXY).ok().flatten().unwrap_or_default();
+        ProxySettings { mode, url, no_proxy }
+    }
+
+    fn sync_proxy(&self) {
+        alton_link::set_proxy(self.proxy());
+    }
+
+    fn save_proxy(&self, next: ProxySettings) -> Result<()> {
+        let clean = next.normalized().map_err(anyhow::Error::msg)?;
+        {
+            let mut store = self.store();
+            if clean.mode.is_system() {
+                store.unset(PROXY_MODE)?;
+            } else {
+                store.set(PROXY_MODE, clean.mode.as_str())?;
+            }
+            if clean.url.is_empty() {
+                store.unset(PROXY_URL)?;
+            } else {
+                store.set(PROXY_URL, &clean.url)?;
+            }
+            if clean.no_proxy.is_empty() {
+                store.unset(PROXY_NO_PROXY)?;
+            } else {
+                store.set(PROXY_NO_PROXY, &clean.no_proxy)?;
+            }
+        }
+        alton_link::set_proxy(clean);
+        self.pairing.notify_relays_changed();
+        self.tell(Change::Settings);
+        Ok(())
+    }
+
+    fn set_proxy_value(&self, value: &str) -> Result<()> {
+        if value.starts_with('{') {
+            let parsed: ProxySettings =
+                serde_json::from_str(value).map_err(|err| anyhow::anyhow!("Invalid proxy settings JSON: {err}"))?;
+            return self.save_proxy(parsed);
+        }
+        let mut current = self.proxy();
+        if let Some(mode) = ProxyMode::parse(value) {
+            current.mode = mode;
+            return self.save_proxy(current);
+        }
+        current.mode = ProxyMode::Custom;
+        current.url = value.to_owned();
+        self.save_proxy(current)
     }
 
     fn called(&self, command: &[String]) -> String {
@@ -864,6 +924,7 @@ impl Setup {
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
             machine,
+            proxy: self.proxy(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
             instructions: theirs.listed(self.shared.home(), &machine_line),
@@ -1178,9 +1239,10 @@ impl Setup {
     /// Runs one way an agent signs in, in a terminal of its own; once it ends, however it went, the
     /// agent is asked again.
     pub(super) async fn sign_in(self: &Arc<Self>, id: &str, way: &str, size: Cells) -> Result<Shell> {
-        let Some(login) = self.logins(id).into_iter().find(|login| login.way.id == way) else {
+        let Some(mut login) = self.logins(id).into_iter().find(|login| login.way.id == way) else {
             bail!("That way to sign in is not offered on this computer.")
         };
+        alton_link::active_subprocess_env().apply_map(&mut login.env);
         let folder = projects::home_dir().unwrap_or_else(|| self.shared.home().to_path_buf());
         let (line, terminals) = (terminals::line_of(&login.argv, &login.env), self.terminals.clone());
         let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, None, size, &line)).await??;
@@ -1416,6 +1478,25 @@ impl Setup {
                 Ok(())
             }
             RELAYS => self.set_relays(value),
+            PROXY => self.set_proxy_value(value),
+            PROXY_MODE => {
+                let Some(mode) = ProxyMode::parse(value) else {
+                    bail!("Proxy mode must be system, none, or custom, not {value}.");
+                };
+                let mut current = self.proxy();
+                current.mode = mode;
+                self.save_proxy(current)
+            }
+            PROXY_URL => {
+                let mut current = self.proxy();
+                current.url = value.to_owned();
+                self.save_proxy(current)
+            }
+            PROXY_NO_PROXY => {
+                let mut current = self.proxy();
+                current.no_proxy = value.to_owned();
+                self.save_proxy(current)
+            }
             ERRAND_DEFAULTS_ONLY => {
                 match value {
                     "true" | "1" | "on" => self.store().set(ERRAND_DEFAULTS_ONLY, "true")?,
@@ -1552,6 +1633,61 @@ mod tests {
 
         setup.set(MACHINE_NOTE, "", Screen::Own).unwrap();
         assert!(setup.settings().machine.note.is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn proxy_settings_persist_validate_broadcast_and_require_own_screen() {
+        let home = std::env::temp_dir().join(format!("mf-setup-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let mut updates = shared.listen();
+        let pairing = Pairing::new(shared.clone());
+        let agents = Agents::open(&home, Vec::new());
+        let terminals = Arc::new(Terminals::default());
+        let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+        assert_eq!(setup.settings().proxy, ProxySettings::default());
+
+        // Remote screens cannot change host proxy settings.
+        assert!(setup.set(PROXY, "none", Screen::Elsewhere).is_err());
+
+        // Custom proxy JSON sets mode, normalizes URL and no_proxy, and broadcasts Change::Settings.
+        let payload = serde_json::to_string(&ProxySettings {
+            mode: ProxyMode::Custom,
+            url: "127.0.0.1:7890".into(),
+            no_proxy: "localhost; .corp.local".into(),
+        })
+        .unwrap();
+        setup.set(PROXY, &payload, Screen::Own).unwrap();
+        assert_eq!(
+            setup.settings().proxy,
+            ProxySettings {
+                mode: ProxyMode::Custom,
+                url: "http://127.0.0.1:7890".into(),
+                no_proxy: "localhost,.corp.local".into(),
+            }
+        );
+        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+        // Switching to No proxy preserves saved URL and no_proxy for later reuse.
+        setup.set(PROXY, "none", Screen::Own).unwrap();
+        assert_eq!(setup.settings().proxy.mode, ProxyMode::None);
+        assert_eq!(setup.settings().proxy.url, "http://127.0.0.1:7890");
+        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+        // Invalid custom proxy URL is rejected.
+        let bad = serde_json::to_string(&ProxySettings {
+            mode: ProxyMode::Custom,
+            url: "ftp://bad:21".into(),
+            no_proxy: String::new(),
+        })
+        .unwrap();
+        assert!(setup.set(PROXY, &bad, Screen::Own).is_err());
+
+        // Restore global proxy state back to default so other tests aren't affected.
+        setup.set(PROXY, "system", Screen::Own).unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
 }

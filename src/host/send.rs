@@ -1,6 +1,12 @@
 use super::*;
 
 impl Host {
+    pub(crate) fn reconnect(&self) {
+        if !self.ended.get_untracked() {
+            self.client.with(|client| client.awake());
+        }
+    }
+
     pub(crate) fn open_changes(&self, session: &SessionId) {
         self.shown.set(Some(Shown { session: session.clone(), loaded: false, openers: Vec::new(), opener: None }));
         self.patched.set(None);

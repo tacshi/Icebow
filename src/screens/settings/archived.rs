@@ -27,6 +27,14 @@ fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
         Some(settings) => {
             lines.push(format!("Host: {} ({} on {})", settings.name, settings.build, settings.system));
             lines.push(format!("Home: {}", settings.home));
+            let proxy_desc = match settings.proxy.mode {
+                alton_proto::ProxyMode::System => "system".to_owned(),
+                alton_proto::ProxyMode::None => "none".to_owned(),
+                alton_proto::ProxyMode::Custom => {
+                    format!("custom ({})", alton_proto::ProxySettings::redact_url(&settings.proxy.url))
+                }
+            };
+            lines.push(format!("Proxy: {proxy_desc}"));
             let found: Vec<&str> = settings.agents.iter().filter(|a| a.found).map(|a| a.name.as_str()).collect();
             if !found.is_empty() {
                 lines.push(format!("Agents: {}", found.join(", ")));

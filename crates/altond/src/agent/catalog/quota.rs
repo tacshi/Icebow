@@ -11,7 +11,7 @@
 //! - **Others**: records spent state and reset times passively when a turn reports a rate-limit
 //!   error (`Out::Spent`).
 
-use std::{collections::HashSet, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
 
 use alton_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets};
 use serde_json::{Value, json};
@@ -45,13 +45,7 @@ fn now_ms() -> u64 {
 /// Builds a TLS-configured HTTP client using `ring` + `webpki-roots` (required because `altond`
 /// builds `reqwest` with `rustls-no-provider` and no global CryptoProvider).
 fn http_client() -> Option<reqwest::Client> {
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .ok()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    reqwest::Client::builder().tls_backend_preconfigured(tls).timeout(ASKED_FOR).build().ok()
+    crate::http::client(ASKED_FOR).ok()
 }
 
 /// Result of asking an agent for its current quota snapshot.
@@ -106,7 +100,9 @@ async fn codex(server: &[String], prefer_global: bool) -> Option<AgentQuota> {
     let mut argv = codex_cli(server, prefer_global)?;
     argv.push("app-server".to_owned());
     let (program, args) = argv.split_first()?;
-    let mut child = Command::new(program)
+    let mut cmd = Command::new(program);
+    crate::http::apply_proxy_env(&mut cmd);
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -193,7 +189,9 @@ async fn codex_use_reset_ticket(
         codex_cli(server, prefer_global).ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
     argv.push("app-server".to_owned());
     let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing Codex CLI command."))?;
-    let mut child = Command::new(program)
+    let mut cmd = Command::new(program);
+    crate::http::apply_proxy_env(&mut cmd);
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -494,6 +492,7 @@ async fn claude_cli_quota(base_argv: &[String]) -> ClaudeCliOutcome {
         return ClaudeCliOutcome::Failed;
     };
     let mut cmd = Command::new(program);
+    crate::http::apply_proxy_env(&mut cmd);
     cmd.args(base_args)
         .args([
             "--output-format",
@@ -829,6 +828,7 @@ struct AgyOutput {
 
 async fn run_agy(program: &str, args: &[&str], timeout: Duration) -> Option<AgyOutput> {
     let mut cmd = Command::new(program);
+    crate::http::apply_proxy_env(&mut cmd);
     cmd.args(args)
         // `agy` checks specifically for "true" (ignoring "1") to suppress passive self-updates.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")

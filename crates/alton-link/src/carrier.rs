@@ -128,6 +128,11 @@ fn relay(place: &str) -> Option<(RelayUrl, Option<&str>)> {
     Some((url, token))
 }
 
+pub(crate) fn relay_host_of(place: &str) -> Option<String> {
+    let (url, _) = relay(place)?;
+    url.host_str().map(str::to_owned)
+}
+
 pub(crate) fn is_public_relay_url(url: &RelayUrl) -> bool {
     let Some(host) = url.host_str() else { return false };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -377,6 +382,9 @@ pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, por
         .secret_key(key)
         .relay_mode(relays.mode())
         .path_selector(Arc::new(AltonPathSelector::new(allow_tailnet)));
+    if let Some(proxy_url) = crate::proxy::iroh_proxy_url(&crate::proxy::proxy(), relays) {
+        builder = builder.proxy_url(proxy_url);
+    }
     if *relays == Relays::Public {
         if accepts {
             builder = builder.address_lookup(PkarrPublisher::n0_dns());
@@ -399,6 +407,9 @@ pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) ->
         .secret_key(key)
         .relay_mode(RelayMode::Default)
         .path_selector(Arc::new(AltonPathSelector::new(false)));
+    if let Some(proxy_url) = crate::proxy::iroh_proxy_url(&crate::proxy::proxy(), &Relays::Public) {
+        builder = builder.proxy_url(proxy_url);
+    }
     if with_lookup {
         builder = builder.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
     }
@@ -409,12 +420,14 @@ pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) ->
 /// reachable through its relay the way a remote computer would reach it.
 pub(crate) async fn relay_probe_endpoint(relays: &Relays) -> Result<Endpoint> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Ok(Endpoint::builder(presets::Minimal)
+    let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(SecretKey::generate())
         .relay_mode(relays.mode())
-        .clear_ip_transports()
-        .bind()
-        .await?)
+        .clear_ip_transports();
+    if let Some(proxy_url) = crate::proxy::iroh_proxy_url(&crate::proxy::proxy(), relays) {
+        builder = builder.proxy_url(proxy_url);
+    }
+    Ok(builder.bind().await?)
 }
 
 type ClientEndpointPool = std::sync::Mutex<std::collections::HashMap<([u8; 32], String), Endpoint>>;
@@ -422,6 +435,23 @@ type ClientEndpointPool = std::sync::Mutex<std::collections::HashMap<([u8; 32], 
 fn client_endpoint_pool() -> &'static ClientEndpointPool {
     static POOL: OnceLock<ClientEndpointPool> = OnceLock::new();
     POOL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Evicts and closes all cached client [`Endpoint`]s so subsequent dials bind fresh endpoints with
+/// updated network/proxy settings.
+pub(crate) fn clear_client_endpoints() {
+    let drained: Vec<Endpoint> = {
+        let mut pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+        pool.drain().map(|(_, ep)| ep).collect()
+    };
+    if drained.is_empty() {
+        return;
+    }
+    runtime().spawn(async move {
+        for ep in drained {
+            ep.close().await;
+        }
+    });
 }
 
 /// Returns a shared, long-lived client [`Endpoint`] for `(key, relays)` so repeated or concurrent

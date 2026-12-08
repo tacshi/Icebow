@@ -6,10 +6,14 @@
 //! says: it is sealed with a key the phone gave with its token, and opened on the phone by Alton's
 //! notice extension (packaging/ios/notices); what goes in the clear is the host and session it opens.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use alton_proto::{
-    Bytes, DeviceId, Event, HostId, SessionId,
+    Bytes, DeviceId, Event, HostId, ProxySettings, SessionId,
     notice::{self, News, Notice, Opens, Seen},
 };
 use anyhow::{Result, bail};
@@ -34,26 +38,52 @@ pub(super) fn service() -> Option<String> {
 
 pub(super) struct Pushes {
     shared: Arc<Shared>,
-    service: Option<(String, reqwest::Client)>,
+    service: Option<String>,
+    http: Mutex<Option<(ProxySettings, reqwest::Client)>>,
     done_hold: Duration,
 }
 
 impl Pushes {
     pub(super) fn new(shared: Arc<Shared>, service: Option<String>) -> Arc<Self> {
-        let service = service.and_then(|url| match client() {
-            Ok(client) => Some((url, client)),
-            Err(why) => {
-                crate::host_log!("notices will not be pushed to phones: {why:#}");
-                None
-            }
-        });
-        Arc::new(Self { shared, service, done_hold: notice::DONE_HOLD })
+        let active_proxy = alton_link::proxy();
+        let (service, http) = match service {
+            Some(url) => match client() {
+                Ok(client) => (Some(url), Some((active_proxy, client))),
+                Err(why) => {
+                    crate::host_log!("notices will not be pushed to phones: {why:#}");
+                    (None, None)
+                }
+            },
+            None => (None, None),
+        };
+        Arc::new(Self { shared, service, http: Mutex::new(http), done_hold: notice::DONE_HOLD })
     }
 
     #[cfg(test)]
     fn with_done_hold(shared: Arc<Shared>, service: Option<String>, done_hold: Duration) -> Arc<Self> {
-        let service = service.and_then(|url| client().ok().map(|c| (url, c)));
-        Arc::new(Self { shared, service, done_hold })
+        let active_proxy = alton_link::proxy();
+        let http = service.as_ref().and_then(|_| client().ok().map(|c| (active_proxy, c)));
+        Arc::new(Self { shared, service, http: Mutex::new(http), done_hold })
+    }
+
+    fn http_client(&self) -> Option<reqwest::Client> {
+        let wanted = alton_link::proxy();
+        let mut cache = self.http.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_proxy, client)) = cache.as_ref()
+            && *cached_proxy == wanted
+        {
+            return Some(client.clone());
+        }
+        match client() {
+            Ok(fresh) => {
+                *cache = Some((wanted, fresh.clone()));
+                Some(fresh)
+            }
+            Err(why) => {
+                crate::host_log!("could not rebuild push HTTP client: {why:#}");
+                cache.as_ref().map(|(_, c)| c.clone())
+            }
+        }
     }
 
     /// Keeps the push token `device` gave, with the key it seals its notices with, in place of
@@ -167,7 +197,9 @@ impl Pushes {
     /// Pushes `notice`, which opens what `opens` names of this host, to every phone that gave a
     /// token, sealed for each with its key.
     fn tell(self: &Arc<Self>, notice: Notice, opens: impl FnOnce(HostId) -> Opens) {
-        let (Some((url, client)), Some(host)) = (self.service.clone(), alton_link::own_host(self.shared.home())) else {
+        let (Some(url), Some(client), Some(host)) =
+            (self.service.clone(), self.http_client(), alton_link::own_host(self.shared.home()))
+        else {
             return;
         };
         let phones = match self.phones() {
@@ -303,12 +335,7 @@ fn of(opens: &Opens) -> (&HostId, &str) {
 }
 
 fn client_with_timeout(timeout: Duration) -> Result<reqwest::Client> {
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(reqwest::Client::builder().tls_backend_preconfigured(tls).timeout(timeout).build()?)
+    crate::http::client(timeout)
 }
 
 fn client() -> Result<reqwest::Client> {

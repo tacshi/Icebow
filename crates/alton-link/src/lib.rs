@@ -6,6 +6,7 @@ mod listen;
 mod local;
 mod nearby;
 mod pairing;
+pub mod proxy;
 mod result;
 mod tailscale;
 mod ticket;
@@ -24,5 +25,9 @@ pub use local::{
 };
 pub use nearby::ask_leave_to_look;
 pub use pairing::{PairError, pair, push_action_tag, push_host_key, verify_push_action};
+pub use proxy::{
+    PROXY_ENV_KEYS, SubprocessProxyEnv, SystemProxy, active_subprocess_env, detect_system_proxy,
+    invalidate_system_proxy_cache, merge_no_proxy_with_loopback, proxy, set_proxy, subprocess_env,
+};
 pub use tailscale::{detect as detect_tailscale, merge_endpoint_ips as merge_tailscale_ips};
 pub use ticket::{Given, NotACode, Ticket};

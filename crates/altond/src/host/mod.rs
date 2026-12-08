@@ -1161,6 +1161,10 @@ impl Host {
         self.setup.relays()
     }
 
+    pub(crate) fn proxy(&self) -> alton_proto::ProxySettings {
+        self.setup.proxy()
+    }
+
     pub(crate) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
         self.pairing.relays_changed()
     }
