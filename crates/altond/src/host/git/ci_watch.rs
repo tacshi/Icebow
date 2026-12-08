@@ -791,7 +791,10 @@ impl CiWatch {
         }
         if events.iter().any(|e| matches!(e, PrWatchEvent::Closed)) {
             self.following().remove(session);
-            if let Ok(Some(ci)) = self.store().ci(session)
+            // Read the badge on its own line: a guard taken in an `if let` scrutinee lives through
+            // the body, and `heard` takes the store again, which hangs the whole host.
+            let ci = self.store().ci(session);
+            if let Ok(Some(ci)) = ci
                 && ci.state == CiState::Running
             {
                 self.heard(session, &ci.commit, None);
@@ -816,7 +819,8 @@ impl CiWatch {
 
         // Clear stale CI from an older commit when the PR head moved outside an Alton turn, or
         // settle a `Running` CI badge once PR Watch sees all checks on that head have finished.
-        if let Ok(Some(ci)) = self.store().ci(session)
+        let ci = self.store().ci(session);
+        if let Ok(Some(ci)) = ci
             && ci.state != CiState::Merged
             && ci.pr.as_ref().is_some_and(|p| p.number == snap.number)
         {
@@ -826,10 +830,11 @@ impl CiWatch {
                 && ci.commit != snap.head_sha
             {
                 self.heard(session, &ci.commit, None);
-            } else if let Some(reconciled) = reconcile_running_ci(&ci, snap)
-                && let Ok(Some(ev)) = self.store().ci_heard(session, &ci.commit, reconciled.as_ref(), None)
-            {
-                self.tell(Change::Shell(ev));
+            } else if let Some(reconciled) = reconcile_running_ci(&ci, snap) {
+                let heard = self.store().ci_heard(session, &ci.commit, reconciled.as_ref(), None);
+                if let Ok(Some(ev)) = heard {
+                    self.tell(Change::Shell(ev));
+                }
             }
         }
 
@@ -1195,5 +1200,71 @@ mod tests {
         assert_eq!(settled.state, CiState::Failed);
         assert_eq!(settled.failed, vec!["Windows"]);
         assert_eq!(settled.url, "https://gh/runs/99");
+    }
+
+    /// Runs one PR Watch poll for a session whose CI badge is `Running` on PR #42 at `c1`, and
+    /// says whether the poll finished. PR Watch must never ask for the host's store while it holds
+    /// it: the store's lock is not re-entrant, so that hangs the whole host for good.
+    fn pr_watch_poll_finishes(name: &str, now: PrSnapshot) -> bool {
+        let home = std::env::temp_dir().join(format!("alton-pr-watch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let session = {
+            let mut store = shared.store();
+            let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+            let Ok(alton_proto::Event::Session { session, .. }) =
+                store.start("Fix the tides", "Starting", &[], taken, None)
+            else {
+                panic!("a session that starts says so")
+            };
+            let running = Ci {
+                state: CiState::Running,
+                branch: "alton/w159".into(),
+                commit: "c1".into(),
+                failed: Vec::new(),
+                url: String::new(),
+                since_ms: 1,
+                pr: Some(alton_proto::PullRequest { number: 42, url: "https://github.com/ada/alton/pull/42".into() }),
+            };
+            store.keep_ci(&session.id, &running, &home).unwrap();
+            session.id
+        };
+        let watch = CiWatch::new(shared);
+        let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("c1"));
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            watch.apply_pr_snapshot(&session, &seeded, &now, &|_, _| {}, &|_| {}, &|_| {});
+            let _ = done.send(());
+        });
+        let finished = finished.recv_timeout(Duration::from_secs(10)).is_ok();
+        if finished {
+            let _ = std::fs::remove_dir_all(&home);
+        }
+        finished
+    }
+
+    #[test]
+    fn pr_watch_clears_a_running_badge_when_the_head_moves_without_hanging_the_host() {
+        assert!(pr_watch_poll_finishes("moved", snap("c2")), "PR Watch hung on the host's own store lock");
+    }
+
+    #[test]
+    fn pr_watch_settles_a_running_badge_once_checks_finish_without_hanging_the_host() {
+        let mut finished = snap("c1");
+        finished.checks.push(CheckItem {
+            name: "Windows".into(),
+            status: "completed".into(),
+            conclusion: "success".into(),
+            ..Default::default()
+        });
+        assert!(pr_watch_poll_finishes("checked", finished), "PR Watch hung on the host's own store lock");
+    }
+
+    #[test]
+    fn pr_watch_lets_a_closed_pull_request_go_without_hanging_the_host() {
+        let mut closed = snap("c1");
+        closed.state = "CLOSED".into();
+        assert!(pr_watch_poll_finishes("closed", closed), "PR Watch hung on the host's own store lock");
     }
 }
