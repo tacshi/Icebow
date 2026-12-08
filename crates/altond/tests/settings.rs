@@ -243,12 +243,12 @@ fn the_persons_words_reach_each_new_session_in_place_of_altons_and_after_them() 
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(set("instruction:tidying", "Leave every branch as it is.")));
-    assert!(own.does(set("instruction-off:waits", "true")));
+    assert!(own.does(set("instruction-off:pictures", "true")));
     assert!(own.does(set("own-words", "  Answer in French.\n")));
     let listed = settings_where(&updates, |settings| settings.own_words == "Answer in French.");
     let piece = |id: &str| listed.instructions.iter().find(|piece| piece.id == id).cloned().unwrap();
     assert_eq!(piece("tidying").yours.as_deref(), Some("Leave every branch as it is."));
-    assert!(piece("tidying").changeable && !piece("handing").changeable && piece("waits").off);
+    assert!(piece("tidying").changeable && !piece("handing").changeable && piece("pictures").off);
     assert!(own.does(set("instruction:handing", "Keep files to yourself.")));
     let refused = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -261,23 +261,23 @@ fn the_persons_words_reach_each_new_session_in_place_of_altons_and_after_them() 
         Update::Message { text, .. } if text.starts_with("Told: ") => Some(text.clone()),
         _ => None,
     });
-    assert!(!told.contains("Alton removes the session"), "{told}");
-    assert!(told.contains(&piece("handing").altons[..40]) && !told.contains(&piece("waits").altons[..30]), "{told}");
+    assert!(!told.contains("Alton removes this session"), "{told}");
+    assert!(told.contains(&piece("handing").altons[..40]) && !told.contains(&piece("pictures").altons[..30]), "{told}");
     assert!(told.contains("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     assert!(own.does(set("instruction:tidying", &piece("tidying").altons)));
-    assert!(own.does(set("instruction:waits", &piece("waits").altons)));
+    assert!(own.does(set("instruction:pictures", &piece("pictures").altons)));
     let back = settings_where(&updates, |settings| {
         settings.instructions.iter().all(|piece| piece.yours.is_none() && !piece.off && !piece.deleted)
     });
     assert_eq!(back.own_words, "Answer in French.");
     // Removing a template hides it from agents; restoring brings it back in Alton's default words.
-    assert!(own.does(set("instruction-deleted:waits", "true")));
-    assert!(own.does(set("instruction-deleted:browsing", "true")));
+    assert!(own.does(set("instruction-deleted:pictures", "true")));
+    assert!(own.does(set("instruction-deleted:dev-servers", "true")));
     let removed = settings_where(&updates, |settings| {
-        settings.instructions.iter().any(|p| p.id == "waits" && p.deleted)
-            && settings.instructions.iter().any(|p| p.id == "browsing" && p.deleted)
+        settings.instructions.iter().any(|p| p.id == "pictures" && p.deleted)
+            && settings.instructions.iter().any(|p| p.id == "dev-servers" && p.deleted)
     });
-    assert!(removed.instructions.iter().find(|p| p.id == "waits").unwrap().deleted);
+    assert!(removed.instructions.iter().find(|p| p.id == "pictures").unwrap().deleted);
     assert!(own.does(set("instruction-deleted:handing", "true")));
     let refused_del = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -287,7 +287,7 @@ fn the_persons_words_reach_each_new_session_in_place_of_altons_and_after_them() 
     assert!(own.does(set("instruction-deleted:*", "")));
     let restored =
         settings_where(&updates, |settings| settings.instructions.iter().all(|piece| !piece.deleted && !piece.off));
-    assert!(!restored.instructions.iter().find(|p| p.id == "waits").unwrap().deleted);
+    assert!(!restored.instructions.iter().find(|p| p.id == "pictures").unwrap().deleted);
 }
 
 #[test]
@@ -1705,14 +1705,14 @@ mod roles {
         }));
         assert!(mac.does(Call::SaveRole { handle: "brainstormer".into(), role: None }));
         assert!(mac.does(super::set("instruction:tidying", "Never delete branches.")));
-        assert!(mac.does(super::set("instruction-off:browsing", "true")));
+        assert!(mac.does(super::set("instruction-off:pictures", "true")));
         assert!(mac.does(super::set("own-words", "Answer concisely.")));
 
         let mac_settings = super::settings_where(&mac_updates, |s| {
             s.own_words == "Answer concisely."
                 && s.roles.iter().any(|r| r.handle == "reviewer" && r.label == "Cross-Device Reviewer")
                 && !s.roles.iter().any(|r| r.handle == "brainstormer")
-                && s.instructions.iter().any(|p| p.id == "browsing" && p.off)
+                && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
         });
         let mac_cfg = mac_settings.shared_config.expect("host advertises shared_config");
 
@@ -1725,7 +1725,7 @@ mod roles {
                 && s.instructions
                     .iter()
                     .any(|p| p.id == "tidying" && p.yours.as_deref() == Some("Never delete branches."))
-                && s.instructions.iter().any(|p| p.id == "browsing" && p.off)
+                && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
         });
         assert!(pc_settings.shared_config.is_some());
 

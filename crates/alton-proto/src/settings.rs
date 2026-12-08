@@ -1565,7 +1565,7 @@ mod role_tests {
         pc.roles.insert("reviewer".into(), RoleSyncEntry { updated_ms: 0, spec: Some(rev_seed.clone()) });
         pc.roles.insert("brainstormer".into(), RoleSyncEntry { updated_ms: 0, spec: Some(rev_seed) });
         pc.instructions.insert(
-            "browsing".into(),
+            "pictures".into(),
             SyncedPiece { updated_ms: 5_000, yours: None, from: String::new(), off: true, deleted: false },
         );
         pc.own_words = SyncedText { updated_ms: 2_000, text: String::new() }; // cleared later on PC
@@ -1583,7 +1583,7 @@ mod role_tests {
         assert_eq!(mac_then_pc.roles["brainstormer"].spec, None, "deletion tombstone must beat seed");
         assert_eq!(mac_then_pc.roles["security"].spec.as_ref(), Some(&sec));
         assert_eq!(mac_then_pc.instructions["tidying"].yours.as_deref(), Some("Keep branches."));
-        assert!(mac_then_pc.instructions["browsing"].off);
+        assert!(mac_then_pc.instructions["pictures"].off);
         assert_eq!(mac_then_pc.own_words.text, "", "later clearing of own_words must beat earlier text");
         assert_eq!(mac_then_pc.own_words.updated_ms, 2_000);
 
