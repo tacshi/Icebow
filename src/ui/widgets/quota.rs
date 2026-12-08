@@ -490,8 +490,13 @@ fn ticket_strip(
 fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: Option<&UseTicketAction>) -> View {
     let has_any = tickets.available > 0;
     let count = SharedString::from(tickets_label(tickets.available));
-    let expiry = (tickets.next_expires_ms > 0).then(|| {
-        let left = timeline::resets_in(now_ms, tickets.next_expires_ms);
+    let next_expires_ms = if tickets.next_expires_ms > 0 {
+        tickets.next_expires_ms
+    } else {
+        tickets.items.iter().filter(|item| item.expires_at_ms > 0).map(|item| item.expires_at_ms).min().unwrap_or(0)
+    };
+    let expiry = (next_expires_ms > 0).then(|| {
+        let left = timeline::resets_in(now_ms, next_expires_ms);
         SharedString::from(if left == "now" { "Expiring soon".to_owned() } else { format!("Expires in {left}") })
     });
     let show_item_rows = detailed
@@ -539,7 +544,11 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
             .bg(move || if has_any { tokens::ink(Ink::LiveWash) } else { theme().muted.opacity(0.6) })
             .child(summary_lead)
             .child(expiry.map(|says| {
-                label(says, Type::Micro).tabular_nums().number_of_lines(1).text_color(|| theme().muted_foreground)
+                label(says, Type::Micro)
+                    .flex_shrink_0()
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_color(|| theme().muted_foreground)
             }));
     }
 
@@ -767,7 +776,7 @@ fn refresh_button(
 fn quota_sections(
     entries: impl Fn() -> Vec<QuotaEntry> + Copy + 'static,
     now_ms: impl Fn() -> f64 + Copy + 'static,
-    detailed_tickets: bool,
+    spacious: bool,
 ) -> impl IntoElement {
     dynamic(move || {
         let list = entries();
@@ -777,7 +786,7 @@ fn quota_sections(
                 return view()
                     .child(label("No live quota readings yet.", Type::Meta).text_color(|| theme().muted_foreground));
             }
-            let glyph_size = if detailed_tickets { 15.0 } else { 13.0 };
+            let glyph_size = if spacious { 15.0 } else { 13.0 };
             let blocks: Vec<View> = list
                 .iter()
                 .enumerate()
@@ -792,8 +801,7 @@ fn quota_sections(
                         Some(quota) => {
                             let windows: Vec<View> =
                                 quota.windows.iter().map(|window| window_row(window, now)).collect();
-                            let tickets =
-                                quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, detailed_tickets, None));
+                            let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false, None));
                             let credits = quota.credits.as_ref().map(credits_row);
                             view().gap_1p5().child(windows).child(tickets).child(credits)
                         }
@@ -804,7 +812,7 @@ fn quota_sections(
                         .style_when(
                             move || idx > 0,
                             move |s| {
-                                let top = if detailed_tickets { s.pt_3() } else { s.pt_2p5() };
+                                let top = if spacious { s.pt_3() } else { s.pt_2p5() };
                                 top.border_t(px(1.0)).border_color(|| theme().border)
                             },
                         )
@@ -812,7 +820,7 @@ fn quota_sections(
                         .child(body)
                 })
                 .collect();
-            if detailed_tickets { view().gap_3().child(blocks) } else { view().gap_2p5().child(blocks) }
+            if spacious { view().gap_3().child(blocks) } else { view().gap_2p5().child(blocks) }
         })
     })
 }
@@ -1458,5 +1466,83 @@ mod tests {
         app.wait_for("Confirm").unwrap();
         app.press("Confirm").unwrap();
         assert_eq!(*used.lock().unwrap(), vec![None]);
+    }
+
+    #[test]
+    fn phone_quota_sheet_renders_compact_reset_ticket_summary_pill() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn PhoneSheetTicketsHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![QuotaEntry {
+                    id: "codex".into(),
+                    name: "Codex".into(),
+                    glyph: Icon::OpenAi,
+                    quota: Some(AgentQuota {
+                        checked_ms: 1_000_000,
+                        windows: vec![QuotaWindow {
+                            id: "5h".into(),
+                            label: "5-hour".into(),
+                            remaining_pct: 100,
+                            window_mins: 300,
+                            resets_at_ms: 1_000_000 + 5 * 3_600_000,
+                            ..Default::default()
+                        }],
+                        reset_tickets: Some(ResetTickets {
+                            available: 2,
+                            next_expires_ms: 1_000_000 + 4 * 86_400_000 + 10 * 3_600_000,
+                            items: vec![
+                                alton_proto::ResetTicket {
+                                    id: "t1".into(),
+                                    title: "Full reset (Weekly + 5 hr)".into(),
+                                    expires_at_ms: 1_000_000 + 4 * 86_400_000 + 10 * 3_600_000,
+                                },
+                                alton_proto::ResetTicket {
+                                    id: "t2".into(),
+                                    title: "Full reset (Weekly + 5 hr)".into(),
+                                    expires_at_ms: 1_000_000 + 17 * 86_400_000 + 23 * 3_600_000,
+                                },
+                            ],
+                        }),
+                        credits: Some(QuotaCredits { unlimited: false, balance: "$2.9K".into() }),
+                        spent: false,
+                    }),
+                }]
+            };
+            view().flex_1().child(quota_sheet(entries, || 1_000_000.0, || false, || {}, || {}))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PhoneSheetTicketsHarness>());
+        config.environment.os = Os::Ios;
+        config.viewport = ViewportSize::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:quota-sheet").unwrap();
+        app.wait_for("2 reset tickets").unwrap();
+        app.wait_for("Expires in 4d 10h").unwrap();
+        assert_eq!(
+            app.screen().count("Full reset (Weekly + 5 hr)").unwrap(),
+            0,
+            "quota sheet should show compact summary pill instead of per-ticket item cards"
+        );
+        assert_eq!(
+            app.screen().count("Exp. 4d 10h").unwrap(),
+            0,
+            "quota sheet should use the summary pill expiry format"
+        );
+
+        let count_bounds = app.screen().layout("2 reset tickets").unwrap().unwrap().bounds;
+        let expiry_bounds = app.screen().layout("Expires in 4d 10h").unwrap().unwrap().bounds;
+        assert!(
+            (count_bounds.origin.y.0 - expiry_bounds.origin.y.0).abs() < 2.0,
+            "count and expiry should sit on the same compact pill row: count={count_bounds:?}, expiry={expiry_bounds:?}"
+        );
+        assert!(
+            count_bounds.origin.x.0 + count_bounds.size.width.0 < expiry_bounds.origin.x.0,
+            "expiry should sit to the right of count: count={count_bounds:?}, expiry={expiry_bounds:?}"
+        );
     }
 }
