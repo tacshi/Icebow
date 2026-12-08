@@ -29,11 +29,12 @@ enum Goes {
     Desktop,
 }
 
-/// A folder of the session's, named after a piece's words.
+/// A dynamic suffix appended after a piece's words (session folder or host summary).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Folder {
+enum Tail {
     Handed,
     Received,
+    Machine,
 }
 
 struct Piece {
@@ -41,13 +42,13 @@ struct Piece {
     name: &'static str,
     words: &'static str,
     goes: Goes,
-    then: Option<Folder>,
+    then: Option<Tail>,
     /// The person may turn it off or put their own words in its place.
     changeable: bool,
 }
 
 /// A piece that says how Alton works: told as it is.
-const fn working(id: &'static str, name: &'static str, words: &'static str, goes: Goes, then: Folder) -> Piece {
+const fn working(id: &'static str, name: &'static str, words: &'static str, goes: Goes, then: Tail) -> Piece {
     Piece { id, name, words, goes, then: Some(then), changeable: false }
 }
 
@@ -56,7 +57,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 11] = [
+const PIECES: [Piece; 12] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
@@ -68,12 +69,13 @@ const PIECES: [Piece; 11] = [
         then: None,
         changeable: false,
     },
+    working("machine", "This computer", "This computer:", Goes::Every, Tail::Machine),
     working(
         "handing",
         "Handing over files",
         "To hand over a file (build, export, report), copy it into this folder so Alton offers it on any device:",
         Goes::Every,
-        Folder::Handed,
+        Tail::Handed,
     ),
     working(
         "others",
@@ -81,7 +83,7 @@ const PIECES: [Piece; 11] = [
         "Reference other sessions by id (`w7`, or `w7 on The studio PC` for another computer) so Alton links them. \
          Files handed back by other sessions arrive in:",
         Goes::Tools,
-        Folder::Received,
+        Tail::Received,
     ),
     theirs(
         "pictures",
@@ -219,16 +221,18 @@ impl Theirs {
 
     /// What Alton tells the agent of a session that `has` what it has, in the person's words where
     /// they put theirs, and without the pieces they turned off or removed.
-    pub(super) fn told(&self, has: &Has) -> String {
+    pub(super) fn told(&self, has: &Has, machine: &str) -> String {
+        let machine = machine.trim();
         let said = PIECES
             .iter()
             .filter(|piece| piece.goes.to(has) && !self.is_off(piece) && !self.is_deleted(piece))
-            .map(|piece| {
+            .filter_map(|piece| {
                 let words = self.words(piece).trim();
                 match piece.then {
-                    Some(Folder::Handed) => format!("{words} {}", has.handed.display()),
-                    Some(Folder::Received) => format!("{words} {}", has.received.display()),
-                    None => words.to_owned(),
+                    Some(Tail::Handed) => Some(format!("{words} {}", has.handed.display())),
+                    Some(Tail::Received) => Some(format!("{words} {}", has.received.display())),
+                    Some(Tail::Machine) => (!machine.is_empty()).then(|| format!("{words} {machine}")),
+                    None => Some(words.to_owned()),
                 }
             });
         let altons = said.collect::<Vec<_>>().join("\n\n");
@@ -240,22 +244,26 @@ impl Theirs {
     }
 
     /// Each piece Alton tells agents on this host, as Settings shows it: the folders named after
-    /// some as each session's own under `home`.
-    pub(super) fn listed(&self, home: &Path) -> Vec<Instruction> {
-        let named = |folder: Folder| {
-            let under = match folder {
-                Folder::Handed => "handed",
-                Folder::Received => "received",
-            };
-            home.join(under).join("<session>").display().to_string()
+    /// some as each session's own under `home`, and this computer's hardware/OS summary.
+    pub(super) fn listed(&self, home: &Path, machine: &str) -> Vec<Instruction> {
+        let machine = machine.trim();
+        let named = |tail: Tail| -> Option<String> {
+            match tail {
+                Tail::Handed => Some(home.join("handed").join("<session>").display().to_string()),
+                Tail::Received => Some(home.join("received").join("<session>").display().to_string()),
+                Tail::Machine => (!machine.is_empty()).then(|| machine.to_owned()),
+            }
         };
         let shown = |piece: &Piece| {
             let changed = self.changed(piece);
             let altons = match piece.then {
-                Some(folder) => format!("{} {}", piece.words, named(folder)),
+                Some(tail) => match named(tail) {
+                    Some(suffix) => format!("{} {suffix}", piece.words),
+                    None => return None,
+                },
                 None => piece.words.to_owned(),
             };
-            Instruction {
+            Some(Instruction {
                 id: piece.id.to_owned(),
                 name: piece.name.to_owned(),
                 goes_to: piece.goes.said().to_owned(),
@@ -265,9 +273,9 @@ impl Theirs {
                 moved: changed.is_some_and(|changed| changed.from != piece.words),
                 off: self.is_off(piece),
                 deleted: self.is_deleted(piece),
-            }
+            })
         };
-        PIECES.iter().map(shown).collect()
+        PIECES.iter().filter_map(shown).collect()
     }
 }
 
@@ -421,38 +429,48 @@ mod tests {
     #[test]
     fn an_agent_hears_of_its_browser_desktop_and_repository_only_when_its_session_has_them() {
         let theirs = Theirs::default();
-        let bare = theirs.told(&has(true, false, false, false, false));
+        let machine = "Studio PC (Windows 11, x86_64 \u{b7} 16 cores \u{b7} 64 GB RAM)";
+        let bare = theirs.told(&has(true, false, false, false, false), machine);
+        assert!(bare.contains(&format!("This computer: {machine}")), "{bare}");
         assert!(
             !bare.contains("agent-browser") && !bare.contains("agent-desktop") && !bare.contains(words("tidying")),
             "{bare}"
         );
         assert!(!bare.contains(words("github-habits")) && !bare.contains("link_github_item"), "{bare}");
-        assert_eq!(theirs.told(&has(true, true, false, false, false)), format!("{bare}\n\n{}", words("browsing")));
-        assert_eq!(theirs.told(&has(true, false, true, false, false)), format!("{bare}\n\n{}", words("desktop")));
         assert_eq!(
-            theirs.told(&has(true, true, true, false, false)),
+            theirs.told(&has(true, true, false, false, false), machine),
+            format!("{bare}\n\n{}", words("browsing"))
+        );
+        assert_eq!(
+            theirs.told(&has(true, false, true, false, false), machine),
+            format!("{bare}\n\n{}", words("desktop"))
+        );
+        assert_eq!(
+            theirs.told(&has(true, true, true, false, false), machine),
             format!("{bare}\n\n{}\n\n{}", words("browsing"), words("desktop"))
         );
-        let in_non_github_git = theirs.told(&has(true, false, false, true, false));
+        let in_non_github_git = theirs.told(&has(true, false, false, true, false), machine);
         assert!(
             in_non_github_git.contains(words("tidying"))
                 && !in_non_github_git.contains(words("github-habits"))
                 && !in_non_github_git.contains("link_github_item"),
             "{in_non_github_git}"
         );
-        let in_github = theirs.told(&has(true, false, false, true, true));
+        let in_github = theirs.told(&has(true, false, false, true, true), machine);
         assert!(in_github.contains(words("tidying")) && in_github.contains(words("github-habits")), "{in_github}");
-        let without_tools = theirs.told(&has(false, false, false, true, true));
+        let without_tools = theirs.told(&has(false, false, false, true, true), machine);
         assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("github-habits")));
+        let without_machine = theirs.told(&has(true, false, false, false, false), "");
+        assert!(!without_machine.contains("This computer:"), "{without_machine}");
     }
 
     #[test]
     fn an_agent_is_told_where_to_hand_files_and_with_altons_tools_where_they_come_back() {
         let theirs = Theirs::default();
-        let told_with = theirs.told(&has(true, false, false, false, false));
+        let told_with = theirs.told(&has(true, false, false, false, false), "MacBook Pro (macOS 15, arm64)");
         assert!(told_with.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_with}");
         assert!(told_with.contains(&format!("{} /alton/received/w8\n\n", words("others"))), "{told_with}");
-        let told_without = theirs.told(&has(false, false, false, false, false));
+        let told_without = theirs.told(&has(false, false, false, false, false), "MacBook Pro (macOS 15, arm64)");
         assert!(told_without.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_without}");
         assert!(!told_without.contains("claim"), "{told_without}");
     }
@@ -466,7 +484,7 @@ mod tests {
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, true, true, true, true));
+        let told = theirs.told(&has(true, true, true, true, true), "MacBook Pro (macOS 15, arm64)");
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
         assert!(!told.contains(words("tidying")) && !told.contains(words("waits")), "{told}");
         assert!(!told.contains("agent-browser"), "a removed template is not told: {told}");
@@ -479,7 +497,7 @@ mod tests {
     fn words_emptied_before_pieces_could_be_turned_off_turn_it_off() {
         let emptied = serde_json::to_string(&Changed { words: String::new(), from: words("waits").into() }).unwrap();
         let theirs = Theirs::from_kept([("waits".to_owned(), emptied)], [], [], String::new(), String::new());
-        let waits = theirs.listed(Path::new("/alton")).into_iter().find(|piece| piece.id == "waits").unwrap();
+        let waits = theirs.listed(Path::new("/alton"), "").into_iter().find(|piece| piece.id == "waits").unwrap();
         assert!(waits.off && !waits.deleted && waits.yours.is_none());
     }
 
@@ -515,8 +533,10 @@ mod tests {
             String::new(),
             String::new(),
         );
-        let listed = theirs.listed(Path::new("/alton"));
+        let listed = theirs.listed(Path::new("/alton"), "Studio PC (Windows 11, x86_64)");
         let of = |id: &str| listed.iter().find(|piece| piece.id == id).unwrap();
+        assert_eq!(of("machine").altons, "This computer: Studio PC (Windows 11, x86_64)");
+        assert!(!of("machine").changeable);
         assert_eq!((of("waits").yours.as_deref(), of("waits").moved), (Some("Mine."), true));
         assert_eq!(
             (of("tidying").yours.as_deref(), of("tidying").moved),

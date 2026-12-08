@@ -61,6 +61,7 @@ fn described(
         here,
         unreached: None,
         system: settings.system.clone(),
+        machine: settings.machine.clone(),
         agents,
         agent_details,
         runs_jobs,

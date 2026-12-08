@@ -88,7 +88,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "General",
             Icon::Sliders,
             None,
-            "local host client remote mode computer name sleep keep awake power menu bar tray icon downloads files saved folder",
+            "local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon downloads files saved folder",
         ));
     }
     parts.push(part(
@@ -227,6 +227,36 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
         let named =
             kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| own.set("name", &name));
+        let machine_spec = move || -> SharedString {
+            let Some(settings) = own.settings() else { return SharedString::default() };
+            let spec = settings.machine.summary(&settings.system);
+            if settings.machine.capabilities.is_empty() {
+                SharedString::from(spec)
+            } else {
+                SharedString::from(format!("{spec} \u{b7} {}", settings.machine.capabilities.join(", ")))
+            }
+        };
+        let machine_note =
+            move || own.settings().map(|settings| SharedString::from(settings.machine.note)).unwrap_or_default();
+        let note_field = kept_field(
+            "Note for agents",
+            machine_note,
+            "Optional note (e.g. CUDA build box, travel laptop)",
+            false,
+            move |text| own.set("machine_note", &text),
+        );
+        let machine_group = group_of(
+            "Machine info",
+            spaced(
+                view()
+                    .gap_2()
+                    .child(note(machine_spec))
+                    .child(note_field)
+                    .child(note(
+                        "Shared with agents so they know this computer\u{2019}s hardware and can choose where to run work.",
+                    )),
+            ),
+        );
         let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
         let awake_now = move || own.settings().is_some_and(|settings| settings.awake_now);
         let active_sessions = move || {
@@ -262,7 +292,11 @@ fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 ),
             ),
         );
-        view().child(group_of("Name", spaced(named))).child(group_of("Sleep", sleep)).child(tunnels)
+        view()
+            .child(group_of("Name", spaced(named)))
+            .child(machine_group)
+            .child(group_of("Sleep", sleep))
+            .child(tunnels)
     });
 
     let prefs = desk.prefs();

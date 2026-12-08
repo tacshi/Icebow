@@ -189,8 +189,9 @@ fn tools() -> Value {
     let mut list = match json!([
         {
             "name": LIST,
-            "description": "Lists this computer and paired computers: OS, enabled agents (default model, quota), \
-                            projects, and recent sessions with ids and status. Call list_agents for full models/options.",
+            "description": "Lists this computer and paired computers: OS/arch/hardware specs, capabilities, notes, \
+                            enabled agents (default model, quota), projects, and recent sessions with ids and status. \
+                            Call list_agents for full models/options.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -962,7 +963,14 @@ fn listed(computers: &[Described]) -> String {
     for computer in computers {
         let who = if computer.here { format!("{} (this computer)", computer.name) } else { computer.name.clone() };
         let Some(why) = &computer.unreached else {
-            let mut told = vec![format!("{who}, {}", if computer.system.is_empty() { "?" } else { &computer.system })];
+            let spec = computer.machine.summary(&computer.system);
+            let mut told = vec![format!("{who}, {spec}")];
+            if !computer.machine.capabilities.is_empty() {
+                told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
+            }
+            if !computer.machine.note.trim().is_empty() {
+                told.push(format!("  Note: {}", computer.machine.note.trim()));
+            }
             if !computer.agent_details.is_empty() {
                 let agents: Vec<String> = computer.agent_details.iter().map(described_agent_line).collect();
                 told.push(format!("  Agents: {}", agents.join(", ")));
@@ -1886,6 +1894,35 @@ mod tests {
         };
         let text = listed(&[detailed]);
         assert!(text.contains("Claude Code (claude-agent-acp, usual, default: Sonnet 4.6, 5h: 72%)"), "{text}");
+    }
+
+    #[test]
+    fn list_computers_surfaces_machine_specs_capabilities_and_note() {
+        let workstation = Described {
+            name: "Studio PC".into(),
+            here: true,
+            system: "Windows".into(),
+            machine: alton_proto::MachineInfo {
+                os_version: "Windows 11 24H2".into(),
+                arch: "x86_64".into(),
+                cpu: "AMD Ryzen 9 7950X".into(),
+                cores: 32,
+                memory_mb: 65_536,
+                gpus: vec![alton_proto::MachineGpu { name: "NVIDIA GeForce RTX 4090".into(), vram_mb: 24_564 }],
+                capabilities: vec!["cuda".into(), "docker".into()],
+                note: "Primary GPU build machine".into(),
+            },
+            ..Described::default()
+        };
+        let text = listed(&[workstation]);
+        assert!(
+            text.contains(
+                "Studio PC (this computer), Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("  Capabilities: cuda, docker"), "{text}");
+        assert!(text.contains("  Note: Primary GPU build machine"), "{text}");
     }
 
     #[test]
