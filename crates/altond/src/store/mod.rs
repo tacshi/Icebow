@@ -491,6 +491,7 @@ impl Store {
         {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            schema::migrate(&tx)?;
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new() })

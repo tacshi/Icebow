@@ -628,3 +628,95 @@ fn manual_settle_handles_nonstandard_stopped_state_and_reemits_when_already_sett
 
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn opening_an_existing_database_migrates_missing_columns_idempotently() {
+    let folder = std::env::temp_dir().join(format!("mf-store-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let db_path = folder.join("state.sqlite");
+
+    // Seed a pre-migration database whose `sessions` lacks `context_usage` and
+    // whose `plugin_cursors` lacks `failed_seq` / `failed_attempts`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                state TEXT NOT NULL,
+                says TEXT NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                items INTEGER NOT NULL DEFAULT 0,
+                agent_session TEXT,
+                settled INTEGER NOT NULL DEFAULT 0,
+                next TEXT,
+                request TEXT,
+                turns INTEGER NOT NULL DEFAULT 0,
+                changes TEXT,
+                handed TEXT,
+                attached TEXT,
+                chosen TEXT,
+                held TEXT,
+                agent TEXT,
+                since_ms INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                agent_choice TEXT,
+                hops INTEGER NOT NULL DEFAULT 0,
+                created_ms INTEGER NOT NULL DEFAULT 0,
+                tasks TEXT,
+                ci TEXT,
+                ci_folder TEXT,
+                ci_told INTEGER NOT NULL DEFAULT 0,
+                asked TEXT,
+                forks INTEGER NOT NULL DEFAULT 0,
+                pr_watch TEXT,
+                allowed TEXT,
+                paused TEXT,
+                agents TEXT,
+                asked_by TEXT,
+                settled_turns INTEGER,
+                role_meta TEXT,
+                role_hooks_muted INTEGER,
+                pinned INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE plugin_cursors (
+                plugin TEXT PRIMARY KEY,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                updated_ms INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, state, says, updated_ms)
+            VALUES (1, 'Existing work', 'done', 'All good', 1000);
+            INSERT INTO plugin_cursors (plugin, last_seq, updated_ms)
+            VALUES ('ops-pulse', 4, 1000);",
+        )
+        .unwrap();
+    }
+
+    // First open migrates missing columns and allows snapshot() to succeed.
+    let store = Store::open(&db_path).unwrap();
+    let Event::Snapshot { sessions, .. } = store.snapshot().unwrap() else {
+        panic!("expected snapshot event");
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].title, "Existing work");
+    assert!(sessions[0].context_usage.is_none());
+
+    let (failed_seq, failed_attempts): (i64, i64) = store
+        .db
+        .query_row("SELECT failed_seq, failed_attempts FROM plugin_cursors WHERE plugin = 'ops-pulse'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((failed_seq, failed_attempts), (0, 0));
+    drop(store);
+
+    // Reopening the already-migrated database succeeds cleanly (idempotent).
+    let reopened = Store::open(&db_path).unwrap();
+    let Event::Snapshot { sessions, .. } = reopened.snapshot().unwrap() else {
+        panic!("expected snapshot event");
+    };
+    assert_eq!(sessions.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
