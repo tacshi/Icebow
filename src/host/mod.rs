@@ -4,6 +4,7 @@ use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
+    CanvasShareResult,
     Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
     HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
     PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary,
@@ -1159,6 +1160,88 @@ impl Host {
 
     pub(crate) fn canvas_arrived(&self) -> Option<CanvasArrival> {
         self.canvas_arrived.get()
+    }
+
+    /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `altond`
+    /// (`wrangler deploy --temporary`), invoking `on_done` on the UI thread when finished.
+    pub(crate) fn share_canvas(
+        &self,
+        scope: CanvasScope,
+        producer: String,
+        id: String,
+        theme: serde_json::Value,
+        on_done: impl FnOnce(Result<CanvasShareResult, String>) + 'static,
+    ) {
+        let asker = self.client.with(|client| client.asker());
+        let call = Call::CanvasShare { session: scope.session_id().cloned(), producer, id, theme: Some(theme) };
+        self.task(async move {
+            let reply = off_thread(move || {
+                let raw = asker.ask(call, Duration::from_secs(95))?;
+                serde_json::from_value::<CanvasShareResult>(raw)
+                    .map_err(|why| format!("Unexpected response from host: {why}"))
+            })
+            .await;
+            let outcome = match reply {
+                Some(result) => result,
+                None => Err("Publishing the canvas did not complete.".to_owned()),
+            };
+            on_done(outcome);
+        });
+    }
+
+    /// Saves a standalone HTML snapshot of a Canvas to the local Downloads folder (or opens the
+    /// system share sheet on mobile). When `open_drop` is true, also reveals the file on desktop
+    /// and opens `https://www.cloudflare.com/drop/` so it can be dragged in directly.
+    pub(crate) fn export_canvas_html(
+        &self,
+        title: String,
+        id: String,
+        html: String,
+        open_drop: bool,
+        on_done: impl FnOnce(Result<(PathBuf, String), String>) + 'static,
+    ) {
+        let host = *self;
+        let preferred_name = if !title.trim().is_empty() { title } else { id };
+        let folder = downloads();
+        self.task(async move {
+            let saved = off_thread(move || {
+                std::fs::create_dir_all(&folder)
+                    .map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+                let file_name = unique_file_name(&folder, &picture_file_name(&preferred_name, "html"));
+                let place = folder.join(&file_name);
+                std::fs::write(&place, html.as_bytes())
+                    .map_err(|why| format!("Could not save canvas HTML: {why}"))?;
+                Ok::<(PathBuf, String), String>((place, file_name))
+            })
+            .await;
+            let outcome = match saved {
+                Some(Ok((place, file_name))) => {
+                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
+                        if open_drop {
+                            drop(open_url("https://www.cloudflare.com/drop/"));
+                        }
+                    } else if open_drop {
+                        drop(reveal_path(&place));
+                        drop(open_url("https://www.cloudflare.com/drop/"));
+                        host.say(format!("Saved {file_name} \u{2014} drag it onto Cloudflare Drop."));
+                    } else {
+                        host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
+                    }
+                    Ok((place, file_name))
+                }
+                Some(Err(why)) => {
+                    host.say(why.clone());
+                    Err(why)
+                }
+                None => {
+                    let msg = "Could not save canvas HTML.".to_owned();
+                    host.say(msg.clone());
+                    Err(msg)
+                }
+            };
+            on_done(outcome);
+        });
     }
 
     pub(crate) fn plugin_answers(&self) -> Vec<PluginAnswerEntry> {
