@@ -14,7 +14,7 @@ use crate::{
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, Icon, LineField, Type, corner, foot_icon_button, icon_of, label, system_menu, tool_button,
+        BarButton, Corner, Icon, LineField, Type, corner, icon_of, label, small_icon_button, system_menu, tool_button,
     },
 };
 
@@ -227,7 +227,7 @@ fn tab(
         shells.refocus();
     };
     let close = move || {
-        foot_icon_button(Icon::Close, || "Close this tab".into())
+        small_icon_button(Icon::Close, || "Close this tab".into())
             .size(px(20.0))
             .on_press(move || shells.close_tab(at()))
     };
@@ -515,7 +515,7 @@ fn leading_bar(desk: Desk, host: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoEl
     let heads = move || shells.heads();
     let titles = computed(move || resolved_titles(shells));
     let shown = move || shells.shown_tab();
-    let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
+    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).label("Shells").child(
         view()
             .flex_row()
@@ -537,7 +537,7 @@ fn leading_bar(desk: Desk, host: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoEl
 fn tools_bar(desk: Desk, host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
     let shells = host.shells();
     let start = move || if host == desk.current() { host.shell_start() } else { Start::default() };
-    let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
+    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     view()
         .flex_row()
         .items_center()
@@ -764,7 +764,7 @@ fn pane(
                     let zoomed = is_zoomed();
                     let glyph = if zoomed { Icon::Shrink } else { Icon::Expand };
                     let tip = if zoomed { "Restore split" } else { "Zoom this pane" };
-                    foot_icon_button(glyph, move || tip.into())
+                    small_icon_button(glyph, move || tip.into())
                         .size(px(20.0))
                         .on_press(move || shells.toggle_zoom(slot.get_untracked().pane))
                         .into_element()
@@ -785,7 +785,7 @@ fn pane(
                 .style_when(move || !focused(), |s| s.opacity(0.0).group_hover(|s| s.opacity(1.0)))
                 .child(when(is_split, zoom_button))
                 .child(
-                    foot_icon_button(Icon::Close, || "Close this pane".into())
+                    small_icon_button(Icon::Close, || "Close this pane".into())
                         .size(px(20.0))
                         .on_press(move || shells.close_pane(slot.get_untracked().pane)),
                 )

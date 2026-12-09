@@ -11,7 +11,7 @@ use crate::{
     stage::{Presentation, Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         BarButton, Corner, INSTANT, Icon, Ink, MARGIN, Size, Type, Variant, away_glyph, button as text_button, compact,
-        corner, corner_icon_button_of, device_picture, foot_icon_button, icon_of, ink, label, room_above, room_below,
+        corner, corner_icon_button_of, device_picture, icon_of, ink, label, room_above, room_below, small_icon_button,
         system_menu, tool_button,
     },
 };
@@ -225,7 +225,7 @@ fn tab(head: Head) -> impl IntoElement {
 
 fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElement {
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
+    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
     let tools = view()
         .flex_row()
@@ -348,7 +348,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         }
     };
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool = |glyph: Icon, label_text: &'static str| foot_icon_button(glyph, move || label_text.into());
+    let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into());
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
     let controls = view()
         .flex_row()
@@ -602,7 +602,7 @@ impl Surface for SimulatorSurface {
         let desk = self.desk;
         let simulators = move || desk.current().simulators();
         let android = move || simulators().current().is_some_and(|s| s.system == System::Android);
-        let tool = |glyph: Icon, label_text: &'static str| foot_icon_button(glyph, move || label_text.into());
+        let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into());
         let back = move || tool(Icon::Back, "Back").on_press(move || simulators().press(SimulatorButton::Back));
         Some(
             view()

@@ -18,9 +18,7 @@ use crate::{
     desk::Desk,
     host::Host,
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{
-        Corner, INSTANT, Icon, Size, Type, Variant, button, corner, foot_icon_button, icon_of, label, small_icon_button,
-    },
+    ui::{Corner, INSTANT, Icon, Size, Type, Variant, button, corner, icon_of, label, small_icon_button},
 };
 
 const EVAL_TIMEOUT: Duration = Duration::from_secs(6);
@@ -1102,7 +1100,7 @@ impl Surface for PreviewSurface {
             },
         );
 
-        let external_btn = foot_icon_button(Icon::External, || SharedString::from("Open in system browser"))
+        let external_btn = small_icon_button(Icon::External, || SharedString::from("Open in system browser"))
             .test_id("preview-open-external")
             .on_press(move || {
                 if let Some(open) = desk.opened_preview() {
