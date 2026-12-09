@@ -1393,6 +1393,7 @@ fn habit(
     let head = view()
         .flex_row()
         .items_center()
+        .px_2p5()
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -1439,12 +1440,15 @@ fn habit(
                 move |words| on_keep(&id.get(), words),
                 delete,
             );
-            view().pl(px(24.0)).pb_3().pt_0p5().gap_2().child(moved).child(words)
+            view().pl(px(34.0)).pr_2p5().pb_3().pt_0p5().gap_2().child(moved).child(words)
         },
     );
     let at = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
     view()
         .test_id(&at)
+        .mx(px(-10.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
         .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
         .child(head)
         .child(details)
@@ -1602,6 +1606,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
             .flex_row()
             .items_center()
             .gap_2p5()
+            .px_2p5()
             .py_2p5()
             .transition_all()
             .duration(motion::INSTANT)
@@ -1622,7 +1627,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
         let words = when(
             move || opened.get(),
             move || {
-                view().pl(px(24.0)).pb_3().pt_0p5().child(
+                view().pl(px(34.0)).pr_2p5().pb_3().pt_0p5().child(
                     label(move || SharedString::from(piece.with(|piece| piece.altons.clone())), Type::Step)
                         .text_pretty()
                         .text_color(|| theme().muted_foreground),
@@ -1632,6 +1637,9 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
         let at_id = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
         let item = view()
             .test_id(&at_id)
+            .mx(px(-10.0))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .overflow_hidden()
             .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
             .child(fold)
             .child(words);

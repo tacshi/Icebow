@@ -19,7 +19,7 @@ use crate::{
     timeline,
     ui::{
         BarButton, Corner, Icon, Ink, PullRequestChipStatus, Running, STRONG, Size, Type, Variant, button as ui_button,
-        corner, dialog_frame, icon, icon_of, ink, label, listed, pull_request_chip, running_chip,
+        corner, dialog_frame, glyph_tile, icon, icon_of, ink, label, pull_request_chip, running_chip, tile_row,
     },
 };
 
@@ -394,6 +394,19 @@ fn open(
     }
 }
 
+fn primary_row(
+    glyph: Icon,
+    name: SharedString,
+    says: impl Fn() -> SharedString + Copy + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    end: impl IntoElement,
+) -> nsh_base::ButtonElement {
+    let under = label(says, Type::Micro).number_of_lines(1).style_with(move |s| {
+        if live() { s.text_color(|| ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
+    });
+    tile_row(glyph_tile(glyph), name, under, end).px_2()
+}
+
 /// The lines of the session `of`; `on_open` runs as one opens what it names.
 fn lines(
     host: Host,
@@ -434,16 +447,12 @@ fn lines(
         let says = move || SharedString::from(row.with(|row| row.says.clone()));
         let live = move || row.with(|row| row.live);
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
-        let end = view().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
+        let end = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
         let kind_label = kind.name();
         let a11y_label = kind_label.clone();
         let kind_glyph = kind.glyph();
         let kind_press = kind.clone();
-        let primary = crate::ui::pressable()
-            .flex_1()
-            .min_w(px(0.0))
-            .rounded(|| corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
+        let primary = primary_row(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end)
             .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
             .on_press(move || {
                 if let Some(session) = untracked(session) {
@@ -453,8 +462,7 @@ fn lines(
                     }
                     open(desk, host, gh, stage, &session, &kind_press, is_live);
                 }
-            })
-            .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end));
+            });
 
         if let Kind::DevServer { terminal, url } = kind {
             let logs_id = terminal.clone();
@@ -489,9 +497,9 @@ fn lines(
             return view()
                 .flex_row()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .child(primary)
-                .child(view().flex_row().flex_shrink_0().items_center().gap_1().pr_1().child(logs_btn).child(stop_btn))
+                .child(view().flex_row().flex_shrink_0().items_center().gap_1().pr_2().child(logs_btn).child(stop_btn))
                 .into_element();
         }
         primary.into_element()
@@ -546,7 +554,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     .bg(|| theme().card)
                     .shadow_lg()
                     .child(header)
-                    .child(view().p_2().child(lines(host(), gh, of, move || open.set(false))))
+                    .child(view().p_1p5().child(lines(host(), gh, of, move || open.set(false))))
             };
             let trigger = crate::ui::pressable()
                 .flex_row()
@@ -632,12 +640,8 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
                 let session = host.tray().and_then(|id| host.session(&id));
                 SharedString::from(session.map(|session| session.title).unwrap_or_default())
             };
-            let body = view().px(px(16.0)).pt_3().pb_1().child(lines(
-                host,
-                gh,
-                move || host.tray(),
-                move || host.close_tray(),
-            ));
+            let body =
+                view().px_2().pt_3().pb_1().child(lines(host, gh, move || host.tray(), move || host.close_tray()));
             dialog_frame(NAME, title, move || host.close_tray(), body)
         },
     )
@@ -1153,5 +1157,115 @@ mod tests {
         assert_eq!(dev_server_says(&make(None, None)), "web \u{b7} starting\u{2026}");
         assert_eq!(dev_server_chip_says(&make(None, None)), "web");
         assert_eq!(dev_server_says(&make(Some(5173), Some(1))), "web \u{b7} exited (1)");
+    }
+
+    #[component]
+    #[allow(non_snake_case)]
+    fn TrayPopoverHarness() -> impl IntoElement {
+        let body = || {
+            let header = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_3p5()
+                .py_2p5()
+                .border_b(px(1.0))
+                .border_color(|| theme().border)
+                .child(label(NAME, Type::Step).font_weight(STRONG).test_id("tray-title"))
+                .child(label("2 items", Type::Micro).text_color(|| theme().muted_foreground).test_id("tray-count"));
+            let dev_end = view()
+                .flex_shrink_0()
+                .test_id("dev-end")
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(|| Icon::External, 14.0));
+            let dev_primary = primary_row(
+                Icon::Terminal,
+                "Dev server".into(),
+                || "web \u{b7} localhost:4321".into(),
+                || true,
+                dev_end,
+            )
+            .test_id("dev-primary");
+            let dev_row = view().flex_row().items_center().gap_1p5().child(dev_primary).child(
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .child(ui_button(Variant::Default, Size::Xs, "Logs"))
+                    .child(ui_button(Variant::Danger, Size::Xs, "Stop").test_id("dev-stop")),
+            );
+            let changes_end = view()
+                .flex_shrink_0()
+                .test_id("changes-end")
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(|| Icon::ChevronRight, 14.0));
+            let changes_row = primary_row(Icon::Changes, "Changes".into(), || "48 files".into(), || false, changes_end)
+                .test_id("changes-primary");
+            view()
+                .w(px(WIDE))
+                .overflow_hidden()
+                .rounded(|| corner(Corner::Large))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .child(header)
+                .child(view().p_1p5().child(view().gap_1().child(dev_row).child(changes_row)))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+    }
+
+    #[test]
+    fn tray_rows_pad_trailing_icons_and_align_with_popover_header() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<TrayPopoverHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(600.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:dev-primary").unwrap();
+
+        let bounds = |sel: &str| app.screen().layout(sel).unwrap().unwrap().bounds;
+        let right = |b: Bounds<Points>| b.origin.x.0 + b.size.width.0;
+
+        let title = bounds("id:tray-title");
+        let count = bounds("id:tray-count");
+        let dev_primary = bounds("id:dev-primary");
+        let dev_end = bounds("id:dev-end");
+        let dev_stop = bounds("id:dev-stop");
+        let changes_primary = bounds("id:changes-primary");
+        let changes_end = bounds("id:changes-end");
+
+        let dev_trailing_pad = right(dev_primary) - right(dev_end);
+        assert!(
+            (dev_trailing_pad - 8.0).abs() < 0.5,
+            "Dev server primary row should have 8pt trailing padding inside hover pill, got {dev_trailing_pad}"
+        );
+        let changes_trailing_pad = right(changes_primary) - right(changes_end);
+        assert!(
+            (changes_trailing_pad - 8.0).abs() < 0.5,
+            "Changes primary row should have 8pt trailing padding inside hover pill, got {changes_trailing_pad}"
+        );
+        assert!(
+            ((dev_primary.origin.x.0 + 8.0) - title.origin.x.0).abs() < 0.5,
+            "Row content should align with Results header title ({} vs {})",
+            dev_primary.origin.x.0 + 8.0,
+            title.origin.x.0
+        );
+        assert!(
+            (right(dev_stop) - right(count)).abs() < 0.5,
+            "Stop button right edge should align with header count ({} vs {})",
+            right(dev_stop),
+            right(count)
+        );
+        assert!(
+            (right(changes_end) - right(count)).abs() < 0.5,
+            "Changes chevron right edge should align with header count ({} vs {})",
+            right(changes_end),
+            right(count)
+        );
     }
 }
