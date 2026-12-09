@@ -514,12 +514,38 @@ fn an_agent_summing_up_a_long_agent_session_says_so_in_the_session() {
     let (_home, _host, device, updates, storefront) = bench("sumup");
     device.send("A lengthy one", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
-    let steps = steps_when(&updates, |steps| steps.len() == 6);
+    let steps = steps_when(&updates, |steps| {
+        steps.len() == 6
+            && steps.iter().any(|step| {
+                step.by == By::Compacted
+                    && step.compacted.as_ref().is_some_and(|c| {
+                        c.status == alton_proto::CompactionStatus::Completed && c.after_tokens == Some(31_000)
+                    })
+            })
+    });
     let said: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
-    let sums_up = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
-    assert_eq!(said, [sums_up, "I'll look around first.", "", "Look at the folder", "Read README.md", "Run ls"]);
+    assert_eq!(
+        said,
+        [
+            "Compacted \u{00b7} 168k \u{2192} 31k",
+            "I'll look around first.",
+            "",
+            "Look at the folder",
+            "Read README.md",
+            "Run ls"
+        ]
+    );
+    let compacted = steps[0].compacted.as_ref().unwrap();
+    assert_eq!(compacted.before_tokens, Some(168_000));
+    assert_eq!(compacted.after_tokens, Some(31_000));
+    assert_eq!(compacted.summary, "The person asked for a lengthy thing.");
     let done = ended(&updates, &session, SessionState::Done);
     assert!(done.says.starts_with("Looked."), "{}", done.says);
+    let usage = done.context_usage.expect("usage_update should be persisted on SessionSummary");
+    assert_eq!(usage.used, 31_000);
+    assert_eq!(usage.size, 200_000);
+    assert_eq!(usage.cost_micro, Some(60_000));
+    assert_eq!(usage.currency.as_deref(), Some("USD"));
 }
 
 fn busy_of(updates: &Receiver<Update>, session: &SessionId) -> Option<String> {
@@ -1922,4 +1948,100 @@ fn bare_files_without_text_start_and_continue_a_session() {
     assert_eq!(said.text, "");
     let full = answer_of(&updates, &session, "With notes.txt: second file contents");
     assert!(full.contains("With notes.txt: second file contents"), "{full}");
+}
+
+#[test]
+fn slash_compact_runs_native_compaction_and_clears_prior_rewind_points() {
+    let (_home, _host, device, updates, storefront) = bench("slash-compact");
+    device.send("A lengthy one", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.turns == 1 && s.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|s| s.id == session)
+    .unwrap();
+    assert_eq!(done.context_usage.as_ref().map(|u| u.used), Some(31_000));
+
+    // Send a second user turn so a rewind/fork point is attached to it.
+    device.send("Second turn", std::slice::from_ref(&storefront.id), Some(&session), None);
+    let with_point = steps_when(&updates, |steps| {
+        steps
+            .iter()
+            .any(|s| s.by == By::Person && s.text == "Second turn" && s.point.as_ref().is_some_and(|p| p.rewind))
+    });
+    assert!(with_point.iter().any(|s| s.by == By::Person && s.text == "Second turn"));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.turns == 2 && s.state == SessionState::Done)
+    });
+
+    // Typing `/compact keep auth diff` intercepts cleanly through `sessions.compact` (native slash).
+    device.send("/compact keep auth diff", std::slice::from_ref(&storefront.id), Some(&session), None);
+    let steps = steps_when(&updates, |steps| {
+        steps.iter().any(|s| {
+            s.by == By::Compacted
+                && s.compacted.as_ref().is_some_and(|c| {
+                    c.status == alton_proto::CompactionStatus::Completed
+                        && c.trigger == alton_proto::CompactionTrigger::Manual
+                        && c.summary.contains("keep auth diff")
+                        && c.after_tokens == Some(24_000)
+                })
+        })
+    });
+    // No fake user bubble should be recorded for `/compact`.
+    assert!(
+        !steps.iter().any(|s| s.by == By::Person && s.text.starts_with("/compact")),
+        "slash /compact must not create a By::Person bubble: {steps:?}"
+    );
+    // Prior rewind/fork points must be cleared after compaction completes.
+    let second = steps.iter().find(|s| s.by == By::Person && s.text == "Second turn").unwrap();
+    assert!(!second.point.as_ref().is_some_and(|p| p.rewind || p.fork), "prior point should be cleared: {second:?}");
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.turns == 3 && s.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|s| s.id == session)
+    .unwrap();
+    assert_eq!(done.context_usage.as_ref().map(|u| u.used), Some(24_000));
+}
+
+#[test]
+fn fresh_handoff_compaction_resets_agent_session_and_seeds_next_turn_from_summary() {
+    let (_home, _host, device, updates, storefront) = bench("handoff-compact");
+    device.send("First request about tides", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.turns == 1 && s.state == SessionState::Done)
+    });
+
+    // Explicitly request host-driven fresh handoff compaction with focus instructions.
+    assert!(device.compact(
+        session.clone(),
+        Some("keep tide parser bug".into()),
+        alton_proto::CompactMode::FreshHandoff,
+    ));
+    let steps = steps_when(&updates, |steps| {
+        steps.iter().any(|s| {
+            s.by == By::Compacted
+                && s.compacted.as_ref().is_some_and(|c| {
+                    c.status == alton_proto::CompactionStatus::Completed
+                        && c.trigger == alton_proto::CompactionTrigger::HostHandoff
+                        && c.summary.contains("keep tide parser bug")
+                })
+        })
+    });
+    assert!(steps.iter().any(|s| s.by == By::Compacted));
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.turns == 2 && s.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|s| s.id == session)
+    .unwrap();
+    assert_eq!(done.context_usage, None, "fresh handoff clears stale context_usage until new session reports");
+
+    // Next turn opens a fresh ACP session seeded with the compaction summary via `handover::told`.
+    device.send("echo prompt", std::slice::from_ref(&storefront.id), Some(&session), None);
+    let echoed = answer_of(&updates, &session, "Summary of earlier work (from session compaction):");
+    assert!(echoed.contains("Handoff summary preserving: keep tide parser bug"), "{echoed}");
+    assert!(!echoed.contains("First request about tides"), "pre-compaction message should not be repeated: {echoed}");
 }

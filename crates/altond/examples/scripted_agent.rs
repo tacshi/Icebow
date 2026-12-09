@@ -310,6 +310,49 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        if asked.starts_with("/compact") {
+            let focus = asked.strip_prefix("/compact").unwrap_or_default().trim();
+            self.update(
+                json!({ "sessionUpdate": "compaction_update", "compactionId": "slash-1", "status": "in_progress" }),
+            );
+            let summary = if focus.is_empty() {
+                "Compacted session via native slash command.".to_owned()
+            } else {
+                format!("Compacted session keeping focus: {focus}")
+            };
+            self.update(json!({
+                "sessionUpdate": "compaction_summary_chunk",
+                "compactionId": "slash-1",
+                "content": { "type": "text", "text": summary }
+            }));
+            self.update(
+                json!({ "sessionUpdate": "compaction_update", "compactionId": "slash-1", "status": "completed" }),
+            );
+            self.update(json!({
+                "sessionUpdate": "usage_update",
+                "used": 24_000,
+                "size": 200_000,
+                "cost": { "amount": 0.03, "currency": "USD" }
+            }));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("Compact this session into a concise, self-contained handoff summary") {
+            let focus =
+                asked.split("Pay special attention to preserving:").nth(1).map(str::trim).filter(|s| !s.is_empty());
+            let summary = match focus {
+                Some(focus) => format!("Handoff summary preserving: {focus}. Active file: tides.csv."),
+                None => "Handoff summary of prior session. Active file: tides.csv.".to_owned(),
+            };
+            self.says(&summary);
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("echo prompt") {
+            self.says(&asked);
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         self.turns += 1;
         let mut before = remembered(&self.session);
         if self.cursors && !before.is_empty() {
@@ -525,12 +568,24 @@ impl Agent {
             return;
         }
         if asked.contains("lengthy") && self.compacts {
+            self.update(json!({
+                "sessionUpdate": "usage_update",
+                "used": 168_000,
+                "size": 200_000,
+                "cost": { "amount": 0.05, "currency": "USD" }
+            }));
             self.update(
                 json!({ "sessionUpdate": "compaction_update", "compactionId": "c-1", "status": "in_progress" }),
             );
             let kept = json!({ "type": "text", "text": "The person asked for a lengthy thing." });
             self.update(json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c-1", "content": kept }));
             self.update(json!({ "sessionUpdate": "compaction_update", "compactionId": "c-1", "status": "completed" }));
+            self.update(json!({
+                "sessionUpdate": "usage_update",
+                "used": 31_000,
+                "size": 200_000,
+                "cost": { "amount": 0.06, "currency": "USD" }
+            }));
         } else if asked.contains("lengthy") {
             self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c-1", "title": "Compact conversation", "kind": "think", "status": "in_progress" }));
         }

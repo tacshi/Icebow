@@ -15,6 +15,8 @@ pub use control::{
 };
 pub use fetch::{address, asked_by, fetch_bytes, save};
 pub use join::{Joined, introduce, introduce_via, join};
-pub use link::{By, CanvasRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update};
+pub use link::{
+    By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update,
+};
 pub use once::{Delivered, ask, ask_once, attach, attach_ids, deliver, describe};
 pub use sessions::{Heard, Sessions};

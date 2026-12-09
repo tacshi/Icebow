@@ -1,7 +1,7 @@
 use alton_proto::{
-    Canvas, CanvasScope, Computer, Device, DeviceId, HandedFile, HostActivity, HostId, HostSettings, JobId, JobStatus,
-    Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem, PluginSummary, Point, Project, SessionId,
-    SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
+    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem,
+    PluginSummary, Point, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,18 @@ pub struct SpawnedRef {
     pub swapped_from: String,
 }
 
+/// A context compaction event folded in-place by `id` in the session timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRef {
+    pub id: String,
+    pub status: CompactionStatus,
+    pub trigger: CompactionTrigger,
+    pub before_tokens: Option<u64>,
+    pub after_tokens: Option<u64>,
+    pub summary: String,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
@@ -72,6 +84,7 @@ pub struct Step {
     pub role: Option<RoleRef>,
     pub spawned: Option<SpawnedRef>,
     pub offer: Option<RoleOfferRef>,
+    pub compacted: Option<CompactionRef>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<alton_proto::Mention>,
     pub todos: Vec<alton_proto::Todo>,
@@ -85,6 +98,7 @@ pub enum By {
     Agent,
     AgentSaid,
     Moment,
+    Compacted,
     Mentions,
     Picture,
     Todos,

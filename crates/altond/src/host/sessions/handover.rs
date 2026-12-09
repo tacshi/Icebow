@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use alton_proto::{HandedFile, Item, Point, SessionId};
+use alton_proto::{CompactionStatus, HandedFile, Item, SessionId};
 use anyhow::{Result, bail};
 
 use super::Sessions;
@@ -15,6 +15,8 @@ use crate::{agent::Before, attached, host::shared::Change, store::Timed};
 
 /// The most of what came before an agent taking a session over is told, the latest kept.
 const MOST: usize = 24_000;
+/// The most of a compaction summary carried into a handover prompt.
+const MOST_SUMMARY: usize = 12_000;
 /// The most of one message of the agent's it is told.
 const MOST_SAID: usize = 4_000;
 /// The most of one message of the person's it is told.
@@ -58,26 +60,45 @@ fn person_entry(home: &Path, text: &str, files: &[HandedFile]) -> Option<(String
     Some((entry, paths))
 }
 
-/// What came before in a session, for an agent that takes it over: the opening request, what the
-/// person said later, and what its agent noted, proposed, or answered, oldest first, excluding
-/// `now` (what the person says as it takes over). `None` when nothing came before.
+/// What came before in a session, for an agent that takes it over: when the session has a
+/// completed compaction with a non-empty summary, anchors on that summary and includes only the
+/// conversation after it; otherwise includes the opening request and prior messages, oldest first,
+/// excluding `now` (what the person says as it takes over). `None` when nothing came before.
 pub(super) fn told(
     home: &Path,
     opening: Option<Opening>,
     conversation: Vec<Timed>,
     now: Option<u64>,
 ) -> Option<Before> {
+    let entries: Vec<Timed> = conversation.into_iter().filter(|timed| Some(timed.seq.0) != now).collect();
+    let compacted_at = entries.iter().rposition(|timed| {
+        matches!(
+            &timed.item,
+            Item::Compacted { status: CompactionStatus::Completed, summary, .. } if !summary.trim().is_empty()
+        )
+    });
     let mut said: Vec<(String, Vec<PathBuf>)> = Vec::new();
-    if let Some(opening) = opening
-        && let Some(entry) = person_entry(home, &opening.text, &opening.files)
-    {
-        said.push(entry);
-    }
-    for timed in conversation.into_iter().filter(|timed| Some(timed.seq.0) != now) {
-        match timed.item {
+    let tail = if let Some(at) = compacted_at {
+        if let Item::Compacted { summary, .. } = &entries[at].item {
+            said.push((
+                format!("Summary of earlier work (from session compaction):\n{}", cut(summary.trim(), MOST_SUMMARY)),
+                Vec::new(),
+            ));
+        }
+        &entries[at + 1..]
+    } else {
+        if let Some(opening) = opening
+            && let Some(entry) = person_entry(home, &opening.text, &opening.files)
+        {
+            said.push(entry);
+        }
+        &entries[..]
+    };
+    for timed in tail {
+        match &timed.item {
             Item::Said { text, about, files, .. } => {
-                let asked = attached::asked_about(&about, text.trim());
-                if let Some(entry) = person_entry(home, &asked, &files) {
+                let asked = attached::asked_about(about, text.trim());
+                if let Some(entry) = person_entry(home, &asked, files) {
                     said.push(entry);
                 }
             }
@@ -167,23 +188,7 @@ impl Sessions {
                 }
             }
         }
-        let gone = Point { cursor: String::new(), fork: false, rewind: false };
-        let points: Vec<u64> = self
-            .store()
-            .items_after(session, None)?
-            .into_iter()
-            .filter_map(|timed| match timed.item {
-                Item::Point { of, point } if point.fork || point.rewind => Some(of),
-                _ => None,
-            })
-            .collect();
-        for of in points {
-            let marked = self.store().mark_point(session, of, &gone)?;
-            if let Some((timed, event)) = marked {
-                self.tell(Change::Item { session: session.clone(), timed });
-                self.tell(Change::Shell(event));
-            }
-        }
+        self.clear_points(session)?;
         let event = self.store().session_changed(session)?;
         self.tell(Change::Shell(event));
         if resume {
@@ -243,6 +248,39 @@ mod tests {
             None,
             "nothing came before a first request"
         );
+    }
+
+    #[test]
+    fn handover_anchors_on_latest_completed_compaction_summary_and_skips_earlier_messages() {
+        let home = Path::new("/nonexistent");
+        let opening = Opening { text: "Very old opening request".into(), files: Vec::new() };
+        let conversation = vec![
+            timed(1, said("Old turn before compaction")),
+            timed(2, Item::Message { text: "Old answer before compaction".into(), turn: 1 }),
+            timed(
+                3,
+                Item::Compacted {
+                    id: "c-1".into(),
+                    status: CompactionStatus::Completed,
+                    trigger: alton_proto::CompactionTrigger::HostHandoff,
+                    before_tokens: Some(150_000),
+                    after_tokens: Some(25_000),
+                    summary: "Goal: fix tide parser. Edited src/tides.rs.".into(),
+                    error: None,
+                },
+            ),
+            timed(4, said("Now add unit tests")),
+            timed(5, Item::Message { text: "Added parser tests.".into(), turn: 2 }),
+            timed(6, said("Open a PR")),
+        ];
+        let brief = told(home, Some(opening), conversation, Some(6)).unwrap();
+        assert!(brief.text.contains("Summary of earlier work (from session compaction):"), "{}", brief.text);
+        assert!(brief.text.contains("Goal: fix tide parser. Edited src/tides.rs."), "{}", brief.text);
+        assert!(brief.text.contains("The person said:\nNow add unit tests"), "{}", brief.text);
+        assert!(brief.text.contains("Its agent answered:\nAdded parser tests."), "{}", brief.text);
+        assert!(!brief.text.contains("Very old opening request"), "{}", brief.text);
+        assert!(!brief.text.contains("Old turn before compaction"), "{}", brief.text);
+        assert!(!brief.text.contains("Open a PR"), "{}", brief.text);
     }
 
     #[test]

@@ -1897,6 +1897,7 @@ mod tests {
         let session = SessionSummary {
             role_hooks_muted: false,
             pinned: false,
+            context_usage: None,
             id: SessionId("w2".into()),
             title: "Fix the\ntax totals".into(),
             asked: None,

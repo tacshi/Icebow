@@ -2,7 +2,8 @@ pub(crate) mod naming;
 
 use alton_client::{By, Step};
 use alton_proto::{
-    HandedFile, Mention, PluginCardAction, PluginCardTone, Quote, SessionId, SessionSummary, Task, TaskState, Todo,
+    CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone, Quote,
+    SessionId, SessionSummary, Task, TaskState, Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -39,16 +40,9 @@ pub(crate) enum Going {
     Fork { before: Option<u64>, words: Option<SharedString> },
     Rewind(u64),
     Edit(u64, SharedString),
-    Canvas {
-        producer: SharedString,
-        id: SharedString,
-    },
-    PluginCardAction {
-        plugin: SharedString,
-        card_id: SharedString,
-        action_id: SharedString,
-        open_canvas: SharedString,
-    },
+    Canvas { producer: SharedString, id: SharedString },
+    PluginCardAction { plugin: SharedString, card_id: SharedString, action_id: SharedString, open_canvas: SharedString },
+    Compact { instructions: Option<SharedString>, mode: CompactMode },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +289,19 @@ pub(crate) struct RoleOfferCard {
     pub at: u64,
 }
 
+/// A context compaction divider rendered in the session timeline.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CompactionCard {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub status: CompactionStatus,
+    pub trigger: CompactionTrigger,
+    pub before_tokens: Option<u64>,
+    pub after_tokens: Option<u64>,
+    pub summary: SharedString,
+    pub error: Option<SharedString>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Block {
     Said(Said),
@@ -306,6 +313,7 @@ pub(crate) enum Block {
     Role(RoleCard),
     Spawned(SpawnedCard),
     RoleOffer(RoleOfferCard),
+    Compacted(CompactionCard),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -394,7 +402,7 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
         let done = step.todos.iter().filter(|todo| todo.state == alton_proto::TodoState::Done).count();
         (done, step.todos.len())
     });
-    let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment)).count();
+    let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment | By::Compacted)).count();
     Glimpse {
         doing,
         said: said.map(Into::into),
@@ -724,6 +732,24 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         }
         By::Agent => built.step(&step.text),
         By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
+        By::Compacted => {
+            built.close(step.at, Stands::Done);
+            let card = match &step.compacted {
+                Some(info) => CompactionCard {
+                    id: info.id.clone().into(),
+                    label: step.text.clone().into(),
+                    status: info.status,
+                    trigger: info.trigger,
+                    before_tokens: info.before_tokens,
+                    after_tokens: info.after_tokens,
+                    summary: info.summary.clone().into(),
+                    error: info.error.clone().map(Into::into),
+                },
+                None => CompactionCard { label: step.text.clone().into(), ..CompactionCard::default() },
+            };
+            built.blocks.push(Block::Compacted(card));
+            built.mark(step.at);
+        }
         By::Mentions => built.mention(&step.mentions),
         By::Todos => built.todos(&step.todos),
         By::Picture => {
@@ -771,7 +797,8 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
             | Block::PluginCard(_)
             | Block::Role(_)
             | Block::Spawned(_)
-            | Block::RoleOffer(_) => {}
+            | Block::RoleOffer(_)
+            | Block::Compacted(_) => {}
         }
     }
 }
@@ -794,6 +821,7 @@ mod tests {
             plugin_card: None,
             role: None,
             spawned: None,
+            compacted: None,
             files: Vec::new(),
             mentions: Vec::new(),
             todos: Vec::new(),
@@ -848,6 +876,33 @@ mod tests {
         assert_eq!(first.said.as_deref(), Some("The Tuesday times were off."));
         assert_eq!(first.todos, None, "a turn with no list has no to-dos");
         assert_eq!(glimpse(&[], true, None), Glimpse::default());
+    }
+
+    #[test]
+    fn a_compacted_step_builds_a_dedicated_compaction_divider_block() {
+        let info = alton_client::CompactionRef {
+            id: "c-1".into(),
+            status: CompactionStatus::Completed,
+            trigger: CompactionTrigger::Manual,
+            before_tokens: Some(168_000),
+            after_tokens: Some(31_000),
+            summary: "Kept auth diff.".into(),
+            error: None,
+        };
+        let steps = [
+            step(By::Person, "First ask", 1_000),
+            step(By::Answer, "First answer.", 2_000),
+            Step { compacted: Some(info), ..step(By::Compacted, "Compacted \u{00b7} 168k \u{2192} 31k", 3_000) },
+        ];
+        let blocks = build(&steps, Now::default(), None);
+        assert!(matches!(
+            blocks.last(),
+            Some(Block::Compacted(card))
+                if card.label == "Compacted \u{00b7} 168k \u{2192} 31k"
+                    && card.summary == "Kept auth diff."
+                    && card.before_tokens == Some(168_000)
+                    && card.after_tokens == Some(31_000)
+        ));
     }
 
     #[test]
@@ -944,6 +999,7 @@ mod tests {
                 Block::Role(_) => "role",
                 Block::Spawned(_) => "spawned",
                 Block::RoleOffer(_) => "role offer",
+                Block::Compacted(_) => "compacted",
             })
             .collect();
         assert_eq!(shapes, ["said", "work", "visual", "work"]);
@@ -1004,6 +1060,7 @@ mod tests {
                 Block::Role(_) => "role",
                 Block::Spawned(_) => "spawned",
                 Block::RoleOffer(_) => "role offer",
+                Block::Compacted(_) => "compacted",
             })
             .collect();
         assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 pub(super) const SPAWN_INTERCEPT_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub(super) const TURN_INTERCEPT_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub(super) const COMPACT_INTERCEPT_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub(super) const WORKTREE_SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const WORKTREE_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const CLASSIFY_INTERCEPT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -149,6 +150,45 @@ impl TurnInterceptPatch {
     }
 }
 
+/// Accumulated focus notes / preserve instructions from `session.compact.before` interceptors.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct CompactInterceptPatch {
+    pub notes: Vec<(String, String)>,
+}
+
+impl CompactInterceptPatch {
+    pub(super) fn merge_response(&mut self, plugin_id: &str, res: &Value) {
+        let mut push_one = |raw: &str| {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.notes.push((plugin_id.to_owned(), cap_str(trimmed, MAX_CONTEXT_CHARS)));
+            }
+        };
+        for key in ["instructions", "append_instructions", "preserve", "context"] {
+            match &res[key] {
+                Value::String(s) => push_one(s),
+                Value::Array(items) => {
+                    for s in items.iter().filter_map(Value::as_str) {
+                        push_one(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn apply_to_instructions(&self, base: Option<String>) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(existing) = base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(existing.to_owned());
+        }
+        for (plugin, note) in &self.notes {
+            parts.push(format!("[{plugin}] {note}"));
+        }
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
+}
+
 /// Outcome of `worktree.setup` interceptors across subscribed plugins.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct WorktreeSetupPatch {
@@ -241,5 +281,29 @@ mod tests {
         let applied = turn.apply_to_prompt("Fix the report test".into());
         assert!(applied.starts_with("<plugin_context plugin=\"repo-memory\">\nWatch out"));
         assert!(applied.ends_with("\n\nFix the report test"));
+    }
+
+    #[test]
+    fn compact_patch_merges_plugin_preserve_instructions_cleanly() {
+        let mut patch = CompactInterceptPatch::default();
+        patch.merge_response(
+            "repo-memory",
+            &json!({ "preserve": ["Keep migration 004 schema", "Keep failing test command"] }),
+        );
+        patch.merge_response("linear", &json!({ "instructions": "Keep ENG-42 acceptance criteria" }));
+        assert_eq!(
+            patch.apply_to_instructions(Some("focus on auth".into())).as_deref(),
+            Some(
+                "focus on auth\n[repo-memory] Keep migration 004 schema\n[repo-memory] Keep failing test command\n\
+                 [linear] Keep ENG-42 acceptance criteria"
+            )
+        );
+        assert_eq!(
+            patch.apply_to_instructions(None).as_deref(),
+            Some(
+                "[repo-memory] Keep migration 004 schema\n[repo-memory] Keep failing test command\n\
+                 [linear] Keep ENG-42 acceptance criteria"
+            )
+        );
     }
 }

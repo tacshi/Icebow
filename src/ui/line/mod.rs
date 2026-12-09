@@ -2,6 +2,7 @@ mod agent;
 mod along;
 mod branch;
 mod composer;
+mod context;
 mod mention;
 mod menu;
 mod picker;
@@ -12,6 +13,7 @@ pub use agent::{AgentMenu, Choosable, Taker};
 pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, went_along};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
+pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use picker::{Computer, Place, WherePicker};
 pub use role::{RoleAgentChoice, RoleRouteBar};
@@ -139,9 +141,8 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
         let picture = quote.with_untracked(|quote| {
             quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
         });
-        let role = quote.with_untracked(|quote| {
-            quote.quoted_role().map(|(handle, body)| (handle.to_owned(), body.to_owned()))
-        });
+        let role = quote
+            .with_untracked(|quote| quote.quoted_role().map(|(handle, body)| (handle.to_owned(), body.to_owned())));
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
         let what = match (&picture, &role) {
             (Some((name, _)), _) if name.is_empty() => "a picture".to_owned(),
@@ -306,7 +307,8 @@ where
         let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
         let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
         let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_role().is_some()));
-        let empty = move || draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get();
+        let empty =
+            move || draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get();
         let send = move || {
             let text = draft.get_untracked().trim().to_owned();
             if (!text.is_empty() || untracked(replied) || untracked(has_role_quote) || untracked(|| attached.get()))

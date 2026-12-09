@@ -263,6 +263,7 @@ pub(super) fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         Some((host, id)) => untracked(|| tray::running(host, gh, id)).into_element(),
         None => view().into_element(),
     });
+    let meter = context_meter(desk);
     let place = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).child(shown);
     let chosen = view()
         .flex_row()
@@ -283,7 +284,50 @@ pub(super) fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         .gap(px(CHIP_GAP))
         .child(chosen)
         .child(view().flex_1())
+        .child(meter)
         .child(made)
+}
+
+fn context_meter(desk: Desk) -> impl IntoElement {
+    let has_usage = computed(move || desk.current().open_session().and_then(|s| s.context_usage).is_some());
+    when(
+        move || has_usage.get(),
+        move || {
+            let snapshot = move || {
+                let host = desk.current();
+                let Some(session) = host.open_session() else {
+                    return ContextSnapshot {
+                        used: 0,
+                        size: 0,
+                        cost_micro: None,
+                        currency: None,
+                        compactions: 0,
+                        working: false,
+                    };
+                };
+                let usage = session.context_usage.unwrap_or_default();
+                let working = matches!(session.state, SessionState::Running | SessionState::Waiting);
+                ContextSnapshot {
+                    used: usage.used,
+                    size: usage.size,
+                    cost_micro: usage.cost_micro,
+                    currency: usage.currency.map(SharedString::from),
+                    compactions: host.compactions_of(&session.id),
+                    working,
+                }
+            };
+            ContextMeter {
+                snapshot,
+                on_compact: move |instructions, mode| {
+                    let host = desk.current();
+                    if let Some(session) = host.open_session() {
+                        host.command(Call::Compact { session: session.id, instructions, mode });
+                    }
+                },
+            }
+            .build()
+        },
+    )
 }
 
 pub(super) fn ways_to_add(host: Host) -> Vec<Adding> {
@@ -782,6 +826,59 @@ pub(super) fn role_route_pill(desk: Desk) -> impl IntoElement {
                     }
                 },
                 on_open_settings: move || desk.request_settings(Some("agents")),
+            }
+            .build()
+        },
+    )
+}
+
+/// Dismissible inline offer bar above the Line when a resting session has high context
+/// utilization (>= 80%) or a large idle context window (>= 100k tokens, idle >= 5 min).
+pub(super) fn context_nudge_pill(desk: Desk) -> impl IntoElement {
+    let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
+    let now = signal(nsh_core::time::unix_ms());
+    spawn(async move {
+        loop {
+            timer(std::time::Duration::from_secs(60)).await;
+            now.set(nsh_core::time::unix_ms());
+        }
+    });
+    let nudge = computed(move || {
+        let now_ms = now.get() as u64;
+        let session = desk.current().open_session()?;
+        let resting = matches!(session.state, SessionState::Done | SessionState::Stopped);
+        let usage = session.context_usage?;
+        let key = (session.id.clone(), usage.updated_ms);
+        if dismissed.with(|d| d.as_ref() == Some(&key)) {
+            return None;
+        }
+        let idle_ms = now_ms.saturating_sub(session.updated_ms);
+        let reason = context_nudge_reason(usage.used, usage.size, resting, idle_ms)?;
+        Some((session.id, usage.updated_ms, reason, usage.percent()))
+    });
+    when(
+        move || nudge.with(Option::is_some),
+        move || {
+            let reason = move || nudge.with(|n| n.as_ref().map(|(_, _, r, _)| r.clone()).unwrap_or_default());
+            let percent = move || nudge.with(|n| n.as_ref().and_then(|(_, _, _, p)| *p));
+            ContextNudgeBar {
+                reason,
+                percent,
+                on_compact: move || {
+                    if let Some((session, updated_ms, _, _)) = nudge.get_untracked() {
+                        dismissed.set(Some((session.clone(), updated_ms)));
+                        desk.current().command(Call::Compact {
+                            session,
+                            instructions: None,
+                            mode: alton_proto::CompactMode::Auto,
+                        });
+                    }
+                },
+                on_dismiss: move || {
+                    if let Some((session, updated_ms, _, _)) = nudge.get_untracked() {
+                        dismissed.set(Some((session, updated_ms)));
+                    }
+                },
             }
             .build()
         },

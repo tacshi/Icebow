@@ -574,6 +574,9 @@ impl Host {
             }
             Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
             Call::Stop { session } => sessions.stop(&session).map(done),
+            Call::Compact { session, instructions, mode } => {
+                sessions.compact(&session, instructions, mode).map(|turn| json!({ "turn": turn }))
+            }
             Call::Fork { session, before } => sessions.fork(&session, before).await,
             Call::Rewind { session, to, then } => sessions.rewind(&session, to, then, screen).await,
             Call::TaskOutput { session, task } => sessions.task_output(&session, &task),

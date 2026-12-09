@@ -42,26 +42,26 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
-        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Corner,
-        FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink,
-        PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleAgentChoice, RoleCardStatus, RoleCards,
-        RoleRouteBar, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating,
-        Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact,
-        corner, file_size, fingers, following, following_in_stage, foot_icon_button, for_form, frame,
-        frame_with_swipes, glyph_tile, history, home, home_around_line, label, leave_room_underneath, list_head,
-        listed as named_row, listing_with, note, notice, offer_card, offer_list, pairing, panes, path_line,
-        picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
-        resolve_glow, row, row_button, rule, search_field, side_list, side_search, small_icon_button, stack, stacked,
-        steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list,
-        way_button, where_chip, where_chip_group, worktree_check,
+        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
+        ContextNudgeBar, ContextSnapshot, Corner, FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing,
+        Mentions, Named, Offer, OpenLink, PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleAgentChoice,
+        RoleCardStatus, RoleCards, RoleRouteBar, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, TunnelRow, Type,
+        Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow,
+        button, column_list, compact, context_nudge_reason, corner, file_size, fingers, following, following_in_stage,
+        foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home, home_around_line, label,
+        leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card, offer_list,
+        pairing, panes, path_line, picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet,
+        quota_strip, quota_subtitle, quoted, resolve_glow, row, row_button, rule, search_field, side_list, side_search,
+        small_icon_button, stack, stacked, steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded,
+        update_button, waiting, waiting_list, way_button, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
 #[cfg(test)]
 use composer::ways_on;
 use composer::{
-    add, agent, dock, editing, fallback_agents, goes_along, paused_failover_note, placeholder, role_route_pill, scope,
-    take_offered, ways_to_add,
+    add, agent, context_nudge_pill, dock, editing, fallback_agents, goes_along, paused_failover_note, placeholder,
+    role_route_pill, scope, take_offered, ways_to_add,
 };
 use files::looked_at;
 #[cfg(test)]
@@ -1694,6 +1694,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             over: Some(
                 view()
                     .gap_1()
+                    .child(context_nudge_pill(desk))
                     .child(role_route_pill(desk))
                     .child(editing(desk))
                     .child(goes_along(desk, field))
