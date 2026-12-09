@@ -6,7 +6,7 @@
 import { expect, open, test } from "nsh/test";
 
 test("a pressable inside a focusable view takes its press and leaves the focus where it was", async () => {
-  const app = await open("./fixtures/FocusRow.tsx");
+  const app = await open("./FocusRow.tsx");
   await app.press("id:plain");
   await app.waitFor("text:focus:row");
   await app.press("id:more");
@@ -18,14 +18,14 @@ test("a pressable inside a focusable view takes its press and leaves the focus w
 });
 
 test("a pressable that is no stop takes its press, and the view around it the focus", async () => {
-  const app = await open("./fixtures/FocusRow.tsx");
+  const app = await open("./FocusRow.tsx");
   await app.press("id:plain");
   await app.waitFor("text:pressed:plain");
   await app.waitFor("text:focus:row");
 });
 
 test("an input inside a focusable view keeps the focus a tap gave it", async () => {
-  const app = await open("./fixtures/FocusRow.tsx");
+  const app = await open("./FocusRow.tsx");
   // A real touch on the field, as in Keyboard.test.tsx.
   await app.drag("id:field", { x: 0, y: 0 });
   await app.waitFor("text:focus:field");

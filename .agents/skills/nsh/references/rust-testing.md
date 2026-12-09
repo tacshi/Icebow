@@ -121,7 +121,7 @@ the cell. Select by text there.
 | Step | Does |
 |---|---|
 | `press(sel)`, `long_press(sel)`, `press_at(sel, point)` | As a tap: press down, up, press, inside a finger's touch |
-| `type_text(sel, "text")` | Focuses, then a key and a change per character, at the end of the text. A line break in a single-line input is the return key |
+| `type_text(sel, "text")` | Focuses the input unless it has the focus already, then a key and a change per character, at its caret and over its selection (headless, the caret is at the end of the text). A line break in a single-line input is the return key |
 | `clear(sel)`, `submit(sel)` | Empties an input; the return key |
 | `press_key("cmd-k")`, `hold_keys(keys, down)` | The keymap |
 | `scroll(sel, px(3000.0))` | Scrolls the view, and lists bind the rows they reach |
@@ -164,7 +164,8 @@ fn adds_and_deletes_a_todo() -> Result<(), String> {
 - `shows(text)`, `matches(sel)`, `count(sel)`, `enabled(sel)`, `selected(sel)`, `input_text(sel)`,
   `accessibility_state(sel)`.
 - `dialogs()`, `clipboard()`, `opened_urls()`, `picks()`, `file_requests()`: what the app asked the platform for.
-- `commands()`, `sent(&command)`: commands sent to views (focus, scroll).
+- `commands()`, `sent(&command)`: commands sent to views (focus, scroll). `app.clear_commands()` starts the record
+  afresh: a long test calls it before the steps whose commands it checks.
 
 Assert on what a user sees. Do not export signals from the app so that a test can read them.
 
@@ -186,6 +187,8 @@ the texts. It does not prove:
   press hits when something covers the view.
 - **Native presentation.** Modals show at once, dialogs are answered by the driver, and the header is not a real system bar.
 - **Performance.** Use `nsh test nsh.json --trace` for what is mounted and the time per commit; on a device for frame rates.
+  To keep a step's work from growing, assert the difference of two `Headless::work_counts()` readings (`app.workCounts()`
+  in TSX): layouts, text measures and mount items are the same on every machine, timings are not.
 
 Layout is computed by the real layout engine, but on the headless text measure, so do not assert exact text widths.
 
@@ -206,6 +209,7 @@ test("counts taps", async () => {
 
 ```sh
 nsh test                       # cargo test for each crate, then every test file
+nsh test --release             # release cargo test, optimized runner/hosts, minified bundles
 nsh test --filter "counts"     # by name
 nsh test nsh.json --trace      # headless: what the root mounts, and the time of each commit
 ```
@@ -222,7 +226,7 @@ name. `nsh test --target` skips the Rust tests and says so, so a flow that must 
 ```sh
 nsh test --target macos      # also linux (xvfb-run -a on a machine without a display), windows, gpui
 nsh test --target ios        # an iOS simulator
-nsh test --target android    # the first device or emulator adb lists
+nsh test --target android    # --device <serial> or ANDROID_SERIAL, else the first adb lists
 nsh test --target web        # headless Chrome, Edge or Chromium
 nsh test --target tui        # an in-memory terminal, suited to CI
 nsh test form.test.tsx --target macos    # one file
@@ -252,7 +256,7 @@ For each feature, at least:
 - **Persistence**: `MemoryStorage` seeded and read back after an action.
 - **Back**: `app.back()` on a pushed page, then assert that the route left and the page below kept its state. A missing
   `.on_dismiss` shows up here.
-- **Recycling**: for a `virtual_list`, `scroll` far enough to reuse cells, then assert that the rows show the right data. A
+- **Recycling**: for a `list`, `scroll` far enough to reuse cells, then assert that the rows show the right data. A
   value read once outside a binding passes without this.
 - **Width**: when the app has a phone and a desktop layout, run both with `viewport`.
 - **Dialogs**: answer each button with `on_dialog`, including cancel.

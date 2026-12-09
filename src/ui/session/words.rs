@@ -1,11 +1,13 @@
 //! How the words of a conversation are read. Words that name nothing and show no picture are read
 //! by the text view itself, a little more each time a reply grows; words that may name a session
-//! or a file, or show a picture, are read whole here, so that what they name shows as chips
-//! ([`mention`]) and their pictures are set apart from them ([`pictures`]).
+//! or a file, or show a picture, are parsed incrementally via [`MarkdownStream`] so that what they
+//! name shows as chips ([`mention`]) and their pictures are set apart from them ([`pictures`]).
+
+use std::cell::RefCell;
 
 use nsh_base::{
-    TextView, TextViewElement,
-    text_view::{MarkdownExtension, MarkdownPlugins},
+    TextViewElement,
+    text_view::{MarkdownExtension, MarkdownOptions, MarkdownPlugins, MarkdownStream, Parser},
 };
 use nsh_core::prelude::*;
 
@@ -34,15 +36,16 @@ pub(super) fn provide(naming: Option<Naming>, look: pictures::Look) {
     provide_context(Reader { naming });
 }
 
-/// `shown` showing Markdown `words`, read with `extensions`: as the views above it had [`provide`]
-/// read them, the chips of what they name standing on `fill`; else as written.
+/// `shown` showing Markdown `words`, read with `options` and `extensions`: as the views above it
+/// had [`provide`] read them, the chips of what they name standing on `fill`; else as written.
 pub(super) fn reading(
     shown: TextViewElement,
     words: impl Fn() -> SharedString + 'static,
+    options: MarkdownOptions,
     extensions: Vec<MarkdownExtension>,
     fill: Fill,
 ) -> TextViewElement {
-    let shown = shown.extensions(extensions.clone());
+    let shown = shown.options(options).extensions(extensions.clone());
     let Some(Reader { naming }) = use_context::<Reader>() else {
         return shown.markdown(move || Some(words()));
     };
@@ -50,12 +53,18 @@ pub(super) fn reading(
     let names = naming.is_some();
     let whole = move |words: &str| (names && mention::may_name(words)) || pictures::may_show(words);
     let plain = move || words.with(|words| (!whole(words)).then(|| words.clone()));
+    let stream = RefCell::new(None::<MarkdownStream>);
     let read = computed(move || {
         let words = words.get();
         whole(&words).then(|| {
-            let mut all = extensions.clone();
-            all.extend(naming.as_ref().map(mention::extension));
-            let mut document = TextView::parse(words.to_string(), None, Some(all));
+            let mut document = stream
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let mut all = extensions.clone();
+                    all.extend(naming.as_ref().map(mention::extension));
+                    MarkdownStream::new(Parser::new().options(options).extensions(all))
+                })
+                .update(words);
             if let Some(naming) = &naming {
                 mention::chips(&mut document, &|id: &str, on: Option<&str>| naming.named(id, on).is_some(), fill);
             }

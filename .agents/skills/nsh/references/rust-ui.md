@@ -5,7 +5,7 @@ one snippet, and what trips people up. Full prop tables and Rust examples are at
 `https://nsh.dev/elements/{name}.md` (`website/elements/` in an NSH checkout).
 Check the project’s resolved crate source when its version differs from the site.
 
-Host elements come from `nsh_core::prelude`: `view`, `text`, `scroll`, `image`, `svg`, `virtual_list`, `canvas`,
+Host elements come from `nsh_core::prelude`: `view`, `text`, `scroll`, `image`, `svg`, `list`, `canvas`,
 `video`, `web_view`. Everything else comes from `nsh_base`, including `input`, which the prelude does **not** export.
 
 ## Rules for all of nsh_base
@@ -233,7 +233,7 @@ fn fruit_select() -> impl IntoElement {
 | Full native modal (own window layer) | `dialog()` | In `when(open, ..)`; leaving it out dismisses |
 | Panel sliding from an edge | `sheet()` | Always in the tree, `.open(..)` |
 | Anchored content | `popover()` | `.trigger(..)`, `.child(..)` |
-| Commands on a trigger, or on right-click | `menu()`, `context_menu()` | `.trigger(..)`, `menu_item()` children |
+| Commands on a trigger, or on right-click | `menu()`, `context_menu()` | `.trigger(..)`, `menu_item()` and `submenu()` children |
 | Hint on hover | `tooltip()` | Wraps the anchor (`website/elements/tooltip.md`) |
 | Transient message | `toast_stack()`, `toast()`, `ToastManager` | Mounted once, app-level |
 
@@ -328,6 +328,9 @@ fn file_menu() -> impl IntoElement {
   when something else must open it, and then follow `on_open_change`.
 - Inside a menu, `menu_item().on_select` closes the menu after running. `.close_on_select(false)` keeps it for toggles,
   with `.checked(..)` and `.indicator(..)`.
+- A group under one row of a menu is a `submenu()` (`.trigger(..)` ending in a chevron, `.back(..)` for a phone's
+  sheet): it cascades beside its row on the desktops. Never expand nested items in place inside a menu; a few
+  always-visible choices are a flat section of checked items under a title.
 - Toasts have no one-call API in `nsh_base`. `ToastManager` is headless storage, and `toast_stack` and `toast` draw them.
   Build one `toast("Copied")`-style helper around them in your `ui/`, as `website/elements/toast.md` shows. Advance the
   manager on an interval and pass `state.is_expanded()` so a hover pauses the timeouts.
@@ -370,7 +373,7 @@ fn header(routes: Signal<Vec<Route>>, title: impl IntoReactive<SharedString>) ->
         .child(text(title).font_weight(FontWeight::SEMIBOLD))
 }
 
-fn inbox(routes: Signal<Vec<Route>>) -> Screen {
+fn inbox(routes: Signal<Vec<Route>>) -> NavPage {
     nav_page().title("Inbox").header(header(routes, "Inbox")).child(
         scroll().flex_1().children((1..=5).map(move |id| {
             view()
@@ -381,7 +384,7 @@ fn inbox(routes: Signal<Vec<Route>>) -> Screen {
     )
 }
 
-fn message(routes: Signal<Vec<Route>>, id: u32) -> Screen {
+fn message(routes: Signal<Vec<Route>>, id: u32) -> NavPage {
     let title = format!("Message {id}");
     nav_page()
         .title(title.clone())
@@ -472,7 +475,7 @@ fn sections() -> impl IntoElement {
 
 ## Lists and virtualized data
 
-Use `virtual_list(count, |at| row)` for anything that can grow. The list is native: cells are recycled, and only the rows
+Use `list(count, |at| row)` for anything that can grow. The list is native: cells are recycled, and only the rows
 near the viewport exist.
 
 **A cell's closure runs once per cell, not once per row.** A cell shows other rows as it is reused. `at` is a `Position`,
@@ -496,7 +499,7 @@ fn Feed() -> impl IntoElement {
     // Per-item state lives in data, by id. Not in a signal in the row.
     let liked = signal(HashSet::<u32>::new());
     let list = element_ref();
-    virtual_list(move || posts.with(Vec::len), move |at| {
+    list(move || posts.with(Vec::len), move |at| {
         // The current row's post. A memo, so bindings run only when it changes.
         let post = computed(move || posts.with(|p| p.get(at.index()).cloned()));
         let id = move || post.with(|p| p.as_ref().map_or(0, |p| p.id));
@@ -533,7 +536,7 @@ Wrong, and looks right on the first screen:
 use nsh_core::prelude::*;
 
 fn wrong(titles: Signal<Vec<SharedString>>) -> impl IntoElement {
-    virtual_list(move || titles.with(Vec::len), move |at| {
+    list(move || titles.with(Vec::len), move |at| {
         // Read once: this cell shows the first row it was given, forever.
         let title = titles.with(|t| t[at.index()].clone());
         // A signal in a cell travels with the cell to the next row.
@@ -650,6 +653,9 @@ fn quotes() -> impl IntoElement {
 - `DataTableRows` is by column, each of one type. `key` joins a column to its field; a wrong key is an empty column.
 - Sorting is yours. `on_sort_change` reports the request; sort your data and set `.sort(..)` and `.data(..)`.
 - Lines, colors and selection feedback come from `.classes(..)` and `.styles(..)`; with none, the table has no dividers.
+- Several cells or columns are the app's. `.select_on_modifier_press(false)` leaves the table's selection when Shift
+  or the command key is held. `.on_row_press` and `.on_column_press` report the press, `.cell_classes(..)` paints
+  cells, and a column's `header_class` / `cell_class` paints that column. The table's own selection stays one item.
 - A table's own width: `table_cell` and `table_head` take the widths. A static table does not virtualize or scroll by
   itself; put it in a `scroll().horizontal()` when it can overflow.
 - `.render_cell(|cell: &DataTableCell| ..)` runs per visible cell. Keep it light.

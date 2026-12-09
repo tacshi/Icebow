@@ -637,7 +637,7 @@ impl Surface for CanvasSurface {
                 }))
                 .child(foot_icon_button(Icon::Copy, || SharedString::from("Copy canvas HTML")).on_press(move || {
                     if let Some(canvas) = host.canvas(&scope, &producer, &id) {
-                        drop(set_clipboard(canvas.html));
+                        drop(set_clipboard_text(canvas.html));
                     }
                 }))
                 .into_element(),

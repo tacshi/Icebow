@@ -2,6 +2,7 @@
 nsh-base = { path = "patches/nsh-base" }
 nsh-platform-apple = { path = "patches/nsh-platform-apple" }
 nsh-platform-ios = { path = "patches/nsh-platform-ios" }
+nsh-system-controls = { path = "patches/nsh-system-controls" }
 
 [env]
 GHOSTTY_VT_PREBUILT_MSVC = "1"

@@ -1,5 +1,5 @@
 import { Button, Input, Menu, MenuItem } from "nsh/base";
-import { keyboardFrame, mount, Scroll, signal, Text, View } from "nsh";
+import { keyboardFrame, mount, signal, Text, View } from "nsh";
 
 /** A composer at the bottom of the page, lifted by the software keyboard:
  * its input, a focusable button and a menu's trigger beside it. On a phone
@@ -8,7 +8,6 @@ import { keyboardFrame, mount, Scroll, signal, Text, View } from "nsh";
 function App() {
   const presses = signal(0);
   const picked = signal(0);
-  const held = signal(0);
   const focus = signal("none");
   const typed = signal("");
   return (
@@ -17,15 +16,8 @@ function App() {
       <Text>{`focus:${focus()}`}</Text>
       <Text>{`presses:${presses()}`}</Text>
       <Text>{`picked:${picked()}`}</Text>
-      <Text>{`held:${held()}`}</Text>
       <Text>{`value:${typed()}`}</Text>
-      <Scroll style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
-        <View
-          testID="long-press-only"
-          onLongPress={() => held.set(held() + 1)}
-          style={{ height: 120 }}
-        />
-      </Scroll>
+      <View style={{ flex: 1 }} />
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 8 }}>
         <Input
           testID="message"

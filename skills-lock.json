@@ -5,13 +5,13 @@
       "source": "longbridge/nsh",
       "sourceType": "github",
       "skillPath": "skills/nsh/SKILL.md",
-      "computedHash": "146d4671f7705364d5121860f0628cb57203256c8e8d465b04602483ff3ab6cd"
+      "computedHash": "a7843028b8fab72deb530c61ec213a78c7f6b172f5ea38b6719ed4ba5e5e21fd"
     },
     "nsh-design-guides": {
       "source": "longbridge/nsh",
       "sourceType": "github",
       "skillPath": "skills/nsh-design-guides/SKILL.md",
-      "computedHash": "bf58ef3a3ac86c9b35b29e5a02f60c48111830d2d86d3ef55fab28edb9032da5"
+      "computedHash": "a474b29410368c439bea45b952b3593cc3f4fedacad5b1ba675ad3f8a1e88574"
     }
   }
 }

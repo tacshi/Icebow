@@ -634,7 +634,7 @@ pub fn gh_check_log_row(
                         label("Failure log", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
                     )
                     .child(button(Variant::Default, Size::Sm, copy_label).on_press(move || {
-                        drop(set_clipboard(copy_text.to_string()));
+                        drop(set_clipboard_text(copy_text.to_string()));
                         copied.set(true);
                     }));
                 view().p_2p5().gap_1p5().child(bar).child(printout(move || text.clone())).into_element()

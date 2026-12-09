@@ -50,7 +50,7 @@ impl Chips<'_> {
     fn blocks(&mut self, blocks: &mut [Block]) {
         for block in blocks {
             match block {
-                Block::Paragraph { content } | Block::Heading { content, .. } => self.inlines(content),
+                Block::Paragraph { content, .. } | Block::Heading { content, .. } => self.inlines(content),
                 Block::Blockquote { children, .. } => self.blocks(children),
                 Block::List { items, .. } => {
                     for item in items {
@@ -229,7 +229,7 @@ mod tests {
             .map(|block| {
                 let mut out = String::new();
                 match block {
-                    Block::Paragraph { content } => line(content, &mut out),
+                    Block::Paragraph { content, .. } => line(content, &mut out),
                     other => out.push_str(&other.plain_text()),
                 }
                 out

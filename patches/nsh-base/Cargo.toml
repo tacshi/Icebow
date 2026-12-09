@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-base"
-version = "0.8.1"
+version = "0.9.0"
 build = false
 autolib = false
 autobins = false
@@ -38,6 +38,8 @@ editor = [
     "dep:ropey",
     "dep:imara-diff",
     "dep:unicode-linebreak",
+    "dep:regex-cursor",
+    "dep:regex-syntax",
 ]
 emoji-picker = []
 highlight = [
@@ -83,7 +85,7 @@ version = "1.0.0"
 version = "0.3.0"
 
 [dependencies.nsh-core]
-version = "0.8.1"
+version = "0.9.0"
 
 [dependencies.ratex-font]
 version = "0.1.15"
@@ -103,6 +105,14 @@ optional = true
 
 [dependencies.regex]
 version = "1"
+
+[dependencies.regex-cursor]
+version = "0.1.5"
+optional = true
+
+[dependencies.regex-syntax]
+version = "0.8"
+optional = true
 
 [dependencies.ropey]
 version = "1.6"
@@ -155,7 +165,7 @@ optional = true
 default-features = false
 
 [dev-dependencies.nsh-core]
-version = "0.8.1"
+version = "0.9.0"
 features = ["declarations"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.chrono]

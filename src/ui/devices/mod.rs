@@ -233,7 +233,7 @@ pub fn pairing(
             }
             trouble.set(None);
             spawn(async move {
-                let pasted = clipboard_string().await;
+                let pasted = clipboard_text().await;
                 if !tried() && !on_given(&pasted) {
                     trouble.set(Some("There is no long code to paste. Copy it on the other computer first."));
                 }

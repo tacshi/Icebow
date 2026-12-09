@@ -2080,7 +2080,7 @@ fn on_a_mac_reopening_from_the_dock_brings_back_a_closed_window_with_its_session
 #[test]
 fn starting_a_new_session_on_a_phone_keeps_one_page_when_the_host_assigns_its_id() -> Result<(), String> {
     let bench = Bench::new("phone-single-slide");
-    let _host = bench.host(100);
+    let _host = bench.host(400);
     let mut phone = bench.touch(PHONE);
     phone.wait_for("Nothing here yet")?;
     say(&mut phone, "Check the instructions")?;

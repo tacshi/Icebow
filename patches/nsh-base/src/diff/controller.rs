@@ -167,6 +167,8 @@ pub(crate) struct State {
     syntax: Syntax,
     /// The changed ranges of paired lines, by `(old, new)` line.
     inline: HashMap<(usize, usize), Changed>,
+    /// The inline mode the cached ranges in `inline` were computed for.
+    inline_mode: DiffInline,
     /// The pairs of hunks' lines, by hunk (unified rows' words).
     pairs: HashMap<usize, Vec<Pair>>,
     /// Where the rows are (their wrapped lines, the annotations under
@@ -211,6 +213,7 @@ impl State {
             column,
             syntax: Syntax::Plain,
             inline: HashMap::new(),
+            inline_mode: DiffInline::default(),
             pairs: HashMap::new(),
             geometry: Geometry::default(),
             split: true,
@@ -487,6 +490,10 @@ impl State {
     }
 
     fn inline_of(&mut self, old: usize, new: usize, inline: DiffInline) -> Changed {
+        if self.inline_mode != inline {
+            self.inline.clear();
+            self.inline_mode = inline;
+        }
         let mode = match inline {
             DiffInline::WordAlt => InlineMode::WordAlt,
             DiffInline::Word => InlineMode::Word,
@@ -549,6 +556,23 @@ fn drawn_font(family: SharedString, size: Points, line_height: Points) -> Font {
         family,
         size: size * scale,
         line_height: crate::terminal::row_height(line_height * scale),
+    }
+}
+
+fn clamp_inset_side(p: Points) -> Points {
+    if p.0.is_finite() {
+        p.max(Points::ZERO)
+    } else {
+        Points::ZERO
+    }
+}
+
+pub(crate) fn clamp_inset(inset: EdgeInsets) -> EdgeInsets {
+    EdgeInsets {
+        top: clamp_inset_side(inset.top),
+        right: clamp_inset_side(inset.right),
+        bottom: clamp_inset_side(inset.bottom),
+        left: clamp_inset_side(inset.left),
     }
 }
 
@@ -727,7 +751,7 @@ pub(crate) struct Dv {
     pub(crate) rev: Signal<u64>,
     /// Highlighting progressed.
     pub(crate) hl_rev: Signal<u64>,
-    pub(crate) scroll_y: Signal<Points>,
+    pub(crate) content_scroll_y: Signal<Points>,
     pub(crate) viewport: Signal<Size<Points>>,
     highlighting: Rc<Cell<bool>>,
     /// The stats reported last (`onStatsChange`).
@@ -754,6 +778,16 @@ pub(crate) struct Dv {
     pub(crate) nav: Rc<Cell<Option<super::review::Nav>>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
+    /// A jump the ref asked for before the first layout, made once the
+    /// view has a size and its rows their wrapped heights.
+    pending_jump: Rc<RefCell<Option<Jump>>>,
+}
+
+/// Where the ref asked to scroll before the first layout.
+#[derive(Debug, Clone)]
+enum Jump {
+    File(String),
+    Hunk(usize),
 }
 
 impl Dv {
@@ -772,7 +806,7 @@ impl Dv {
             cx,
             rev: signal(0),
             hl_rev: signal(0),
-            scroll_y: signal(px(0.0)),
+            content_scroll_y: signal(px(0.0)),
             viewport: signal(Size::default()),
             highlighting: Rc::new(Cell::new(false)),
             reported: Rc::default(),
@@ -787,6 +821,7 @@ impl Dv {
             hscroll_x: Rc::default(),
             nav: Rc::default(),
             rows_window: Default::default(),
+            pending_jump: Rc::default(),
         };
         dv.follow_props();
         dv.report_scroll();
@@ -900,12 +935,20 @@ impl Dv {
         });
     }
 
+    pub(crate) fn content_inset(&self) -> EdgeInsets {
+        clamp_inset(self.props.content_inset.get())
+    }
+
+    pub(crate) fn content_inset_untracked(&self) -> EdgeInsets {
+        clamp_inset(self.props.content_inset.get_untracked())
+    }
+
     /// The rows in view, and a few around them.
     pub(crate) fn visible_rows(&self) -> Range<usize> {
         self.geo.get();
         let st = self.st.borrow();
         let lh = st.font.line_height.max(px(1.0));
-        let y = self.scroll_y.get().max(Points::ZERO);
+        let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
         let height = self.viewport.get().height.max(lh * 40.0);
         let visible = st.geometry.range(y, height, 0);
         self.rows_window.rows(visible, st.geometry.rows())
@@ -970,6 +1013,14 @@ impl Dv {
         if let Some(path) = collapsed {
             self.set_file_collapsed(&path, Some(false));
         }
+        if self.wait_for_layout(Jump::Hunk(index)) {
+            return;
+        }
+        self.scroll_to_hunk(index, true);
+    }
+
+    /// Scrolls hunk `index` to the top, with an animation or at once.
+    fn scroll_to_hunk(&self, index: usize, animated: bool) {
         let y = {
             let st = self.st.borrow();
             let Some(row) = layout::hunk_row(&st.rows, index) else {
@@ -977,7 +1028,7 @@ impl Dv {
             };
             st.geometry.top(row)
         };
-        self.scroll_to_y(y, Some(index));
+        self.scroll_to_y(y, Some(index), animated);
     }
 
     pub(crate) fn revert_hunk(&self, index: usize) {
@@ -1111,6 +1162,15 @@ impl Dv {
         if !self.has_file("scrollToFile", path) {
             return;
         }
+        if self.wait_for_layout(Jump::File(path.to_string())) {
+            return;
+        }
+        self.scroll_to_file_top(path, true);
+    }
+
+    /// Scrolls file `path`'s header to the top, with an animation or at
+    /// once.
+    fn scroll_to_file_top(&self, path: &str, animated: bool) {
         let y = {
             let st = self.st.borrow();
             let Some(row) = st
@@ -1120,9 +1180,61 @@ impl Dv {
             else {
                 return;
             };
-            st.font.line_height * row as f32
+            st.geometry.top(row)
         };
-        self.vscroll.scroll_to(point(px(0.0), y), true);
+        self.scroll_to_y(y, None, animated);
+    }
+
+    /// Keeps `jump` for the first layout while the view has none: the ref
+    /// reaches an app as the view mounts, before it has a size or its rows
+    /// their wrapped heights. The last jump asked for is made. `true` when
+    /// kept.
+    fn wait_for_layout(&self, jump: Jump) -> bool {
+        if self.laid_out() {
+            *self.pending_jump.borrow_mut() = None;
+            return false;
+        }
+        *self.pending_jump.borrow_mut() = Some(jump);
+        true
+    }
+
+    /// The view has a height to scroll in.
+    fn laid_out(&self) -> bool {
+        self.viewport.get_untracked().height > Points::ZERO
+    }
+
+    /// Forgets a jump waiting for the first layout.
+    pub(crate) fn drop_pending_jump(&self) {
+        *self.pending_jump.borrow_mut() = None;
+    }
+
+    /// Makes the jump asked for before the first layout, now that the view
+    /// is laid out: at once, after this layout's handlers, which wrap the
+    /// rows to the text's width.
+    pub(crate) fn jump_pending(&self) {
+        if self.pending_jump.borrow().is_none() || !self.laid_out() {
+            return;
+        }
+        let dv = self.clone();
+        nsh_core::element::after_render(move || {
+            // The view can be taken down in the same update.
+            if dv.viewport.try_get().is_none() {
+                return;
+            }
+            let Some(jump) = dv.pending_jump.borrow_mut().take() else {
+                return;
+            };
+            match jump {
+                // The rows can have changed since: look them up again.
+                Jump::File(path) if dv.st.borrow().files.index(&path).is_some() => {
+                    dv.scroll_to_file_top(&path, false)
+                }
+                Jump::Hunk(index) if index < dv.st.borrow().model.hunks.len() => {
+                    dv.scroll_to_hunk(index, false)
+                }
+                _ => {}
+            }
+        });
     }
 
     // Highlighting.

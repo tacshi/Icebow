@@ -263,7 +263,6 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let trailing_enabled = trailing_fn.clone();
 
         let can_swipe = move || leading_enabled().is_some() || !trailing_enabled().is_empty();
-        let tray_visible = move || dragging.get() || is_swiped();
 
         let clamped_x = drag_x
             .node()
@@ -300,8 +299,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             },
         );
 
-        let trailing_tray = when(tray_visible, move || {
-            let acts = trailing_for_ui();
+        let trailing_for_open = trailing_for_ui.clone();
+        let make_trailing_tray = move |acts: Vec<SwipeAct>, interactive: bool| {
             if acts.is_empty() {
                 return view().into_element();
             }
@@ -340,7 +339,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .flex_row()
                 .items_stretch()
                 .justify_end()
-                .pointer_events(move || if is_swiped() { PointerEvents::BoxNone } else { PointerEvents::None })
+                .pointer_events(if interactive { PointerEvents::BoxNone } else { PointerEvents::None })
                 .child(
                     view()
                         .flex_row()
@@ -350,7 +349,10 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                         .children(buttons),
                 )
                 .into_element()
-        });
+        };
+        let trailing_tray_behind = when(move || dragging.get(), move || make_trailing_tray(trailing_for_ui(), false));
+        let trailing_tray_open =
+            when(move || is_swiped() && !dragging.get(), move || make_trailing_tray(trailing_for_open(), true));
 
         let on_row_press = move || {
             if is_swiped() {
@@ -481,8 +483,9 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .overflow_hidden()
             .rounded(|| tokens::corner(Corner::Medium))
             .child(leading_tray)
-            .child(trailing_tray)
+            .child(trailing_tray_behind)
             .child(foreground)
+            .child(trailing_tray_open)
     }
 }
 
