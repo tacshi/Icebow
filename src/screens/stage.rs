@@ -15,9 +15,9 @@ use crate::{
         clamp_split_ratio, clamp_stage_width, should_park_side,
     },
     ui::{
-        Corner, INSTANT, Icon, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
-        foot_icon_button, icon_of, label, panes, room_above, room_below, stage_slides_in, stage_slides_out,
-        swipe_committed, swipe_exit, swipe_spring, wide_stage,
+        Corner, INSTANT, Icon, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner, icon_of,
+        label, panes, room_above, room_below, small_icon_button, stage_slides_in, stage_slides_out, swipe_committed,
+        swipe_exit, swipe_spring, wide_stage,
     },
 };
 
@@ -303,7 +303,7 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
 }
 
 fn fill_button(stage: Stage) -> impl IntoElement {
-    let tool = |glyph: Icon, name: &'static str| foot_icon_button(glyph, move || name.into());
+    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     dynamic(move || {
         let full = stage.is_full();
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
@@ -312,7 +312,7 @@ fn fill_button(stage: Stage) -> impl IntoElement {
 }
 
 fn close_button(label_text: Memo<SharedString>, on_close: impl Fn() + 'static) -> impl IntoElement {
-    foot_icon_button(Icon::Close, move || label_text.get()).on_press(on_close)
+    small_icon_button(Icon::Close, move || label_text.get()).on_press(on_close)
 }
 
 /// Compact top surface switcher shown only when `> 1` surface is open and the Stage is not
@@ -360,7 +360,7 @@ fn switcher_bar(
                 .child(icon_of(move || glyph, 12.0))
                 .child(label(move || title.get(), Type::Meta).number_of_lines(1))
                 .child(
-                    foot_icon_button(Icon::Close, move || close_aria.get())
+                    small_icon_button(Icon::Close, move || close_aria.get())
                         .size(px(18.0))
                         .hit_slop(EdgeInsets::all(px(if is_desktop() { 4.0 } else { 13.0 })))
                         .on_press(move || stage.close_surface(&close_id)),
@@ -370,7 +370,7 @@ fn switcher_bar(
     let split_btn = when(
         move || can_split() && stage.splittable_candidate().is_some(),
         move || {
-            foot_icon_button(Icon::Stacked, || "Split below".into()).on_press(move || {
+            small_icon_button(Icon::Stacked, || "Split below".into()).on_press(move || {
                 if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
                     animate_split();
                     stage.toggle_split_below(candidate);
@@ -419,7 +419,7 @@ fn switcher_bar(
         )
         .child(split_btn)
         .child(when(move || !compact(), move || fill_button(stage)))
-        .child(foot_icon_button(Icon::Close, close_label).on_press(close_active))
+        .child(small_icon_button(Icon::Close, close_label).on_press(close_active))
 }
 
 /// Renders one registered surface pane inside the Stage body container, positioned reactively so
@@ -510,7 +510,7 @@ fn surface_pane(
         let unsplit = when(
             move || split_active() && !is_split_bottom.get(),
             move || {
-                foot_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(move || {
+                small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(move || {
                     animate_split();
                     stage.unsplit();
                 })

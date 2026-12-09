@@ -70,3 +70,39 @@ fn preview_surface_opens_as_sheet_and_receives_host_open_commands() -> Result<()
     narrow.wait_for_gone("id:preview", GONE)?;
     Ok(())
 }
+
+#[test]
+fn stage_and_preview_header_tooltips_open_below_their_buttons() -> Result<(), String> {
+    let bench = Bench::new("preview-header-tooltips");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+
+    // Open Preview in the docked Right Stage.
+    app.press_key("mod+shift+p")?;
+    app.wait_for("id:command-palette")?;
+    app.type_text("id:palette-input", "preview")?;
+    app.wait_for("text:/Open Dev Preview/")?;
+    app.press_key("enter")?;
+    app.wait_for("id:preview-open-external")?;
+    app.wait_for("id:stage >> label:Fill the window")?;
+
+    // Top-bar Stage and Preview buttons must place tooltips below their triggers so macOS
+    // popup panels are not pushed down by the menu bar onto the button and stuck in a hover/hide
+    // flash loop.
+    for (button_sel, tip_sel) in [
+        ("id:stage >> label:Fill the window", "text:/^Fill the window$/"),
+        ("id:preview-open-external", "text:/^Open in system browser$/"),
+    ] {
+        app.hover(button_sel)?;
+        app.wait_for(tip_sel)?;
+        let button = app.screen().layout(button_sel)?.ok_or("button missing")?.bounds;
+        let tip = app.screen().layout(tip_sel)?.ok_or("tooltip missing")?.bounds;
+        assert!(
+            tip.origin.y.0 >= button.origin.y.0 + button.size.height.0,
+            "{button_sel} tooltip must open below its button: button={button:?} tip={tip:?}"
+        );
+    }
+
+    Ok(())
+}

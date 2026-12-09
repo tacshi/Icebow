@@ -23,7 +23,7 @@ use crate::{
     desk::Desk,
     host::Host,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Icon, Size, Type, Variant, button, foot_icon_button, label},
+    ui::{Icon, Size, Type, Variant, button, label, small_icon_button},
 };
 
 /// Strict offline CSP: blocks external network requests, CDNs, frames, and plugins.
@@ -632,10 +632,10 @@ impl Surface for CanvasSurface {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(foot_icon_button(Icon::Refresh, || SharedString::from("Reload canvas")).on_press(move || {
+                .child(small_icon_button(Icon::Refresh, || SharedString::from("Reload canvas")).on_press(move || {
                     reload_nonce.update(|n| *n += 1);
                 }))
-                .child(foot_icon_button(Icon::Copy, || SharedString::from("Copy canvas HTML")).on_press(move || {
+                .child(small_icon_button(Icon::Copy, || SharedString::from("Copy canvas HTML")).on_press(move || {
                     if let Some(canvas) = host.canvas(&scope, &producer, &id) {
                         drop(set_clipboard_text(canvas.html));
                     }

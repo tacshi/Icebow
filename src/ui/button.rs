@@ -517,7 +517,7 @@ fn told(name: &'static str, about: Option<&'static str>) -> impl IntoElement {
         .child(
             about.map(|about| label(about, Type::Meta).text_pretty().text_color(|| theme().background.opacity(0.68))),
         );
-    nsh_base::tooltip().placement(Placement::Top).offset(px(6.0)).child(says)
+    nsh_base::tooltip().placement(Placement::Bottom).offset(px(6.0)).child(says)
 }
 
 pub fn message_act(
