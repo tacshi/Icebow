@@ -148,3 +148,14 @@ fn paused_failover_note_includes_reset_countdown_when_known() {
     let multi = paused_failover_note(&no_reset, 1_000.0, "Codex", 2);
     assert_eq!(multi, "Claude Code cannot work right now. The next agent picks up from what came before.");
 }
+
+#[test]
+fn session_mention_offer_subtitle_shows_computer_title_and_time() {
+    assert_eq!(
+        composer::session_offer_under("Fix CI Failure on PR", Some("RockyMac"), "4m"),
+        "RockyMac \u{00b7} Fix CI Failure on PR \u{00b7} 4m"
+    );
+    assert_eq!(composer::session_offer_under("Fix CI Failure on PR", None, "4m"), "Fix CI Failure on PR \u{00b7} 4m");
+    assert_eq!(composer::session_offer_under("", Some("ROCKYPC"), "11m"), "ROCKYPC \u{00b7} 11m");
+    assert_eq!(composer::session_offer_under("Debug Screen Recording Issue", None, ""), "Debug Screen Recording Issue");
+}

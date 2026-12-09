@@ -252,7 +252,89 @@ fn found_in(title: &str, about: &str, words: &[String]) -> Option<u8> {
 }
 
 fn about(session: &SessionSummary) -> String {
-    format!("{}\n{}", session.projects.join("\n"), session.says)
+    format!("{}\n{}\n{}", session.id.0, session.projects.join("\n"), session.says)
+}
+
+/// Priority bucket for session mentions: working (including waiting or running background tasks)
+/// before unsettled done, before settled.
+fn session_offer_tier(session: &SessionSummary) -> u8 {
+    let working = matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
+        || crate::timeline::in_background(session) > 0;
+    if working {
+        0
+    } else if !session.settled {
+        1
+    } else {
+        2
+    }
+}
+
+/// Match rank for a `@role` handle or `@prefix:` plugin source against `asked`: prefix matches rank
+/// ahead of substring/label matches.
+fn named_offer_rank(primary: &str, label: &str, asked: &str) -> Option<u8> {
+    if asked.is_empty() {
+        return Some(1);
+    }
+    let primary = primary.to_lowercase();
+    if primary.starts_with(asked) {
+        Some(0)
+    } else if primary.contains(asked) || label.to_lowercase().contains(asked) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Selects up to `limit` items from three priority-ordered buckets (`extras` = roles/plugins,
+/// `files`, `sessions`) for an empty `@` popup: keeps priority order (`roles/plugins` -> `files`
+/// -> `sessions`) while ensuring no single bucket starves the others when all have candidates.
+fn pick_empty_offers<T>(extras: Vec<T>, files: Vec<T>, sessions: Vec<T>, limit: usize) -> Vec<T> {
+    let counts = [extras.len(), files.len(), sessions.len()];
+    let mut take = [0usize; 3];
+    let mut left = limit;
+    let active = counts.iter().filter(|&&n| n > 0).count();
+    let fair = if active == 0 { 0 } else { (limit / active).max(1) };
+    for i in 0..3 {
+        let give = counts[i].min(fair).min(left);
+        take[i] = give;
+        left -= give;
+    }
+    for i in 0..3 {
+        if left == 0 {
+            break;
+        }
+        let more = (counts[i] - take[i]).min(left);
+        take[i] += more;
+        left -= more;
+    }
+    let mut out = Vec::with_capacity(limit);
+    out.extend(extras.into_iter().take(take[0]));
+    out.extend(files.into_iter().take(take[1]));
+    out.extend(sessions.into_iter().take(take[2]));
+    out
+}
+
+/// Matches an `@` query against a session's id (`w1208`) only — never its title, since titles
+/// often look alike. Accepts empty queries (listing recent sessions), `w` / `w<digits>`
+/// (`@w1208`), and numeric shorthand (`@1208`). Exact matches rank ahead of prefix matches.
+fn session_mention_rank(id: &str, asked: &str) -> Option<u8> {
+    let id = id.to_ascii_lowercase();
+    let digits = id.strip_prefix('w').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?;
+    let asked = asked.trim().to_ascii_lowercase();
+    if asked.is_empty() || asked == "w" {
+        return Some(1);
+    }
+    let wanted = asked.strip_prefix('w').unwrap_or(&asked);
+    if wanted.is_empty() || !wanted.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits == wanted {
+        Some(0)
+    } else if digits.starts_with(wanted) {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 /// `draft` with `named` in place of the `@` that asks for something at its end, or after it, and
@@ -1753,60 +1835,60 @@ impl Desk {
         }
         let draft = self.draft().get();
         let asked = typed.to_lowercase();
-        let roles: Vec<Offered> = self
+        let roles = self
             .current()
             .roles()
             .into_iter()
-            .filter(|role| {
-                asked.is_empty()
-                    || role.handle.to_lowercase().contains(&asked)
-                    || role.label.to_lowercase().contains(&asked)
-            })
-            .map(Offered::Role)
-            .collect();
-        let source_triggers: Vec<Offered> = self
+            .filter_map(|role| Some((named_offer_rank(&role.handle, &role.label, &asked)?, Offered::Role(role))));
+        let source_triggers = self
             .current()
             .settings()
             .into_iter()
             .flat_map(|s| s.plugins)
             .filter(|p| p.enabled)
             .flat_map(|p| p.sources)
-            .filter(|src| {
-                asked.is_empty()
-                    || src.prefix.to_lowercase().contains(&asked)
-                    || src.label.to_lowercase().contains(&asked)
-            })
-            .map(Offered::SourceTrigger)
-            .collect();
-        let leading: Vec<Offered> = roles.into_iter().chain(source_triggers).collect();
+            .filter_map(|src| Some((named_offer_rank(&src.prefix, &src.label, &asked)?, Offered::SourceTrigger(src))));
+        let extras: Vec<(u8, Offered)> = roles.chain(source_triggers).collect();
+        let current_home = self.current().place().home().clone();
         let pointed = self.pointed_in(&draft, self.current());
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
             let shown =
                 !listed.session.archived && listed.session.role.is_none() && !listed.host.is_open(&listed.session.id);
-            let title = listed.session.title.to_lowercase();
-            let rank = if title.starts_with(&asked) { 0 } else { 1 };
-            (!taken && shown && title.contains(&asked)).then_some(rank)
+            if taken || !shown {
+                return None;
+            }
+            session_mention_rank(&listed.session.id.0, &asked)
         };
-        // The last begun first, so that sessions at work do not move while one is being chosen.
+        // Order sessions by lifecycle tier (working -> done -> settled), preferring the current
+        // computer when filtering by id, and most recently started first within each tier.
         let mut sessions = self.sessions();
-        sessions.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
+        sessions.sort_by_key(|listed| {
+            let tier = session_offer_tier(&listed.session);
+            let elsewhere = !asked.is_empty() && listed.host.place().home() != &current_home;
+            (tier, elsewhere, std::cmp::Reverse(listed.begun()))
+        });
         let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
         let files = self.current().found(&typed).into_iter();
-        let room = OFFERED.saturating_sub(leading.len());
         if asked.is_empty() {
-            let files: Vec<Offered> = files.take(room / 2).map(Offered::File).collect();
-            let sessions =
-                sessions.take(room.saturating_sub(files.len())).map(|(_, listed)| Offered::Session(Box::new(listed)));
-            return leading.into_iter().chain(sessions).chain(files).collect();
+            let extras: Vec<Offered> = extras.into_iter().map(|(_, offered)| offered).collect();
+            let files: Vec<Offered> = files.map(Offered::File).collect();
+            let sessions: Vec<Offered> = sessions.map(|(_, listed)| Offered::Session(Box::new(listed))).collect();
+            return pick_empty_offers(extras, files, sessions, OFFERED);
         }
-        let mut all: Vec<(u8, Offered)> = sessions
-            .map(|(rank, listed)| (rank, Offered::Session(Box::new(listed))))
-            .chain(files.map(|file| (file.rank, Offered::File(file))))
+        // Within equal match quality, priority is: @roles & plugins -> files -> working -> done -> settled.
+        let mut all: Vec<((u8, u8), Offered)> = extras
+            .into_iter()
+            .map(|(rank, offered)| ((rank, 0u8), offered))
+            .chain(files.map(|file| ((file.rank, 1u8), Offered::File(file))))
+            .chain(sessions.map(|(rank, listed)| {
+                let kind = 2u8 + session_offer_tier(&listed.session);
+                ((rank, kind), Offered::Session(Box::new(listed)))
+            }))
             .collect();
-        all.sort_by_key(|(rank, _)| *rank);
-        leading.into_iter().chain(all.into_iter().map(|(_, offered)| offered).take(room)).collect()
+        all.sort_by_key(|(priority, _)| *priority);
+        all.into_iter().map(|(_, offered)| offered).take(OFFERED).collect()
     }
 
     pub(crate) fn take(&self, offered: &Offered) {
