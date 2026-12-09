@@ -30,7 +30,7 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
     sessions.live().get(&session).unwrap().asks.send(Ask::Stop).unwrap();
     assert!(matches!(received.try_recv(), Ok(Ask::Stop)));
     drop(host);
-    std::fs::remove_dir_all(home).unwrap();
+    let _ = std::fs::remove_dir_all(home);
 }
 
 fn helper_summary() -> SessionSummary {

@@ -271,8 +271,19 @@ impl HostBridge for FakeBridge {
     }
 }
 
+fn allow_unsandboxed_plugins_on_unsupported_os() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| unsafe {
+            std::env::set_var(sandbox::SANDBOX_ENV, "off");
+        });
+    }
+}
+
 #[tokio::test]
 async fn subprocess_plugin_handles_reentrant_callbacks_interceptors_outbox_and_sandbox() {
+    allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("alton-plugin-mgr-p2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let src = tmp.join("src-echo");
@@ -407,6 +418,7 @@ rl.on('line', async (line) => {
 
 #[tokio::test]
 async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_context() {
+    allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("alton-repo-mem-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let repo_mem_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -484,6 +496,7 @@ async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_conte
 
 #[tokio::test]
 async fn worktree_spawn_interceptors_enforce_plugin_prefix_and_breaker_only_counts_transport_crashes() {
+    allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("alton-breaker-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let src = tmp.join("src-flaky");
@@ -604,6 +617,7 @@ rl.on('line', (line) => {
 
 #[tokio::test]
 async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_links_config_and_secrets() {
+    allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("alton-phase3-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -683,6 +697,7 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
 
 #[tokio::test]
 async fn ops_pulse_schedules_scoped_quotas_openers_mcp_camel_case_and_toctou_staging() {
+    allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("alton-phase4-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

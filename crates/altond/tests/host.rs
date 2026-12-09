@@ -60,6 +60,7 @@ fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
     device.send("Look around", &[], None, None);
     let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
     assert!(device.send("Then tidy up", &[], Some(&session), None));
+    sessions_when(&updates, |sessions| sessions[0].held.len() == 1);
     assert!(device.send("And sweep", &[], Some(&session), None));
     let held = sessions_when(&updates, |sessions| sessions[0].held.len() == 2)[0].held.clone();
     assert_eq!(held.iter().map(|held| held.text.as_str()).collect::<Vec<_>>(), ["Then tidy up", "And sweep"]);

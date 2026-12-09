@@ -119,13 +119,18 @@ fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forget
     ended(&updates, &session, SessionState::Done);
 
     assert!(device.ask(Call::Fork { session: session.clone(), before: Some(said) }));
-    let fork = until(&updates, |update| match update {
-        Update::Started(fork) => Some(fork.clone()),
-        Update::Refused(why) => panic!("the fork was refused: {why}"),
-        _ => None,
+    let mut fork_id: Option<SessionId> = None;
+    let mut latest: Vec<SessionSummary> = Vec::new();
+    let (fork, forked) = until(&updates, |update| {
+        match update {
+            Update::Started(fork) => fork_id = Some(fork.clone()),
+            Update::Refused(why) => panic!("the fork was refused: {why}"),
+            Update::Sessions(sessions) => latest = sessions.clone(),
+            _ => {}
+        }
+        let id = fork_id.as_ref()?;
+        latest.iter().find(|known| known.id == *id).cloned().map(|summary| (id.clone(), summary))
     });
-    let both = sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == fork));
-    let forked = both.iter().find(|known| known.id == fork).unwrap();
     assert_eq!((forked.title.as_str(), forked.state, forked.forks), ("First", SessionState::Done, true));
     let copied = steps_of(&updates, &fork, |steps| steps.iter().any(|step| step.by == By::Answer));
     assert!(copied.iter().all(|step| step.by != By::Person), "only what came before Second: {copied:?}");
@@ -741,9 +746,25 @@ fn keeping_the_agent_planning_ends_its_turn_and_the_session_rests_in_plan_mode()
     let (_home, _host, device, updates, storefront) = bench("plan-kept");
     let (session, plan) = propose(&device, &updates, &storefront);
     assert!(device.choose(&session, &plan.id, "reject"));
-    let steps = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.by == By::Moment));
+    let mut moment_steps: Option<Vec<Step>> = None;
+    let mut rested: Option<SessionSummary> = None;
+    until(&updates, |update| {
+        match update {
+            Update::Steps { session: of, steps } if *of == session && steps.iter().any(|s| s.by == By::Moment) => {
+                moment_steps = Some(steps.clone());
+            }
+            Update::Sessions(sessions) => {
+                if let Some(found) = sessions.iter().find(|s| s.id == session && s.state == SessionState::Done) {
+                    rested = Some(found.clone());
+                }
+            }
+            _ => {}
+        }
+        (moment_steps.is_some() && rested.is_some()).then_some(())
+    });
+    let steps = moment_steps.unwrap();
     assert!(steps.iter().any(|step| step.text == "You chose \u{201c}No, keep planning\u{201d}"), "{steps:?}");
-    let rests = ended(&updates, &session, SessionState::Done);
+    let rests = rested.unwrap();
     assert_eq!(rests.request, None);
     assert_eq!(rests.chosen.iter().map(|chosen| chosen.value.as_str()).collect::<Vec<_>>(), ["plan"]);
     device.send("Look again", &[], Some(&session), None);
@@ -1094,8 +1115,17 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
     .unwrap();
     connected(&updates);
     device.send("Anything", &[], None, None);
-    let session = started(&updates);
-    let says = ended(&updates, &session, SessionState::Stopped).says;
+    let mut missing_id: Option<SessionId> = None;
+    let mut latest: Vec<SessionSummary> = Vec::new();
+    let says = until(&updates, |update| {
+        match update {
+            Update::Started(id) => missing_id = Some(id.clone()),
+            Update::Sessions(sessions) => latest = sessions.clone(),
+            _ => {}
+        }
+        let id = missing_id.as_ref()?;
+        latest.iter().find(|s| s.id == *id && s.state == SessionState::Stopped).map(|s| s.says.clone())
+    });
     assert!(says.starts_with("`no-such-agent-program` could not be started"), "{says}");
 }
 

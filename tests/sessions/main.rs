@@ -6,7 +6,6 @@ use std::{
 
 use altond::{Config, Program, Running};
 use nsh_engine::{Bounds, EngineConfig, Points, Root, Size};
-use nsh_testing::Headless;
 
 mod accessible;
 mod asking;
@@ -24,6 +23,35 @@ mod terminal;
 mod welcome;
 
 const GONE: Duration = Duration::from_secs(3);
+const WAIT: Duration = Duration::from_secs(20);
+
+/// Wraps [`nsh_testing::Headless`] with a 20s default `wait_for` timeout so git/worktree-heavy
+/// flows don't time out prematurely on slower Windows subprocess launches.
+struct Headless(nsh_testing::Headless);
+
+impl Headless {
+    fn start(config: EngineConfig) -> std::io::Result<Self> {
+        nsh_testing::Headless::start(config).map(Self)
+    }
+
+    fn wait_for(&mut self, selector: &str) -> Result<(), String> {
+        self.0.wait_for_within(selector, WAIT)
+    }
+}
+
+impl std::ops::Deref for Headless {
+    type Target = nsh_testing::Headless;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Headless {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -1098,7 +1126,7 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("id:stage >> id:changes-view")?;
     app.wait_for("id:stage >> id:changes-file-stepper")?;
     app.wait_for("2 files · tide-tables")?;
-    app.wait_for("text:/^Side by side$/")?;
+    app.wait_for("label:Side by side")?;
     // Docked mode wraps by default; toggling off and back on works cleanly.
     app.wait_for("label:Turn off line wrap")?;
     app.press("label:Turn off line wrap")?;
@@ -1106,7 +1134,7 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.press("label:Wrap long lines")?;
     app.wait_for("label:Turn off line wrap")?;
     app.wait_for("text:/tides\\.csv/")?;
-    app.press("text:/^Side by side$/")?;
+    app.press("label:Side by side")?;
     app.wait_for("text:/tides\\.csv/")?;
     // Expanding to Full restores the file tree sidebar.
     app.press("id:stage >> label:Fill the window")?;
@@ -1151,7 +1179,7 @@ fn changes_supports_non_wrap_and_fullscreen_on_touch() -> Result<(), String> {
     app.press("label:Changes, 2 files")?;
     app.wait_for_gone("id:results", GONE)?;
     app.wait_for("id:stage >> id:changes-view")?;
-    app.wait_for("text:/^Side by side$/")?;
+    app.wait_for("label:Side by side")?;
     app.wait_for("label:Turn off line wrap")?;
     app.press("label:Turn off line wrap")?;
     app.wait_for("label:Wrap long lines")?;

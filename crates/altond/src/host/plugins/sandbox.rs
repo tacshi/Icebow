@@ -508,7 +508,10 @@ mod tests {
         assert!(bwrap_args.iter().any(|a| a.contains("alton-home")), "Linux bwrap must mask alton_home");
         assert!(bwrap_args.iter().any(|a| a.contains(".ssh")), "Linux bwrap must mask ~/.ssh");
         assert!(bwrap_args.iter().any(|a| a.contains(".netrc")), "Linux bwrap must mask ~/.netrc");
-        assert!(bwrap_args.iter().any(|a| a.ends_with("/bus")), "Linux bwrap must mask D-Bus session bus");
+        assert!(
+            bwrap_args.iter().any(|a| Path::new(a).file_name() == Some(std::ffi::OsStr::new("bus"))),
+            "Linux bwrap must mask D-Bus session bus"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

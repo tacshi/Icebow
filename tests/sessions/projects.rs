@@ -53,7 +53,7 @@ fn projects_whose_names_give_the_same_hue_wear_colours_of_their_own_on_a_compute
 }
 
 /// The colours of the letters of Alton's mark and of Leaflet's, in the Line's list of where to work.
-fn marks(app: &mut nsh_testing::Headless) -> Result<(u32, u32), String> {
+fn marks(app: &mut Headless) -> Result<(u32, u32), String> {
     app.wait_for("Nothing here yet")?;
     compose(app)?;
     app.wait_for("label:/^Where: /")?;
