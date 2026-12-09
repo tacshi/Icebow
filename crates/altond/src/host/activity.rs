@@ -44,6 +44,11 @@ impl Activity {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).current.clone()
     }
 
+    /// Recomputes live activity immediately and broadcasts if anything changed.
+    pub(super) fn refresh_now(&self) {
+        self.refresh(Instant::now());
+    }
+
     /// Records a remote screen look/click/type/key action on this computer from `device`.
     /// This only updates live activity visibility and never acquires a claim on the screen resource.
     pub(super) fn note_screen(&self, device: Option<&DeviceId>) {

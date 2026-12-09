@@ -253,6 +253,11 @@ impl Asking {
             && let Some(asking) = asked.get_mut(session)
         {
             asking.after = After::Rests(says.to_owned());
+            let (_, event) = self.shared.store().release(session, None)?;
+            drop(asked);
+            if let Some(event) = event {
+                self.shared.tell(Change::Shell(event));
+            }
             return Ok(Ended::Asks);
         }
         asked.remove(session);

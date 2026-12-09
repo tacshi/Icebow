@@ -4,6 +4,7 @@
 //! the agent opened once the agent ends.
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
@@ -87,10 +88,16 @@ impl Browser {
     }
 
     /// Closes every browser the agent opened, under any name, then removes the namespace's folder,
-    /// where agent-browser leaves a lock file for each. Not when closing failed: a browser still
-    /// running there would be out of reach until agent-browser closes it itself, after an idle hour.
-    /// A namespace never used stays as it was: agent-browser makes nothing for it.
+    /// where agent-browser leaves lock and target files for each. Not when closing failed: a
+    /// browser still running there would be out of reach until agent-browser closes it itself,
+    /// after an idle hour. A namespace never used stays as it was: agent-browser makes nothing
+    /// for it, so closing skips spawning agent-browser altogether.
     pub(crate) async fn close(&self) {
+        if let Some(folder) = &self.folder
+            && !folder.exists()
+        {
+            return;
+        }
         let mut closing = Command::new(&self.program);
         closing.args(["--namespace", &self.namespace, "close", "--all"]);
         closing.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
@@ -102,7 +109,7 @@ impl Browser {
         }
     }
 
-    /// Sessions on this host that currently have an active `agent-browser` namespace folder.
+    /// Sessions on this host that currently have a live `agent-browser` daemon.
     pub(crate) fn active_sessions() -> Vec<SessionId> {
         let Some(root) = sockets(|name| std::env::var_os(name), home_dir().as_deref()) else {
             return Vec::new();
@@ -111,7 +118,7 @@ impl Browser {
     }
 }
 
-/// Sessions with non-empty `alton-<id>` folders under `namespaces`.
+/// Sessions with a live `agent-browser` daemon in their `alton-<id>` folder under `namespaces`.
 fn active_sessions_in(namespaces: &Path) -> Vec<SessionId> {
     let Ok(entries) = std::fs::read_dir(namespaces) else {
         return Vec::new();
@@ -125,13 +132,69 @@ fn active_sessions_in(namespaces: &Path) -> Vec<SessionId> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let Some(id) = name.strip_prefix("alton-").filter(|id| !id.is_empty()) else { continue };
-        let has_files = std::fs::read_dir(entry.path()).ok().is_some_and(|mut inside| inside.next().is_some());
-        if has_files {
+        if has_live_browser(&entry.path()) {
             sessions.push(SessionId(id.to_owned()));
         }
     }
     sessions.sort_by(|a, b| a.0.cmp(&b.0));
     sessions
+}
+
+/// Whether `namespace_dir` holds at least one live `agent-browser` daemon.
+fn has_live_browser(namespace_dir: &Path) -> bool {
+    dir_has_live_browser(&namespace_dir.join("run")) || dir_has_live_browser(namespace_dir)
+}
+
+/// Whether `dir` holds a live `agent-browser` daemon marker.
+///
+/// `agent-browser` removes `.pid`, `.sock` (Unix), and `.port` (Windows) on `close`, but leaves
+/// `.lock` and `.target` files behind in `run/`. Only live daemon markers count, and when a
+/// `.pid` file is present for a session stem its process must still be alive so a crashed daemon
+/// does not leave the indicator stuck.
+fn dir_has_live_browser(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut pids: HashMap<OsString, bool> = HashMap::new();
+    let mut endpoints: Vec<OsString> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else { continue };
+        let Some(stem) = path.file_stem() else { continue };
+        match ext {
+            "pid" => {
+                let alive = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|raw| raw.trim().parse::<u32>().ok())
+                    .is_some_and(pid_is_alive);
+                pids.insert(stem.to_os_string(), alive);
+            }
+            "sock" | "port" => endpoints.push(stem.to_os_string()),
+            _ => {}
+        }
+    }
+    if pids.values().any(|&alive| alive) {
+        return true;
+    }
+    endpoints.iter().any(|stem| !pids.contains_key(stem))
+}
+
+#[cfg(unix)]
+fn pid_is_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks process existence without delivering a signal.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn pid_is_alive(pid: u32) -> bool {
+    pid > 0
 }
 
 impl Kept {
@@ -305,16 +368,62 @@ mod tests {
     }
 
     #[test]
-    fn active_sessions_lists_only_non_empty_alton_namespaces() {
+    fn active_sessions_lists_only_live_alton_namespaces() {
         let root = std::env::temp_dir().join(format!("alton-browser-active-{}", std::process::id()));
-        let namespaces = root.join("namespaces");
-        std::fs::create_dir_all(namespaces.join("alton-w9/run")).unwrap();
-        std::fs::create_dir_all(namespaces.join("alton-w2/run")).unwrap();
-        std::fs::create_dir_all(namespaces.join("alton-empty")).unwrap();
-        std::fs::create_dir_all(namespaces.join("other-tool/run")).unwrap();
-        std::fs::write(namespaces.join("alton-w9/run/default.lock"), "").unwrap();
-        std::fs::write(namespaces.join("alton-w2/run/default.sock"), "").unwrap();
-        assert_eq!(active_sessions_in(&namespaces), vec![SessionId("w2".to_owned()), SessionId("w9".to_owned())]);
         let _ = std::fs::remove_dir_all(&root);
+        let namespaces = root.join("namespaces");
+        std::fs::create_dir_all(namespaces.join("alton-w2/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("alton-w3/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("alton-w4/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("alton-w9/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("alton-empty/run")).unwrap();
+        std::fs::create_dir_all(namespaces.join("other-tool/run")).unwrap();
+
+        // Live Unix socket without pid file -> active.
+        std::fs::write(namespaces.join("alton-w2/run/default.sock"), "").unwrap();
+        // Live Windows port file -> active.
+        std::fs::write(namespaces.join("alton-w3/run/default.port"), "9222").unwrap();
+        // Live daemon with current process PID -> active.
+        std::fs::write(namespaces.join("alton-w4/run/default.pid"), format!("{}\n", std::process::id())).unwrap();
+        // Closed browser leaves .lock and .target behind -> NOT active.
+        std::fs::write(namespaces.join("alton-w9/run/default.lock"), "").unwrap();
+        std::fs::write(namespaces.join("alton-w9/run/default.target"), "about:blank").unwrap();
+        // Non-Alton namespace -> ignored.
+        std::fs::write(namespaces.join("other-tool/run/default.sock"), "").unwrap();
+
+        #[cfg(unix)]
+        {
+            // Crashed daemon: .sock + .pid for a dead process -> NOT active.
+            std::fs::create_dir_all(namespaces.join("alton-w10/run")).unwrap();
+            std::fs::write(namespaces.join("alton-w10/run/default.sock"), "").unwrap();
+            std::fs::write(namespaces.join("alton-w10/run/default.pid"), "99999999\n").unwrap();
+        }
+
+        assert_eq!(
+            active_sessions_in(&namespaces),
+            vec![SessionId("w2".to_owned()), SessionId("w3".to_owned()), SessionId("w4".to_owned())]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_skips_spawning_when_namespace_was_never_used() {
+        let sockets = std::env::temp_dir().join(format!("alton-browser-unused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sockets);
+        std::fs::create_dir_all(&sockets).unwrap();
+        let marker = sockets.join("ran");
+        let script = sockets.join("fake-agent-browser");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let session = SessionId("w8".to_owned());
+        let browser = Browser::new(script, &session, None, false, Kept::default(), Some(sockets.clone()));
+        browser.close().await;
+        assert!(!marker.exists(), "unused namespace must not spawn agent-browser");
+        let _ = std::fs::remove_dir_all(&sockets);
     }
 }

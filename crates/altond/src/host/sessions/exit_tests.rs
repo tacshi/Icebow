@@ -208,3 +208,40 @@ fn context_disables_github_and_remote_job_tools_only_when_unavailable() {
     assert_eq!(dup.iter().filter(|name| name.as_str() == "link_github_item").count(), 1);
     assert_eq!(dup.iter().filter(|name| name.as_str() == "run_on_computer").count(), 1);
 }
+
+#[tokio::test]
+async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
+    let home = std::env::temp_dir().join(format!("alton-end-asks-claim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("Claim release", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let claimed = host.claim(&session, "the browser", "Checking checkout", 1, &[]).await.unwrap();
+    assert!(claimed.contains("is yours"), "{claimed}");
+    assert_eq!(sessions.store().claims().unwrap().len(), 1);
+
+    let request = Request {
+        id: "req-1".into(),
+        title: "Continue?".into(),
+        what: None,
+        details: Vec::new(),
+        plan: None,
+        choices: vec![alton_proto::Choice {
+            id: "yes".into(),
+            name: "Yes".into(),
+            kind: ChoiceKind::AllowOnce,
+        }],
+        questions: Vec::new(),
+        errand: None,
+    };
+    let _answered = sessions.raise(&session, request).unwrap();
+    let ended = sessions.asking.end(&session, SessionState::Done, "Done.").unwrap();
+    assert!(matches!(ended, Ended::Asks));
+    assert!(sessions.store().claims().unwrap().is_empty(), "claims must be released when the turn ends");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}

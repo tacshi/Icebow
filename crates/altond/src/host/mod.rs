@@ -378,19 +378,20 @@ impl Host {
         let (plugins, plugin_bridge) = open_plugins_with_bridge(home, &shared)?;
         setup.attach_plugins(plugins.clone());
         results.attach_plugins(plugins.clone());
+        let activity = Activity::new(shared.clone());
         let sessions = Sessions::open(
             shared.clone(),
             setup.clone(),
             results.clone(),
             ci.clone(),
             plugins.clone(),
+            activity.clone(),
             pace,
             tool,
             terminals,
         )?;
         let _ = plugin_bridge.sessions.set(Arc::downgrade(&sessions));
         let claims = Claims::new(shared.clone(), sessions.clone());
-        let activity = Activity::new(shared.clone());
         let pushes = Pushes::new(shared.clone(), pushes::service());
         let asking = AtomicBool::new(false);
         Ok(Arc::new(Self {
