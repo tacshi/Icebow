@@ -439,7 +439,7 @@ pub(super) fn trunk_base(folder: &Path) -> Option<String> {
 }
 
 const FETCHES_FOR: Duration = Duration::from_secs(10);
-const LOOKS_FOR: Duration = Duration::from_secs(3);
+const LOOKS_FOR: Duration = Duration::from_secs(10);
 
 /// What a project's repository says about its branches, to choose where a new session's work goes:
 /// the branch checked out, the trunk, the branches to carry on and the open pull requests. The

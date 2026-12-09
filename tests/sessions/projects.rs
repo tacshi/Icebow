@@ -53,7 +53,7 @@ fn projects_whose_names_give_the_same_hue_wear_colours_of_their_own_on_a_compute
 }
 
 /// The colours of the letters of Alton's mark and of Leaflet's, in the Line's list of where to work.
-fn marks(app: &mut nsh_testing::Headless) -> Result<(u32, u32), String> {
+fn marks(app: &mut Headless) -> Result<(u32, u32), String> {
     app.wait_for("Nothing here yet")?;
     compose(app)?;
     app.wait_for("label:/^Where: /")?;
@@ -113,7 +113,7 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:/^Runs in tide-tables, branch alton.w[0-9]+$/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch w[0-9]+$/")?;
     let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
     let session = worktrees.flatten().next().expect("the session's worktree").path();
     let started = git(&session.join("tide-tables"), &["rev-parse", "HEAD"]);
@@ -168,7 +168,7 @@ fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() 
     app.press_key("Escape")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:/^Runs in tide-tables, branch alton.w[0-9]+$/")?;
+    app.wait_for("label:/^Runs in tide-tables, branch w[0-9]+$/")?;
     let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
     let session = worktrees.flatten().next().expect("the session's worktree").path();
     git(&session.join("tide-tables"), &["branch", "--move", "tide-fix"]);

@@ -581,6 +581,7 @@ mod tests {
                 role: None,
                 role_hooks_muted: false,
                 pinned: false,
+                context_usage: None,
             })
             .collect();
         sessions[13].state = SessionState::Waiting;

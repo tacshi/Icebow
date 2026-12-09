@@ -8,10 +8,10 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
     app.wait_for("text:/^Saved to Downloads$/")?;
-    assert!(!app.screen().enabled("text:/^Save$/")?);
+    assert!(!app.screen().enabled("text:/^Save$/ >> nth=0")?);
     app.clear("label:Computer name")?;
     app.type_text("label:Computer name", "The studio Mac")?;
-    app.press("text:/^Save$/")?;
+    app.press("text:/^Save$/ >> nth=0")?;
     app.press("text:/^Appearance$/")?;
     app.wait_for("text:/^Light or dark$/")?;
     app.press("text:/^Dark$/")?;

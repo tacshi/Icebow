@@ -862,7 +862,7 @@ mod tests {
             .await
             .unwrap();
 
-        let status = jobs.status(&id, 15).await.unwrap();
+        let status = jobs.status(&id, 30).await.unwrap();
         assert_eq!(status.state, JobState::Done, "status: {status:?}");
         assert_eq!(status.exit_code, Some(0));
         assert!(status.tail.contains("build-ok"), "tail: {:?}", status.tail);

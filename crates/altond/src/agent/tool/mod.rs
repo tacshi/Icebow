@@ -1837,6 +1837,7 @@ mod tests {
                 READ_ROLE_RESULT,
                 LIST_ROLE_CONFIGS,
                 CONFIGURE_ROLE,
+                PROPOSE_PLUGIN,
             ]
         );
         let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
@@ -2254,6 +2255,7 @@ mod tests {
             role: None,
             role_hooks_muted: false,
             pinned: false,
+            context_usage: None,
         };
         let done_session = SessionSummary {
             id: SessionId("w2".into()),

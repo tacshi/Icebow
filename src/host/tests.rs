@@ -217,15 +217,6 @@ fn optimistic_start_keeps_one_stable_page_identity_through_started_and_sessions_
 }
 
 #[test]
-fn open_branch_strips_legacy_worktree_prefixes_while_preserving_plain_id_and_custom_branches() {
-    assert_eq!(send::normalize_open_branch("w1198", "w1198".into()), "w1198");
-    assert_eq!(send::normalize_open_branch("w1198", "wt/w1198".into()), "w1198");
-    assert_eq!(send::normalize_open_branch("w159", "alton/w159".into()), "w159");
-    assert_eq!(send::normalize_open_branch("w1200", "fix/oauth".into()), "fix/oauth");
-    assert_eq!(send::normalize_open_branch("w1198", "wt/w1199".into()), "wt/w1199");
-}
-
-#[test]
 fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_join() {
     let pc = Device { id: DeviceId("pc".into()), name: "ROCKYPC".into(), added_ms: 1, here: true };
     let prev = vec![pc.clone()];

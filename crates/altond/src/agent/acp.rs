@@ -715,6 +715,9 @@ struct Pending {
     /// The agent's own choice that allows what it asks this once, which Alton's "allow all while
     /// it plans" comes to.
     allows: Option<Value>,
+    /// Whether this request is a plan approval card (rejecting it cancels the turn normally so the
+    /// session rests in plan mode).
+    is_plan: bool,
 }
 
 impl Pending {
@@ -1175,6 +1178,9 @@ struct Runner<F> {
     read_only_denied: Option<String>,
     /// Number of automatic read-only continuations already issued in the active turn.
     read_only_continuations: u8,
+    /// Whether the person answered a plan approval card during the active turn (a rejected plan
+    /// ends with `stopReason: "cancelled"` and no prose, which should finish cleanly in plan mode).
+    plan_answered: bool,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -1257,6 +1263,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.stopping = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
+        self.plan_answered = false;
         self.tool_calls.clear();
         match std::mem::replace(&mut self.doing, Doing::Idle) {
             Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
@@ -1307,6 +1314,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.cancelling_guesser = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
+        self.plan_answered = false;
         self.tool_calls.clear();
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
@@ -1520,6 +1528,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.stopping = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
+        self.plan_answered = false;
         self.tool_calls.clear();
         self.start.words.clear();
         self.doing =
@@ -1799,7 +1808,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             always::offer(params, &mut request)
         };
         let allows = shape::allow_once(params).cloned();
-        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None, always, allows });
+        let is_plan = request.plan.is_some();
+        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None, always, allows, is_plan });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -1829,6 +1839,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             form: Some(form),
             always: None,
             allows: None,
+            is_plan: false,
         });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
@@ -1893,7 +1904,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (self.did)(*turn, Did::ContextUsage(usage));
                 }
                 *asked = None;
-                let empty_reply = speaking.seen.message().trim().is_empty() && speaking.proposed.is_none();
+                let plan_answered = std::mem::take(&mut self.plan_answered);
+                let empty_reply =
+                    speaking.seen.message().trim().is_empty() && speaking.proposed.is_none() && !plan_answered;
                 if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
                     let turn = *turn;
                     match decide_empty_prompt_end(
@@ -2281,8 +2294,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Ask::Answer { request, choice } => {
                 self.allowed_while_planning |= choice == shape::ALLOW_WHILE_PLANNING;
-                let offered = self.pending.iter().find(|pending| pending.request == request);
-                let offered = offered.and_then(|pending| pending.always.as_ref());
+                let pending = self.pending.iter().find(|pending| pending.request == request);
+                if pending.is_some_and(|pending| pending.is_plan) {
+                    self.plan_answered = true;
+                }
+                let offered = pending.and_then(|pending| pending.always.as_ref());
                 if let Some(allowed) = offered.and_then(|offered| self.allowed.chose(offered, &choice)) {
                     (self.did)(self.last, Did::Allowed(allowed));
                 }
@@ -2564,6 +2580,7 @@ pub(super) async fn run(
         cancelling_guesser: None,
         read_only_denied: None,
         read_only_continuations: 0,
+        plan_answered: false,
     };
     if let Err(why) = runner.go(&mut asks).await {
         let did = match unable(&why) {

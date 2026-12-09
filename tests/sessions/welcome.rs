@@ -13,20 +13,24 @@ fn write_claude_session(
     let claude_dir = apps.join(".claude").join("projects").join(slug);
     std::fs::create_dir_all(&claude_dir).unwrap();
     let claude_file = claude_dir.join(format!("{id}.jsonl"));
-    std::fs::write(
-        &claude_file,
-        format!(
-            concat!(
-                "{{\"type\":\"ai-title\",\"aiTitle\":\"{}\"}}\n",
-                "{{\"type\":\"user\",\"cwd\":\"{}\",\"entrypoint\":\"cli\",\"timestamp\":\"2026-12-03T09:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
-                "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-03T09:01:00.000Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"A race in setup.\"}}]}}}}\n",
-            ),
-            title,
-            cwd.display(),
-            prompt,
-        ),
-    )
-    .unwrap();
+    let lines = [
+        serde_json::json!({ "type": "ai-title", "aiTitle": title }).to_string(),
+        serde_json::json!({
+            "type": "user",
+            "cwd": cwd.to_string_lossy(),
+            "entrypoint": "cli",
+            "timestamp": "2026-12-03T09:00:00.000Z",
+            "message": { "role": "user", "content": prompt },
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-03T09:01:00.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "A race in setup." }] },
+        })
+        .to_string(),
+    ];
+    std::fs::write(&claude_file, format!("{}\n", lines.join("\n"))).unwrap();
     let then = std::time::SystemTime::now() - Duration::from_secs(3600);
     std::fs::File::options().write(true).open(&claude_file).unwrap().set_modified(then).unwrap();
 }
@@ -42,7 +46,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
     std::fs::create_dir_all(&project).unwrap();
     write_claude_session(
         &apps,
-        &project.to_string_lossy().replace('/', "-"),
+        &project.to_string_lossy().replace(['/', '\\', ':'], "-"),
         "t1",
         &project,
         "Fix the flaky tide test",

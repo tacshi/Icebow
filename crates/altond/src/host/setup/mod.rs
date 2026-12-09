@@ -416,13 +416,11 @@ impl Setup {
             if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
                 continue;
             }
-            let decoded = raw_words.as_deref().and_then(told::decode_changed);
-            let emptied = raw_words.is_some() && decoded.is_none();
-            let (yours, from) = match decoded {
+            let (yours, from) = match raw_words.as_deref().and_then(told::decode_changed) {
                 Some((w, f)) => (Some(w), f),
                 None => (None, String::new()),
             };
-            let off = raw_off.is_some() || emptied;
+            let off = raw_off.is_some();
             let deleted = raw_deleted.is_some();
             let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
             instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });

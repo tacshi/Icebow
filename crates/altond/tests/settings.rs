@@ -1622,7 +1622,15 @@ mod roles {
         assert!(client.does(Call::SaveRole { handle: "reviewer".into(), role: Some(reviewer) }));
         assert!(client.does(Call::SaveRole { handle: "brainstormer".into(), role: Some(brainstormer) }));
         until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().filter(|r| !r.hooks.is_empty()).count() == 2 => Some(()),
+            Update::Settings(s)
+                if s.roles
+                    .iter()
+                    .filter(|r| matches!(r.handle.as_str(), "reviewer" | "brainstormer") && !r.hooks.is_empty())
+                    .count()
+                    == 2 =>
+            {
+                Some(())
+            }
             _ => None,
         });
 

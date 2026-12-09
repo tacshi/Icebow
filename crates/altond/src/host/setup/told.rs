@@ -155,11 +155,12 @@ impl Theirs {
         own: String,
         file: String,
     ) -> Self {
-        let read = |(id, kept): (String, String)| Some((id, serde_json::from_str::<Changed>(&kept).ok()?));
-        let (changed, emptied): (HashMap<_, _>, HashMap<_, _>) =
-            changed.into_iter().filter_map(read).partition(|(_, changed)| !changed.words.trim().is_empty());
-        // Words emptied before pieces could be turned off said nothing, as off does now.
-        let off = off.into_iter().chain(emptied.into_keys()).collect();
+        let read = |(id, kept): (String, String)| {
+            let changed = serde_json::from_str::<Changed>(&kept).ok()?;
+            (!changed.words.trim().is_empty()).then_some((id, changed))
+        };
+        let changed = changed.into_iter().filter_map(read).collect();
+        let off = off.into_iter().collect();
         let deleted = deleted.into_iter().collect();
         Self { changed, off, deleted, own, file }
     }
@@ -427,14 +428,6 @@ mod tests {
         assert!(!told.contains("link_github_item"), "a removed github template is not told: {told}");
         assert!(told.contains(words("handing")), "what Alton's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
-    }
-
-    #[test]
-    fn words_emptied_before_pieces_could_be_turned_off_turn_it_off() {
-        let emptied = serde_json::to_string(&Changed { words: String::new(), from: words("pictures").into() }).unwrap();
-        let theirs = Theirs::from_kept([("pictures".to_owned(), emptied)], [], [], String::new(), String::new());
-        let pictures = theirs.listed(Path::new("/alton"), "").into_iter().find(|piece| piece.id == "pictures").unwrap();
-        assert!(pictures.off && !pictures.deleted && pictures.yours.is_none());
     }
 
     #[test]

@@ -20,6 +20,10 @@ fn repo_plugin_dir(name: &str) -> PathBuf {
 
 #[test]
 fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    unsafe {
+        std::env::set_var("ALTON_PLUGIN_SANDBOX", "off");
+    }
     // Suppress Node v26 experimental sqlite stderr banner so trouble stays empty on clean runs.
     let home = std::env::temp_dir().join(format!("altond-plugins-it-{}", std::process::id()));
     let ext_dir = std::env::temp_dir().join(format!("altond-plugins-ext-{}", std::process::id()));

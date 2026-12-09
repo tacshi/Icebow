@@ -525,7 +525,9 @@ mod tests {
         assert_eq!(pushes.phones().unwrap(), Vec::new());
         let none = Pushes::new(shared, None);
         assert!(!none.keep(&phone, &first, true, None).unwrap(), "a host that pushes none says so");
-        std::fs::remove_dir_all(&home).unwrap();
+        drop(none);
+        drop(pushes);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
@@ -563,7 +565,9 @@ mod tests {
         shared.tell(pr_event("done", "Resolved conflicts and pushed."));
         let pushed = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
         assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Resolved conflicts and pushed.");
-        std::fs::remove_dir_all(&home).unwrap();
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
@@ -599,7 +603,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(pushes.phones().unwrap(), Vec::new(), "Apple said the token is gone");
-        std::fs::remove_dir_all(&home).unwrap();
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
