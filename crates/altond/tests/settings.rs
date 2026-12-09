@@ -272,10 +272,10 @@ fn the_persons_words_reach_each_new_session_in_place_of_altons_and_after_them() 
     assert_eq!(back.own_words, "Answer in French.");
     // Removing a template hides it from agents; restoring brings it back in Alton's default words.
     assert!(own.does(set("instruction-deleted:pictures", "true")));
-    assert!(own.does(set("instruction-deleted:dev-servers", "true")));
+    assert!(own.does(set("instruction-deleted:tools", "true")));
     let removed = settings_where(&updates, |settings| {
         settings.instructions.iter().any(|p| p.id == "pictures" && p.deleted)
-            && settings.instructions.iter().any(|p| p.id == "dev-servers" && p.deleted)
+            && settings.instructions.iter().any(|p| p.id == "tools" && p.deleted)
     });
     assert!(removed.instructions.iter().find(|p| p.id == "pictures").unwrap().deleted);
     assert!(own.does(set("instruction-deleted:handing", "true")));
