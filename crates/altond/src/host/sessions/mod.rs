@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
+    activity::Activity,
     asking::{Answer, Asking, CallerAnswer, CallerSink, Ended, Given},
     git::{ci_watch::CiWatch, github_db, landings::Landings},
     plugins::PluginManager,
@@ -172,6 +173,7 @@ pub(super) struct Sessions {
     results: Arc<Results>,
     ci: Arc<CiWatch>,
     plugins: Arc<PluginManager>,
+    activity: Arc<Activity>,
     landings: Arc<Landings>,
     live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
@@ -196,6 +198,7 @@ impl Sessions {
         results: Arc<Results>,
         ci: Arc<CiWatch>,
         plugins: Arc<PluginManager>,
+        activity: Arc<Activity>,
         pace: Duration,
         tool: Option<Program>,
         terminals: Arc<Terminals>,
@@ -209,6 +212,7 @@ impl Sessions {
             results,
             ci,
             plugins,
+            activity,
             live: Mutex::new(HashMap::new()),
             starts: AtomicU64::new(0),
             pace,
@@ -1300,12 +1304,16 @@ impl Sessions {
         if own {
             let _ = self.keep_tasks(&session, &[]);
             self.ci.forget(&session);
+            if let Ok((_, Some(event))) = self.store().release(&session, None) {
+                self.tell(Change::Shell(event));
+            }
         }
         // The browsers go with their agent, also when archiving ended the agent, but stay for a
         // newer agent of the session. They go before the worktrees: on Windows, a browser started
         // in one keeps it from being removed.
         if let Some(browser) = browser.filter(|_| !replaced) {
             browser.close().await;
+            self.activity.refresh_now();
         }
         if !replaced && self.store().is_settled_or_archived(&session).unwrap_or(false) {
             Self::tidy_session(self.clone(), session, true).await;
@@ -1320,6 +1328,7 @@ impl Sessions {
         start: Start,
         mut asked: mpsc::UnboundedReceiver<Ask>,
     ) {
+        let browser = start.browser.clone();
         let (to_agent, asks) = mpsc::unbounded_channel();
         let mut to_agent = Some(to_agent);
         let (reports, mut reported) = mpsc::unbounded_channel();
@@ -1395,6 +1404,10 @@ impl Sessions {
                         }
                         self.did(session, id, turn, did);
                         if ended {
+                            if let Some(browser) = &browser {
+                                browser.close().await;
+                                self.activity.refresh_now();
+                            }
                             self.ci.turn_ended(session, pushes);
                             self.landings.turn_ended();
                             self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
