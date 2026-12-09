@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 
-use alton_proto::{AgentCommand, AgentOption, Choice, ChoiceKind, OptionChoice, Point, Request, Todo, TodoState};
+use alton_proto::{
+    AgentCommand, AgentOption, Choice, ChoiceKind, CompactionStatus, CompactionTrigger, ContextUsage, OptionChoice,
+    Point, Request, Todo, TodoState,
+};
 use serde_json::{Value, json};
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
-const SUMS_UP: &str = "The agent is summing up the work so far so that it can go on. This can take a minute or two";
-const SUMMED_UP: &str = "The agent summed up the work so far so that it could go on";
+const COMPACTING: &str = "Compacting context\u{2026}";
 const WRITING: &str = "Writing\u{2026}";
 const THINKING: &str = "Thinking\u{2026}";
 const WORKING: &str = "Working\u{2026}";
@@ -20,6 +22,7 @@ pub(super) enum Shown {
     Todos(Vec<Todo>),
     /// A plan the agent wrote for the person to review.
     Proposal(String),
+    Compaction(super::CompactionEvent),
     Busy(Option<String>),
 }
 
@@ -49,7 +52,7 @@ pub(super) struct Turn {
     doing: String,
     listed: Vec<Todo>,
     message: super::Words,
-    summing: Option<String>,
+    compactions: HashMap<String, String>,
     thought: String,
     thinking: String,
     titled: bool,
@@ -483,6 +486,7 @@ impl Turn {
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let step = self.step(update);
+        let compaction = self.compaction(update);
         let went_on = match kind {
             "tool_call" => true,
             "compaction_update" => update["status"] != "cancelled",
@@ -496,7 +500,14 @@ impl Turn {
         let busy = self.busy(update, step.is_some());
         let noticed = notice(update).map(Shown::Moment);
         let steps = step.map(Shown::Step).into_iter().chain(noticed);
-        said.into_iter().chain(todos).chain(proposal).chain(steps).chain(pictures).chain(busy).collect()
+        said.into_iter()
+            .chain(todos)
+            .chain(proposal)
+            .chain(steps)
+            .chain(compaction.map(Shown::Compaction))
+            .chain(pictures)
+            .chain(busy)
+            .collect()
     }
 
     /// A plan the agent wrote for the person to review, once written, and once only.
@@ -537,6 +548,11 @@ impl Turn {
                     None => return None,
                 }
             }
+            "compaction_update" => match update["status"].as_str() {
+                Some("in_progress") => Some(COMPACTING.to_owned()),
+                Some("completed" | "failed" | "cancelled") => None,
+                _ => return None,
+            },
             _ if stepped => None,
             _ => return None,
         };
@@ -718,19 +734,47 @@ impl Turn {
                 call.shown = true;
                 step(call)
             }
+            _ => None,
+        }
+    }
+
+    fn compaction(&mut self, update: &Value) -> Option<super::CompactionEvent> {
+        let kind = update["sessionUpdate"].as_str()?;
+        match kind {
+            "compaction_summary_chunk" => {
+                let id = compaction_id(update);
+                if let Some(text) = update["content"]["text"].as_str().or_else(|| update["text"].as_str()) {
+                    self.compactions.entry(id).or_default().push_str(text);
+                }
+                None
+            }
             "compaction_update" => {
-                let status = update["status"].as_str()?;
-                if status == "failed" {
-                    let why = update["error"].as_str().map(str::trim).filter(|why| !why.is_empty());
-                    let failed = "The agent could not sum up the work so far";
-                    return Some(line(&why.map_or_else(|| failed.to_owned(), |why| format!("{failed}: {why}")), STEP));
-                }
-                let id = update["compactionId"].as_str().unwrap_or_default();
-                if status == "cancelled" || self.summing.as_deref() == Some(id) {
-                    return None;
-                }
-                self.summing = Some(id.to_owned());
-                Some(if status == "in_progress" { SUMS_UP } else { SUMMED_UP }.to_owned())
+                let status = match update["status"].as_str()? {
+                    "in_progress" => CompactionStatus::InProgress,
+                    "completed" => CompactionStatus::Completed,
+                    "failed" => CompactionStatus::Failed,
+                    "cancelled" => CompactionStatus::Cancelled,
+                    _ => return None,
+                };
+                let id = compaction_id(update);
+                let buffered = match status {
+                    CompactionStatus::InProgress => String::new(),
+                    _ => self.compactions.remove(&id).unwrap_or_default(),
+                };
+                let summary = match status {
+                    CompactionStatus::Completed => {
+                        let explicit = extract_compaction_summary(&update["summary"]);
+                        if !explicit.is_empty() { explicit } else { buffered.trim().to_owned() }
+                    }
+                    _ => String::new(),
+                };
+                let error = match status {
+                    CompactionStatus::Failed => {
+                        update["error"].as_str().map(str::trim).filter(|why| !why.is_empty()).map(str::to_owned)
+                    }
+                    _ => None,
+                };
+                Some(super::CompactionEvent { id, status, trigger: CompactionTrigger::Auto, summary, error })
             }
             _ => None,
         }
@@ -1120,6 +1164,59 @@ pub(super) fn predicted(update: &Value) -> Option<Option<String>> {
         blocks.iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(" ").trim().to_owned()
     });
     Some(text.filter(|text| !text.is_empty()))
+}
+
+fn compaction_id(update: &Value) -> String {
+    update["compactionId"].as_str().map(str::trim).filter(|id| !id.is_empty()).unwrap_or("compact").to_owned()
+}
+
+pub(super) fn extract_compaction_summary(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.trim().to_owned();
+    }
+    let Some(blocks) = value.as_array() else { return String::new() };
+    let mut parts = Vec::new();
+    for block in blocks {
+        if let Some(text) = block["text"].as_str().or_else(|| block["content"]["text"].as_str()) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+fn parse_usage_object(obj: &Value, updated_ms: u64) -> Option<ContextUsage> {
+    let used = obj["used"].as_u64().or_else(|| obj["usedTokens"].as_u64())?;
+    let size = obj["size"].as_u64().or_else(|| obj["contextWindow"].as_u64()).unwrap_or(0);
+    let (cost_micro, currency) = if let Some(cost) = obj["cost"].as_object() {
+        let micro = cost
+            .get("amount")
+            .and_then(Value::as_f64)
+            .filter(|amount| amount.is_finite() && *amount >= 0.0)
+            .map(|amount| (amount * 1_000_000.0).round() as u64);
+        let cur =
+            cost.get("currency").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
+        (micro, cur)
+    } else {
+        (None, None)
+    };
+    Some(ContextUsage { used, size, cost_micro, currency, updated_ms })
+}
+
+/// Extracts real-time context window utilization from an ACP `usage_update` session notification.
+pub(super) fn context_usage(update: &Value, updated_ms: u64) -> Option<ContextUsage> {
+    if update["sessionUpdate"] != "usage_update" {
+        return None;
+    }
+    parse_usage_object(update, updated_ms)
+}
+
+/// Extracts context window utilization from a `session/prompt` or `session/compact` result when it
+/// carries explicit context `used` (and optional `size`) fields.
+pub(super) fn prompt_usage(ended: &Value, updated_ms: u64) -> Option<ContextUsage> {
+    parse_usage_object(&ended["usage"], updated_ms)
 }
 
 #[cfg(test)]
@@ -1605,27 +1702,113 @@ mod tests {
     }
 
     #[test]
-    fn summing_up_a_long_agent_session_is_one_step_in_plain_words() {
+    fn summing_up_a_long_agent_session_emits_structured_compaction_updates() {
         let mut turn = Turn::default();
         turn.shown(
             &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }),
         );
         let begun = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" });
-        assert_eq!(turn.shown(&begun), [Shown::Said("Before.".into()), Shown::Step(SUMS_UP.into()), Shown::Busy(None)]);
-        let kept = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "The person asked" } });
-        assert_eq!(turn.step(&kept), None);
-        let done = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed", "summary": [{ "type": "text", "text": "The person asked" }] });
-        assert_eq!(turn.step(&done), None);
+        assert_eq!(
+            turn.shown(&begun),
+            [
+                Shown::Said("Before.".into()),
+                Shown::Compaction(super::super::CompactionEvent {
+                    id: "c1".into(),
+                    status: CompactionStatus::InProgress,
+                    trigger: CompactionTrigger::Auto,
+                    summary: String::new(),
+                    error: None,
+                }),
+                Shown::Busy(Some(COMPACTING.into())),
+            ]
+        );
+        let chunk_a = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "The person " } });
+        let chunk_b = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "asked for tides." } });
+        assert_eq!(turn.shown(&chunk_a), []);
+        assert_eq!(turn.shown(&chunk_b), []);
+        let done = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed" });
+        assert_eq!(
+            turn.shown(&done),
+            [
+                Shown::Compaction(super::super::CompactionEvent {
+                    id: "c1".into(),
+                    status: CompactionStatus::Completed,
+                    trigger: CompactionTrigger::Auto,
+                    summary: "The person asked for tides.".into(),
+                    error: None,
+                }),
+                Shown::Busy(None),
+            ]
+        );
         assert_eq!(turn.message(), "");
-        let late = json!({ "sessionUpdate": "compaction_update", "compactionId": "c2", "status": "completed" });
-        assert_eq!(turn.step(&late).as_deref(), Some(SUMMED_UP));
+        let explicit = json!({
+            "sessionUpdate": "compaction_update",
+            "compactionId": "c2",
+            "status": "completed",
+            "summary": [{ "type": "text", "text": "Explicit summary." }]
+        });
+        assert_eq!(
+            turn.shown(&explicit),
+            [Shown::Compaction(super::super::CompactionEvent {
+                id: "c2".into(),
+                status: CompactionStatus::Completed,
+                trigger: CompactionTrigger::Auto,
+                summary: "Explicit summary.".into(),
+                error: None,
+            })]
+        );
         let failed = json!({ "sessionUpdate": "compaction_update", "compactionId": "c3", "status": "failed", "error": "Not enough messages to compact." });
         assert_eq!(
-            turn.step(&failed).as_deref(),
-            Some("The agent could not sum up the work so far: Not enough messages to compact.")
+            turn.shown(&failed),
+            [Shown::Compaction(super::super::CompactionEvent {
+                id: "c3".into(),
+                status: CompactionStatus::Failed,
+                trigger: CompactionTrigger::Auto,
+                summary: String::new(),
+                error: Some("Not enough messages to compact.".into()),
+            })]
         );
         let called_off = json!({ "sessionUpdate": "compaction_update", "compactionId": "c4", "status": "cancelled" });
-        assert_eq!(turn.step(&called_off), None);
+        assert_eq!(
+            turn.shown(&called_off),
+            [Shown::Compaction(super::super::CompactionEvent {
+                id: "c4".into(),
+                status: CompactionStatus::Cancelled,
+                trigger: CompactionTrigger::Auto,
+                summary: String::new(),
+                error: None,
+            })]
+        );
+    }
+
+    #[test]
+    fn context_usage_parses_acp_usage_update_and_cost() {
+        let update = json!({
+            "sessionUpdate": "usage_update",
+            "used": 142_500,
+            "size": 200_000,
+            "cost": { "amount": 0.0425, "currency": "USD" }
+        });
+        assert_eq!(
+            context_usage(&update, 999),
+            Some(ContextUsage {
+                used: 142_500,
+                size: 200_000,
+                cost_micro: Some(42_500),
+                currency: Some("USD".into()),
+                updated_ms: 999,
+            })
+        );
+        assert_eq!(context_usage(&json!({ "sessionUpdate": "plan", "entries": [] }), 999), None);
+        let ended = json!({ "stopReason": "end_turn", "usage": { "used": 31_000, "size": 200_000 } });
+        assert_eq!(
+            prompt_usage(&ended, 1000),
+            Some(ContextUsage { used: 31_000, size: 200_000, cost_micro: None, currency: None, updated_ms: 1000 })
+        );
+        // Per-turn token counters without context window size/used are ignored so we don't confuse
+        // cumulative turn tokens with active context occupancy.
+        let turn_only = json!({ "stopReason": "end_turn", "usage": { "inputTokens": 500, "outputTokens": 120 } });
+        assert_eq!(prompt_usage(&turn_only, 1000), None);
     }
 
     #[test]

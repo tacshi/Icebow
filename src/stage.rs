@@ -604,7 +604,6 @@ impl Stage {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn focus_tick(&self) -> u64 {
         self.focus_tick.get()
     }
@@ -695,6 +694,7 @@ impl Stage {
 
     pub(crate) fn unsplit(&self) {
         self.state.update(StageState::unsplit);
+        self.bump_focus();
     }
 
     pub(crate) fn cycle(&self, by: isize) {

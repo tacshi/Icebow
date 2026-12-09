@@ -591,6 +591,9 @@ impl Host {
                 action_id: action_id.to_string(),
                 payload: serde_json::Value::Null,
             },
+            Going::Compact { instructions, mode } => {
+                Call::Compact { session, instructions: instructions.map(|s| s.to_string()), mode }
+            }
         };
         if !self.ask(asked) {
             self.drafts.hold_for_fork(None);
@@ -624,6 +627,7 @@ impl Host {
         SessionSummary {
             role_hooks_muted: false,
             pinned: false,
+            context_usage: None,
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),
             asked: Some(title),
@@ -1035,6 +1039,7 @@ mod tests {
             role: None,
             role_hooks_muted: false,
             pinned: false,
+            context_usage: None,
         }
     }
 

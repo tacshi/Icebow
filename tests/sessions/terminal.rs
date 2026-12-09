@@ -338,3 +338,202 @@ fn on_a_phone_and_tablet_swipe_gestures_control_sidebar_and_right_stage() -> Res
     phone.wait_for_gone("id:terminal", GONE)?;
     Ok(())
 }
+
+#[test]
+fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symbols() -> Result<(), String> {
+    let bench = Bench::new("mobile-key-bar");
+    let _host = bench.host(5);
+
+    // Desktop keeps the terminal clear of the mobile key bar.
+    let mut mac = bench.mac(PANES);
+    mac.wait_for("Nothing here yet")?;
+    mac.press("id:terminal-button")?;
+    mac.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert_eq!(mac.screen().count("id:terminal-key-bar")?, 0, "desktop does not show the mobile key bar");
+    drop(mac);
+
+    // Phone (390pt): core keys fit on screen without scrolling and drive the live shell.
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    phone.wait_for("id:terminal-key-bar")?;
+
+    let bar = phone.screen().layout("id:terminal-key-bar")?.ok_or("key bar not laid out")?.bounds;
+    assert!(bar.size.height.0 >= 44.0, "mobile key bar meets 44pt touch height: {bar:?}");
+
+    for core in [
+        "label:Escape",
+        "label:Tab",
+        "label:Control",
+        "label:Shift",
+        "label:Left arrow",
+        "label:Up arrow",
+        "label:Down arrow",
+        "label:Right arrow",
+        "label:Show keyboard",
+    ] {
+        let key = phone.screen().layout(core)?.ok_or_else(|| format!("{core} not laid out"))?.bounds;
+        assert!(
+            key.origin.x.0 >= 0.0 && key.origin.x.0 + key.size.width.0 <= PHONE + 0.5,
+            "{core} must fit inside the 390pt viewport without scrolling: {key:?}"
+        );
+    }
+
+    for extra in [
+        "label:Alt",
+        "label:Home",
+        "label:End",
+        "label:Page Up",
+        "label:Page Down",
+        "label:Slash",
+        "label:Hyphen",
+        "label:Pipe",
+        "label:Tilde",
+    ] {
+        assert_eq!(phone.screen().count(extra)?, 1, "{extra} should be present in the key bar");
+    }
+
+    // 1. Up arrow recalls history in the live shell.
+    type_keys(&mut phone, "echo keybarok\n")?;
+    phone.wait_for("text:/^keybarok$/")?;
+    phone.press("label:Up arrow")?;
+    phone.press_keys(&["enter"])?;
+    phone.wait_until("Up arrow to re-run previous command", GONE * 10, |screen| {
+        screen.count("text:/^keybarok$/").unwrap_or(0) >= 2
+    })?;
+
+    // 2. Sticky Ctrl + c interrupts a running process and automatically disarms.
+    type_keys(&mut phone, "sleep 30\n")?;
+    phone.wait(Duration::from_millis(150))?;
+    phone.press("label:Control")?;
+    phone.press_keys(&["c"])?;
+    type_keys(&mut phone, "echo aftersigint\n")?;
+    phone.wait_for_within("text:/^aftersigint$/", GONE * 10)?;
+
+    // 3. Left arrow + sticky Shift edits mid-line and uppercases the next character.
+    type_keys(&mut phone, "echo ab")?;
+    phone.press("label:Left arrow")?;
+    phone.press("label:Shift")?;
+    phone.press_keys(&["x", "enter"])?;
+    phone.wait_for_within("text:/^aXb$/", GONE * 10)?;
+
+    // 4. Quick symbol key inserts `/` directly into the shell.
+    type_keys(&mut phone, "echo a")?;
+    phone.press("label:Slash")?;
+    type_keys(&mut phone, "b\n")?;
+    phone.wait_for_within("text:/^a\\/b$/", GONE * 10)?;
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_the_terminal_keeps_the_latest_line_above_the_keyboard_and_scrolls_to_it_on_input() -> Result<(), String> {
+    let bench = Bench::new("phone-terminal-keyboard");
+    let _host = bench.host(5);
+    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+    config.viewport = Size::new(Points(393.0), Points(852.0));
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.environment.idiom = nsh_core::platform::Idiom::Phone;
+    config.environment.safe_area =
+        nsh_core::geometry::Edges { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let mut phone = Headless::start(config).unwrap();
+    phone.wait_for("Nothing here yet")?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    // Print enough output to overflow the viewport before the keyboard rises.
+    type_keys(&mut phone, "seq 1 60; echo firstmarker\n")?;
+    phone.wait_for("text:/^firstmarker$/")?;
+
+    // Raise the software keyboard: the terminal shrinks above it and keeps the latest line visible,
+    // while the hidden input sink stays at the top of the terminal clear of the keyboard.
+    let keyboard_top = 852.0 - 301.0;
+    phone.set_environment("keyboard-up", |env: &mut nsh_core::platform::Environment| {
+        env.keyboard_height = Points(301.0);
+        env.keyboard_duration = 250.0;
+    })?;
+    phone.wait(Duration::from_millis(200))?;
+
+    let term = phone.screen().layout("id:terminal")?.ok_or("terminal is not laid out")?;
+    let term_bottom = term.bounds.origin.y.0 + term.bounds.size.height.0;
+    assert!(term_bottom <= keyboard_top + 0.5, "terminal must stop above the keyboard ({keyboard_top}pt): {term:?}");
+    let sink = phone.screen().layout("label:/^Terminal$/")?;
+    if let Some(sink) = sink {
+        let sink_bottom = sink.bounds.origin.y.0 + sink.bounds.size.height.0;
+        assert!(
+            sink_bottom < keyboard_top - 12.0,
+            "hidden terminal input must stay clear of the keyboard so iOS does not pan the root: {sink:?}"
+        );
+    }
+    let first = phone.screen().layout("text:/^firstmarker$/")?.ok_or("firstmarker not laid out")?;
+    assert!(
+        !first.clipped && first.bounds.origin.y.0 + first.bounds.size.height.0 <= keyboard_top + 0.5,
+        "latest line must remain visible above the keyboard after keyboard opens: {first:?}"
+    );
+
+    // Additional output while the keyboard is up keeps following the latest line above the keyboard.
+    type_keys(&mut phone, "seq 61 120; echo secondmarker\n")?;
+    phone.wait_for("text:/^secondmarker$/")?;
+    let second = phone.screen().layout("text:/^secondmarker$/")?.ok_or("secondmarker not laid out")?;
+    assert!(
+        !second.clipped && second.bounds.origin.y.0 + second.bounds.size.height.0 <= keyboard_top + 0.5,
+        "new latest line must be visible above the keyboard: {second:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_resizing_the_terminal_does_not_steal_keyboard_focus_from_the_line() -> Result<(), String> {
+    let bench = Bench::new("resize-no-steal");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    app.type_text(LINE, "draft")?;
+    app.wait_for("text:/^draft$/")?;
+
+    // Resizing the window resizes the open terminal (past its 80ms settle delay); the terminal
+    // must not reclaim keyboard focus from the Line.
+    app.set_viewport(Size::new(Points(1240.0), Points(800.0)))?;
+    app.wait(Duration::from_millis(200))?;
+    app.press_keys(&["o", "k"])?;
+    app.wait_for("text:/^draftok$/")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_dismissing_the_keyboard_does_not_reclaim_terminal_focus_on_resize() -> Result<(), String> {
+    let bench = Bench::new("phone-kb-dismiss");
+    let _host = bench.host(5);
+    let mut phone = bench.touch(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    // Keyboard opens, then the user dismisses it: the terminal expands as keyboard_height returns
+    // to 0, and its settled resize must not re-focus the terminal (which would bounce the keyboard
+    // back open on iOS).
+    phone.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(300.0))?;
+    phone.wait(Duration::from_millis(200))?;
+    let focus_count = |phone: &Headless| {
+        phone.screen().commands().iter().filter(|(_, cmd)| matches!(cmd, nsh_core::Command::Focus)).count()
+    };
+    let sink = phone.screen().id("id:terminal >> label:Terminal")?;
+    let before = focus_count(&phone);
+    phone.engine().control().dispatch_event(sink, nsh_core::EventKind::Blur, nsh_core::EventPayload::None);
+    phone.settle();
+    phone.set_environment("the keyboard goes", |e| e.keyboard_height = Points(0.0))?;
+    phone.wait(Duration::from_millis(200))?;
+    assert_eq!(focus_count(&phone), before, "dismissing the keyboard must not let terminal resize send Focus again");
+    Ok(())
+}

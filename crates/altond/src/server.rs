@@ -501,7 +501,7 @@ impl Connection {
                 | Call::Permissions {}
                 | Call::Allow { .. }
                 | Call::Errand { .. }
-                | Call::Survey {}
+                | Call::Survey { .. }
                 | Call::ListAgents { .. }
                 | Call::AwaitErrand { .. }
                 | Call::RunOnComputer { .. }
@@ -521,6 +521,7 @@ impl Connection {
                 | Call::Find { .. }
                 | Call::Fork { .. }
                 | Call::Rewind { .. }
+                | Call::Compact { .. }
                 | Call::Invite {}
                 | Call::Reach {}
                 | Call::Introduce { .. }
@@ -603,9 +604,9 @@ impl Connection {
                 let errand = errands.ask(&host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
             }
-            Call::Survey {} => {
+            Call::Survey { computer } => {
                 errands_only()?;
-                Ok(json!({ "computers": errand::survey(&host).await }))
+                Ok(json!({ "computers": errand::survey(&host, computer.as_deref()).await? }))
             }
             Call::ListAgents { computer, agent, refresh } => {
                 errands_only()?;

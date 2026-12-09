@@ -21,8 +21,24 @@ pub(super) async fn run(pace: Duration, mut asks: UnboundedReceiver<Ask>, did: i
     let mut next = asks.recv().await;
     while let Some(ask) = next.take() {
         let Ask::Turn { turn: number, text, .. } = ask else {
-            if let Ask::Rewind { turn, operation, .. } = ask {
-                did(turn, Did::Rewound { operation, outcome: Err("The session's agent is unavailable.".into()) });
+            match ask {
+                Ask::Rewind { turn, operation, .. } => {
+                    did(turn, Did::Rewound { operation, outcome: Err("The session's agent is unavailable.".into()) });
+                }
+                Ask::Compact { turn, compaction_id, .. } => {
+                    did(
+                        turn,
+                        Did::Compaction(super::CompactionEvent {
+                            id: compaction_id,
+                            status: alton_proto::CompactionStatus::Failed,
+                            trigger: alton_proto::CompactionTrigger::Manual,
+                            summary: String::new(),
+                            error: Some("No agent is connected to this host yet.".into()),
+                        }),
+                    );
+                    did(turn, Did::CompactionDone { handoff: false });
+                }
+                _ => {}
             }
             next = asks.recv().await;
             continue;

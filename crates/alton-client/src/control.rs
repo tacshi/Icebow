@@ -478,6 +478,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::AgentSaid => "note",
         By::Agent => "step",
         By::Moment => "moment",
+        By::Compacted => "compacted",
         By::Visual => "visual",
         By::Canvas => "canvas",
         By::PluginCard => "plugin card",

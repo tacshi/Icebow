@@ -85,6 +85,11 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
 /// `titled`; with `pressed`, pressing it opens the session.
 pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming: &Naming, pressed: bool) -> View {
     let written = SharedString::from(id.to_owned());
+    let on_trimmed = on.map(str::trim).filter(|host| !host.is_empty()).map(str::to_owned);
+    let copy = match (&on_trimmed, pressed) {
+        (Some(host), false) => SharedString::from(format!("{id} on {host}")),
+        _ => written.clone(),
+    };
     let (id, on) = (SharedString::from(id.to_owned()), on.map(str::to_owned));
     let named = {
         let (naming, id, on) = (naming.clone(), id.clone(), on.clone());
@@ -94,9 +99,17 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
     let folders = move || named.with(|named| named.as_ref().map(|named| named.folders.clone()).unwrap_or_default());
     let state = move || named.with(|named| named.as_ref().map_or(SessionState::Done, |named| named.state));
     let spoken = {
-        let id = id.clone();
-        move || SharedString::from(format!("Session {id}: {}", title()))
+        let (id, host) = (id.clone(), on_trimmed.clone());
+        move || match &host {
+            Some(host) => SharedString::from(format!("Session {id} on {host}: {}", title())),
+            None => SharedString::from(format!("Session {id}: {}", title())),
+        }
     };
+    let on_label = (!pressed).then_some(on_trimmed).flatten().map(|host| {
+        label(SharedString::from(format!("on {host}")), Type::Step)
+            .flex_shrink_0()
+            .text_color(|| theme().muted_foreground)
+    });
     let titled = titled.then(|| {
         when(
             move || !title().is_empty(),
@@ -115,9 +128,10 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
         Rc::new(move || naming.open(&id, on.as_deref())) as Rc<dyn Fn()>
     });
     chip(fill, spoken, open)
-        .copy_text(written.clone())
+        .copy_text(copy)
         .child(session_mark(folders, state, MARK))
         .child(label(written, Type::Step).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(on_label)
         .child(titled)
 }
 
@@ -174,4 +188,63 @@ pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
                 .number_of_lines(1_u32)
                 .text_color(|| theme().foreground),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    struct StubMentions;
+
+    impl Mentions for StubMentions {
+        fn computers(&self) -> Vec<SharedString> {
+            vec!["ROCKYPC".into()]
+        }
+
+        fn named(&self, id: &str, _on: Option<&str>) -> Option<Named> {
+            (id == "w173").then(|| Named {
+                title: "Debug Screen Recording Issue".into(),
+                folders: vec!["Alton".into()],
+                state: SessionState::Running,
+            })
+        }
+
+        fn open(&self, _: &str, _: Option<&str>) {}
+        fn opens_files(&self) -> bool {
+            false
+        }
+        fn open_file(&self, _: &str) {}
+    }
+
+    #[test]
+    fn composer_session_chip_shows_remote_computer_without_duplicating_in_conversation() {
+        #[component]
+        fn ChipHarness() -> impl IntoElement {
+            let naming: Naming = Rc::new(StubMentions);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .p_2()
+                    .gap_2()
+                    .child(session_chip("w173", Some("ROCKYPC"), true, Fill::Page, &naming, false).test_id("composer"))
+                    .child(session_chip("w173", Some("ROCKYPC"), true, Fill::Page, &naming, true).test_id("feed"))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ChipHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(480.0), Points(200.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:composer").unwrap();
+        app.wait_for("id:feed").unwrap();
+        app.wait_for("text:/^on ROCKYPC$/").unwrap();
+        assert_eq!(
+            app.screen().count("text:/^on ROCKYPC$/").unwrap(),
+            1,
+            "only the composer chip renders `on ROCKYPC`; conversation prose keeps it outside the chip"
+        );
+    }
 }

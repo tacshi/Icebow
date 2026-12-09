@@ -15,9 +15,9 @@ mod widgets;
 
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
-    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, icon_text_button, picked_tile_row, picker_button,
-    pressable, small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button, update_button,
-    waiting_icon_button, way_button,
+    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, icon_text_button, key_bar_divider, key_bar_frame,
+    key_button, key_icon_button, key_toggle_button, picked_tile_row, picker_button, pressable, small_icon_button,
+    small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
@@ -38,9 +38,9 @@ pub(crate) use layout::{
     room_above, room_below, row, search_field, sheet_page_body, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Given, Line, LineField, Offer,
-    Place, RoleAgentChoice, RoleRouteBar, Shown, Stop, Taker, WherePicker, add_menu, along_row, file_size, offer_list,
-    quotes_going,
+    Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter, ContextNudgeBar,
+    ContextSnapshot, Given, Line, LineField, Offer, Place, RoleAgentChoice, RoleRouteBar, Shown, Stop, Taker,
+    WherePicker, add_menu, along_row, context_nudge_reason, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{

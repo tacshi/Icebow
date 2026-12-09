@@ -255,6 +255,90 @@ pub struct SessionSummary {
     /// Pinned above Working in the session list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Latest context window utilization and optional cumulative cost reported by the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<ContextUsage>,
+}
+
+/// Real-time context window utilization and optional cumulative cost reported by an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ContextUsage {
+    /// Tokens currently occupying the active context window.
+    pub used: u64,
+    /// Maximum token capacity of the active context window (`0` when unknown).
+    #[serde(default)]
+    pub size: u64,
+    /// Cumulative session cost in micro-units (1 USD = `1_000_000`), when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro: Option<u64>,
+    /// ISO currency code for `cost_micro` (e.g. `"USD"`), when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Timestamp in epoch milliseconds when this reading was recorded.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_ms: u64,
+}
+
+impl ContextUsage {
+    /// Rounded occupancy percentage (`0..=100`), or `None` when `size` is unknown.
+    pub fn percent(&self) -> Option<u8> {
+        if self.size == 0 {
+            return None;
+        }
+        let pct = ((self.used as u128 * 100) + (self.size as u128 / 2)) / self.size as u128;
+        Some(pct.min(100) as u8)
+    }
+
+    /// Formats a token count compactly for timeline labels and meters (`850`, `42k`, `1.2M`).
+    pub fn format_tokens(tokens: u64) -> String {
+        if tokens >= 1_000_000 {
+            let tenths = (tokens + 50_000) / 100_000;
+            if tenths % 10 == 0 { format!("{}M", tenths / 10) } else { format!("{}.{}M", tenths / 10, tenths % 10) }
+        } else if tokens >= 1_000 {
+            let rounded = (tokens + 500) / 1_000;
+            format!("{rounded}k")
+        } else {
+            tokens.to_string()
+        }
+    }
+}
+
+/// Lifecycle state of a session compaction event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionStatus {
+    #[default]
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a session compaction was initiated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionTrigger {
+    #[default]
+    Auto,
+    Manual,
+    HostHandoff,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Execution strategy requested by `sessions.compact`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactMode {
+    /// Prefer native ACP RPC or `/compact`, falling back to host-driven fresh handoff.
+    #[default]
+    Auto,
+    /// Require native provider compaction only.
+    Native,
+    /// Force host-driven structured summary and fresh agent session handoff.
+    FreshHandoff,
 }
 
 /// Why a session waits for its agent, and until when if the agent said.
@@ -482,6 +566,26 @@ mod tests {
         let wire = serde_json::to_string(&event).unwrap();
         assert_eq!(wire, r#"{"kind":"gone","seq":7,"id":"w1"}"#);
         assert_eq!(serde_json::from_str::<Event>(&wire).unwrap().seq(), Seq(7));
+    }
+
+    #[test]
+    fn context_usage_formats_tokens_and_computes_percent() {
+        let usage = ContextUsage {
+            used: 168_400,
+            size: 200_000,
+            cost_micro: Some(12_500),
+            currency: Some("USD".into()),
+            updated_ms: 42,
+        };
+        assert_eq!(usage.percent(), Some(84));
+        assert_eq!(ContextUsage::format_tokens(850), "850");
+        assert_eq!(ContextUsage::format_tokens(31_400), "31k");
+        assert_eq!(ContextUsage::format_tokens(1_000_000), "1M");
+        assert_eq!(ContextUsage::format_tokens(1_240_000), "1.2M");
+        assert_eq!(ContextUsage { used: 500, size: 0, ..ContextUsage::default() }.percent(), None);
+        assert_eq!(ContextUsage { used: 250_000, size: 200_000, ..ContextUsage::default() }.percent(), Some(100));
+        let wire = serde_json::to_string(&usage).unwrap();
+        assert_eq!(serde_json::from_str::<ContextUsage>(&wire).unwrap(), usage);
     }
 }
 

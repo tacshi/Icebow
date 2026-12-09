@@ -42,26 +42,26 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going, is_picture, is_video},
     ui::{
-        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, Corner,
-        FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing, Mentions, Named, Offer, OpenLink,
-        PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleAgentChoice, RoleCardStatus, RoleCards,
-        RoleRouteBar, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, TunnelRow, Type, Unfolded, Updates, Updating,
-        Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow, button, column_list, compact,
-        corner, file_size, fingers, following, following_in_stage, foot_icon_button, for_form, frame,
-        frame_with_swipes, glyph_tile, history, home, home_around_line, label, leave_room_underneath, list_head,
-        listed as named_row, listing_with, note, notice, offer_card, offer_list, pairing, panes, path_line,
-        picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet, quota_strip, quota_subtitle, quoted,
-        resolve_glow, row, row_button, rule, search_field, side_list, side_search, small_icon_button, stack, stacked,
-        steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded, update_button, waiting, waiting_list,
-        way_button, where_chip, where_chip_group, worktree_check,
+        Adding, AgentMenu, Along, BarTitle, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
+        ContextNudgeBar, ContextSnapshot, Corner, FolderBrowser, Given, HostGlowInput, Icon, Line, LineField, Listing,
+        Mentions, Named, Offer, OpenLink, PaneSwipes, Pick, Place, QuotaEntry, QuoteCover, Quoting, RoleAgentChoice,
+        RoleCardStatus, RoleCards, RoleRouteBar, STRONG, Shot, Shown, Size, Stop, TILE, Taker, Top, TunnelRow, Type,
+        Unfolded, Updates, Updating, Variant, Waiting, WherePicker, add_menu, along_row, away_mark, bar, border_glow,
+        button, column_list, compact, context_nudge_reason, corner, file_size, fingers, following, following_in_stage,
+        foot_icon_button, for_form, frame, frame_with_swipes, glyph_tile, history, home, home_around_line, label,
+        leave_room_underneath, list_head, listed as named_row, listing_with, note, notice, offer_card, offer_list,
+        pairing, panes, path_line, picked_tile_row, picture, pictures, place_mark, project_mark, quota_sheet,
+        quota_strip, quota_subtitle, quoted, resolve_glow, row, row_button, rule, search_field, side_list, side_search,
+        small_icon_button, stack, stacked, steps_aside, suggestion, toast, todos_card, tunnels_card, unfolded,
+        update_button, waiting, waiting_list, way_button, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
 #[cfg(test)]
 use composer::ways_on;
 use composer::{
-    add, agent, dock, editing, fallback_agents, goes_along, paused_failover_note, placeholder, role_route_pill, scope,
-    take_offered, ways_to_add,
+    add, agent, context_nudge_pill, dock, editing, fallback_agents, goes_along, paused_failover_note, placeholder,
+    role_route_pill, scope, take_offered, ways_to_add,
 };
 use files::looked_at;
 #[cfg(test)]
@@ -153,6 +153,11 @@ impl Ways {
         self.over() || self.desk.glancing()
     }
 
+    /// Whether the Right Stage is open as a sheet over a single-column screen (`!panes()`).
+    fn stage_sheet(&self) -> bool {
+        !panes() && self.desk.stage().is_open()
+    }
+
     /// Whether something lies over the pane and the list: Settings, Quota, Palette, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
@@ -198,7 +203,7 @@ impl Ways {
     }
 
     fn can(&self, go: Go) -> bool {
-        match (go, self.covered()) {
+        match (go, self.covered() || self.stage_sheet()) {
             (Go::Back, true) => true,
             (Go::Forward, true) => false,
             (_, false) => self.history.can(go),
@@ -206,7 +211,8 @@ impl Ways {
     }
 
     fn go(&self, go: Go) {
-        if !untracked(|| self.covered()) {
+        let (covered, stage_sheet) = untracked(|| (self.covered(), self.stage_sheet()));
+        if !covered && !stage_sheet {
             return self.history.go(go);
         }
         if go == Go::Forward {
@@ -225,6 +231,13 @@ impl Ways {
         if untracked(|| host.pictures().is_some()) {
             return host.close_pictures();
         }
+        if !covered {
+            self.desk.stage().close();
+            if !is_desktop() {
+                dismiss_keyboard();
+            }
+            return;
+        }
         if !untracked(|| self.over()) {
             return self.desk.end_glance();
         }
@@ -237,7 +250,7 @@ impl Ways {
     }
 
     fn leave(&self) {
-        if untracked(|| self.covered()) {
+        if untracked(|| self.covered() || self.stage_sheet()) {
             return self.go(Go::Back);
         }
         self.desk.current().close_session();
@@ -273,15 +286,16 @@ impl Ways {
     }
 
     fn takes_back(&self) -> bool {
-        let (covered, open, composing, searching) = untracked(|| {
+        let (covered, stage_sheet, open, composing, searching) = untracked(|| {
             (
                 self.covered(),
+                self.stage_sheet(),
                 self.desk.current().shown_session().is_some(),
                 self.composing.get(),
                 self.desk.searching().is_some_and(|typed| !typed.is_empty()),
             )
         });
-        if covered || (panes() && open) {
+        if covered || stage_sheet || (panes() && open) {
             self.leave();
         } else if searching && !open && !composing {
             self.desk.end_search();
@@ -1227,6 +1241,15 @@ fn column(
         None if bars.is_some() && composing.get() => Some(Page::Composing),
         None => None,
     });
+    let stage = desk.stage();
+    let collapse_sheet = move || {
+        if untracked(|| stage.is_open()) {
+            stage.close();
+            if !is_desktop() {
+                dismiss_keyboard();
+            }
+        }
+    };
     let session = dynamic(move || {
         let target = page.get();
         untracked(|| match target {
@@ -1234,11 +1257,19 @@ fn column(
                 let key = shown.key(host);
                 let id = page_session_id(host, shown);
                 let bar = bars.map(|bars| bars.session(host, move || id.get()));
-                Some(stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh)))
+                Some(
+                    stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
+                )
             }
             Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
-                Some(stacked("new-session", bar, move || stop_composing(composing), start(desk, field)))
+                Some(
+                    stacked("new-session", bar, move || stop_composing(composing), start(desk, field))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
+                )
             }
             None => None,
         })
@@ -1694,6 +1725,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             over: Some(
                 view()
                     .gap_1()
+                    .child(context_nudge_pill(desk))
                     .child(role_route_pill(desk))
                     .child(editing(desk))
                     .child(goes_along(desk, field))

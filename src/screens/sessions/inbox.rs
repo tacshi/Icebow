@@ -437,6 +437,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
     SessionSummary {
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
         id: id.clone(),
         title: String::new(),
         asked: None,

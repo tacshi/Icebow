@@ -23,7 +23,7 @@ pub use device::{
     Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,
     SimulatorId, SimulatorPicture, Spot, System, Touch,
 };
-pub use errand::{Computer, Described, DescribedAgent, Errand, ErrandState, RemoteJob, THIS_COMPUTER};
+pub use errand::{Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, RemoteJob, THIS_COMPUTER};
 pub use files::{
     FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
@@ -33,7 +33,7 @@ pub use git::{
     PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
-pub use job::{JobId, JobShell, JobState, JobStatus, JobSync};
+pub use job::{JobId, JobShell, JobState, JobStatus, JobSummary, JobSync};
 pub use plugin::{
     MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
     PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec,
@@ -43,9 +43,10 @@ pub use plugin::{
 };
 pub use session::notice;
 pub use session::{
-    Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, Device, ErrandOffer, Event, FileChangeKind, Handed, Held,
-    Numeric, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question,
-    QuestionAnswer, Request, RequestDetail, SessionRole, SessionState, SessionSummary, Task, TaskState,
+    Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
+    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, Numeric, Opener, Patched, PatchedFile,
+    PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, RequestDetail,
+    SessionRole, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,

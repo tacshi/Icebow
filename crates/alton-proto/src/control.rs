@@ -322,6 +322,15 @@ pub enum Call {
     ReadFile { session: SessionId, path: String },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
+    /// Compacts a resting session's context via native provider compaction or host-driven fresh handoff.
+    #[serde(rename = "sessions.compact")]
+    Compact {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+        #[serde(default)]
+        mode: crate::CompactMode,
+    },
     #[serde(rename = "sessions.fork")]
     Fork {
         session: SessionId,
@@ -639,7 +648,10 @@ pub enum Call {
         wait: u64,
     },
     #[serde(rename = "errands.computers")]
-    Survey {},
+    Survey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<String>,
+    },
     #[serde(rename = "errands.agents")]
     ListAgents {
         #[serde(default)]
@@ -728,6 +740,9 @@ pub enum Call {
     StopJob { job: JobId },
     #[serde(rename = "jobs.files")]
     JobFiles { job: JobId },
+    /// Lists active agentless background jobs on this host (`jobs.list`).
+    #[serde(rename = "jobs.list")]
+    ListJobs {},
     #[serde(rename = "screen.look")]
     Look {
         #[serde(default)]
@@ -1157,6 +1172,22 @@ pub enum Item {
     Rewound {
         to: u64,
     },
+    /// A context compaction event in the session timeline, folded in-place by `id`.
+    Compacted {
+        id: String,
+        #[serde(default)]
+        status: crate::CompactionStatus,
+        #[serde(default)]
+        trigger: crate::CompactionTrigger,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -1363,6 +1394,46 @@ mod tests {
     }
 
     #[test]
+    fn compact_call_and_compacted_item_round_trip() {
+        let call = Frame::Req {
+            id: 9,
+            call: Call::Compact {
+                session: SessionId("w1".into()),
+                instructions: Some("keep auth diff".into()),
+                mode: crate::CompactMode::FreshHandoff,
+            },
+        };
+        let encoded = wire(&call);
+        assert_eq!(encoded["method"], "sessions.compact");
+        assert_eq!(encoded["params"]["mode"], "fresh_handoff");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), call);
+
+        let minimal = json!({ "frame": "req", "id": 10, "method": "sessions.compact", "params": { "session": "w1" } });
+        let Frame::Req { call: parsed, .. } = serde_json::from_value::<Frame>(minimal).unwrap() else {
+            panic!("a request");
+        };
+        assert_eq!(
+            parsed,
+            Call::Compact { session: SessionId("w1".into()), instructions: None, mode: crate::CompactMode::Auto }
+        );
+
+        let compacted = Item::Compacted {
+            id: "c1".into(),
+            status: crate::CompactionStatus::Completed,
+            trigger: crate::CompactionTrigger::Manual,
+            before_tokens: Some(168_000),
+            after_tokens: Some(31_000),
+            summary: "Kept auth state.".into(),
+            error: None,
+        };
+        let encoded_item = serde_json::to_value(&compacted).unwrap();
+        assert_eq!(encoded_item["item"], "compacted");
+        assert_eq!(encoded_item["status"], "completed");
+        assert_eq!(encoded_item["trigger"], "manual");
+        assert_eq!(serde_json::from_value::<Item>(encoded_item).unwrap(), compacted);
+    }
+
+    #[test]
     fn one_quote_goes_as_words_as_it_always_did_and_several_as_a_list() {
         let quoted = |about: &[&str]| {
             let said = Saying {
@@ -1526,5 +1597,21 @@ mod tests {
         let encoded = wire(&files);
         assert_eq!(encoded["method"], "jobs.files");
         assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), files);
+
+        let list_jobs = Frame::Req { id: 45, call: Call::ListJobs {} };
+        let encoded = wire(&list_jobs);
+        assert_eq!(encoded["method"], "jobs.list");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), list_jobs);
+
+        let legacy_survey = json!({ "frame": "req", "id": 46, "method": "errands.computers", "params": {} });
+        assert_eq!(
+            serde_json::from_value::<Frame>(legacy_survey).unwrap(),
+            Frame::Req { id: 46, call: Call::Survey { computer: None } }
+        );
+        let targeted_survey = Frame::Req { id: 47, call: Call::Survey { computer: Some("Studio PC".into()) } };
+        let encoded = wire(&targeted_survey);
+        assert_eq!(encoded["method"], "errands.computers");
+        assert_eq!(encoded["params"]["computer"], "Studio PC");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), targeted_survey);
     }
 }

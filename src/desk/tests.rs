@@ -3,8 +3,9 @@ use nsh_core::prelude::PastedFile;
 use alton_proto::{AgentCommand, Project, ProjectId};
 
 use super::{
-    asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
-    pasted_name, picked_name, search_words, written_in,
+    about, asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
+    named_offer_rank, pasted_name, pick_empty_offers, picked_name, search_words, session_mention_rank,
+    session_offer_tier, written_in,
 };
 
 fn project(name: &str, added_ms: u64) -> Project {
@@ -34,6 +35,7 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
     let session = |projects: &[&str], updated_ms| alton_proto::SessionSummary {
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
         id: alton_proto::SessionId(format!("w{updated_ms}")),
         title: String::new(),
         asked: None,
@@ -162,13 +164,165 @@ fn staged_gallery_picks_keep_their_order_and_number_duplicates() {
 
 #[test]
 fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
-    let (title, about) = ("Fix the tide table", "tide-tables\nHigh water at Whitby is now right.");
-    let found = |typed: &str| found_in(title, about, &search_words(typed));
+    let (title, about_text) = ("Fix the tide table", "tide-tables\nHigh water at Whitby is now right.");
+    let found = |typed: &str| found_in(title, about_text, &search_words(typed));
     assert_eq!(found("TIDE"), Some(0));
     assert_eq!(found("  fix   table "), Some(0));
     assert_eq!(found("whitby"), Some(1));
     assert_eq!(found("tide whitby"), Some(1));
     assert_eq!(found("tide harbour"), None);
+
+    let session = alton_proto::SessionSummary {
+        role_hooks_muted: false,
+        pinned: false,
+        context_usage: None,
+        id: alton_proto::SessionId("w173".into()),
+        title: "Debug Screen Recording Issue".into(),
+        asked: None,
+        projects: vec!["Alton".into()],
+        state: alton_proto::SessionState::Running,
+        says: "Working".into(),
+        updated_ms: 0,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let text = about(&session);
+    assert_eq!(found_in(&session.title, &text, &search_words("w173")), Some(1));
+    assert_eq!(found_in(&session.title, &text, &search_words("173")), Some(1));
+}
+
+#[test]
+fn session_mentions_match_only_by_id_or_numeric_shorthand() {
+    // Empty query and bare `w` list sessions as prefix-rank candidates.
+    assert_eq!(session_mention_rank("w1208", ""), Some(1));
+    assert_eq!(session_mention_rank("w1208", "w"), Some(1));
+    assert_eq!(session_mention_rank("w1208", "W"), Some(1));
+
+    // Exact match ranks 0 for both `w<id>` and `<id>` shorthand (case-insensitive).
+    assert_eq!(session_mention_rank("w1208", "w1208"), Some(0));
+    assert_eq!(session_mention_rank("w1208", "W1208"), Some(0));
+    assert_eq!(session_mention_rank("w1208", "1208"), Some(0));
+
+    // Prefix match ranks 1 for both `w<prefix>` and `<prefix>`.
+    assert_eq!(session_mention_rank("w1208", "w12"), Some(1));
+    assert_eq!(session_mention_rank("w1208", "12"), Some(1));
+    assert_eq!(session_mention_rank("w1208", "1"), Some(1));
+
+    // Non-prefix digits and title words never match.
+    assert_eq!(session_mention_rank("w1208", "208"), None);
+    assert_eq!(session_mention_rank("w1208", "w208"), None);
+    assert_eq!(session_mention_rank("w1208", "fix"), None);
+    assert_eq!(session_mention_rank("w1208", "work"), None);
+    assert_eq!(session_mention_rank("w1208", "w12a"), None);
+
+    // Non-session placeholder ids (e.g. optimistic starting session) are never offered.
+    assert_eq!(session_mention_rank("starting", ""), None);
+    assert_eq!(session_mention_rank("starting", "w"), None);
+}
+
+#[test]
+fn session_offer_priority_orders_roles_files_working_done_and_settled() {
+    let base = |state, settled| alton_proto::SessionSummary {
+        role_hooks_muted: false,
+        pinned: false,
+        context_usage: None,
+        id: alton_proto::SessionId("w1".into()),
+        title: String::new(),
+        asked: None,
+        projects: Vec::new(),
+        state,
+        says: String::new(),
+        updated_ms: 0,
+        settled,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+
+    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Running, false)), 0);
+    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Waiting, false)), 0);
+    let mut bg = base(alton_proto::SessionState::Done, false);
+    bg.tasks.push(alton_proto::Task {
+        id: "t1".into(),
+        name: "dev server".into(),
+        kind: String::new(),
+        state: alton_proto::TaskState::Running,
+        says: String::new(),
+        since_ms: 0,
+        ended_ms: 0,
+        can_stop: true,
+    });
+    assert_eq!(session_offer_tier(&bg), 0, "sessions with running background tasks count as working");
+    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Done, false)), 1);
+    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Stopped, false)), 1);
+    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Done, true)), 2);
+
+    assert_eq!(named_offer_rank("reviewer", "Code Reviewer", "rev"), Some(0));
+    assert_eq!(named_offer_rank("reviewer", "Code Reviewer", "view"), Some(1));
+    assert_eq!(named_offer_rank("reviewer", "Code Reviewer", "code"), Some(1));
+    assert_eq!(named_offer_rank("reviewer", "Code Reviewer", "deploy"), None);
+
+    // Empty `@` puts roles/plugins first, then files, then sessions, without starving any group.
+    assert_eq!(
+        pick_empty_offers(vec!["r1", "r2", "r3"], vec!["f1", "f2", "f3"], vec!["s1", "s2", "s3"], 6),
+        vec!["r1", "r2", "f1", "f2", "s1", "s2"]
+    );
+    assert_eq!(
+        pick_empty_offers(vec!["r1"], vec!["f1", "f2", "f3"], vec!["s1", "s2", "s3"], 6),
+        vec!["r1", "f1", "f2", "f3", "s1", "s2"]
+    );
+    assert_eq!(
+        pick_empty_offers(vec![], vec!["f1", "f2", "f3", "f4"], vec!["s1", "s2", "s3"], 6),
+        vec!["f1", "f2", "f3", "s1", "s2", "s3"]
+    );
+    assert_eq!(
+        pick_empty_offers(vec!["r1", "r2", "r3"], vec![], vec!["s1", "s2", "s3", "s4"], 6),
+        vec!["r1", "r2", "r3", "s1", "s2", "s3"]
+    );
 }
 
 #[test]

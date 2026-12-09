@@ -10,10 +10,10 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use alton_proto::{HandedFile, JobId, JobShell, JobState, JobStatus, JobSync};
+use alton_proto::{HandedFile, JobId, JobShell, JobState, JobStatus, JobSummary, JobSync};
 use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -36,6 +36,7 @@ const MAX_TIMEOUT_SECS: u64 = 14_400;
 const MAX_WAIT_SECS: u64 = 600;
 const MAX_ARTIFACTS: usize = 256;
 const MAX_RETAINED_JOBS: usize = 64;
+const MAX_COMMAND_PREVIEW_CHARS: usize = 120;
 
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -54,8 +55,22 @@ pub(crate) struct StartRequest {
 
 struct JobEntry {
     seq: u64,
+    command: String,
+    folder: Option<String>,
+    started_ms: u64,
     now: watch::Sender<JobStatus>,
     cancel: Notify,
+}
+
+fn command_preview(command: &str) -> String {
+    let compact = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let head: String = chars.by_ref().take(MAX_COMMAND_PREVIEW_CHARS).collect();
+    if chars.next().is_some() { format!("{head}\u{2026}") } else { head }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 pub(crate) struct Jobs {
@@ -132,6 +147,30 @@ impl Jobs {
         doors.values().any(|door| door.port() == port)
     }
 
+    pub(crate) fn running_summaries(&self) -> Vec<JobSummary> {
+        let entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut active: Vec<(u64, JobSummary)> = entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let state = entry.now.borrow().state;
+                (state == JobState::Running).then(|| {
+                    (
+                        entry.seq,
+                        JobSummary {
+                            id: id.clone(),
+                            state,
+                            command: entry.command.clone(),
+                            folder: entry.folder.clone(),
+                            started_ms: entry.started_ms,
+                        },
+                    )
+                })
+            })
+            .collect();
+        active.sort_by_key(|(seq, _)| *seq);
+        active.into_iter().map(|(_, summary)| summary).collect()
+    }
+
     fn job_dir(&self, id: &JobId) -> PathBuf {
         self.shared.home().join("jobs").join(&id.0)
     }
@@ -182,6 +221,7 @@ impl Jobs {
             None
         };
 
+        let summary_folder = folder.clone();
         let workdir = tokio::task::spawn_blocking(move || prepare_workdir(&home, &id_str, folder.as_deref(), &sync))
             .await
             .context("job setup task failed")??;
@@ -195,7 +235,14 @@ impl Jobs {
             files: Vec::new(),
             error: None,
         };
-        let entry = Arc::new(JobEntry { seq, now: watch::channel(initial).0, cancel: Notify::new() });
+        let entry = Arc::new(JobEntry {
+            seq,
+            command: command_preview(&command),
+            folder: summary_folder,
+            started_ms: now_ms(),
+            now: watch::channel(initial).0,
+            cancel: Notify::new(),
+        });
         self.entries.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), entry.clone());
         self.evict_old();
 
@@ -857,8 +904,16 @@ mod tests {
             .await
             .unwrap();
 
+        let running = jobs.running_summaries();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].id, id);
+        assert_eq!(running[0].state, JobState::Running);
+        assert_eq!(running[0].command, cmd);
+        assert!(running[0].started_ms > 0);
+
         let stopped = jobs.stop(&id).await.unwrap();
         assert_eq!(stopped.state, JobState::Stopped);
+        assert!(jobs.running_summaries().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -943,17 +943,10 @@ impl RootView {
                 // SAFETY: `convertRect:fromCoordinateSpace:` of UICoordinateSpace.
                 let frame: CGRect =
                     unsafe { msg_send![self, convertRect: frame, fromCoordinateSpace: &*space] };
-                let bounds = self.bounds();
-                let overlaps =
-                    frame.origin.x < bounds.size.width && frame.origin.x + frame.size.width > 0.0;
-                if overlaps {
-                    (bounds.size.height - frame.origin.y).clamp(0.0, bounds.size.height)
-                } else {
-                    0.0
-                }
+                keyboard_overlap(self.bounds(), frame)
             }
             _ => 0.0,
-        } as f32;
+        };
         self.ivars().keyboard_reported.set(reported);
         let motion = crate::mount::KeyboardMotion {
             curve,
@@ -1645,6 +1638,20 @@ fn hardware_keyboard() -> bool {
     keyboard.is_some()
 }
 
+/// How many points of the view's bottom `frame` (the keyboard's frame converted
+/// into the view's bounds coordinates) overlaps, accounting for `bounds.origin`
+/// when `pan_for_keyboard` has shifted the view's bounds origin.
+fn keyboard_overlap(bounds: CGRect, frame: CGRect) -> f32 {
+    let overlaps = frame.origin.x < bounds.origin.x + bounds.size.width
+        && frame.origin.x + frame.size.width > bounds.origin.x;
+    if overlaps {
+        (bounds.origin.y + bounds.size.height - frame.origin.y).clamp(0.0, bounds.size.height)
+            as f32
+    } else {
+        0.0
+    }
+}
+
 /// The iOS version (`UIDevice.systemVersion`, the iOS version Catalyst
 /// apps run as), read once.
 pub(crate) fn os_version(mtm: MainThreadMarker) -> (u16, u16) {
@@ -1654,4 +1661,28 @@ pub(crate) fn os_version(mtm: MainThreadMarker) -> (u16, u16) {
         let mut parts = version.split('.').map(|p| p.parse().unwrap_or(0));
         (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    use super::keyboard_overlap;
+
+    #[test]
+    fn keyboard_overlap_accounts_for_panned_bounds_origin() {
+        let unpanned = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(393.0, 852.0));
+        let kbd_unpanned = CGRect::new(CGPoint::new(0.0, 551.0), CGSize::new(393.0, 301.0));
+        assert_eq!(keyboard_overlap(unpanned, kbd_unpanned), 301.0);
+
+        // When pan_for_keyboard shifts bounds.origin.y by 301, UIKit converts
+        // the same screen-space keyboard frame to y = 551 + 301 = 852 in bounds coords.
+        let panned = CGRect::new(CGPoint::new(0.0, 301.0), CGSize::new(393.0, 852.0));
+        let kbd_panned = CGRect::new(CGPoint::new(0.0, 852.0), CGSize::new(393.0, 301.0));
+        assert_eq!(keyboard_overlap(panned, kbd_panned), 301.0);
+
+        // Keyboard below the view overlaps 0 points.
+        let hidden = CGRect::new(CGPoint::new(0.0, 1153.0), CGSize::new(393.0, 301.0));
+        assert_eq!(keyboard_overlap(panned, hidden), 0.0);
+    }
 }

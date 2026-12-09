@@ -349,6 +349,8 @@ impl Setup {
                 options: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 notes: None,
+                auto_compact_pct: None,
+                auto_compact_window: None,
             }
         })
     }

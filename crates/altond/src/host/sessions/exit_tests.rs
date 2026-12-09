@@ -24,6 +24,8 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
             outputs: HashMap::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
         },
     );
     sessions.agent_exited(session.clone(), 1, None).await;
@@ -37,6 +39,7 @@ fn helper_summary() -> SessionSummary {
     SessionSummary {
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
         id: SessionId("w2".into()),
         title: "Helper".into(),
         asked: None,

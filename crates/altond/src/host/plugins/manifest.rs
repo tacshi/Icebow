@@ -22,8 +22,14 @@ use super::{
 pub(super) const MANIFEST_FILE: &str = "alton-plugin.json";
 const STATE_FILE: &str = "state.json";
 
-const KNOWN_INTERCEPTORS: &[&str] =
-    &["worktree.setup", "worktree.teardown", "agent.spawn.before", "session.turn.before", "permission.classify"];
+const KNOWN_INTERCEPTORS: &[&str] = &[
+    "worktree.setup",
+    "worktree.teardown",
+    "agent.spawn.before",
+    "session.turn.before",
+    "session.compact.before",
+    "permission.classify",
+];
 
 const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "host"];
 const KNOWN_CAPABILITIES: &[&str] = &[

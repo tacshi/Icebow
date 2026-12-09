@@ -6,6 +6,7 @@ use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 mod asking;
+mod compaction;
 mod drawing;
 mod errand;
 mod glance;

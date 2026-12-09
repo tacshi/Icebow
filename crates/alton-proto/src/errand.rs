@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     id::{HostId, SessionId},
-    job::JobId,
+    job::{JobId, JobSummary},
     session::{Project, SessionSummary},
-    settings::{AgentOption, AgentQuota, MachineInfo},
+    settings::{AgentOption, AgentQuota, KeepAwake, MachineInfo},
 };
 
 pub const THIS_COMPUTER: &str = "here";
@@ -64,6 +64,44 @@ pub struct DescribedAgent {
     pub options: Vec<AgentOption>,
 }
 
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Delegation-relevant operational configuration reported for a computer by `list_computers`.
+/// Intentionally omits network identifiers, proxies, credentials, and user instruction text.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DescribedConfig {
+    /// Whether agents on the asking computer can start sessions or run commands on this computer
+    /// without prompting the person first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_allow: bool,
+    /// When `auto_allow` is on, whether non-default model/option requests still pause for review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub errand_defaults_only: bool,
+    /// Host keep-awake policy (`off`, `while_busy`, `always`).
+    #[serde(default)]
+    pub keep_awake: KeepAwake,
+    /// Whether the host is currently holding an OS wake assertion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awake_now: bool,
+    /// Whether paired devices may tunnel localhost ports (e.g. dev servers) on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_tunnels: bool,
+    /// Whether Guardian auto-review is enabled on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guardian: bool,
+    /// Whether paused sessions automatically fail over to another healthy agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_failover: bool,
+    /// Configured `@role` handles available on this computer (e.g. `reviewer`, `brainstormer`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    /// Enabled host plugin names installed on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Described {
     pub name: String,
@@ -71,10 +109,15 @@ pub struct Described {
     pub here: bool,
     #[serde(default)]
     pub unreached: Option<String>,
+    /// Unix timestamp (ms) when an unreachable peer was last successfully surveyed, when cached.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_seen_ms: u64,
     #[serde(default)]
     pub system: String,
     #[serde(default, skip_serializing_if = "MachineInfo::is_empty")]
     pub machine: MachineInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<DescribedConfig>,
     #[serde(default)]
     pub agents: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +130,9 @@ pub struct Described {
     pub projects: Vec<Project>,
     #[serde(default)]
     pub sessions: Vec<SessionSummary>,
+    /// Active agentless remote jobs (`run_on_computer`) currently running on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<JobSummary>,
 }
 
 /// Standing of a remote job errand orchestrated by the requesting host (`errands.run` / `errands.job_wait`).

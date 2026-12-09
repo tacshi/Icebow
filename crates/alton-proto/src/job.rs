@@ -66,6 +66,23 @@ pub struct JobStatus {
     pub error: Option<String>,
 }
 
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Compact summary of an active agentless job on a host (`jobs.list` / `Described`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobSummary {
+    pub id: JobId,
+    pub state: JobState,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub started_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

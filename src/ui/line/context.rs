@@ -1,0 +1,523 @@
+//! Quiet context window progress ring, Compact popover/sheet, and dismissible high-context nudge
+//! bar for the composer Line.
+
+use alton_proto::{CompactMode, ContextUsage};
+use nsh_base::{ButtonElement, PopoverEvent, dialog, input, popover, theme};
+use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, prelude::*};
+
+use super::menu::card;
+use crate::ui::{
+    button::{BarButton, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button},
+    icons::{Icon, data_url},
+    layout::{PageBar, stack, stacked},
+    motion,
+    text::{STRONG, Type, label},
+    tokens::{self, Corner, Ink},
+};
+
+const POPOVER_W: f32 = 276.0;
+const RING_SIZE: f32 = 14.0;
+const WARN_PCT: u8 = 70;
+const HIGH_PCT: u8 = 88;
+const NUDGE_PCT: u8 = 80;
+const IDLE_NUDGE_TOKENS: u64 = 100_000;
+const IDLE_NUDGE_MS: u64 = 5 * 60 * 1000;
+
+/// Live context window telemetry for the currently open session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextSnapshot {
+    pub used: u64,
+    pub size: u64,
+    pub cost_micro: Option<u64>,
+    pub currency: Option<SharedString>,
+    pub compactions: usize,
+    pub working: bool,
+}
+
+impl ContextSnapshot {
+    pub fn percent(&self) -> Option<u8> {
+        ContextUsage { used: self.used, size: self.size, ..ContextUsage::default() }.percent()
+    }
+}
+
+/// Formats cumulative session cost in micro-units cleanly (`$0.06`, `<$0.01`, `0.12 EUR`).
+pub fn format_cost(cost_micro: u64, currency: Option<&str>) -> SharedString {
+    let usd = currency.is_none_or(|c| c.eq_ignore_ascii_case("USD"));
+    let cents = (cost_micro + 5_000) / 10_000;
+    if cost_micro > 0 && cents == 0 {
+        return if usd { "<$0.01".into() } else { format!("<0.01 {}", currency.unwrap_or_default()).into() };
+    }
+    let whole = cents / 100;
+    let frac = cents % 100;
+    if usd {
+        format!("${whole}.{frac:02}").into()
+    } else {
+        format!("{whole}.{frac:02} {}", currency.unwrap_or_default()).into()
+    }
+}
+
+/// Returns a short, non-intrusive nudge reason when a resting session would benefit from
+/// compaction: either utilization reached 80%+ or a 100k+ token thread has been idle past
+/// typical prompt-cache TTL (5 minutes).
+pub fn context_nudge_reason(used: u64, size: u64, resting: bool, idle_ms: u64) -> Option<SharedString> {
+    if !resting || used == 0 {
+        return None;
+    }
+    if let Some(pct) = (ContextUsage { used, size, ..ContextUsage::default() }).percent()
+        && pct >= NUDGE_PCT
+    {
+        return Some(format!("Context at {pct}%").into());
+    }
+    if used >= IDLE_NUDGE_TOKENS && idle_ms >= IDLE_NUDGE_MS {
+        return Some(format!("{} tokens in an idle session", ContextUsage::format_tokens(used)).into());
+    }
+    None
+}
+
+fn hex(ink: AdaptiveColor) -> String {
+    let ink = Rgba::from(color(ink));
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(ink.r), byte(ink.g), byte(ink.b))
+}
+
+fn tone_ink(pct: Option<u8>) -> AdaptiveColor {
+    match pct {
+        Some(p) if p >= HIGH_PCT => theme().destructive,
+        Some(p) if p >= WARN_PCT => tokens::ink(Ink::Attention),
+        _ => theme().muted_foreground,
+    }
+}
+
+fn context_ring(pct: impl Fn() -> Option<u8> + Copy + 'static, size: f32) -> impl IntoElement {
+    let drawn = move || {
+        let ratio = pct().map_or(0.25_f32, |p| (p as f32 / 100.0).clamp(0.0, 1.0));
+        let around = 2.0 * std::f32::consts::PI * 6.0;
+        let filled = around * ratio;
+        let track = hex(theme().border);
+        let ink = hex(tone_ink(pct()));
+        let arc = if filled > 0.0 {
+            format!(
+                r#"<circle cx="8" cy="8" r="6" fill="none" stroke="{ink}" stroke-width="2.25" stroke-linecap="round" stroke-dasharray="{filled} {around}" transform="rotate(-90 8 8)"/>"#
+            )
+        } else {
+            String::new()
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="{track}" stroke-width="2.25"/>{arc}</svg>"#
+        );
+        ImageSrc::from(data_url(&svg))
+    };
+    image(drawn).size(px(size)).flex_shrink_0()
+}
+
+fn token_summary(snap: &ContextSnapshot) -> SharedString {
+    if snap.size > 0 {
+        format!("{} / {} tokens", ContextUsage::format_tokens(snap.used), ContextUsage::format_tokens(snap.size)).into()
+    } else {
+        format!("{} tokens", ContextUsage::format_tokens(snap.used)).into()
+    }
+}
+
+fn trigger_spoken(snap: &ContextSnapshot) -> SharedString {
+    match snap.percent() {
+        Some(pct) => format!(
+            "Context window: {} of {} tokens, {pct}%",
+            ContextUsage::format_tokens(snap.used),
+            ContextUsage::format_tokens(snap.size),
+        )
+        .into(),
+        None => format!("Context window: {} tokens", ContextUsage::format_tokens(snap.used)).into(),
+    }
+}
+
+fn trigger_chip(
+    snapshot: impl Fn() -> ContextSnapshot + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let pct = move || snapshot().percent();
+    let short_text = move || {
+        let snap = snapshot();
+        match snap.percent() {
+            Some(p) => SharedString::from(format!("{p}%")),
+            None => SharedString::from(ContextUsage::format_tokens(snap.used)),
+        }
+    };
+    let tip = move || -> SharedString {
+        let snap = snapshot();
+        format!("Context window \u{00b7} {}", token_summary(&snap)).into()
+    };
+    let tone = move || tone_ink(pct());
+    let show_text = move || !tokens::compact();
+    nsh_base::button()
+        .test_id("context-meter")
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .h(px(tokens::small()))
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .style_when(open, |s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border.opacity(0.45)))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(trigger_spoken(&snapshot())))
+        .child(hint_on(tip, Placement::Top))
+        .child(context_ring(pct, RING_SIZE))
+        .child(when(show_text, move || {
+            label(short_text, Type::Micro).font_weight(FontWeight::MEDIUM).tabular_nums().text_color(tone)
+        }))
+}
+
+fn popover_body(
+    snapshot: impl Fn() -> ContextSnapshot + Copy + 'static,
+    focus: Signal<String>,
+    on_run: impl Fn(CompactMode) + Copy + 'static,
+) -> View {
+    let pct = move || snapshot().percent();
+    let pct_label = move || pct().map(|p| SharedString::from(format!("{p}%"))).unwrap_or_default();
+    let tokens_line = move || token_summary(&snapshot());
+    let meta_line = move || {
+        let snap = snapshot();
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(cost) = snap.cost_micro {
+            parts.push(format_cost(cost, snap.currency.as_deref()).to_string());
+        }
+        match snap.compactions {
+            0 => {}
+            1 => parts.push("Compacted once".to_owned()),
+            n => parts.push(format!("Compacted {n} times")),
+        }
+        SharedString::from(parts.join(" \u{00b7} "))
+    };
+    let has_meta = move || !meta_line().is_empty();
+    let working = move || snapshot().working;
+    let pct_ratio = move || pct().map_or(0.0_f32, |p| (p as f32 / 100.0).clamp(0.0, 1.0));
+
+    let header = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(label("Context window", Type::Step).font_weight(STRONG))
+        .child(when(
+            move || pct().is_some(),
+            move || label(pct_label, Type::Step).font_weight(STRONG).tabular_nums().text_color(move || tone_ink(pct())),
+        ));
+
+    let bar = when(
+        move || snapshot().size > 0,
+        move || {
+            view().w_full().h(px(4.0)).rounded_full().overflow_hidden().bg(|| theme().muted).child(
+                view()
+                    .h_full()
+                    .rounded_full()
+                    .w(move || relative(pct_ratio().max(if pct_ratio() > 0.0 { 0.03 } else { 0.0 })))
+                    .bg(move || match pct() {
+                        Some(p) if p >= HIGH_PCT => theme().destructive,
+                        Some(p) if p >= WARN_PCT => tokens::ink(Ink::Attention),
+                        _ => tokens::ink(Ink::Live),
+                    }),
+            )
+        },
+    );
+
+    let stats = view()
+        .gap_0p5()
+        .child(label(tokens_line, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground))
+        .child(when(has_meta, move || label(meta_line, Type::Micro).text_color(|| theme().muted_foreground)));
+
+    let field = input()
+        .test_id("compact-focus-input")
+        .value(move || focus.get())
+        .on_change(move |text: &str| focus.set(text.to_owned()))
+        .on_submit(move |_: &str| {
+            if !untracked(working) {
+                on_run(CompactMode::Auto);
+            }
+        })
+        .placeholder("Keep focus on\u{2026} (optional)")
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label("Focus instructions for compaction")
+        .w_full()
+        .h(px(tokens::small() + 4.0))
+        .px_2p5()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 13.0 }))
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background)
+        .text_color(|| theme().foreground)
+        .focus_visible(focus_ring);
+
+    let actions = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(
+            button(Variant::Primary, ButtonSize::Sm, || SharedString::from("Compact now"))
+                .test_id("compact-now")
+                .disabled(working)
+                .on_press(move || on_run(CompactMode::Auto)),
+        )
+        .child(
+            button(Variant::Ghost, ButtonSize::Sm, || SharedString::from("Compact & reset"))
+                .test_id("compact-reset")
+                .disabled(working)
+                .on_press(move || on_run(CompactMode::FreshHandoff)),
+        );
+
+    let busy_note = when(working, move || {
+        label("Wait for the current turn to finish before compacting.", Type::Micro)
+            .text_pretty()
+            .text_color(|| theme().muted_foreground)
+    });
+
+    view().gap_2p5().child(header).child(bar).child(stats).child(field).child(actions).child(busy_note)
+}
+
+/// Quiet composer context meter chip with anchored popover (desktop) or native sheet (mobile).
+pub struct ContextMeter<Snapshot, Compact> {
+    pub snapshot: Snapshot,
+    pub on_compact: Compact,
+}
+
+impl<Snapshot, Compact> ContextMeter<Snapshot, Compact>
+where
+    Snapshot: Fn() -> ContextSnapshot + Copy + 'static,
+    Compact: Fn(Option<String>, CompactMode) + Copy + 'static,
+{
+    pub fn build(self) -> AnyElement {
+        let Self { snapshot, on_compact } = self;
+        let open = signal(false);
+        let focus = signal(String::new());
+        let run = move |mode: CompactMode| {
+            let instructions = {
+                let raw = focus.get_untracked();
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            };
+            focus.set(String::new());
+            open.set(false);
+            on_compact(instructions, mode);
+        };
+
+        if !is_desktop() {
+            let close = move || open.set(false);
+            let sheet = move || {
+                let done = BarButton::new("done-context", Icon::Check, "checkmark", || "Done".into(), close);
+                let keyboard = || keyboard_height().0 > 0.0;
+                let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
+                    view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .px_safe_area()
+                        .pb_safe_area()
+                        .style_when(keyboard, |s| s.pb(px(0.0)))
+                        .child(view().p_4().child(popover_body(snapshot, focus, run))),
+                );
+                let page = stacked("context", Some(PageBar::new(|| "Context".into()).trail([done])), || {}, body);
+                dialog()
+                    .presentation(ModalPresentation::FormSheet)
+                    .detents(vec![SheetDetent::Medium])
+                    .grabber(true)
+                    .on_cancel(close)
+                    .child(stack(page, None::<View>))
+            };
+            return view()
+                .child(trigger_chip(snapshot, move || open.get()).on_press(move || open.set(true)))
+                .child(when(move || open.get(), sheet))
+                .into_element();
+        }
+
+        let trigger = trigger_chip(snapshot, move || open.get());
+        motion::animate_popover(
+            popover()
+                .open(move || Some(open.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(now, _) = event {
+                        open.set(*now);
+                    }
+                })
+                .placement(Placement::Top)
+                .align(Align::End)
+                .offset(px(8.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(trigger)
+                .child(card(POPOVER_W).p_3().child(popover_body(snapshot, focus, run))),
+            Placement::Top,
+            Align::End,
+        )
+        .into_element()
+    }
+}
+
+/// Dismissible inline offer bar shown above the Line when a resting session has high context
+/// utilization or a large idle context window. Never hijacks Enter.
+pub struct ContextNudgeBar<Reason, Pct, Compact, Dismiss> {
+    pub reason: Reason,
+    pub percent: Pct,
+    pub on_compact: Compact,
+    pub on_dismiss: Dismiss,
+}
+
+impl<Reason, Pct, Compact, Dismiss> ContextNudgeBar<Reason, Pct, Compact, Dismiss>
+where
+    Reason: Fn() -> SharedString + Copy + 'static,
+    Pct: Fn() -> Option<u8> + Copy + 'static,
+    Compact: Fn() + Copy + 'static,
+    Dismiss: Fn() + Copy + 'static,
+{
+    pub fn build(self) -> View {
+        let Self { reason, percent, on_compact, on_dismiss } = self;
+        view()
+            .test_id("context-nudge")
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .border_b_1()
+            .border_color(|| theme().border.opacity(0.65))
+            .child(context_ring(percent, 13.0))
+            .child(
+                label(reason, Type::Micro)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(
+                button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact"))
+                    .test_id("context-nudge-compact")
+                    .on_press(on_compact),
+            )
+            .child(
+                small_icon_button(Icon::Close, || "Dismiss context suggestion".into())
+                    .test_id("context-nudge-dismiss")
+                    .on_press(on_dismiss),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_costs_and_evaluates_nudge_thresholds() {
+        assert_eq!(format_cost(60_000, Some("USD")), "$0.06");
+        assert_eq!(format_cost(1_245_000, Some("USD")), "$1.25");
+        assert_eq!(format_cost(2_500, Some("USD")), "<$0.01");
+        assert_eq!(format_cost(50_000, Some("EUR")), "0.05 EUR");
+
+        assert_eq!(context_nudge_reason(170_000, 200_000, false, 0), None, "never nudge while working");
+        assert_eq!(context_nudge_reason(140_000, 200_000, true, 10_000), None, "70% fresh session is quiet");
+        assert_eq!(context_nudge_reason(168_000, 200_000, true, 10_000).as_deref(), Some("Context at 84%"));
+        assert_eq!(
+            context_nudge_reason(118_000, 1_000_000, true, 6 * 60 * 1000).as_deref(),
+            Some("118k tokens in an idle session")
+        );
+        assert_eq!(
+            context_nudge_reason(80_000, 1_000_000, true, 10 * 60 * 1000),
+            None,
+            "under 100k idle tokens does not nudge"
+        );
+    }
+
+    #[component]
+    fn MeterBench() -> impl IntoElement {
+        let snap = signal(ContextSnapshot {
+            used: 142_000,
+            size: 200_000,
+            cost_micro: Some(48_000),
+            currency: Some("USD".into()),
+            compactions: 1,
+            working: false,
+        });
+        let last = signal(SharedString::default());
+        let content = move || {
+            let meter = ContextMeter {
+                snapshot: move || snap.get(),
+                on_compact: move |instructions: Option<String>, mode: CompactMode| {
+                    last.set(SharedString::from(format!("{mode:?}|{}", instructions.unwrap_or_default())));
+                },
+            }
+            .build();
+            view()
+                .size_full()
+                .p_4()
+                .justify_end()
+                .items_end()
+                .child(label(move || last.get(), Type::Micro).test_id("dispatched"))
+                .child(meter)
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn context_meter_opens_popover_and_dispatches_compact_with_focus() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<MeterBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size { width: px(640.0), height: px(420.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:context-meter").unwrap();
+        app.press("id:context-meter").unwrap();
+        app.wait_for("text:/Context window/").unwrap();
+        app.wait_for("text:/142k \\/ 200k tokens/").unwrap();
+        app.wait_for("text:/\\$0\\.05 · Compacted once/").unwrap();
+
+        app.type_text("id:compact-focus-input", "keep auth diff").unwrap();
+        app.press("id:compact-now").unwrap();
+        app.wait_for("text:Auto|keep auth diff").unwrap();
+
+        app.press("id:context-meter").unwrap();
+        app.wait_for("id:compact-reset").unwrap();
+        app.press("id:compact-reset").unwrap();
+        app.wait_for("text:FreshHandoff|").unwrap();
+    }
+
+    #[component]
+    fn NudgeBench() -> impl IntoElement {
+        let status = signal(SharedString::default());
+        let content = move || {
+            let bar = ContextNudgeBar {
+                reason: || SharedString::from("Context at 84%"),
+                percent: || Some(84),
+                on_compact: move || status.set("compacted".into()),
+                on_dismiss: move || status.set("dismissed".into()),
+            }
+            .build();
+            view().size_full().p_4().child(bar).child(label(move || status.get(), Type::Micro))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn context_nudge_bar_compacts_or_dismisses_cleanly() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<NudgeBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size { width: px(640.0), height: px(240.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:/Context at 84%/").unwrap();
+        app.press("id:context-nudge-compact").unwrap();
+        app.wait_for("text:compacted").unwrap();
+        app.press("id:context-nudge-dismiss").unwrap();
+        app.wait_for("text:dismissed").unwrap();
+    }
+}

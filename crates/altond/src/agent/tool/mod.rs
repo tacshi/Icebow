@@ -3,13 +3,14 @@ mod plugin_mcp;
 use std::{
     io::{BufRead, Write},
     path::Path,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use alton_proto::{
-    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, Described, DescribedAgent, Errand, ErrandState,
-    GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, RemoteJob, ReviewVerdict, RoleAccess,
-    RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode,
-    RoleOptionChoice, SessionId, SessionState, Shell, TerminalId,
+    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, Described, DescribedAgent, DescribedConfig, Errand,
+    ErrandState, GitHubApproval, GitHubKind, GitHubLink, JobShell, JobSummary, MergeMethod, RemoteJob, ReviewVerdict,
+    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
+    RoleHookMode, RoleOptionChoice, SessionId, SessionState, SessionSummary, Shell, TerminalId,
 };
 use serde_json::{Value, json};
 
@@ -216,10 +217,24 @@ fn tools() -> Value {
     let mut list = match json!([
         {
             "name": LIST,
-            "description": "Lists this computer and paired computers: OS/arch/hardware specs, capabilities, notes, \
-                            enabled agents (default model, quota), projects, and recent sessions with ids and status. \
-                            Call list_agents for full models/options.",
-            "inputSchema": { "type": "object", "properties": {} }
+            "description": "Lists this computer and paired computers: status/load, OS/arch/hardware specs, capabilities, \
+                            notes, operational config (auto-allow, keep-awake, tunnels, roles, plugins), enabled agents \
+                            (default model, quota), running tasks (active sessions, remote jobs, claims), projects, and \
+                            recent sessions. Pass `computer` for a fast single-computer check or `running_only: true` \
+                            to inspect active work only. Call list_agents for full models/options.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "computer": {
+                        "type": "string",
+                        "description": "Computer name (or \"here\") to inspect just one computer; omit for all."
+                    },
+                    "running_only": {
+                        "type": "boolean",
+                        "description": "Return only status/config, running sessions, active remote jobs, and claims (omits projects and finished sessions)."
+                    }
+                }
+            }
         },
         {
             "name": LIST_AGENTS,
@@ -985,56 +1000,177 @@ fn described_agent_line(agent: &DescribedAgent) -> String {
     if parts.is_empty() { agent.name.clone() } else { format!("{} ({})", agent.name, parts.join(", ")) }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn format_elapsed(now_ms: u64, since_ms: u64) -> Option<String> {
+    if since_ms == 0 || now_ms < since_ms {
+        return None;
+    }
+    let secs = (now_ms - since_ms) / 1000;
+    if secs < 60 {
+        Some(format!("{secs}s"))
+    } else if secs < 3600 {
+        Some(format!("{}m", secs / 60))
+    } else if secs < 86_400 {
+        Some(format!("{}h", secs / 3600))
+    } else {
+        Some(format!("{}d", secs / 86_400))
+    }
+}
+
+fn is_active_session(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Running | SessionState::Waiting)
+}
+
+fn load_badge(active_sessions: usize, active_jobs: usize) -> String {
+    let mut parts = Vec::new();
+    if active_sessions > 0 {
+        let word = if active_sessions == 1 { "session" } else { "sessions" };
+        parts.push(format!("{active_sessions} {word}"));
+    }
+    if active_jobs > 0 {
+        let word = if active_jobs == 1 { "job" } else { "jobs" };
+        parts.push(format!("{active_jobs} {word}"));
+    }
+    if parts.is_empty() { "[idle]".to_owned() } else { format!("[busy: {}]", parts.join(", ")) }
+}
+
+fn described_config_line(config: &DescribedConfig) -> String {
+    let mut parts = Vec::new();
+    if config.auto_allow {
+        if config.errand_defaults_only {
+            parts.push("auto-allow (defaults only)".to_owned());
+        } else {
+            parts.push("auto-allow".to_owned());
+        }
+    } else {
+        parts.push("asks before starting".to_owned());
+    }
+    let awake = if config.awake_now { " (awake)" } else { "" };
+    parts.push(format!("keep-awake: {}{awake}", config.keep_awake.as_str()));
+    if config.allow_tunnels {
+        parts.push("tunnels".to_owned());
+    }
+    if config.guardian {
+        parts.push("guardian".to_owned());
+    }
+    if config.auto_failover {
+        parts.push("auto-failover".to_owned());
+    }
+    parts.join(", ")
+}
+
+fn session_line(session: &SessionSummary, now_ms: u64, active: bool) -> String {
+    let title = session.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = session.says.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut meta = vec![standing(session.state).to_owned()];
+    if let Some(paused) = &session.paused {
+        let why = paused.why.split_whitespace().collect::<Vec<_>>().join(" ");
+        if why.is_empty() {
+            meta.push("paused".to_owned());
+        } else {
+            meta.push(format!("paused: {why}"));
+        }
+    }
+    if !session.agent.is_empty() {
+        meta.push(session.agent.clone());
+    }
+    if active && !session.projects.is_empty() {
+        meta.push(format!("in {}", session.projects.join(", ")));
+    }
+    if active && let Some(elapsed) = format_elapsed(now_ms, session.since_ms) {
+        meta.push(elapsed);
+    }
+    let prefix = if active { "session " } else { "" };
+    if says.is_empty() {
+        format!("  - {prefix}{} \u{201c}{title}\u{201d} ({})", session.id.0, meta.join(", "))
+    } else {
+        format!("  - {prefix}{} \u{201c}{title}\u{201d} ({}): {says}", session.id.0, meta.join(", "))
+    }
+}
+
+fn job_line(job: &JobSummary, now_ms: u64) -> String {
+    let mut meta = vec!["running".to_owned()];
+    if let Some(folder) = job.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        meta.push(format!("in {folder}"));
+    }
+    if let Some(elapsed) = format_elapsed(now_ms, job.started_ms) {
+        meta.push(elapsed);
+    }
+    let cmd = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cmd.is_empty() {
+        format!("  - job {} ({})", job.id.0, meta.join(", "))
+    } else {
+        format!("  - job {} ({}): {cmd}", job.id.0, meta.join(", "))
+    }
+}
+
+#[cfg(test)]
 fn listed(computers: &[Described]) -> String {
+    listed_with_options(computers, now_ms(), false, false)
+}
+
+fn listed_with_options(computers: &[Described], now_ms: u64, filtered_single: bool, running_only: bool) -> String {
     let mut all = Vec::new();
     for computer in computers {
         let who = if computer.here { format!("{} (this computer)", computer.name) } else { computer.name.clone() };
         let Some(why) = &computer.unreached else {
+            let active_sessions: Vec<&SessionSummary> =
+                computer.sessions.iter().filter(|session| is_active_session(session)).collect();
+            let recent_sessions: Vec<&SessionSummary> =
+                computer.sessions.iter().filter(|session| !is_active_session(session)).collect();
+            let badge = load_badge(active_sessions.len(), computer.jobs.len());
             let spec = computer.machine.summary(&computer.system);
-            let mut told = vec![format!("{who}, {spec}")];
+            let mut told = vec![format!("{who} {badge}, {spec}")];
             if !computer.machine.capabilities.is_empty() {
                 told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
             }
             if !computer.machine.note.trim().is_empty() {
                 told.push(format!("  Note: {}", computer.machine.note.trim()));
             }
-            if !computer.agent_details.is_empty() {
-                let agents: Vec<String> = computer.agent_details.iter().map(described_agent_line).collect();
-                told.push(format!("  Agents: {}", agents.join(", ")));
-            } else {
-                let agents: Vec<String> = computer
-                    .agents
-                    .iter()
-                    .map(|agent| {
-                        if computer.usual.as_ref() == Some(agent) {
-                            format!("{agent} (its usual)")
-                        } else {
-                            agent.clone()
-                        }
-                    })
-                    .collect();
-                told.push(match agents.as_slice() {
-                    [] => "  Agents: none installed".to_owned(),
-                    agents => format!("  Agents: {}", agents.join(", ")),
-                });
+            if let Some(config) = &computer.config {
+                told.push(format!("  Config: {}", described_config_line(config)));
+                if !config.roles.is_empty() {
+                    let roles: Vec<String> = config.roles.iter().map(|r| format!("@{r}")).collect();
+                    told.push(format!("  Roles: {}", roles.join(", ")));
+                }
+                if !config.plugins.is_empty() {
+                    told.push(format!("  Plugins: {}", config.plugins.join(", ")));
+                }
             }
-            if computer.runs_jobs {
-                told.push(format!("  Remote commands: supported ({RUN_ON_COMPUTER})"));
+            if !running_only {
+                if !computer.agent_details.is_empty() {
+                    let agents: Vec<String> = computer.agent_details.iter().map(described_agent_line).collect();
+                    told.push(format!("  Agents: {}", agents.join(", ")));
+                } else {
+                    let agents: Vec<String> = computer
+                        .agents
+                        .iter()
+                        .map(|agent| {
+                            if computer.usual.as_ref() == Some(agent) {
+                                format!("{agent} (its usual)")
+                            } else {
+                                agent.clone()
+                            }
+                        })
+                        .collect();
+                    told.push(match agents.as_slice() {
+                        [] => "  Agents: none installed".to_owned(),
+                        agents => format!("  Agents: {}", agents.join(", ")),
+                    });
+                }
+                if computer.runs_jobs {
+                    told.push(format!("  Remote commands: supported ({RUN_ON_COMPUTER})"));
+                }
             }
-            if computer.projects.is_empty() {
-                told.push("  Projects: none".to_owned());
-            } else {
-                told.push("  Projects:".to_owned());
-                told.extend(computer.projects.iter().map(|project| format!("  - {}: {}", project.name, project.path)));
-            }
-            if !computer.sessions.is_empty() {
-                told.push("  Latest sessions:".to_owned());
-                told.extend(computer.sessions.iter().map(|session| {
-                    let title = session.title.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let says = session.says.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let by = if session.agent.is_empty() { String::new() } else { format!(", {}", session.agent) };
-                    format!("  - {} \u{201c}{title}\u{201d} ({}{by}): {says}", session.id.0, standing(session.state))
-                }));
+            if !active_sessions.is_empty() || !computer.jobs.is_empty() {
+                told.push("  Running now:".to_owned());
+                told.extend(active_sessions.iter().map(|session| session_line(session, now_ms, true)));
+                told.extend(computer.jobs.iter().map(|job| job_line(job, now_ms)));
+            } else if running_only {
+                told.push("  Running now: none".to_owned());
             }
             let claims: Vec<String> = computer
                 .sessions
@@ -1047,19 +1183,50 @@ fn listed(computers: &[Described]) -> String {
                 told.push(format!("  Claimed, for one session at a time ({CLAIM} waits for them):"));
                 told.extend(claims);
             }
+            if !running_only {
+                if computer.projects.is_empty() {
+                    told.push("  Projects: none".to_owned());
+                } else {
+                    told.push("  Projects:".to_owned());
+                    told.extend(
+                        computer.projects.iter().map(|project| format!("  - {}: {}", project.name, project.path)),
+                    );
+                }
+                if !recent_sessions.is_empty() {
+                    told.push("  Recent sessions:".to_owned());
+                    told.extend(recent_sessions.iter().map(|session| session_line(session, now_ms, false)));
+                }
+            }
             all.push(told.join("\n"));
             continue;
         };
-        all.push(format!("{who}: not reached. {why}"));
+        let has_cached = !computer.machine.is_empty() || !computer.system.trim().is_empty();
+        if has_cached {
+            let seen = format_elapsed(now_ms, computer.last_seen_ms)
+                .map_or_else(|| "offline".to_owned(), |ago| format!("offline, last seen {ago} ago"));
+            let spec = computer.machine.summary(&computer.system);
+            let mut told = vec![format!("{who} [{seen}], {spec}")];
+            if !computer.machine.capabilities.is_empty() {
+                told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
+            }
+            if !computer.machine.note.trim().is_empty() {
+                told.push(format!("  Note: {}", computer.machine.note.trim()));
+            }
+            told.push(format!("  Status: {why}"));
+            all.push(told.join("\n"));
+        } else {
+            all.push(format!("{who}: not reached. {why}"));
+        }
     }
-    let more = if computers.iter().any(|computer| !computer.here) {
+    let more = if filtered_single || computers.iter().any(|computer| !computer.here) {
         String::new()
     } else {
         "\n\nNo other computer is paired with this one. The person pairs one in Alton's Settings, under Devices."
             .to_owned()
     };
     format!(
-        "{}{more}\n\nInspect full model lists and options with {LIST_AGENTS}, start work with {START}, or say something to a session with {MESSAGE}.",
+        "{}{more}\n\nInspect full model lists and options with {LIST_AGENTS}, start work with {START}, run a command \
+         with {RUN_ON_COMPUTER}, or say something to a session with {MESSAGE}.",
         all.join("\n\n")
     )
 }
@@ -1095,9 +1262,12 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
     };
     match name {
         LIST => {
-            let answer = alton_client::ask_once(home, Call::Survey {})?;
+            let computer = maybe("computer");
+            let filtered_single = computer.is_some();
+            let running_only = given["running_only"].as_bool().unwrap_or(false);
+            let answer = alton_client::ask_once(home, Call::Survey { computer })?;
             let computers: Vec<Described> = serde_json::from_value(answer["computers"].clone()).unwrap_or_default();
-            Ok((listed(&computers), None))
+            Ok((listed_with_options(&computers, now_ms(), filtered_single, running_only), None))
         }
         LIST_AGENTS => {
             let call = Call::ListAgents {
@@ -1898,6 +2068,7 @@ mod tests {
         let session = SessionSummary {
             role_hooks_muted: false,
             pinned: false,
+            context_usage: None,
             id: SessionId("w2".into()),
             title: "Fix the\ntax totals".into(),
             asked: None,
@@ -1957,12 +2128,17 @@ mod tests {
         };
         assert_eq!(
             listed(&[mac.clone(), pc]),
-            "The Mac (this computer), macOS\n  Agents: Claude Code (its usual), Codex\n  Projects:\n  - web: \
-             /Users/me/web\n  Latest sessions:\n  - w2 \u{201c}Fix the tax totals\u{201d} (done, Codex): Fixed them.\n\n\
+            "The Mac (this computer) [idle], macOS\n  Agents: Claude Code (its usual), Codex\n  Projects:\n  - web: \
+             /Users/me/web\n  Recent sessions:\n  - w2 \u{201c}Fix the tax totals\u{201d} (done, Codex): Fixed them.\n\n\
              The studio PC: not reached. It did not answer.\n\nInspect full model lists and options with list_agents, \
-             start work with start_session, or say something to a session with message_session."
+             start work with start_session, run a command with run_on_computer, or say something to a session with \
+             message_session."
         );
-        assert!(listed(&[mac]).contains("No other computer is paired with this one."));
+        assert!(listed(&[mac.clone()]).contains("No other computer is paired with this one."));
+        assert!(
+            !listed_with_options(&[mac], 0, true, false).contains("No other computer is paired with this one."),
+            "filtered single-computer check should not claim no peers are paired"
+        );
     }
 
     #[test]
@@ -2024,12 +2200,160 @@ mod tests {
         let text = listed(&[workstation]);
         assert!(
             text.contains(
-                "Studio PC (this computer), Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
+                "Studio PC (this computer) [idle], Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
             ),
             "{text}"
         );
         assert!(text.contains("  Capabilities: cuda, docker"), "{text}");
         assert!(text.contains("  Note: Primary GPU build machine"), "{text}");
+    }
+
+    #[test]
+    fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers() {
+        let listed_tools = tools();
+        let list_schema = listed_tools.as_array().unwrap().iter().find(|t| t["name"] == LIST).unwrap();
+        assert_eq!(list_schema["inputSchema"]["properties"]["computer"]["type"], "string");
+        assert_eq!(list_schema["inputSchema"]["properties"]["running_only"]["type"], "boolean");
+
+        let now = 1_700_000_600_000_u64;
+        let running_session = SessionSummary {
+            id: SessionId("w7".into()),
+            title: "Build release".into(),
+            asked: None,
+            projects: vec!["Alton".into()],
+            state: SessionState::Running,
+            says: "Compiling crate".into(),
+            updated_ms: now,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: "Claude Code".into(),
+            agents: Vec::new(),
+            since_ms: now - 240_000,
+            turns: 1,
+            archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: vec![alton_proto::Claim {
+                what: "the screen".into(),
+                why: "Taking screenshot".into(),
+                since_ms: now - 30_000,
+            }],
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            role_hooks_muted: false,
+            pinned: false,
+            context_usage: None,
+        };
+        let done_session = SessionSummary {
+            id: SessionId("w2".into()),
+            title: "Old task".into(),
+            state: SessionState::Done,
+            says: "All set.".into(),
+            claims: Vec::new(),
+            since_ms: 0,
+            ..running_session.clone()
+        };
+        let studio = Described {
+            name: "Studio PC".into(),
+            here: true,
+            system: "Windows".into(),
+            config: Some(DescribedConfig {
+                auto_allow: true,
+                errand_defaults_only: true,
+                keep_awake: alton_proto::KeepAwake::WhileBusy,
+                awake_now: true,
+                allow_tunnels: true,
+                guardian: true,
+                auto_failover: true,
+                roles: vec!["reviewer".into(), "brainstormer".into()],
+                plugins: vec!["Linear".into()],
+            }),
+            runs_jobs: true,
+            projects: vec![alton_proto::Project {
+                id: alton_proto::ProjectId("p1".into()),
+                name: "Alton".into(),
+                path: r"C:\repo\Alton".into(),
+                repository: true,
+                branch: None,
+                github: false,
+                github_repo: None,
+                added_ms: 0,
+            }],
+            sessions: vec![running_session, done_session],
+            jobs: vec![JobSummary {
+                id: alton_proto::JobId("j3-abcd1234".into()),
+                state: alton_proto::JobState::Running,
+                command: "cargo test --workspace".into(),
+                folder: Some(r"C:\repo\Alton".into()),
+                started_ms: now - 120_000,
+            }],
+            ..Described::default()
+        };
+        let offline_mac = Described {
+            name: "MacBook Pro".into(),
+            unreached: Some("It did not answer now.".into()),
+            last_seen_ms: now - 7_200_000,
+            system: "macOS".into(),
+            machine: alton_proto::MachineInfo {
+                os_version: "macOS 15.4".into(),
+                arch: "arm64".into(),
+                cpu: "Apple M3 Max".into(),
+                cores: 16,
+                memory_mb: 65_536,
+                capabilities: vec!["metal".into(), "ios-sim".into()],
+                note: "Travel laptop".into(),
+                ..alton_proto::MachineInfo::default()
+            },
+            ..Described::default()
+        };
+
+        let full = listed_with_options(&[studio.clone(), offline_mac.clone()], now, false, false);
+        assert!(full.contains("Studio PC (this computer) [busy: 1 session, 1 job], Windows"), "{full}");
+        assert!(
+            full.contains(
+                "  Config: auto-allow (defaults only), keep-awake: while_busy (awake), tunnels, guardian, auto-failover"
+            ),
+            "{full}"
+        );
+        assert!(full.contains("  Roles: @reviewer, @brainstormer"), "{full}");
+        assert!(full.contains("  Plugins: Linear"), "{full}");
+        assert!(full.contains("  Running now:"), "{full}");
+        assert!(
+            full.contains(
+                "  - session w7 \u{201c}Build release\u{201d} (working, Claude Code, in Alton, 4m): Compiling crate"
+            ),
+            "{full}"
+        );
+        assert!(
+            full.contains(r"  - job j3-abcd1234 (running, in C:\repo\Alton, 2m): cargo test --workspace"),
+            "{full}"
+        );
+        assert!(full.contains("  Claimed, for one session at a time"), "{full}");
+        assert!(full.contains("  Projects:\n  - Alton:"), "{full}");
+        assert!(full.contains("  Recent sessions:\n  - w2 \u{201c}Old task\u{201d}"), "{full}");
+        assert!(full.contains("MacBook Pro [offline, last seen 2h ago], macOS 15.4, arm64"), "{full}");
+        assert!(full.contains("  Capabilities: metal, ios-sim"), "{full}");
+        assert!(full.contains("  Note: Travel laptop"), "{full}");
+        assert!(full.contains("  Status: It did not answer now."), "{full}");
+
+        let active_only = listed_with_options(&[studio], now, true, true);
+        assert!(active_only.contains("  Running now:"), "{active_only}");
+        assert!(active_only.contains("  Claimed, for one session at a time"), "{active_only}");
+        assert!(!active_only.contains("  Projects:"), "{active_only}");
+        assert!(!active_only.contains("  Recent sessions:"), "{active_only}");
     }
 
     #[test]

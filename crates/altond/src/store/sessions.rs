@@ -227,6 +227,34 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn clear_agent_session(&mut self, session: &SessionId) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE sessions SET agent_session = NULL, forks = 0, context_usage = NULL WHERE id = ?1", [id])?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn keep_context_usage(
+        &mut self,
+        session: &SessionId,
+        usage: Option<&alton_proto::ContextUsage>,
+    ) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let kept = usage.map(serde_json::to_string).transpose()?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let prior: Option<String> =
+            tx.query_row("SELECT context_usage FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        if prior == kept {
+            return Ok(None);
+        }
+        tx.execute("UPDATE sessions SET context_usage = ?2 WHERE id = ?1", params![id, kept])?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
     pub(crate) fn allowed(&self, session: &SessionId) -> Result<Vec<Vec<String>>> {
         query_session_json_vec(&self.db, row(session)?, "allowed")
     }

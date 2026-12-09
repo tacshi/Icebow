@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     role_meta TEXT,
     -- Its role hooks are paused (`host::sessions::role_hooks` keeps it).
     role_hooks_muted INTEGER,
-    pinned INTEGER NOT NULL DEFAULT 0
+    pinned INTEGER NOT NULL DEFAULT 0,
+    context_usage TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);

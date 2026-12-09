@@ -275,6 +275,7 @@ mod tests {
             SessionSummary {
                 role_hooks_muted: false,
                 pinned: false,
+                context_usage: None,
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,

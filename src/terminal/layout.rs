@@ -206,6 +206,13 @@ impl Tabs {
         self.tabs.get(self.shown).map(|tab| tab.focus)
     }
 
+    pub(crate) fn focused_shell(&self) -> Option<TerminalId> {
+        let tab = self.tabs.get(self.shown)?;
+        let mut all = Vec::new();
+        tab.root.panes(Rect::WHOLE, &mut all);
+        all.into_iter().find(|(id, ..)| *id == tab.focus).and_then(|(_, shell, _)| shell)
+    }
+
     pub(crate) fn new_tab(&mut self) -> PaneId {
         let id = self.fresh();
         self.tabs.push(Tab { root: Node::Pane { id, shell: None }, focus: id, pinned: false, zoomed: None });
