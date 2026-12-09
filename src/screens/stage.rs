@@ -888,15 +888,27 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
     let fills_over_line = move || compact() || stage.is_full();
 
     let drag_y = animated_value(0.0);
+    let drag_x = animated_value(0.0);
     let sheet_h = signal(600.0_f32);
+    let sheet_w = signal(390.0_f32);
     let dismissing = signal(false);
     effect(move || {
         if stage.is_open() {
             drag_y.set(0.0);
+            drag_x.set(0.0);
             dismissing.set(false);
         }
     });
     let down = drag_y.node().interpolate_with(
+        &[0.0, 1.0],
+        AnimationOutput::Numbers(vec![0.0, 1.0]),
+        Interpolation {
+            extrapolate_left: Extrapolate::Clamp,
+            extrapolate_right: Extrapolate::Extend,
+            easing: Easing::Linear,
+        },
+    );
+    let right = drag_x.node().interpolate_with(
         &[0.0, 1.0],
         AnimationOutput::Numbers(vec![0.0, 1.0]),
         Interpolation {
@@ -965,13 +977,71 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         )
     });
 
+    let back_edge_anchor = (!is_desktop()).then(|| {
+        when(
+            move || !owns_sheet_chrome(),
+            move || {
+                view()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(HEAD))
+                    .bottom(px(0.0))
+                    .w(px(4.0))
+                    .pointer_events(PointerEvents::None)
+                    .test_id("stage-sheet-back-edge")
+            },
+        )
+    });
+
     let body = view()
         .flex_1()
         .min_h(px(0.0))
+        .relative()
         .style_when(owns_sheet_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
+        .style_when(move || !owns_sheet_chrome(), |s| s.bg(|| theme().background).overflow_hidden())
+        .style_when(
+            move || !owns_sheet_chrome() && !fills_over_line(),
+            |s| s.border_b(px(1.0)).border_color(|| theme().border).shadow_md(),
+        )
+        .bind_translate_x(&right)
         .bind_translate_y(&down)
         .child(grabber)
-        .child(stage_inner(desk, stage, shown, false, field));
+        .child(stage_inner(desk, stage, shown, false, field))
+        .child(back_edge_anchor);
+    let body = if !is_desktop() {
+        body.pan_values(Some(&drag_x), None)
+            .pan_activation(PanActivation::default().edge(PanEdge::Left))
+            .pan_enabled(move || stage.is_open() && !owns_sheet_chrome() && !dismissing.get())
+            .on_pan_end(move |event: &PanEvent| {
+                if dismissing.get_untracked() {
+                    return;
+                }
+                let dx = event.value_x.unwrap_or(event.translation.x.0);
+                let width = sheet_w.get_untracked().max(MIN_STAGE_WIDTH);
+                if swipe_committed(event.cancelled, dx, event.velocity_x, width, SwipeRule::HORIZONTAL_PANE) {
+                    dismissing.set(true);
+                    if reduce_motion() || dx >= width - 1.0 {
+                        stage.close();
+                        dismiss_keyboard();
+                        drag_x.set(0.0);
+                    } else {
+                        let (ms, easing) =
+                            swipe_exit(dx, event.velocity_x, width, SwipeRule::HORIZONTAL_PANE.flick_velocity);
+                        spawn(async move {
+                            let _ = drag_x.timing(width, ms, easing).await;
+                            stage.close();
+                            dismiss_keyboard();
+                        });
+                    }
+                } else if dx <= 0.0 || reduce_motion() {
+                    drag_x.set(0.0);
+                } else {
+                    let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
+                }
+            })
+    } else {
+        body
+    };
 
     let panel = view()
         .element_ref(&whole)
@@ -984,13 +1054,11 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
             if bounds.size.height.0 > 0.0 && (sheet_h.get_untracked() - bounds.size.height.0).abs() > 0.5 {
                 sheet_h.set(bounds.size.height.0);
             }
+            if bounds.size.width.0 > 0.0 && (sheet_w.get_untracked() - bounds.size.width.0).abs() > 0.5 {
+                sheet_w.set(bounds.size.width.0);
+            }
         })
         .style_when(owns_sheet_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
-        .style_when(move || !owns_sheet_chrome(), |s| s.bg(|| theme().background).overflow_hidden())
-        .style_when(
-            move || !owns_sheet_chrome() && !fills_over_line(),
-            |s| s.border_b(px(1.0)).border_color(|| theme().border).shadow_md(),
-        )
         .style_when(move || !on_screen(), |s| s.hidden())
         .bind_motion(&lift)
         .origin_top()

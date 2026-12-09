@@ -153,6 +153,11 @@ impl Ways {
         self.over() || self.desk.glancing()
     }
 
+    /// Whether the Right Stage is open as a sheet over a single-column screen (`!panes()`).
+    fn stage_sheet(&self) -> bool {
+        !panes() && self.desk.stage().is_open()
+    }
+
     /// Whether something lies over the pane and the list: Settings, Quota, Palette, a result, GitHub, pictures.
     fn over(&self) -> bool {
         let host = self.desk.current();
@@ -198,7 +203,7 @@ impl Ways {
     }
 
     fn can(&self, go: Go) -> bool {
-        match (go, self.covered()) {
+        match (go, self.covered() || self.stage_sheet()) {
             (Go::Back, true) => true,
             (Go::Forward, true) => false,
             (_, false) => self.history.can(go),
@@ -206,7 +211,8 @@ impl Ways {
     }
 
     fn go(&self, go: Go) {
-        if !untracked(|| self.covered()) {
+        let (covered, stage_sheet) = untracked(|| (self.covered(), self.stage_sheet()));
+        if !covered && !stage_sheet {
             return self.history.go(go);
         }
         if go == Go::Forward {
@@ -225,6 +231,13 @@ impl Ways {
         if untracked(|| host.pictures().is_some()) {
             return host.close_pictures();
         }
+        if !covered {
+            self.desk.stage().close();
+            if !is_desktop() {
+                dismiss_keyboard();
+            }
+            return;
+        }
         if !untracked(|| self.over()) {
             return self.desk.end_glance();
         }
@@ -237,7 +250,7 @@ impl Ways {
     }
 
     fn leave(&self) {
-        if untracked(|| self.covered()) {
+        if untracked(|| self.covered() || self.stage_sheet()) {
             return self.go(Go::Back);
         }
         self.desk.current().close_session();
@@ -273,15 +286,16 @@ impl Ways {
     }
 
     fn takes_back(&self) -> bool {
-        let (covered, open, composing, searching) = untracked(|| {
+        let (covered, stage_sheet, open, composing, searching) = untracked(|| {
             (
                 self.covered(),
+                self.stage_sheet(),
                 self.desk.current().shown_session().is_some(),
                 self.composing.get(),
                 self.desk.searching().is_some_and(|typed| !typed.is_empty()),
             )
         });
-        if covered || (panes() && open) {
+        if covered || stage_sheet || (panes() && open) {
             self.leave();
         } else if searching && !open && !composing {
             self.desk.end_search();
@@ -1227,6 +1241,15 @@ fn column(
         None if bars.is_some() && composing.get() => Some(Page::Composing),
         None => None,
     });
+    let stage = desk.stage();
+    let collapse_sheet = move || {
+        if untracked(|| stage.is_open()) {
+            stage.close();
+            if !is_desktop() {
+                dismiss_keyboard();
+            }
+        }
+    };
     let session = dynamic(move || {
         let target = page.get();
         untracked(|| match target {
@@ -1234,11 +1257,19 @@ fn column(
                 let key = shown.key(host);
                 let id = page_session_id(host, shown);
                 let bar = bars.map(|bars| bars.session(host, move || id.get()));
-                Some(stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh)))
+                Some(
+                    stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
+                )
             }
             Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
-                Some(stacked("new-session", bar, move || stop_composing(composing), start(desk, field)))
+                Some(
+                    stacked("new-session", bar, move || stop_composing(composing), start(desk, field))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
+                )
             }
             None => None,
         })
