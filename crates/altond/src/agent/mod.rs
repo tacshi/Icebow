@@ -204,7 +204,12 @@ pub(crate) struct Picture {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Did {
-    Step(String),
+    Step {
+        text: String,
+        detail: Option<alton_proto::StepDetail>,
+        /// True when this updates an already-emitted step (e.g. command finished with output).
+        update: bool,
+    },
     Moment(String),
     Said(String),
     Picture(Picture),

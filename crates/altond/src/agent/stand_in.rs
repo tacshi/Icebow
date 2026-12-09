@@ -9,7 +9,7 @@ const STEPS: [&str; 3] = ["Reading what you asked", "Looking for an agent on thi
 async fn turn(asked: &str, pace: Duration, did: &impl Fn(Did)) {
     for step in STEPS {
         tokio::time::sleep(pace).await;
-        did(Did::Step(step.to_owned()));
+        did(Did::Step { text: step.to_owned(), detail: None, update: false });
     }
     tokio::time::sleep(pace).await;
     did(Did::Finished(format!(

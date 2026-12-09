@@ -592,7 +592,7 @@ impl Host {
             }
             Going::Rewind(to) => Call::Rewind { session, to, then: None },
             Going::Edit(to, words) => return self.drafts.edit(to, &words),
-            Going::Canvas { .. } => return,
+            Going::Canvas { .. } | Going::File(_) => return,
             Going::PluginCardAction { plugin, card_id, action_id, .. } => Call::PluginCardAction {
                 session,
                 plugin: plugin.to_string(),

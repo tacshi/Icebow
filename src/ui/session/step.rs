@@ -1,0 +1,795 @@
+//! Interactive timeline step rows: expandable command/tool output drawers and clickable file
+//! chips with optional line-range labels (`#L560-630`).
+
+use std::time::Duration;
+
+use alton_proto::{StepDetail, StepFile, StepStatus};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::{
+    timeline::{Going, StepKey},
+    ui::{
+        button::{focus_ring, hint_on},
+        icons::{Icon, icon, icon_of},
+        motion,
+        status::breathing_dot,
+        text::{STRONG, Type, label, mono},
+        tokens::{self, Corner, Ink},
+    },
+};
+
+pub(super) const DOT_SLOT: f32 = 14.0;
+const DRAWER_MAX_H: f32 = 260.0;
+const COPIED: Duration = Duration::from_millis(1500);
+
+const FILE_VERBS: &[&str] =
+    &["Read", "Edit", "Write", "Append", "Create", "Update", "View", "Analyzed", "Analyze", "File"];
+
+const GENERIC_FILENAMES: &[&str] =
+    &["mod.rs", "lib.rs", "main.rs", "index.ts", "index.tsx", "index.js", "index.jsx", "__init__.py", "SKILL.md"];
+
+const EXTENSIONLESS_FILES: &[&str] =
+    &["Makefile", "Dockerfile", "Containerfile", "Justfile", "Rakefile", "Gemfile", "Podfile", "LICENSE", "README"];
+
+/// Splits trailing file line-change stats (`+N -M`, `+N`, or `-M`) from a step's label so they
+/// can be drawn with tabular diff colors without changing the wire format.
+pub(super) fn split_step_changes(text: &str) -> (&str, Option<&str>, Option<&str>) {
+    let digits = |part: &str, sign: char| {
+        part.strip_prefix(sign).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let is_file_edit = |head: &str| {
+        ["Edit ", "Write ", "Append ", "Create ", "Update ", "File "].iter().any(|verb| head.starts_with(verb))
+    };
+    let Some((before_last, last)) = text.rsplit_once(' ') else {
+        return (text, None, None);
+    };
+    if digits(last, '-') {
+        if let Some((head, prev)) = before_last.rsplit_once(' ')
+            && digits(prev, '+')
+            && !head.is_empty()
+        {
+            return (head, Some(prev), Some(last));
+        }
+        if !before_last.is_empty() && is_file_edit(before_last) {
+            return (before_last, None, Some(last));
+        }
+    } else if digits(last, '+') && !before_last.is_empty() && is_file_edit(before_last) {
+        return (before_last, Some(last), None);
+    }
+    (text, None, None)
+}
+
+pub(super) fn diff_badges(words: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
+    let added = move || {
+        let whole = words();
+        split_step_changes(&whole).1.map(|part| SharedString::from(part.to_owned())).unwrap_or_default()
+    };
+    let removed = move || {
+        let whole = words();
+        split_step_changes(&whole).2.map(|part| SharedString::from(part.to_owned())).unwrap_or_default()
+    };
+    when(
+        move || {
+            let whole = words();
+            let (_, a, r) = split_step_changes(&whole);
+            a.is_some() || r.is_some()
+        },
+        move || {
+            view()
+                .flex_row()
+                .items_baseline()
+                .flex_shrink_0()
+                .gap_1()
+                .child(when(
+                    move || !added().is_empty(),
+                    move || label(added, Type::Meta).tabular_nums().text_color(|| tokens::ink(Ink::Success)),
+                ))
+                .child(when(
+                    move || !removed().is_empty(),
+                    move || label(removed, Type::Meta).tabular_nums().text_color(|| theme().destructive),
+                ))
+        },
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StepFileParts {
+    pub verb: SharedString,
+    pub display: SharedString,
+    pub lines: Option<SharedString>,
+    pub target: SharedString,
+    pub full_path: SharedString,
+}
+
+fn format_line_badge(lines: (u32, u32)) -> String {
+    if lines.0 == lines.1 { format!("#L{}", lines.0) } else { format!("#L{}-{}", lines.0, lines.1) }
+}
+
+fn short_file_name(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    let parts: Vec<&str> = trimmed.split(['/', '\\']).filter(|segment| !segment.is_empty()).collect();
+    match parts.as_slice() {
+        [] => trimmed.to_owned(),
+        [only] => (*only).to_owned(),
+        [.., parent, name] if GENERIC_FILENAMES.contains(name) => format!("{parent}/{name}"),
+        [.., name] => (*name).to_owned(),
+    }
+}
+
+fn parse_line_suffix(raw: &str) -> (&str, Option<(u32, u32)>) {
+    if let Some((path, frag)) = raw.rsplit_once("#L").or_else(|| raw.rsplit_once("#l"))
+        && let Some(range) = parse_range_numbers(frag)
+    {
+        return (path, Some(range));
+    }
+    if let Some((path, frag)) = raw.rsplit_once(':')
+        && !path.is_empty()
+        && !(path.len() == 1 && path.as_bytes()[0].is_ascii_alphabetic())
+        && let Some(range) = parse_range_numbers(frag)
+    {
+        return (path, Some(range));
+    }
+    (raw, None)
+}
+
+fn parse_range_numbers(frag: &str) -> Option<(u32, u32)> {
+    match frag.split_once('-') {
+        Some((start, end)) => {
+            let start = start.parse::<u32>().ok().filter(|&n| n > 0)?;
+            let end = end.strip_prefix('L').or_else(|| end.strip_prefix('l')).unwrap_or(end);
+            let end = end.parse::<u32>().ok().filter(|&n| n > 0)?;
+            Some((start.min(end), start.max(end)))
+        }
+        None => {
+            let line = frag.parse::<u32>().ok().filter(|&n| n > 0)?;
+            Some((line, line))
+        }
+    }
+}
+
+fn looks_like_file_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.chars().any(char::is_whitespace)
+        || path.ends_with('\u{2026}')
+        || path.ends_with("...")
+        || path.ends_with('/')
+        || path.ends_with('\\')
+        || path.starts_with("http://")
+        || path.starts_with("https://")
+    {
+        return false;
+    }
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    let has_ext = name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty());
+    has_ext || EXTENSIONLESS_FILES.contains(&name)
+}
+
+fn leading_verb(text: &str) -> Option<&str> {
+    let (first, rest) = text.split_once(' ')?;
+    (!rest.trim().is_empty() && FILE_VERBS.contains(&first)).then_some(first)
+}
+
+/// Resolves a step's clickable file reference either from structured `StepDetail::file` or, for
+/// legacy persisted steps, by parsing `<Verb> <path>[#Lstart-end]` from `text`.
+pub(super) fn step_file_parts(text: &str, detail: Option<&StepDetail>) -> Option<StepFileParts> {
+    let (head, _, _) = split_step_changes(text);
+    if let Some(file) = detail.and_then(|d| d.file.as_ref()) {
+        let path = file.path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let verb = leading_verb(head).unwrap_or("File");
+        let display = short_file_name(path);
+        let lines = file.lines.map(|range| SharedString::from(format_line_badge(range)));
+        return Some(StepFileParts {
+            verb: SharedString::from(verb.to_owned()),
+            display: SharedString::from(display),
+            lines,
+            target: SharedString::from(file.target()),
+            full_path: SharedString::from(path.to_owned()),
+        });
+    }
+    let verb = leading_verb(head)?;
+    let rest = head[verb.len()..].trim();
+    let (path, lines) = parse_line_suffix(rest);
+    if !looks_like_file_path(path) {
+        return None;
+    }
+    let file = StepFile { path: path.to_owned(), lines };
+    Some(StepFileParts {
+        verb: SharedString::from(verb.to_owned()),
+        display: SharedString::from(short_file_name(path)),
+        lines: lines.map(|range| SharedString::from(format_line_badge(range))),
+        target: SharedString::from(file.target()),
+        full_path: SharedString::from(path.to_owned()),
+    })
+}
+
+/// Shortens long working-directory paths (`~/dev/projects/rust/Alton` -> `~/…/rust/Alton`) so
+/// the command prompt header stays scannable.
+pub(super) fn compact_cwd(cwd: &str) -> String {
+    let normalized = cwd.trim().replace('\\', "/");
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let (prefix, rest) = if let Some(rest) = normalized.strip_prefix("~/") {
+        ("~/", rest)
+    } else if let Some(rest) = normalized.strip_prefix('/') {
+        ("/", rest)
+    } else {
+        ("", normalized.as_str())
+    };
+    let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.len() <= 2 {
+        return normalized;
+    }
+    let tail = &parts[parts.len() - 2..];
+    if prefix.is_empty() {
+        format!("{}/\u{2026}/{}", parts[0], tail.join("/"))
+    } else {
+        format!("{prefix}\u{2026}/{}", tail.join("/"))
+    }
+}
+
+pub(super) fn step_key(work_at: usize, entry_at: usize, detail: Option<&StepDetail>) -> StepKey {
+    match detail.filter(|d| !d.id.is_empty()) {
+        Some(detail) => StepKey::Id(SharedString::from(detail.id.clone())),
+        None => StepKey::At(work_at, entry_at),
+    }
+}
+
+fn status_dot(status: impl Fn() -> StepStatus + Copy + 'static) -> impl IntoElement {
+    view().w(px(DOT_SLOT)).items_center().flex_shrink_0().child(dynamic(move || match status() {
+        StepStatus::Running => breathing_dot(Ink::Live).into_element(),
+        StepStatus::Failed => view().size(px(5.0)).rounded_full().bg(|| theme().destructive).into_element(),
+        StepStatus::Done | StepStatus::Unknown => {
+            view().size(px(5.0)).rounded_full().bg(|| theme().border).into_element()
+        }
+    }))
+}
+
+fn failure_badge(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
+    let says = move || -> SharedString {
+        let Some(detail) = detail() else { return SharedString::default() };
+        match (detail.exit_code, detail.status) {
+            (Some(code), _) if code != 0 => format!("exit {code}").into(),
+            (_, StepStatus::Failed) => "failed".into(),
+            _ => SharedString::default(),
+        }
+    };
+    when(
+        move || !says().is_empty(),
+        move || label(says, Type::Micro).tabular_nums().flex_shrink_0().text_color(|| theme().destructive),
+    )
+}
+
+fn file_chip_button(
+    parts: impl Fn() -> Option<StepFileParts> + Copy + 'static,
+    on_go: impl Fn(Going) + Copy + 'static,
+) -> impl IntoElement {
+    let display = move || parts().map(|p| p.display).unwrap_or_default();
+    let lines = move || parts().and_then(|p| p.lines);
+    let full_path = move || parts().map(|p| p.full_path).unwrap_or_default();
+    let spoken = move || -> Option<SharedString> {
+        let p = parts()?;
+        Some(match p.lines {
+            Some(lines) => SharedString::from(format!("Open {} {}", p.display, lines)),
+            None => SharedString::from(format!("Open {}", p.display)),
+        })
+    };
+    nsh_base::button()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_1p5()
+        .py_0p5()
+        .min_h(px(if tokens::fingers() { 28.0 } else { 20.0 }))
+        .max_w(relative(1.0))
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().border))
+        .active(|s| s.bg(|| theme().border.opacity(0.8)))
+        .focus_visible(focus_ring)
+        .accessibility_label(spoken)
+        .child(hint_on(full_path, Placement::Top))
+        .on_press(move || {
+            if let Some(p) = untracked(parts) {
+                on_go(Going::File(p.target));
+            }
+        })
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::File, 12.5)))
+        .child(
+            label(display, Type::Step)
+                .font_weight(STRONG)
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(|| theme().foreground),
+        )
+        .child(when(
+            move || lines().is_some(),
+            move || {
+                label(move || lines().unwrap_or_default(), Type::Meta)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
+}
+
+fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
+    let copied = signal(false);
+    nsh_base::button()
+        .size(px(if tokens::fingers() { 28.0 } else { 22.0 }))
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(|s| s.bg(|| theme().border.opacity(0.6)))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(SharedString::from(if copied.get() { "Copied" } else { "Copy" })))
+        .on_press(move || {
+            let value = untracked(text_to_copy);
+            if value.is_empty() {
+                return;
+            }
+            drop(set_clipboard_text(value.to_string()));
+            copied.set(true);
+            spawn(async move {
+                timer(COPIED).await;
+                let _ = copied.try_set(false);
+            });
+        })
+        .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.5))
+}
+
+pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
+    let arrives = motion().entering(motion::line_arrives());
+    let has_command = move || detail().and_then(|d| d.command).is_some_and(|c| !c.trim().is_empty());
+    let has_output = move || detail().and_then(|d| d.output).is_some_and(|o| !o.trim().is_empty());
+    let prompt = move || -> SharedString {
+        let Some(d) = detail() else { return SharedString::default() };
+        let Some(cmd) = d.command.filter(|c| !c.trim().is_empty()) else { return SharedString::default() };
+        match d.cwd.as_deref().map(compact_cwd).filter(|c| !c.is_empty()) {
+            Some(cwd) => format!("{cwd} $ {cmd}").into(),
+            None => format!("$ {cmd}").into(),
+        }
+    };
+    let copy_target = move || -> SharedString {
+        let Some(d) = detail() else { return SharedString::default() };
+        if let Some(cmd) = d.command.filter(|c| !c.trim().is_empty()) {
+            return cmd.into();
+        }
+        d.output.unwrap_or_default().into()
+    };
+    let output_text = move || -> SharedString { detail().and_then(|d| d.output).unwrap_or_default().into() };
+    let is_cut = move || detail().is_some_and(|d| d.cut);
+    let empty_note = move || -> SharedString {
+        let Some(d) = detail() else { return SharedString::default() };
+        if d.status == StepStatus::Running {
+            return "Running\u{2026}".into();
+        }
+        if let Some(code) = d.exit_code.filter(|&c| c != 0) {
+            return format!("Exited with code {code}").into();
+        }
+        if d.command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            return "No output".into();
+        }
+        SharedString::default()
+    };
+    let non_zero_exit = move || -> SharedString {
+        let Some(d) = detail() else { return SharedString::default() };
+        match d.exit_code {
+            Some(code) if code != 0 => format!("Exited with code {code}").into(),
+            _ => SharedString::default(),
+        }
+    };
+
+    let header = when(has_command, move || {
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(|| theme().muted.opacity(0.45))
+            .style_when(
+                move || has_output() || !empty_note().is_empty(),
+                |s| s.border_b_1().border_color(|| theme().border.opacity(0.7)),
+            )
+            .child(mono(prompt, Type::Micro).selectable(true).flex_1().min_w(px(0.0)).text_color(|| theme().foreground))
+            .child(drawer_copy_button(copy_target))
+    });
+
+    let body = when(has_output, move || {
+        let copy_out = when(
+            move || !has_command(),
+            move || view().flex_row().justify_end().pb_1().child(drawer_copy_button(copy_target)),
+        );
+        view()
+            .w_full()
+            .child(
+                scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
+                    view()
+                        .w_full()
+                        .px_3()
+                        .py_2p5()
+                        .child(copy_out)
+                        .child(mono(output_text, Type::Micro).selectable(true).text_color(|| theme().foreground)),
+                ),
+            )
+            .child(when(
+                move || is_cut() || !non_zero_exit().is_empty(),
+                move || {
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(|| theme().border.opacity(0.6))
+                        .bg(|| theme().muted.opacity(0.25))
+                        .child(when(is_cut, || {
+                            label("Output truncated", Type::Micro).text_color(|| theme().muted_foreground)
+                        }))
+                        .child(when(
+                            move || !non_zero_exit().is_empty(),
+                            move || label(non_zero_exit, Type::Micro).tabular_nums().text_color(|| theme().destructive),
+                        ))
+                },
+            ))
+    })
+    .otherwise(move || {
+        when(
+            move || !empty_note().is_empty(),
+            move || {
+                let failed = move || detail().is_some_and(|d| d.exit_code.is_some_and(|c| c != 0));
+                view().w_full().px_3().py_2().child(label(empty_note, Type::Micro).style_with(move |s| {
+                    if failed() {
+                        s.text_color(|| theme().destructive)
+                    } else {
+                        s.text_color(|| theme().muted_foreground)
+                    }
+                }))
+            },
+        )
+    });
+
+    view().bind_motion(&arrives).w_full().pl(px(DOT_SLOT + 6.0)).pt_1().pb_0p5().child(
+        view()
+            .w_full()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .bg(|| theme().card)
+            .border_1()
+            .border_color(|| theme().border)
+            .overflow_hidden()
+            .child(header)
+            .child(body),
+    )
+}
+
+/// Renders one timeline step (or moment): clickable file chip when referencing a file, expandable
+/// drawer when carrying command/output/diff details, or a quiet plain row otherwise.
+pub(super) fn step_row(
+    words: impl Fn() -> SharedString + Copy + 'static,
+    detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
+    times: impl Fn() -> SharedString + Copy + 'static,
+    expanded: impl Fn() -> bool + Copy + 'static,
+    on_toggle: impl Fn() + Copy + 'static,
+    on_go: impl Fn(Going) + Copy + 'static,
+) -> View {
+    let arrives = motion().entering(motion::line_arrives());
+    let file_parts = computed(move || {
+        let text = words();
+        let det = detail();
+        step_file_parts(&text, det.as_ref())
+    });
+    let has_file = move || file_parts.with(Option::is_some);
+    let expandable = move || detail().is_some_and(|d| d.is_expandable());
+    let status = move || detail().map_or(StepStatus::Done, |d| d.status);
+    let base = move || {
+        let whole = words();
+        let (head, added, removed) = split_step_changes(&whole);
+        if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
+    };
+
+    let row_body = when(has_file, move || {
+        let verb = move || file_parts.get().map(|p| p.verb).unwrap_or_default();
+        let toggle_diff = when(expandable, move || {
+            let spoken = move || {
+                let open = expanded();
+                Some(SharedString::from(if open { "Hide changes" } else { "Show changes" }))
+            };
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .size(px(if tokens::fingers() { 28.0 } else { 20.0 }))
+                .rounded(|| tokens::corner(Corner::Small))
+                .text_color(|| theme().muted_foreground)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .active(|s| s.bg(|| theme().border.opacity(0.6)))
+                .focus_visible(focus_ring)
+                .accessibility_label(spoken)
+                .on_press(on_toggle)
+                .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
+        });
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(status_dot(status))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(label(verb, Type::Step).flex_shrink_0().text_color(|| theme().muted_foreground))
+                    .child(file_chip_button(move || file_parts.get(), on_go))
+                    .child(diff_badges(words))
+                    .child(failure_badge(detail))
+                    .child(toggle_diff),
+            )
+            .child(when(
+                move || !times().is_empty(),
+                move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+            ))
+    })
+    .otherwise(move || {
+        when(expandable, move || {
+            let spoken = move || {
+                let text = base();
+                Some(SharedString::from(if expanded() {
+                    format!("{text}. Hide details")
+                } else {
+                    format!("{text}. Show details")
+                }))
+            };
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .py_0p5()
+                .pr_1p5()
+                .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+                .self_start()
+                .max_w(relative(1.0))
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+                .active(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(spoken)
+                .on_press(on_toggle)
+                .child(status_dot(status))
+                .child(label(base, Type::Step).flex_shrink(1.0).min_w(px(0.0)).style_with(move |s| {
+                    if expanded() {
+                        s.text_color(|| theme().foreground)
+                    } else {
+                        s.text_color(|| theme().muted_foreground)
+                    }
+                }))
+                .child(diff_badges(words))
+                .child(failure_badge(detail))
+                .child(when(
+                    move || !times().is_empty(),
+                    move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                ))
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
+                )
+        })
+        .otherwise(move || {
+            view()
+                .flex_row()
+                .items_baseline()
+                .gap_1p5()
+                .child(
+                    view()
+                        .w(px(DOT_SLOT))
+                        .items_center()
+                        .child(view().size(px(5.0)).mb_0p5().rounded_full().bg(|| theme().border)),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_baseline()
+                        .gap_1p5()
+                        .child(
+                            label(base, Type::Step)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(diff_badges(words)),
+                )
+                .child(when(
+                    move || !times().is_empty(),
+                    move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                ))
+        })
+    });
+
+    view()
+        .bind_motion(&arrives)
+        .w_full()
+        .child(row_body)
+        .child(when(move || expandable() && expanded(), move || step_drawer(detail)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_line_change_stats_split_without_touching_commands() {
+        assert_eq!(split_step_changes("Edit src/main.rs +12 -4"), ("Edit src/main.rs", Some("+12"), Some("-4")));
+        assert_eq!(split_step_changes("Write notes.md +8"), ("Write notes.md", Some("+8"), None));
+        assert_eq!(split_step_changes("Edit old.rs -3"), ("Edit old.rs", None, Some("-3")));
+        assert_eq!(split_step_changes("Read scripts/publish.sh"), ("Read scripts/publish.sh", None, None));
+        assert_eq!(split_step_changes("Run git log -5"), ("Run git log -5", None, None));
+    }
+
+    #[test]
+    fn step_file_parts_uses_structured_detail_and_formats_line_ranges() {
+        let detail = StepDetail {
+            id: "c1".into(),
+            file: Some(StepFile { path: "crates/altond/src/store/tests.rs".into(), lines: Some((560, 630)) }),
+            ..StepDetail::default()
+        };
+        let parts = step_file_parts("Read crates/altond/src/store/tests.rs", Some(&detail)).unwrap();
+        assert_eq!(parts.verb.as_str(), "Read");
+        assert_eq!(parts.display.as_str(), "tests.rs");
+        assert_eq!(parts.lines.as_deref(), Some("#L560-630"));
+        assert_eq!(parts.target.as_str(), "crates/altond/src/store/tests.rs#L560-L630");
+
+        let mod_detail = StepDetail {
+            id: "c2".into(),
+            file: Some(StepFile { path: "src/ui/session/mod.rs".into(), lines: Some((42, 42)) }),
+            ..StepDetail::default()
+        };
+        let mod_parts = step_file_parts("Edit src/ui/session/mod.rs +4 -2", Some(&mod_detail)).unwrap();
+        assert_eq!(mod_parts.verb.as_str(), "Edit");
+        assert_eq!(mod_parts.display.as_str(), "session/mod.rs");
+        assert_eq!(mod_parts.lines.as_deref(), Some("#L42"));
+        assert_eq!(mod_parts.target.as_str(), "src/ui/session/mod.rs#L42");
+    }
+
+    #[test]
+    fn step_file_parts_falls_back_to_legacy_step_text_without_false_positives() {
+        let parsed = step_file_parts("Edit src/ui/session/turn.rs +12 -4", None).unwrap();
+        assert_eq!(parsed.verb.as_str(), "Edit");
+        assert_eq!(parsed.display.as_str(), "turn.rs");
+        assert_eq!(parsed.target.as_str(), "src/ui/session/turn.rs");
+
+        let with_lines = step_file_parts("Analyzed crates/altond/src/store/tests.rs#L560-630", None).unwrap();
+        assert_eq!(with_lines.verb.as_str(), "Analyzed");
+        assert_eq!(with_lines.display.as_str(), "tests.rs");
+        assert_eq!(with_lines.lines.as_deref(), Some("#L560-630"));
+        assert_eq!(with_lines.target.as_str(), "crates/altond/src/store/tests.rs#L560-L630");
+
+        assert_eq!(step_file_parts("Delete old.rs", None), None);
+        assert_eq!(step_file_parts("Run cargo test -p altond", None), None);
+        assert_eq!(step_file_parts("Read https://example.com/a.rs", None), None);
+        assert_eq!(step_file_parts("Read some long description with spaces", None), None);
+    }
+
+    #[test]
+    fn compact_cwd_shortens_deep_paths() {
+        assert_eq!(compact_cwd("~/dev/projects/rust/Alton"), "~/\u{2026}/rust/Alton");
+        assert_eq!(compact_cwd("~/Alton"), "~/Alton");
+        assert_eq!(compact_cwd("/Users/rocky/code/rust/Alton"), "/\u{2026}/rust/Alton");
+    }
+
+    #[component]
+    fn StepBench() -> impl IntoElement {
+        let expanded = signal(false);
+        let opened_file = signal(SharedString::default());
+        let cmd_detail = StepDetail {
+            id: "cmd-1".into(),
+            status: StepStatus::Done,
+            command: Some(r#"rg -n "state\.sqlite" crates/altond/src src"#.into()),
+            cwd: Some("~/dev/projects/rust/Alton".into()),
+            output: Some("crates/altond/src/host/plugins/mod.rs\n6://! drains post-hooks from state.sqlite".into()),
+            cut: false,
+            exit_code: Some(0),
+            file: None,
+        };
+        let file_detail = StepDetail {
+            id: "file-1".into(),
+            status: StepStatus::Done,
+            file: Some(StepFile { path: "crates/altond/src/store/tests.rs".into(), lines: Some((560, 630)) }),
+            ..StepDetail::default()
+        };
+        let cmd_detail_stored = stored(cmd_detail);
+        let file_detail_stored = stored(file_detail);
+        let content = move || {
+            view()
+                .size_full()
+                .p_4()
+                .gap_2()
+                .child(step_row(
+                    || SharedString::from("Find state.sqlite path usage"),
+                    move || Some(cmd_detail_stored.get()),
+                    || SharedString::default(),
+                    move || expanded.get(),
+                    move || expanded.update(|open| *open = !*open),
+                    move |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Read crates/altond/src/store/tests.rs"),
+                    move || Some(file_detail_stored.get()),
+                    || SharedString::default(),
+                    || false,
+                    || {},
+                    move |going| {
+                        if let Going::File(target) = going {
+                            opened_file.set(target);
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !opened_file.get().is_empty(),
+                    move || label(move || SharedString::from(format!("Opened {}", opened_file.get())), Type::Micro),
+                ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn step_row_expands_command_output_and_clicks_file_chip() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<StepBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size { width: px(640.0), height: px(460.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:/Find state.sqlite path usage/").unwrap();
+        assert_eq!(app.screen().count("text:/drains post-hooks/").unwrap(), 0);
+
+        app.press("label:/Find state.sqlite path usage. Show details/").unwrap();
+        app.wait_for("text:/rg -n/").unwrap();
+        app.wait_for("text:/drains post-hooks/").unwrap();
+
+        app.press("label:/Find state.sqlite path usage. Hide details/").unwrap();
+        assert_eq!(app.screen().count("text:/drains post-hooks/").unwrap(), 0);
+
+        app.wait_for("text:/tests.rs/").unwrap();
+        app.wait_for("text:/#L560-630/").unwrap();
+        app.press("label:/Open tests.rs #L560-630/").unwrap();
+        app.wait_for("text:Opened crates/altond/src/store/tests.rs#L560-L630").unwrap();
+    }
+}

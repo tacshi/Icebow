@@ -713,6 +713,7 @@ impl Keeper {
                             spawned: None,
                             offer: None,
                             compacted: None,
+                            detail: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
                             todos: Vec::new(),
@@ -721,8 +722,8 @@ impl Keeper {
                             point: None,
                         };
                         match item {
-                            Item::Step { text, moment } => {
-                                timeline.steps.push(step(text, if moment { By::Moment } else { By::Agent }));
+                            Item::Step { text, moment, detail } => {
+                                apply_step(&mut timeline.steps, text, moment, detail, at, seq.0);
                             }
                             Item::Withdrawn { held } => {
                                 emit(&self.hear, Update::Delivery { session, held, turn: None });
@@ -1187,6 +1188,97 @@ pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, 
             Ok(0) | Err(_) => return Err("The connection to the host was lost.".into()),
             Ok(n) => reader.feed(&chunk[..n]),
         }
+    }
+}
+
+fn apply_step(
+    steps: &mut Vec<Step>,
+    text: String,
+    moment: bool,
+    detail: Option<alton_proto::StepDetail>,
+    at: u64,
+    seq: u64,
+) {
+    if !moment
+        && let Some(incoming) = detail.as_ref().filter(|d| !d.id.is_empty())
+        && let Some(existing) = steps
+            .iter_mut()
+            .rev()
+            .take_while(|s| !matches!(s.by, By::Person | By::Answer))
+            .find(|s| s.by == By::Agent && s.detail.as_ref().is_some_and(|d| d.id == incoming.id))
+    {
+        if !text.is_empty() {
+            existing.text = text;
+        }
+        existing.detail = detail;
+        return;
+    }
+    steps.push(Step {
+        text,
+        by: if moment { By::Moment } else { By::Agent },
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: None,
+        spawned: None,
+        offer: None,
+        compacted: None,
+        detail,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        at,
+        seq,
+        point: None,
+    });
+}
+
+#[cfg(test)]
+mod step_tests {
+    use alton_proto::{StepDetail, StepStatus};
+
+    use super::*;
+
+    #[test]
+    fn step_updates_with_matching_id_fold_in_place_within_the_same_turn() {
+        let mut steps = Vec::new();
+        apply_step(
+            &mut steps,
+            "Find state.sqlite path usage".into(),
+            false,
+            Some(StepDetail {
+                id: "call_1".into(),
+                status: StepStatus::Running,
+                command: Some("rg state.sqlite".into()),
+                ..StepDetail::default()
+            }),
+            1_000,
+            1,
+        );
+        apply_step(&mut steps, "Read tests.rs".into(), false, None, 1_100, 2);
+        apply_step(
+            &mut steps,
+            "Find state.sqlite path usage".into(),
+            false,
+            Some(StepDetail {
+                id: "call_1".into(),
+                status: StepStatus::Done,
+                command: Some("rg state.sqlite".into()),
+                output: Some("store/mod.rs:1".into()),
+                exit_code: Some(0),
+                ..StepDetail::default()
+            }),
+            1_200,
+            3,
+        );
+        assert_eq!(steps.len(), 2, "completion folds onto the original step");
+        let first = steps[0].detail.as_ref().unwrap();
+        assert_eq!(first.status, StepStatus::Done);
+        assert_eq!(first.output.as_deref(), Some("store/mod.rs:1"));
+        assert_eq!(first.exit_code, Some(0));
+        assert_eq!(steps[1].text, "Read tests.rs");
     }
 }
 

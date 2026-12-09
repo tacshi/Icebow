@@ -19,12 +19,13 @@ use super::{
     pictures,
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
+    step::{DOT_SLOT, diff_badges, split_step_changes, step_drawer, step_key, step_row},
     words,
 };
 use crate::{
     timeline::{
         Answer, Back, Block, CanvasCard, CompactionCard, Entry, Folds, Fork, Going, Picture, PluginCardData, Reply,
-        RoleCard, Said, SpawnedCard, Stands, Visual, Work, ago, is_video, lasted,
+        RoleCard, Said, SpawnedCard, Stands, StepKey, Visual, Work, ago, is_video, lasted,
     },
     ui::{
         button::{Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
@@ -36,8 +37,6 @@ use crate::{
         tokens::{self, Corner, Ink},
     },
 };
-
-const DOT_SLOT: f32 = 14.0;
 
 fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(Going) + Copy + 'static) -> View {
     let title = move || {
@@ -326,81 +325,36 @@ fn gathered(shown: Vec<(usize, Entry)>) -> Vec<(usize, Line)> {
     lines
 }
 
-/// Splits trailing file line-change stats (`+N -M`, `+N`, or `-M`) from a step's label so they
-/// can be drawn with tabular diff colors without changing the wire format.
-fn split_step_changes(text: &str) -> (&str, Option<&str>, Option<&str>) {
-    let digits = |part: &str, sign: char| {
-        part.strip_prefix(sign).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-    };
-    let is_file_edit = |head: &str| {
-        ["Edit ", "Write ", "Append ", "Create ", "Update ", "File "].iter().any(|verb| head.starts_with(verb))
-    };
-    let Some((before_last, last)) = text.rsplit_once(' ') else {
-        return (text, None, None);
-    };
-    if digits(last, '-') {
-        if let Some((head, prev)) = before_last.rsplit_once(' ')
-            && digits(prev, '+')
-            && !head.is_empty()
-        {
-            return (head, Some(prev), Some(last));
-        }
-        if !before_last.is_empty() && is_file_edit(before_last) {
-            return (before_last, None, Some(last));
-        }
-    } else if digits(last, '+') && !before_last.is_empty() && is_file_edit(before_last) {
-        return (before_last, Some(last), None);
-    }
-    (text, None, None)
+#[derive(Clone, Copy)]
+struct TurnActions<Ask, Look, Go, Run, Read> {
+    ask: Ask,
+    look: Look,
+    go: Go,
+    run: Run,
+    read: Read,
 }
 
-fn diff_badges(words: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
-    let added = move || {
-        let whole = words();
-        split_step_changes(&whole).1.map(|part| SharedString::from(part.to_owned())).unwrap_or_default()
-    };
-    let removed = move || {
-        let whole = words();
-        split_step_changes(&whole).2.map(|part| SharedString::from(part.to_owned())).unwrap_or_default()
-    };
-    when(
-        move || {
-            let whole = words();
-            let (_, a, r) = split_step_changes(&whole);
-            a.is_some() || r.is_some()
-        },
-        move || {
-            view()
-                .flex_row()
-                .items_baseline()
-                .flex_shrink_0()
-                .gap_1()
-                .child(when(
-                    move || !added().is_empty(),
-                    move || label(added, Type::Meta).tabular_nums().text_color(|| tokens::ink(Ink::Success)),
-                ))
-                .child(when(
-                    move || !removed().is_empty(),
-                    move || label(removed, Type::Meta).tabular_nums().text_color(|| theme().destructive),
-                ))
-        },
-    )
-}
-
-fn lines(
+fn lines<Ask, LookFn, Go, Run, Read>(
+    work_at: usize,
     all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
-    on_ask: impl Fn(Quote) + Copy + 'static,
-    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
-    on_run: impl Fn(SharedString) + Copy + 'static,
-    on_read: impl Fn(SharedString) + Copy + 'static,
-) -> View {
+    unfolded: Unfolded,
+    acts: TurnActions<Ask, LookFn, Go, Run, Read>,
+) -> View
+where
+    Ask: Fn(Quote) + Copy + 'static,
+    LookFn: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    Go: Fn(Going) + Copy + 'static,
+    Run: Fn(SharedString) + Copy + 'static,
+    Read: Fn(SharedString) + Copy + 'static,
+{
     let keyed = move || gathered(all()).into_iter().map(|(at, line)| ((at, line.look()), line)).collect::<Vec<_>>();
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || line.with(|(_, line)| line.words());
+        let entry_at = line.with_untracked(|((at, _), _)| *at);
         match line.with_untracked(|((_, look), _)| *look) {
             Look::Words => {
-                return view().bind_motion(&arrives).py_1().child(note(words, on_ask, on_run)).into_element();
+                return view().bind_motion(&arrives).py_1().child(note(words, acts.ask, acts.run)).into_element();
             }
             Look::Pictures => {
                 let run = move || {
@@ -409,7 +363,7 @@ fn lines(
                         Line::Entry(_) => Vec::new(),
                     })
                 };
-                return view().bind_motion(&arrives).py_1().child(shots(run, on_look)).into_element();
+                return view().bind_motion(&arrives).py_1().child(shots(run, acts.look)).into_element();
             }
             Look::Todos => {
                 let items = move || {
@@ -425,7 +379,7 @@ fn lines(
                     .into_element();
             }
             Look::Proposal => {
-                let read = move || on_read(words());
+                let read = move || (acts.read)(words());
                 return view().bind_motion(&arrives).py_1().child(plan_tile(words, read)).into_element();
             }
             Look::Step => {}
@@ -436,39 +390,16 @@ fn lines(
                 _ => SharedString::default(),
             })
         };
-        let base = move || {
-            let whole = words();
-            let (head, added, removed) = split_step_changes(&whole);
-            if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
+        let detail = move || {
+            line.with(|(_, line)| match line {
+                Line::Entry(Entry::Step { detail, .. }) => detail.clone(),
+                _ => None,
+            })
         };
-        view()
-            .bind_motion(&arrives)
-            .flex_row()
-            .items_baseline()
-            .gap_1p5()
-            .child(
-                view()
-                    .w(px(DOT_SLOT))
-                    .items_center()
-                    .child(view().size(px(5.0)).mb_0p5().rounded_full().bg(|| theme().border)),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex_row()
-                    .items_baseline()
-                    .gap_1p5()
-                    .child(
-                        label(base, Type::Step).flex_shrink(1.0).min_w(px(0.0)).text_color(|| theme().muted_foreground),
-                    )
-                    .child(diff_badges(words)),
-            )
-            .child(when(
-                move || !times().is_empty(),
-                move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
-            ))
-            .into_element()
+        let key = move || step_key(work_at, entry_at, detail().as_ref());
+        let expanded = move || unfolded.step_open(&key());
+        let on_toggle = move || unfolded.fold_step(untracked(key));
+        step_row(words, detail, times, expanded, on_toggle, acts.go).into_element()
     };
     view().gap_1().child(each(keyed, |keyed: &((usize, Look), Line)| keyed.0, line))
 }
@@ -584,7 +515,7 @@ fn head(
         .child(label(says, Type::Step).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground))
 }
 
-fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
+fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
     let now = clock();
     let took = move || {
         let from = stretch().from_ms;
@@ -596,25 +527,88 @@ fn going(stretch: impl Fn() -> Work + Copy + 'static) -> View {
         let (head, added, removed) = split_step_changes(&whole);
         if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
     };
+    let live_detail = move || stretch().doing_detail();
+    let detail = move || live_detail().map(|(_, detail)| detail);
+    let expandable = move || detail().is_some_and(|d| d.is_expandable());
+    let key = move || live_detail().map(|(entry_at, detail)| step_key(work_at, entry_at, Some(&detail)));
+    let expanded = move || key().is_some_and(|k| unfolded.step_open(&k));
+    let on_toggle = move || {
+        if let Some(k) = untracked(key) {
+            unfolded.fold_step(k);
+        }
+    };
+    let row = when(expandable, move || {
+        let spoken = move || {
+            let text = base();
+            Some(SharedString::from(if expanded() {
+                format!("{text}. Hide details")
+            } else {
+                format!("{text}. Show details")
+            }))
+        };
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .py_1()
+            .pr_1p5()
+            .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+            .self_start()
+            .max_w(relative(1.0))
+            .rounded(|| tokens::corner(Corner::Small))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .active(|s| s.bg(|| theme().muted))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(on_toggle)
+            .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
+            .child(
+                label(base, Type::Step)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(|| theme().foreground),
+            )
+            .child(diff_badges(doing))
+            .child(when(
+                move || stretch().from_ms != 0,
+                move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+            ))
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
+            )
+    })
+    .otherwise(move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .py_1()
+            .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
+            .child(
+                label(base, Type::Step)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(|| theme().foreground),
+            )
+            .child(diff_badges(doing))
+            .child(when(
+                move || stretch().from_ms != 0,
+                move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+            ))
+    });
     view()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .py_1()
+        .w_full()
         .test_id("live-work")
-        .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
-        .child(
-            label(base, Type::Step)
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .number_of_lines(1)
-                .text_color(|| theme().foreground),
-        )
-        .child(diff_badges(doing))
-        .child(when(
-            move || stretch().from_ms != 0,
-            move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
-        ))
+        .child(row)
+        .child(when(move || expandable() && expanded(), move || step_drawer(detail)))
 }
 
 /// The stretches of a conversation's work the person opened to their steps or folded ([`Folds`]),
@@ -632,17 +626,31 @@ impl Unfolded {
     fn fold(self, at: usize, live: bool) {
         self.0.update(|folds| folds.turn(at, live));
     }
+
+    fn step_open(self, key: &StepKey) -> bool {
+        self.0.with(|folds| folds.step_open(key))
+    }
+
+    fn fold_step(self, key: StepKey) {
+        self.0.update(|folds| folds.turn_step(key));
+    }
 }
 
-fn work(
+fn work<Ask, LookFn, Go, Run, Read>(
+    work_at: usize,
     stretch: impl Fn() -> Work + Copy + 'static,
+    unfolded: Unfolded,
     open: impl Fn() -> bool + Copy + 'static,
     on_fold: impl Fn() + 'static,
-    on_ask: impl Fn(Quote) + Copy + 'static,
-    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
-    on_run: impl Fn(SharedString) + Copy + 'static,
-    on_read: impl Fn(SharedString) + Copy + 'static,
-) -> impl IntoElement {
+    acts: TurnActions<Ask, LookFn, Go, Run, Read>,
+) -> impl IntoElement
+where
+    Ask: Fn(Quote) + Copy + 'static,
+    LookFn: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    Go: Fn(Going) + Copy + 'static,
+    Run: Fn(SharedString) + Copy + 'static,
+    Read: Fn(SharedString) + Copy + 'static,
+{
     let live = computed(move || stretch().stands == Stands::Live);
     let live = move || live.get();
     let shown = move || stretch().shown(open());
@@ -650,8 +658,8 @@ fn work(
     view()
         .gap_1p5()
         .child(head(stretch, open, on_fold))
-        .child(when(move || any.get(), move || lines(shown, on_ask, on_look, on_run, on_read)))
-        .child(when(live, move || going(stretch)))
+        .child(when(move || any.get(), move || lines(work_at, shown, unfolded, acts)))
+        .child(when(live, move || going(work_at, stretch, unfolded)))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
 
@@ -933,7 +941,8 @@ pub fn history(
                 let at = block.with_untracked(|((at, _), _)| *at);
                 let live = move || shown().stands == Stands::Live;
                 let (open, fold) = (move || unfolded.open(at, live()), move || unfolded.fold(at, live()));
-                work(shown, open, fold, on_ask, on_look, on_run, on_read).into_element()
+                let acts = TurnActions { ask: on_ask, look: on_look, go: on_go, run: on_run, read: on_read };
+                work(at, shown, unfolded, open, fold, acts).into_element()
             }
         }
     };
@@ -1307,7 +1316,8 @@ mod tests {
     use super::*;
 
     fn work(stands: Stands, from_ms: u64, to_ms: u64, steps: u32) -> Work {
-        let entries = (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1 }).collect();
+        let entries =
+            (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1, detail: None }).collect();
         Work { entries, from_ms, to_ms, stands, busy: None }
     }
 
@@ -1331,7 +1341,7 @@ mod tests {
     #[test]
     fn pictures_one_after_another_go_on_one_line_where_the_first_began() {
         let picture = |name: &str| Picture { name: name.to_owned().into(), address: format!("http://h/{name}").into() };
-        let step = |text: &str| Entry::Step { text: text.to_owned().into(), times: 1 };
+        let step = |text: &str| Entry::Step { text: text.to_owned().into(), times: 1, detail: None };
         let note = Entry::Note("Checking the phone.".into());
         let entries = vec![
             note.clone(),
@@ -1356,14 +1366,5 @@ mod tests {
         let open = gathered(work.shown(true));
         assert_eq!(open[2], (2, Line::Pictures(vec![picture("phone.png")])), "a step shown between parts them");
         assert_eq!(open[4], (4, Line::Pictures(vec![picture("tablet.png")])));
-    }
-
-    #[test]
-    fn step_line_change_stats_split_without_touching_commands() {
-        assert_eq!(split_step_changes("Edit src/main.rs +12 -4"), ("Edit src/main.rs", Some("+12"), Some("-4")));
-        assert_eq!(split_step_changes("Write notes.md +8"), ("Write notes.md", Some("+8"), None));
-        assert_eq!(split_step_changes("Edit old.rs -3"), ("Edit old.rs", None, Some("-3")));
-        assert_eq!(split_step_changes("Read scripts/publish.sh"), ("Read scripts/publish.sh", None, None));
-        assert_eq!(split_step_changes("Run git log -5"), ("Run git log -5", None, None));
     }
 }

@@ -273,6 +273,7 @@ impl Connection {
                     item: alton_proto::Item::Step {
                         text: "An item in this session was too large to send.".into(),
                         moment: true,
+                        detail: None,
                     },
                 };
                 self.write.write_all(&encode(&serde_json::to_value(fallback)?)).await?;

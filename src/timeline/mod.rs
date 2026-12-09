@@ -3,7 +3,7 @@ pub(crate) mod naming;
 use alton_client::{By, Step};
 use alton_proto::{
     CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone, Quote,
-    SessionId, SessionSummary, Task, TaskState, Todo,
+    SessionId, SessionSummary, StepDetail, Task, TaskState, Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -41,6 +41,7 @@ pub(crate) enum Going {
     Rewind(u64),
     Edit(u64, SharedString),
     Canvas { producer: SharedString, id: SharedString },
+    File(SharedString),
     PluginCardAction { plugin: SharedString, card_id: SharedString, action_id: SharedString, open_canvas: SharedString },
     Compact { instructions: Option<SharedString>, mode: CompactMode },
 }
@@ -171,6 +172,7 @@ pub(crate) enum Entry {
     Step {
         text: SharedString,
         times: u32,
+        detail: Option<StepDetail>,
     },
     Moment(SharedString),
     Note(SharedString),
@@ -236,23 +238,48 @@ impl Visual {
     }
 }
 
+/// Identifies an expandable step across timeline updates so its open/closed state survives
+/// switching sessions or live steps moving from `going()` into `shown()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StepKey {
+    Id(SharedString),
+    At(usize, usize),
+}
+
 /// The stretches of a conversation's work the person opened to their steps or folded, by their
-/// place in it. One the person left alone shows its steps while its work goes on, and folds once
-/// it is over.
+/// place in it, and the individual steps whose details they expanded. One the person left alone
+/// shows its steps while its work goes on, and folds once it is over.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Folds(Vec<(usize, bool)>);
+pub(crate) struct Folds {
+    works: Vec<(usize, bool)>,
+    steps: Vec<StepKey>,
+}
 
 impl Folds {
     /// Whether the stretch at `at` shows its steps, `live` while its work goes on.
     pub(crate) fn open(&self, at: usize, live: bool) -> bool {
-        self.0.iter().find(|(kept, _)| *kept == at).map_or(live, |(_, open)| *open)
+        self.works.iter().find(|(kept, _)| *kept == at).map_or(live, |(_, open)| *open)
     }
 
     /// Folds the stretch at `at`, `live` while its work goes on, if it shows its steps, or opens it.
     pub(crate) fn turn(&mut self, at: usize, live: bool) {
         let open = !self.open(at, live);
-        self.0.retain(|(kept, _)| *kept != at);
-        self.0.push((at, open));
+        self.works.retain(|(kept, _)| *kept != at);
+        self.works.push((at, open));
+    }
+
+    /// Whether the individual step `key` is currently expanded.
+    pub(crate) fn step_open(&self, key: &StepKey) -> bool {
+        self.steps.iter().any(|kept| kept == key)
+    }
+
+    /// Toggles the expanded state of an individual step `key`.
+    pub(crate) fn turn_step(&mut self, key: StepKey) {
+        if let Some(at) = self.steps.iter().position(|kept| kept == &key) {
+            self.steps.remove(at);
+        } else {
+            self.steps.push(key);
+        }
     }
 }
 
@@ -346,13 +373,24 @@ impl Work {
         busy.or_else(|| self.going())
     }
 
+    pub(crate) fn doing_detail(&self) -> Option<(usize, StepDetail)> {
+        if self.stands != Stands::Live || self.busy.is_some() {
+            return None;
+        }
+        let at = self.entries.len().checked_sub(1)?;
+        match self.entries.get(at)? {
+            Entry::Step { detail: Some(detail), .. } => Some((at, detail.clone())),
+            _ => None,
+        }
+    }
+
     fn going(&self) -> Option<SharedString> {
         if self.stands != Stands::Live || self.busy.is_some() {
             return None;
         }
         match self.entries.last()? {
-            Entry::Step { text, times: 1 } => Some(text.clone()),
-            Entry::Step { text, times } => Some(format!("{text} \u{00d7}{times}").into()),
+            Entry::Step { text, times: 1, .. } => Some(text.clone()),
+            Entry::Step { text, times, .. } => Some(format!("{text} \u{00d7}{times}").into()),
             Entry::Moment(_) | Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => None,
         }
     }
@@ -543,14 +581,15 @@ impl Building {
         }
     }
 
-    fn step(&mut self, text: &str) {
-        if let Some(Entry::Step { text: before, times }) = self.work.last_mut()
+    fn step(&mut self, text: &str, detail: Option<&StepDetail>) {
+        if detail.is_none()
+            && let Some(Entry::Step { text: before, times, detail: None }) = self.work.last_mut()
             && before == text
         {
             *times += 1;
             return;
         }
-        self.work.push(Entry::Step { text: text.to_owned().into(), times: 1 });
+        self.work.push(Entry::Step { text: text.to_owned().into(), times: 1, detail: detail.cloned() });
     }
 }
 
@@ -730,7 +769,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
             }
             built.mark(step.at);
         }
-        By::Agent => built.step(&step.text),
+        By::Agent => built.step(&step.text, step.detail.as_ref()),
         By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
         By::Compacted => {
             built.close(step.at, Stands::Done);
@@ -822,6 +861,7 @@ mod tests {
             role: None,
             spawned: None,
             compacted: None,
+            detail: None,
             files: Vec::new(),
             mentions: Vec::new(),
             todos: Vec::new(),
@@ -1078,7 +1118,7 @@ mod tests {
         let blocks = build(&steps, Now::default(), None);
         let Block::Work(work) = &blocks[0] else { panic!("work") };
         assert_eq!(work.entries.len(), 3);
-        assert_eq!(work.entries[0], Entry::Step { text: "Read design-guides.md".into(), times: 3 });
+        assert_eq!(work.entries[0], Entry::Step { text: "Read design-guides.md".into(), times: 3, detail: None });
         assert_eq!(work.steps(), 5);
     }
 
@@ -1101,7 +1141,7 @@ mod tests {
         let blocks = build(&steps, drawing, first());
         let Block::Work(live) = &blocks[1] else { panic!("live work") };
         assert_eq!(live.doing().as_deref(), Some("Drawing\u{2026}"));
-        assert_eq!(live.shown(true), [(0, Entry::Step { text: "Read tides.csv".into(), times: 2 })]);
+        assert_eq!(live.shown(true), [(0, Entry::Step { text: "Read tides.csv".into(), times: 2, detail: None })]);
     }
 
     #[test]
@@ -1120,7 +1160,7 @@ mod tests {
     }
 
     fn entry(text: &str) -> Entry {
-        Entry::Step { text: text.to_owned().into(), times: 1 }
+        Entry::Step { text: text.to_owned().into(), times: 1, detail: None }
     }
 
     fn note(text: &str) -> Entry {
@@ -1325,5 +1365,32 @@ mod tests {
         assert_eq!(lasted(12_400), "12s");
         assert_eq!(lasted(192_000), "3m 12s");
         assert_eq!(lasted(3_900_000), "1h 5m");
+    }
+
+    #[test]
+    fn detailed_steps_do_not_coalesce_and_track_expanded_state_by_key() {
+        let make = |id: &str, range: (u32, u32)| Step {
+            detail: Some(StepDetail {
+                id: id.into(),
+                file: Some(alton_proto::StepFile { path: "tests.rs".into(), lines: Some(range) }),
+                ..StepDetail::default()
+            }),
+            ..step(By::Agent, "Read tests.rs", 1_000)
+        };
+        let steps = [make("c1", (1, 50)), make("c2", (560, 630))];
+        let blocks = build(&steps, Now { live: true, since_ms: 1_000, begun_ms: 1_000, ..Now::default() }, None);
+        let Block::Work(work) = &blocks[0] else { panic!("work") };
+        assert_eq!(work.entries.len(), 2, "steps with distinct details stay separate");
+        let (idx, detail) = work.doing_detail().unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(detail.id, "c2");
+
+        let mut folds = Folds::default();
+        let key = StepKey::Id("c1".into());
+        assert!(!folds.step_open(&key));
+        folds.turn_step(key.clone());
+        assert!(folds.step_open(&key));
+        folds.turn_step(key.clone());
+        assert!(!folds.step_open(&key));
     }
 }

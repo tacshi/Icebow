@@ -86,6 +86,7 @@ pub struct Step {
     pub spawned: Option<SpawnedRef>,
     pub offer: Option<RoleOfferRef>,
     pub compacted: Option<CompactionRef>,
+    pub detail: Option<alton_proto::StepDetail>,
     pub files: Vec<HandedFile>,
     pub mentions: Vec<alton_proto::Mention>,
     pub todos: Vec<alton_proto::Todo>,
