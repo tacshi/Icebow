@@ -53,7 +53,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 9] = [
+const PIECES: [Piece; 8] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
@@ -92,16 +92,10 @@ const PIECES: [Piece; 9] = [
         "tools",
         "Alton\u{2019}s tools",
         "The `alton` MCP server provides multi-device sessions/commands, terminals, inline SVG (`draw`), interactive \
-         Right Stage HTML (`canvas_*`), `@role` sidecars, shared resource claims (`claim` / `release_claim`), and OS \
-         permission prompts (`ask_to_allow`).",
-        Goes::Tools,
-    ),
-    theirs(
-        "dev-servers",
-        "Running dev servers",
-        "`start_dev_server` runs dev servers in managed Alton terminals (auto-cleaned when the session settles). \
-         Include `http://localhost:<port>` in your reply so Alton surfaces and tunnels it, and use `stop_dev_server` \
-         when a temporary test server is no longer needed.",
+         Right Stage HTML (`canvas_*`), live localhost dev previews and DOM/console inspection (`preview_*`), `@role` \
+         sidecars, shared resource claims (`claim` / `release_claim`), and OS permission prompts (`ask_to_allow`). \
+         Use `start_dev_server` / `stop_dev_server` for managed dev servers, include `http://localhost:<port>` in \
+         your reply, and prefer `preview_*` over `agent-browser` for live localhost previews with the person.",
         Goes::Tools,
     ),
     theirs(
@@ -417,7 +411,7 @@ mod tests {
         let theirs = Theirs::from_kept(
             [changed("tidying", "Leave every branch as it is.")],
             ["pictures".to_owned(), "handing".to_owned()],
-            ["dev-servers".to_owned(), "github-habits".to_owned(), "handing".to_owned()],
+            ["tools".to_owned(), "github-habits".to_owned(), "handing".to_owned()],
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
@@ -425,6 +419,7 @@ mod tests {
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
         assert!(!told.contains(words("tidying")) && !told.contains(words("pictures")), "{told}");
         assert!(!told.contains("start_dev_server"), "a removed template is not told: {told}");
+        assert!(!told.contains("preview_*"), "a removed template is not told: {told}");
         assert!(!told.contains("link_github_item"), "a removed github template is not told: {told}");
         assert!(told.contains(words("handing")), "what Alton's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
@@ -435,7 +430,7 @@ mod tests {
         assert_eq!(kept("tidying", words("tidying")).unwrap(), Kept::Altons);
         assert_eq!(kept("tidying", "  ").unwrap(), Kept::Off);
         assert!(kept("handing", "Keep files to yourself.").is_err());
-        assert!(switchable("handing").is_err() && switchable("pictures").is_ok() && switchable("dev-servers").is_ok());
+        assert!(switchable("handing").is_err() && switchable("pictures").is_ok() && switchable("tools").is_ok());
         assert!(kept("nothing-like-it", "Hello").is_err());
         assert!(kept("pictures", &"a".repeat(PIECE_WORDS + 1)).is_err());
         assert!(own(&"a".repeat(OWN_WORDS + 1)).is_err());
@@ -457,7 +452,7 @@ mod tests {
         let stale = serde_json::to_string(&Changed { words: "Mine.".into(), from: "Alton's, before.".into() });
         let theirs = Theirs::from_kept(
             [("pictures".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
-            ["dev-servers".to_owned()],
+            ["tools".to_owned()],
             ["github-habits".to_owned()],
             String::new(),
             String::new(),
@@ -471,7 +466,8 @@ mod tests {
             (of("tidying").yours.as_deref(), of("tidying").moved),
             (Some("Leave every branch as it is."), false)
         );
-        assert!(of("dev-servers").off && !of("tidying").off);
+        assert!(of("tools").off && !of("tidying").off);
+        assert!(of("tools").altons.contains("preview_*") && of("tools").altons.contains("start_dev_server"));
         assert!(of("github-habits").deleted && !of("tidying").deleted);
         assert!(
             of("handing").altons.ends_with(&Path::new("/alton").join("handed").join("<session>").display().to_string())
