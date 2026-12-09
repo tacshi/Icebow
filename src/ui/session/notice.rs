@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use alton_proto::{Quote, RoleHookEvent, SessionId, SessionState};
-use nsh_base::{ButtonElement, text_view, theme};
+use nsh_base::{ButtonElement, text_view, text_view::MarkdownOptions, theme};
 use nsh_core::prelude::*;
 
 use super::{
-    prose::{kept_lines, numbered_code_blocks, quotable},
+    prose::{numbered_code_blocks, quotable},
     words,
 };
 use crate::{
@@ -589,7 +589,8 @@ pub(super) fn automated_card(
                     .child(quotable(
                         numbered_code_blocks(words::reading(
                             text_view(),
-                            move || kept_lines(&prompt()).into(),
+                            prompt,
+                            MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
                             Vec::new(),
                             Fill::Bubble,
                         ))

@@ -197,7 +197,7 @@ impl Surface for PlanSurface {
                 )
                 .on_press(move || {
                     let Some((_, reviewed)) = untracked(open) else { return };
-                    drop(set_clipboard(reviewed.plan.to_string()));
+                    drop(set_clipboard_text(reviewed.plan.to_string()));
                     copied.set(true);
                     spawn(async move {
                         timer(COPIED).await;

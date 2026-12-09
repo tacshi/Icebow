@@ -946,6 +946,9 @@ impl Composer {
             .editor(session)
             .component_ref(&handle.editor)
             .auto_focus(auto_focus)
+            .auto_correct(!is_desktop())
+            .auto_capitalize(if is_desktop() { AutoCapitalize::None } else { AutoCapitalize::Sentences })
+            .scroll_margin(EdgeInsets::all(px(6.0)))
             .on_focus(move || handle.focused.set(true))
             .on_blur(move || handle.focused.set(false))
             .on_composition_change(move |composing: &bool| {

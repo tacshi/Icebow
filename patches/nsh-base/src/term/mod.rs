@@ -461,11 +461,8 @@ impl Term {
     }
 
     fn paste(&self, text: &str) {
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        match self.emu.borrow().modes().bracketed_paste {
-            true => self.send_input(&format!("\x1b[200~{text}\x1b[201~")),
-            false => self.send_input(&text),
-        }
+        let bracketed = self.emu.borrow().modes().bracketed_paste;
+        self.send_input(&keys::encode_paste(text, bracketed));
     }
 
     fn bind_keys(&self, leaves_on_escape: Prop<bool>) {
@@ -527,6 +524,35 @@ fn font_family(family: Option<SharedString>) -> SharedString {
         .unwrap_or_else(|| "monospace".into())
 }
 
+/// How much the core grows the terminal's font sizes: the user's text size
+/// (`fontScale`), 1 in a terminal (its Cells stay as they are).
+fn text_scale() -> f32 {
+    match crate::terminal::is_terminal() {
+        true => 1.0,
+        false => nsh_core::element::font_scale(),
+    }
+}
+
+fn fit_cells(term: &Term, frame: Bounds<Points>, cell_width: Points, line_height: Points) {
+    if cell_width.0 <= 0.0 || line_height.0 <= 0.0 {
+        return;
+    }
+    // Hidden (`display: none`), the view is laid out with no size: it keeps
+    // the one it had, as its program's does, instead of folding every line
+    // into one cell, which what the program prints meanwhile would be drawn
+    // into, to be unfolded wrong when it shows again.
+    if frame.size.width.0 < cell_width.0 || frame.size.height.0 < line_height.0 {
+        return;
+    }
+    let cols = (frame.size.width.0 / cell_width.0)
+        .floor()
+        .min(u16::MAX as f32) as u16;
+    let rows = (frame.size.height.0 / line_height.0)
+        .floor()
+        .min(u16::MAX as f32) as u16;
+    term.resize(TerminalSize::new(cols, rows));
+}
+
 /// A terminal: a program's output drawn with the platform's text engine,
 /// the user's keys sent back to it. It owns the emulation, the scrollback
 /// (scrolled like a list, following the end while the user is there), the
@@ -565,12 +591,17 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     term.bind_keys(props.leaves_on_escape);
 
     let family = move || font_family(props.font_family.get());
-    let font = computed(move || font_css(&family(), props.font_size.get()));
-    let cell_width = computed(move || {
-        let css = font_css(&family(), props.font_size.get());
-        measure_text(&css, "0000000000") / 10.0
-    });
-    let lh = move || props.line_height.get();
+    let font = computed(move || font_css(&family(), props.font_size.get() * text_scale()));
+    let cell_width = computed(move || measure_text(&font.get(), "0000000000") / 10.0);
+    let lh = computed(move || crate::terminal::row_height(props.line_height.get() * text_scale()));
+
+    {
+        let term = term.clone();
+        effect(move || {
+            let (cw, lh) = (cell_width.get(), lh.get());
+            fit_cells(&term, term.rows_frame.get_untracked(), cw, lh);
+        });
+    }
 
     let count = {
         let term = term.clone();
@@ -580,13 +611,13 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         }
     };
     let row_term = term.clone();
-    let rows = virtual_list(count, move |at| {
-        row(row_term.clone(), props, font, cell_width, at)
+    let rows = list(count, move |at| {
+        row(row_term.clone(), props, font, cell_width, lh, at)
     })
     .element_ref(&term.rows)
     .alignment(ListAlignment::Bottom)
-    .follow_end(move || props.line_height.get() * 2.0)
-    .estimated_item_size(props.line_height.get_untracked())
+    .follow_end(move || lh.get() * 2.0)
+    .estimated_item_size(lh.get_untracked())
     // A tap on the lines reaches the press that focuses the sink, while
     // the keyboard shows for another input or for the terminal itself: a
     // scroll view's tap otherwise only dismisses the keyboard (iOS,
@@ -615,24 +646,12 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
                     if layout_term.rows_frame.get_untracked() != *b {
                         layout_term.rows_frame.set(*b);
                     }
-                    let (cw, lh) = (
+                    fit_cells(
+                        &layout_term,
+                        *b,
                         cell_width.get_untracked(),
-                        props.line_height.get_untracked(),
+                        lh.get_untracked(),
                     );
-                    if cw.0 <= 0.0 || lh.0 <= 0.0 {
-                        return;
-                    }
-                    // Hidden (`display: none`), the view is laid out with
-                    // no size: it keeps the one it had, as its program's
-                    // does, instead of folding every line into one cell,
-                    // which what the program prints meanwhile would be
-                    // drawn into, to be unfolded wrong when it shows again.
-                    if b.size.width.0 < cw.0 || b.size.height.0 < lh.0 {
-                        return;
-                    }
-                    let cols = (b.size.width.0 / cw.0).floor().min(u16::MAX as f32) as u16;
-                    let rows = (b.size.height.0 / lh.0).floor().min(u16::MAX as f32) as u16;
-                    layout_term.resize(TerminalSize::new(cols, rows));
                 }),
         )
         .child(sink(term, props, cell_width, lh))
@@ -644,6 +663,7 @@ fn row(
     props: TerminalProps,
     font: Memo<String>,
     cell_width: Memo<Points>,
+    lh: Memo<Points>,
     at: Position,
 ) -> impl IntoElement {
     let line = {
@@ -689,11 +709,8 @@ fn row(
     });
     let backgrounds = line;
     view()
-        .h(move || Length::from(props.line_height.get()))
+        .h(move || Length::from(lh.get()))
         .justify_center()
-        // A row is one line of text, however its glyphs are drawn: text
-        // that wrapped would grow the row's text over the rows around it.
-        .whitespace_nowrap()
         // The cells' backgrounds fill the whole row, as a terminal's do
         // (a span's background would only cover the glyphs' ink).
         .child(dynamic(move || {
@@ -757,6 +774,7 @@ fn row(
                         .map(|(i, part)| {
                             text("")
                                 .select_text()
+                                .whitespace_nowrap()
                                 .when(i > 0, |t| t.continues_text(true))
                                 .absolute()
                                 .left(px(part.x))
@@ -1072,7 +1090,7 @@ fn sink(
     term: Term,
     props: TerminalProps,
     cell_width: Memo<Points>,
-    lh: impl Fn() -> Points + 'static,
+    lh: Memo<Points>,
 ) -> impl IntoElement {
     let (change, compose, paste, focus, blur, submit, key) = (
         term.clone(),
@@ -1099,7 +1117,7 @@ fn sink(
             term.rev.get();
             let at = term.emu.borrow().cursor_position();
             let frame = term.rows_frame.get();
-            let lh = props.line_height.get();
+            let lh = lh.get();
             let rows = term.size.get().unwrap_or_default().rows as f32;
             let above = (frame.size.height - lh * rows).max(Points(0.0));
             let max_x = frame.origin.x + (frame.size.width - Points(1.0)).max(Points(0.0));
@@ -1118,7 +1136,7 @@ fn sink(
         .w(px(1.0))
         .h(move || {
             if desktop {
-                Length::from(lh())
+                Length::from(lh.get())
             } else {
                 Length::from(px(1.0))
             }

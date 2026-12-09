@@ -12,10 +12,9 @@ use super::{
 use crate::rich_editor::{
     commands::{
         BoxCommand, Dispatch, chain_commands, command, create_paragraph_near, delete_selection,
-        delete_to_textblock_end,
-        exit_code, join_backward, join_forward, lift_empty_block, newline_in_code, select_all,
-        select_node_backward, select_node_forward, select_textblock_end, select_textblock_start,
-        split_block_keep_marks,
+        delete_to_textblock_end, exit_code, join_backward, join_forward, lift_empty_block,
+        newline_in_code, select_all, select_node_backward, select_node_forward,
+        select_textblock_end, select_textblock_start, split_block_keep_marks,
     },
     state::{EditorState, Selection},
 };

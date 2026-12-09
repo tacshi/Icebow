@@ -1,7 +1,11 @@
 use std::{rc::Rc, time::Duration};
 
 use alton_proto::{HandedFile, Mention, Quote, SessionId};
-use nsh_base::{ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view, text_view::CustomNode, theme};
+use nsh_base::{
+    ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view,
+    text_view::{CustomNode, MarkdownOptions},
+    theme,
+};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*, time::unix_ms};
 
 use super::{
@@ -14,7 +18,7 @@ use super::{
     },
     pictures,
     plugin_card::plugin_card,
-    prose::{Held, kept_lines, numbered_code_blocks, quotable, runnable},
+    prose::{numbered_code_blocks, quotable, runnable},
     words,
 };
 use crate::{
@@ -118,7 +122,7 @@ fn every(tick: Duration) -> ReadSignal<f64> {
 fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
     let copied = signal(false);
     message_act(move || if copied.get() { Icon::Check } else { Icon::Copy }, "Copy", None).on_press(move || {
-        drop(set_clipboard(words().to_string()));
+        drop(set_clipboard_text(words().to_string()));
         copied.set(true);
         spawn(async move {
             timer(COPIED).await;
@@ -259,7 +263,7 @@ fn note(
 /// files it names chips that open them, its pictures set apart.
 fn told(words: impl Fn() -> SharedString + 'static, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     let written = move |fenced: SharedString| runnable(prose(move || fenced.clone()), on_run).into_element();
-    let shown = words::reading(styled(text_view()), words, vec![flowcharts()], Fill::Page);
+    let shown = words::reading(styled(text_view()), words, MarkdownOptions::default(), vec![flowcharts()], Fill::Page);
     runnable(shown, on_run).render_custom(move |node: &CustomNode| flowchart(node, written))
 }
 
@@ -745,8 +749,6 @@ pub fn history(
             None => on_look(shown, at),
         }
     };
-    let held = signal(false);
-    provide_context(Held(held));
     let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Folds::default())));
     words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
@@ -937,13 +939,6 @@ pub fn history(
     };
     view()
         .gap_4()
-        .on_mouse_move(move |event: &MouseEvent| {
-            let down = event.pressed_button.is_some();
-            if held.get_untracked() != down {
-                held.set(down);
-            }
-        })
-        .on_mouse_up(move |_: &MouseEvent| held.set(false))
         .child(when(
             move || hidden_count.get() > 0,
             move || {
@@ -1032,7 +1027,8 @@ fn said(
                     quotable(
                         numbered_code_blocks(words::reading(
                             text_view(),
-                            move || kept_lines(&words()).into(),
+                            words,
+                            MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
                             Vec::new(),
                             Fill::Bubble,
                         ))

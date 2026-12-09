@@ -298,9 +298,8 @@ define_class!(
             // Read now: a deferred call must report this edit's text.
             let text = field.text().map(|t| t.to_string()).unwrap_or_default();
             let marked = input::marked_text(field);
-            let selection = input::selection(field);
             let id = field.tag() as NodeId;
-            self.with_mounter(move |m| m.input_edited(id, text, marked, selection));
+            self.with_mounter(move |m| m.input_edited(id, text, marked));
         }
     }
 
@@ -335,9 +334,9 @@ define_class!(
 
         #[unsafe(method(textFieldDidChangeSelection:))]
         fn text_field_did_change_selection(&self, field: &UITextField) {
+            self.selection_changed(field);
             // Unmarking keeps the text and only moves the selection.
             let text = field.text().map(|t| t.to_string()).unwrap_or_default();
-            self.selection_changed(field, text.clone());
             self.composition(field, text);
         }
 
@@ -371,16 +370,14 @@ define_class!(
         fn text_view_did_change(&self, view: &UITextView) {
             let text = view.text().to_string();
             let marked = input::marked_text(view);
-            let selection = input::selection(view);
             let id = view.tag() as NodeId;
-            self.with_mounter(move |m| m.input_edited(id, text, marked, selection));
+            self.with_mounter(move |m| m.input_edited(id, text, marked));
         }
 
         #[unsafe(method(textViewDidChangeSelection:))]
         fn text_view_did_change_selection(&self, view: &UITextView) {
-            let text = view.text().to_string();
-            self.selection_changed(view, text.clone());
-            self.composition(view, text);
+            self.selection_changed(view);
+            self.composition(view, view.text().to_string());
         }
 
         #[unsafe(method(textViewDidBeginEditing:))]
@@ -702,7 +699,7 @@ fn handles_touches(touch: &UITouch, view: &UIView) -> bool {
             && recognizers.iter().any(|r| {
                 r.isEnabled()
                     && r.downcast_ref::<PressRecognizer>()
-                        .is_some_and(|r| r.handles_tap(touch, &v))
+                        .is_some_and(|r| r.handles_tap_at(touch, &v))
             })
         {
             return true;
@@ -1013,13 +1010,35 @@ impl EventTarget {
     }
 
     /// `onSelectionChange` of the input `view` belongs to.
-    fn selection_changed(&self, view: &UIView, text: String) {
+    fn selection_changed(&self, view: &UIView) {
         let id = view.tag() as NodeId;
         let Some((start, end)) = input::selection(view) else {
             return;
         };
-        self.with_mounter(move |m| m.input_selection(id, text, start, end));
+        self.with_mounter(move |m| {
+            m.input_event(
+                id,
+                EventKind::SelectionChange,
+                EventPayload::Map(vec![
+                    ("start", nsh_core::PayloadValue::Number(start as f64)),
+                    ("end", nsh_core::PayloadValue::Number(end as f64)),
+                ]),
+            )
+        });
         self.caret_moved(view);
+    }
+
+    /// `onFloatingCursor` of input `id`: the keyboard's trackpad's `phase`,
+    /// and where it points in the input (`at`; none at the end).
+    pub(crate) fn floating_cursor(&self, id: NodeId, phase: &'static str, at: Option<CGPoint>) {
+        let mut fields = vec![("phase", nsh_core::PayloadValue::Str(phase.to_owned()))];
+        if let Some(at) = at {
+            let position = point(px(at.x as f32), px(at.y as f32));
+            fields.push(("position", nsh_core::PayloadValue::Point(position)));
+        }
+        self.with_mounter(move |m| {
+            m.input_event(id, EventKind::FloatingCursor, EventPayload::Map(fields))
+        });
     }
 
     /// `onPaste` of input `id`: what the user pasted.

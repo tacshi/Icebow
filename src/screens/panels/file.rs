@@ -245,7 +245,7 @@ impl Surface for FileSurface {
                     let Some(text) = untracked(open).and_then(|(_, open)| open.loaded.map(|loaded| loaded.text)) else {
                         return;
                     };
-                    drop(set_clipboard(text));
+                    drop(set_clipboard_text(text));
                     copied.set(true);
                     spawn(async move {
                         timer(COPIED).await;

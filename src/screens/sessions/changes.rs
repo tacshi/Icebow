@@ -850,6 +850,8 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         .patch(move || place().map(|p| SharedString::from(p.text)))
         .layout(layout)
         .soft_wrap(wrap)
+        .content_inset(EdgeInsets { top: px(8.0), right: px(12.0), bottom: px(16.0), left: px(12.0) })
+        .select_line_on_press(true)
         .annotations(annotations)
         .render_annotation(comment_box)
         .render_add_annotation(add_button)
@@ -863,7 +865,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         .child(file_header)
         .child(cut)
         .child(empty_net)
-        .child(view().flex_1().min_h(px(0.0)).px_3().pt_2().child(shown_diff));
+        .child(view().flex_1().min_h(px(0.0)).child(shown_diff));
 
     let body = view().flex_1().min_h(px(0.0)).flex_row().child(sidebar).child(diff_pane);
 

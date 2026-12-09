@@ -49,7 +49,7 @@ fn apart(blocks: &mut Vec<Block>) {
     let mut read = Vec::with_capacity(blocks.len());
     for mut block in std::mem::take(blocks) {
         match &mut block {
-            Block::Paragraph { content } if content.iter().any(is_picture) => {
+            Block::Paragraph { content, .. } if content.iter().any(is_picture) => {
                 read.extend(split(std::mem::take(content)));
                 continue;
             }
@@ -135,7 +135,7 @@ pub(super) fn shown_in(words: &str) -> Vec<(SharedString, SharedString)> {
 fn pictures_in(blocks: &[Block], shown: &mut Vec<(SharedString, SharedString)>) {
     for block in blocks {
         match block {
-            Block::Paragraph { content } => shown.extend(content.iter().filter_map(named)),
+            Block::Paragraph { content, .. } => shown.extend(content.iter().filter_map(named)),
             Block::Blockquote { children, .. } | Block::Details { children, .. } => pictures_in(children, shown),
             Block::List { items, .. } => items.iter().for_each(|item| pictures_in(&item.children, shown)),
             _ => {}
@@ -267,7 +267,7 @@ mod tests {
     fn a_paragraph_of_pictures_alone_is_a_run_and_one_without_stays_as_written() {
         let document = read("![A](a.png)\n\nNo pictures, but **bold** and `code`.");
         assert_eq!(shown(&document.blocks), ["[a.png]", "No pictures, but bold and code."]);
-        assert!(matches!(&document.blocks[1], Block::Paragraph { content } if content.len() == 5));
+        assert!(matches!(&document.blocks[1], Block::Paragraph { content, .. } if content.len() == 5));
     }
 
     #[test]

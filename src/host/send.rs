@@ -145,7 +145,7 @@ impl Host {
     }
 
     pub(crate) fn copy_long(&self, long: &alton_link::Ticket) {
-        drop(set_clipboard(long.to_text()));
+        drop(set_clipboard_text(long.to_text()));
         self.say("Copied. Paste it into Alton on the other computer. It works once, for five minutes.");
     }
 

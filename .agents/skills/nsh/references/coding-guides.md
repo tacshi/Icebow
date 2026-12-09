@@ -1,6 +1,6 @@
 ---
 title: Coding Guides
-description: "Architecture and coding conventions for maintainable Native Shell apps and component libraries, in Rust and TSX."
+description: "Architecture and coding conventions for maintainable Native Shell apps and component libraries, in TSX and Rust."
 order: 29.5
 group: ui
 ---
@@ -115,6 +115,21 @@ The app shell composes pages but contains little page logic. Pages read the stor
 they never write another page's state. Keep the store's signals private and export what reads and changes them, so the
 mutable state stays behind its public functions:
 
+```tsx tabs
+// store.ts
+import { signal } from "nsh";
+
+const name = signal("Untitled");
+
+/** The workspace's name (tracked where it is read). */
+export const workspaceName = () => name();
+
+/** Renames the workspace. */
+export function renameWorkspace(next: string) {
+  name.set(next);
+}
+```
+
 ```rust tabs
 /// The app's workspace: its state stays behind these functions.
 #[derive(Clone, Copy)]
@@ -140,21 +155,6 @@ impl Workspace {
 }
 ```
 
-```tsx tabs
-// store.ts
-import { signal } from "nsh";
-
-const name = signal("Untitled");
-
-/** The workspace's name (tracked where it is read). */
-export const workspaceName = () => name();
-
-/** Renames the workspace. */
-export function renameWorkspace(next: string) {
-  name.set(next);
-}
-```
-
 A page may hold the workspace and pass its id to search; search does not need the workspace's whole collection or its
 private signals. A simple acyclic dependency shape is:
 
@@ -170,34 +170,43 @@ coordination.
 
 ## Bootstrap and root ownership
 
-Mount the app once, and give the root the whole surface: a TSX entry calls `mount(App)`, a Rust app names its root
-component in `nsh.json` (`"root": "App"`). The root fills the surface with `flex: 1` and a background from the theme:
-
-```rust tabs
-#[component]
-pub fn App() -> impl IntoElement {
-    provide_context(Workspace::new());
-    view()
-        .flex_1()
-        .bg(move || theme().background)
-        .child(inbox())
-}
-```
+Mount the app once; its root declares the app's top-level windows, and each window fills with a `flex: 1` view and a
+background from the theme. A TSX entry calls `mount(App)`, a Rust app names its root component in `nsh.json`
+(`"root": "App"`):
 
 ```tsx tabs
 import { mount, View } from "nsh";
+import { Window } from "nsh/desktop";
 
 mount(() => (
-  <View class="flex-1 bg-background">
-    <App />
-  </View>
+  <Window id="main">
+    <View class="flex-1 bg-background">
+      <App />
+    </View>
+  </Window>
 ));
 ```
 
-The root coordinates what belongs to the whole surface: the navigation stack, the dialogs, popovers, menus, sheets and
-tooltips shown over everything in it, and the safe area. Do not mount a second root for each page inside one surface.
-One surface is one engine: each `NshAppView`, `NshView` or `AppView` a native app embeds runs its own VM, its own module
-state and its own reactive graph, so several surfaces in one host app never share state by accident.
+```rust tabs
+use nsh_core::{element::desktop::window, prelude::*};
+
+#[component]
+pub fn App() -> impl IntoElement {
+    provide_context(Workspace::new());
+    window().id("main").content(
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(inbox()),
+    )
+}
+```
+
+The app root coordinates what belongs to the whole app: the shared state, settings and the window registry. Each
+window's content coordinates what belongs to that window: its navigation stack, dialogs, popovers, menus, sheets and
+tooltips, and its safe area. Do not mount a second root for each page. One app is one engine: each `NshAppView`,
+`NshView` or `AppView` a native app embeds runs its own VM, its own module state and its own reactive graph, so several
+surfaces in one host app never share state by accident.
 
 ## Understand what runs once and what runs again
 
@@ -212,7 +221,7 @@ distinction explicit:
 | `computed(fn)` | When created | A signal it read changes |
 | `effect(fn)` | After the elements of the pass exist | A signal it read changes |
 | A row of `each` / `<Each>` | When its key first appears | Never; its item and index signals change |
-| A cell of `virtual_list` / `<List>` | Once per cell | Never; the cell is given other rows |
+| A cell of `list` / `<List>` | Once per cell | Never; the cell is given other rows |
 
 - the component that runs is the **owner**: effects, computed values, tasks, timers, key bindings and cleanups created
   while it runs belong to it and are disposed with it;
@@ -236,15 +245,6 @@ handlers, the function returns elements, and nothing of it remains but the bindi
 props; the displayed label, value and callbacks come from the caller's current state. It still runs once, like any
 component: what changes afterwards are its bindings.
 
-```rust tabs
-fn empty_state(title: impl Into<SharedString>) -> impl IntoElement {
-    view()
-        .gap_2()
-        .items_center()
-        .child(text(title.into()).text_color(move || theme().muted_foreground))
-}
-```
-
 ```tsx tabs
 function EmptyState(props: { title: string }) {
   return (
@@ -255,11 +255,27 @@ function EmptyState(props: { title: string }) {
 }
 ```
 
+```rust tabs
+fn empty_state(title: impl Into<SharedString>) -> impl IntoElement {
+    view()
+        .gap_2()
+        .items_center()
+        .child(text(title.into()).text_color(move || theme().muted_foreground))
+}
+```
+
 ### Use a component for retained behavior
 
 Use a `#[component]` (or a TSX component that creates signals) when a piece of UI owns persistent state or an
 independent lifecycle: signals, effects, async work, timers, key bindings. Create that state in the component body,
 once, never inside a binding.
+
+```tsx tabs
+function Search(props: { placeholder: string }) {
+  const query = signal("");
+  return <Input value={query()} onChange={({ value }) => query.set(value)} placeholder={props.placeholder} />;
+}
+```
 
 ```rust tabs
 #[derive(Debug, Clone, PartialEq, Props)]
@@ -275,13 +291,6 @@ pub fn Search(props: SearchProps) -> impl IntoElement {
         .value(move || query.get())
         .on_change(move |text: &str| query.set(text.to_owned()))
         .placeholder(move || props.placeholder.get().to_string())
-}
-```
-
-```tsx tabs
-function Search(props: { placeholder: string }) {
-  const query = signal("");
-  return <Input value={query()} onChange={({ value }) => query.set(value)} placeholder={props.placeholder} />;
 }
 ```
 
@@ -334,17 +343,17 @@ Prefer controlled values for ordinary selection and toggles: pass the current va
 requested change, update the owner, and the bindings follow. A callback reports intent; it should not create a second
 hidden source of truth.
 
+```tsx tabs
+<Switch checked={showHidden()} onChange={({ checked }) => showHidden.set(checked)}>
+  <Text>Show hidden files</Text>
+</Switch>
+```
+
 ```rust tabs
 switch()
     .checked(show_hidden)
     .on_change(move |next: &bool| show_hidden.set(*next))
     .child(text("Show hidden files"))
-```
-
-```tsx tabs
-<Switch checked={showHidden()} onChange={({ checked }) => showHidden.set(checked)}>
-  <Text>Show hidden files</Text>
-</Switch>
 ```
 
 There is nothing to notify: writing a signal updates exactly the bindings that read it. A Rust component emits a
@@ -353,7 +362,26 @@ lives. Write several fields that form one invariant in one [`batch`](./reactivit
 values see them at once.
 
 A controlled component of the app's own follows the same contract. A quantity stepper, a domain control written once
-in Rust and placed from Rust and TSX:
+in Rust and placed from TSX and Rust:
+
+```tsx tabs
+import { signal } from "nsh";
+import { QuantityStepper } from "my-app";   // the Rust component: src/lib.rs has #[native_module("my-app")]
+
+function CartRow() {
+  const quantity = signal(1);
+  return (
+    <QuantityStepper
+      value={quantity()}
+      min={1}
+      max={10}
+      decrementLabel="Fewer"
+      incrementLabel="More"
+      onChange={({ value }) => quantity.set(value)}
+    />
+  );
+}
+```
 
 ```rust tabs
 use nsh_base::{button, theme};
@@ -447,25 +475,6 @@ quantity_stepper()
     .on_change(move |next: &u32| quantity.set(*next))
 ```
 
-```tsx tabs
-import { signal } from "nsh";
-import { QuantityStepper } from "my-app";   // the Rust component: src/lib.rs has #[native_module("my-app")]
-
-function CartRow() {
-  const quantity = signal(1);
-  return (
-    <QuantityStepper
-      value={quantity()}
-      min={1}
-      max={10}
-      decrementLabel="Fewer"
-      incrementLabel="More"
-      onChange={({ value }) => quantity.set(value)}
-    />
-  );
-}
-```
-
 The same contract in TSX, a component in `components/`:
 
 ```tsx
@@ -548,15 +557,6 @@ its state, its focus and its measurements when the data changes.
 - Never derive identity from a translated label or a mutable list index when items can be inserted or reordered.
 - Do not generate a fresh random key or id while rendering.
 
-```rust tabs
-each(projects, |p| p.id, move |project, _index| {
-    let id = project.get_untracked().id;
-    button()
-        .on_press(move || delete(id))
-        .child(text("Delete").test_id(&format!("delete-{id}")))
-})
-```
-
 ```tsx tabs
 <Each of={projects()} key={(p) => p.id}>
   {(project) => (
@@ -565,6 +565,15 @@ each(projects, |p| p.id, move |project, _index| {
     </Button>
   )}
 </Each>
+```
+
+```rust tabs
+each(projects, |p| p.id, move |project, _index| {
+    let id = project.get_untracked().id;
+    button()
+        .on_press(move || delete(id))
+        .child(text("Delete").test_id(&format!("delete-{id}")))
+})
 ```
 
 A changed key means a changed UI identity. Treat that reset as deliberate.
@@ -578,16 +587,6 @@ state; if one behavior changes keys every update, it never accumulates state.
 Keep a component body declarative: read current state, derive presentation values, and compose elements. Move domain
 operations, parsing and non-trivial mutation to named functions of the store or the app's crate.
 
-```rust tabs
-#[component]
-pub fn ProjectPage() -> impl IntoElement {
-    view()
-        .flex_1()
-        .child(toolbar())
-        .child(content())
-}
-```
-
 ```tsx tabs
 function ProjectPage() {
   return (
@@ -596,6 +595,16 @@ function ProjectPage() {
       <Content />
     </View>
   );
+}
+```
+
+```rust tabs
+#[component]
+pub fn ProjectPage() -> impl IntoElement {
+    view()
+        .flex_1()
+        .child(toolbar())
+        .child(content())
 }
 ```
 
@@ -640,6 +649,10 @@ titles, descriptions or close buttons: make semantic parts explicit, and take ev
 Read semantic values from the theme and apply layout with the typed style methods in Rust and Tailwind classes in TSX
 ([Tailwind](./tailwind.md), [theme tokens](./tailwind.md#theme-tokens)):
 
+```tsx tabs
+<View class="rounded-(--radius) border border-border bg-background text-foreground" />
+```
+
 ```rust tabs
 view()
     .bg(move || theme().background)
@@ -647,10 +660,6 @@ view()
     .border_1()
     .border_color(move || theme().border)
     .rounded(move || theme().radius)
-```
-
-```tsx tabs
-<View class="rounded-(--radius) border border-border bg-background text-foreground" />
 ```
 
 Rules:
@@ -669,6 +678,15 @@ Rules:
   interaction states; they apply natively, with no round trip to app code. `focus-visible:` is the keyboard's ring:
   it shows when the keyboard moved the focus, not after a click or a tap; keep `focus:` for any focus (an input's
   edge, a list's highlighted row);
+- leave `cursor` unset on buttons, rows, tabs, menu items and other controls: the platforms already give the
+  default arrow there, the I-beam over inputs and selectable text, and the pointing hand over `Link` and text links.
+  Set `cursor-pointer` only on content that behaves as a link (opens a URL or leaves the app), and resize, grab or
+  `not-allowed` only while they describe the actual manipulation;
+- make text selectable only where people copy it (message bodies, code, logs, values): put `selectable` on that
+  `Text`/`TextView` or on the content view that holds it, never on a whole screen, sidebar or list. Every text in a
+  selectable view shows the I-beam, so labels, headings, timestamps and badges there read as editable; give such
+  chrome `selectable={false}` (Rust `.selectable(false)`) or move it out. Text inside a control (button, tab, menu
+  item, link) keeps the default arrow;
 - use a component's semantic state styles (`selected:`, `checked:`, `disabled:`) for checked, selected, pressed, or
   disabled appearance;
 - keep popup ownership in explicit state (`open` with `onOpenChange`) so its trigger can render the open or pressed
@@ -692,9 +710,11 @@ Change the theme through the app's theme file (`nsh.json` `"theme"`), or let the
 naming tokens and Rust bindings reading `theme()` are restyled natively whenever it changes, with no JavaScript
 running. Code that copies a token's value into a signal of its own stops following it.
 
-An outward focus ring needs physical room. An ancestor with `overflow: hidden` (`overflow-hidden`) clips it. Prefer
-layouts that leave room; if a product must clip heavily, draw the focused state inside the control instead of silently
-hiding all keyboard focus.
+An outward focus ring needs physical room: an ancestor that clips (`overflow: hidden`, a scroll view, a list) cuts the
+part past its edge. While a view shows a focus state (`focus:`, `focus-visible:`, `focus-within:`), NSH checks its
+outward ring (`outline`, `ring-*`) against those ancestors and draws a ring that would be cut inside the view's border
+instead, so the keyboard focus never disappears. A scroll view counts by its content's edges, not its viewport's.
+Still prefer layouts that leave room: a ring drawn inside covers the control's edge and reads weaker.
 
 ### The user's text size is the app's zoom
 
@@ -727,17 +747,6 @@ Derive their label, icon, shortcut and disabled state from one command policy wh
 writes a shortcut the platform's way), so the entry points cannot disagree. The menu owns navigation and dismissal; the
 page still owns whether the command is allowed and what it does.
 
-```rust tabs
-on_key("mod+s", move |_| save());
-view()
-    .child(button().on_press(save).child(text("Save")))
-    .child(
-        menu()
-            .trigger(view().px_3().py_2().child(text("File")))
-            .child(menu_item().on_select(save).child(text(format!("Save  {}", key_label("mod+s"))))),
-    )
-```
-
 ```tsx tabs
 keymap.bind("mod+s", save);
 
@@ -747,6 +756,17 @@ keymap.bind("mod+s", save);
     <MenuItem onSelect={save}><Text>Save  {keymap.label("mod+s")}</Text></MenuItem>
   </Menu>
 </View>
+```
+
+```rust tabs
+on_key("mod+s", move |_| save());
+view()
+    .child(button().on_press(save).child(text("Save")))
+    .child(
+        menu()
+            .trigger(view().px_3().py_2().child(text("File")))
+            .child(menu_item().on_select(save).child(text(format!("Save  {}", key_label("mod+s"))))),
+    )
 ```
 
 Preserve semantic roles in the element choice. Use `Button` for commands even when the desired treatment is quiet;
@@ -811,6 +831,17 @@ Test the visible control state while a deliberately delayed request is still pen
 and stale or reordered responses. A headless result alone does not establish touch-to-frame latency: inspect or measure
 the interaction on the requested native target when available.
 
+```tsx tabs
+const results = resource(
+  () => query() || undefined,
+  async (q, { signal }) => {
+    const response = await fetch(`https://api.example.com/search?q=${encodeURIComponent(q)}`, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()) as SearchHit[];
+  },
+);
+```
+
 ```rust tabs
 let results = resource(
     move || {
@@ -827,17 +858,6 @@ let results = resource(
 );
 ```
 
-```tsx tabs
-const results = resource(
-  () => query() || undefined,
-  async (q, { signal }) => {
-    const response = await fetch(`https://api.example.com/search?q=${encodeURIComponent(q)}`, { signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return (await response.json()) as SearchHit[];
-  },
-);
-```
-
 Move expensive parsing or computation out of TSX handlers: into a `computed`, off the interaction path, or into Rust.
 Results can arrive after the query, the page or the selection has changed: a resource drops superseded loads, and work
 of your own attaches a revision or an identity and rejects stale results rather than applying them to new state.
@@ -848,19 +868,19 @@ A view lays out its children in a column, and children stretch across it by defa
 is a row, as in CSS. A row of controls wants its children centered (`items-center`), which says so. A row of
 full-height columns keeps the default stretch, so a column fills the row's height and its header stays at the top:
 
+```tsx tabs
+<View class="flex flex-1">
+  <Sidebar />
+  <Content />
+</View>
+```
+
 ```rust tabs
 view()
     .flex_row()
     .flex_1()
     .child(sidebar())
     .child(content())
-```
-
-```tsx tabs
-<View class="flex flex-1">
-  <Sidebar />
-  <Content />
-</View>
 ```
 
 Most UI should use layout rather than measuring itself ([Layout](./layout.md)). Measurement (`onLayout`, `measure()`)
@@ -892,7 +912,7 @@ padding and margin (read the values with their accessors), which follow rotation
 
 ## Lists, tables, and large data
 
-Prefer [`List`](./lists.md) (`virtual_list` in Rust) for collections that can grow, including chat timelines, feeds and history. Reserve a scroll view with ordinary children for small, bounded content. Keep row
+Prefer [`List`](./lists.md) (`list` in Rust) for collections that can grow, including chat timelines, feeds and history. Reserve a scroll view with ordinary children for small, bounded content. Keep row
 identity separate from visible position and avoid copying the full data set on every update. Let the list own
 recycling, scroll coordination and the visible range while row functions own row presentation.
 
@@ -917,23 +937,6 @@ are reused for other rows:
   `estimatedItemSize` close to the typical row;
 - scrolling to an item (`scrollToIndex`) works in data coordinates even when most rows do not exist.
 
-```rust tabs
-let liked = signal(HashSet::<u32>::new());
-
-virtual_list(move || posts.with(Vec::len), move |at| {
-    let post = computed(move || posts.with(|p| p[at.index()].clone()));
-    view()
-        .flex_row()
-        .p_4()
-        .child(text(move || post.with(|p| p.title.clone())).flex_1())
-        .child(
-            text(move || if liked.with(|s| s.contains(&post.with(|p| p.id))) { "♥" } else { "♡" })
-                .on_press(move || toggle(post.with(|p| p.id))),
-        )
-})
-.estimated_item_size(px(64.0))
-```
-
 ```tsx tabs
 const liked = signal<Set<number>>(new Set());
 
@@ -945,6 +948,23 @@ const liked = signal<Set<number>>(new Set());
     </View>
   )}
 </List>
+```
+
+```rust tabs
+let liked = signal(HashSet::<u32>::new());
+
+list(move || posts.with(Vec::len), move |at| {
+    let post = computed(move || posts.with(|p| p[at.index()].clone()));
+    view()
+        .flex_row()
+        .p_4()
+        .child(text(move || post.with(|p| p.title.clone())).flex_1())
+        .child(
+            text(move || if liked.with(|s| s.contains(&post.with(|p| p.id))) { "♥" } else { "♡" })
+                .on_press(move || toggle(post.with(|p| p.id))),
+        )
+})
+.estimated_item_size(px(64.0))
 ```
 
 ## Public API design
@@ -989,7 +1009,7 @@ clipboard, haptics, scroll physics, fonts and timing can differ. One bundle runs
 the fallback behavior:
 
 - what an element means on every platform is a top-level prop; a platform's own system feature goes in
-  `ios={{…}}`, `android={{…}}`, `macos={{…}}`, `desktop={{…}}` or `web={{…}}` (a builder method in Rust), in each of the platforms
+  `ios={{…}}`, `android={{…}}`, `macos={{…}}`, `windows={{…}}`, `desktop={{…}}` or `web={{…}}` (a builder method in Rust), in each of the platforms
   that have it, and only the current platform's object is applied;
 - APIs of mobile platforms come from `nsh/mobile`, those of the desktops from `nsh/desktop`;
 - styles per platform are `ios:`, `android:` and `web:` classes.
@@ -1045,6 +1065,7 @@ word (`readonly`, `multiline`).
 | Any other event | `on<Event>`, present tense, one object | `onPress()`, `onSubmit({ text })` |
 | A phase | `<act>Start`, `<act>End` | `onPanStart`, `onLoadStart` |
 | The mouse over a view | `Enter` / `Move` / `Leave`, the DOM's | `onMouseEnter`, `onMouseMove`, `onMouseLeave` |
+| A mouse button's release | `Up`, the DOM's | `onMouseUp` |
 | Starting to listen | `on(event, listener)`, returns `() => void` | `host.on(name, l)`, `BackHandler.on("press", l)` |
 | A value of the environment | An accessor, `set<Value>` beside it | `colorScheme()`, `setColorScheme` |
 | A read-only boolean | `is<Adjective>`, `has<Noun>` | `isAvailable` |
@@ -1140,16 +1161,6 @@ Test at the lowest layer that can prove the behavior ([Testing](./testing-and-tr
    `android`, `web`, ...);
 4. example or app smoke tests for complete workflows, and `nsh test --trace` for what an interaction costs.
 
-```rust tabs
-#[test]
-fn a_tap_counts() {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<my_app::App>())).unwrap();
-    app.wait_for("Count: 0").unwrap();
-    app.press("Tap").unwrap();
-    app.wait_for("Count: 1").unwrap();
-}
-```
-
 ```tsx tabs
 import { expect, open, test } from "nsh/test";
 
@@ -1158,6 +1169,16 @@ test("a tap counts", async () => {
   await app.press("role:button[Tap]");
   expect(app.texts()).toContain("Count: 1");
 });
+```
+
+```rust tabs
+#[test]
+fn a_tap_counts() {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<my_app::App>())).unwrap();
+    app.wait_for("Count: 0").unwrap();
+    app.press("Tap").unwrap();
+    app.wait_for("Count: 1").unwrap();
+}
 ```
 
 For an interactive component, cover the semantic contract rather than its implementation details: activation by press
@@ -1222,6 +1243,45 @@ For each change, the agent should be able to name:
 
 Generated code must be reviewed and tested by a person. "Compiles" is not a UI quality bar, and a broad refactor that
 merely makes generated code look tidy is not a substitute for matching the app's architecture.
+
+## When NSH itself is wrong
+
+When an error, a bug or a performance problem comes from NSH rather than from the app, fix NSH and open a pull request
+to [`longbridge/nsh`](https://github.com/longbridge/nsh). NSH maintainers respond to user reports quickly and merge
+well-prepared fixes fast, and a fix on `main` reaches the [nightly build](./installation.md#installing-the-nightly-build)
+the next night. A workaround in the app hides the defect from every other app; a fix upstream removes it for all. This
+applies to people and coding agents alike: an agent that finds an NSH defect should offer to fix it upstream, not only
+work around it.
+
+It is an NSH problem when, with the app following these guides and the documented API:
+
+- the `nsh` CLI, bundler, runtime, engine or a platform backend panics, crashes, hangs or reports an internal error;
+- an element, module or style behaves differently from its documentation or types, or differently across platforms
+  where the docs promise the same behavior;
+- rendering, layout, text, input, focus, scrolling or animation is wrong in a way the app's code does not explain;
+- frames, start-up, memory or package size are slow or large, and `nsh test --trace` or a profile puts the time in NSH,
+  not in the app's code.
+
+A feature the app wants and NSH lacks is not a defect: build it in the app or an [nshm](./nshm.md) ([CONTRIBUTING.md](https://github.com/longbridge/nsh/blob/main/CONTRIBUTING.md),
+"Scope: what NSH accepts"), and open an issue if many apps need it.
+
+Then:
+
+1. **Confirm and reduce.** Search the open issues and pull requests first. Reproduce it in the smallest app or test
+   you can, on the project's NSH version, then on the nightly build or `main`: it may already be fixed.
+2. **Keep the app moving.** If the app cannot wait, add the narrowest workaround, with a comment that names the defect
+   (link the issue or pull request once there is one) so it can be removed later.
+3. **Fix it in an NSH checkout.** Clone `longbridge/nsh` (or your fork) outside the app's directory and branch from
+   `main`. Read its [`AGENTS.md`](https://github.com/longbridge/nsh/blob/main/AGENTS.md), `CONTRIBUTING.md` and the `docs/dev/` page for the area before changing code. Turn the
+   repro into a failing test at the layer that owns the behavior, fix the root cause (not a guard or a retry), and run
+   the checks `AGENTS.md` names for that area. For performance, measure before and after with the same command and
+   keep the numbers.
+4. **Open the pull request.** One fix per pull request, titled `<area>: <What the change does>` as CONTRIBUTING.md
+   describes, with the repro, the root cause, the fix, the tests and the platforms checked in the body. Do not add or
+   change public API as part of a fix. An agent confirms with its user before pushing, since the pull request
+   publishes under the user's GitHub account. If you cannot fix it, open an issue with the minimal repro, versions and
+   platform instead.
+5. **Follow up.** Once a release or the nightly build includes the fix, remove the workaround from the app.
 
 ## Implementation checklist
 

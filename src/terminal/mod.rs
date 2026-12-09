@@ -205,7 +205,7 @@ impl Shells {
             }
             // The host sends this device what a program copied when the person typed into its
             // terminal here last, or opened it here.
-            Update::Copied { text, .. } => drop(set_clipboard(text)),
+            Update::Copied { text, .. } => drop(set_clipboard_text(text)),
             _ => {}
         }
     }

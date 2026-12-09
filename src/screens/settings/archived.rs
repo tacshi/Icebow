@@ -61,7 +61,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     })
     .on_press(move || {
         let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
-        drop(set_clipboard(info));
+        drop(set_clipboard_text(info));
         copied_info.set(true);
         set_timeout(COPIED_FOR, move || copied_info.set(false));
     });
@@ -130,7 +130,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                     })
                     .on_press(move || {
                         if let Some(text) = log_text.get_untracked() {
-                            drop(set_clipboard(text));
+                            drop(set_clipboard_text(text));
                             copied_log.set(true);
                             set_timeout(COPIED_FOR, move || copied_log.set(false));
                         }

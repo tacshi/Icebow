@@ -19,13 +19,12 @@ use std::sync::Arc;
 
 pub use base::{
     SplitAs, ToggleMarkOptions, auto_join, base_keymap, create_paragraph_near, delete_selection,
-    delete_to_textblock_end,
-    exit_code, join_backward, join_down, join_forward, join_text_backward, join_text_forward,
-    join_textblock_backward, join_textblock_forward, join_up, lift, lift_empty_block,
-    mac_base_keymap, newline_in_code, pc_base_keymap, select_all, select_node_backward,
-    select_node_forward, select_parent_node, select_textblock_end, select_textblock_start,
-    set_block_type, split_block, split_block_as, split_block_keep_marks, toggle_mark,
-    toggle_mark_with, wrap_in,
+    delete_to_textblock_end, exit_code, join_backward, join_down, join_forward,
+    join_text_backward, join_text_forward, join_textblock_backward, join_textblock_forward,
+    join_up, lift, lift_empty_block, mac_base_keymap, newline_in_code, pc_base_keymap, select_all,
+    select_node_backward, select_node_forward, select_parent_node, select_textblock_end,
+    select_textblock_start, set_block_type, split_block, split_block_as, split_block_keep_marks,
+    toggle_mark, toggle_mark_with, wrap_in,
 };
 pub use helpers::{
     MarkRange, NodeEmptyOptions, ParentNode, can_join_items_at, find_parent_node,

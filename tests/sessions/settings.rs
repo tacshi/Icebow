@@ -56,7 +56,7 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
     app.clear("label:Search settings")?;
     app.type_text("label:Search settings", "nothing at all")?;
     app.wait_for("Nothing in Settings goes by that.")?;
-    app.press("id:settings-backdrop")?;
+    app.press_at("id:settings-backdrop", nsh_engine::Point::new(Points(8.0), Points(8.0)))?;
     app.wait_for_gone("label:Close Settings", GONE)?;
     app.wait_for("Nothing here yet")?;
     Ok(())

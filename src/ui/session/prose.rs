@@ -30,7 +30,6 @@ const CODE_LINE_HEIGHT: f32 = CODE_SIZE * CODE_LINE;
 const CODE_ACTIONS_INSET: f32 = 6.0;
 const CODE_ACTION_SIZE: f32 = 24.0;
 const CODE_COPIED: Duration = Duration::from_millis(1500);
-const FENCES: [&str; 2] = ["```", "~~~"];
 const QUOTE_WIDTH: f32 = 84.0;
 const QUOTE_HEIGHT: f32 = 30.0;
 const REPLY_WIDTH: f32 = 320.0;
@@ -94,7 +93,7 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
         icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 14.0),
         move || SharedString::from(if copied.get() { "Copied" } else { "Copy" }),
         move || {
-            drop(set_clipboard(copy_text.clone()));
+            drop(set_clipboard_text(copy_text.clone()));
             copied.set(true);
             spawn(async move {
                 timer(CODE_COPIED).await;
@@ -174,26 +173,6 @@ pub(super) fn numbered_code_blocks(shown: TextViewElement) -> TextViewElement {
 
 pub(super) fn runnable(shown: TextViewElement, on_run: impl Fn(SharedString) + Copy + 'static) -> TextViewElement {
     shown.render_code_block(move |code: &CodeBlock| code_block_view(code, Some(on_run)))
-}
-
-pub(super) fn kept_lines(words: &str) -> String {
-    let mut fenced = None;
-    let mut kept = String::with_capacity(words.len() + 16);
-    let mut lines = words.split('\n').peekable();
-    while let Some(line) = lines.next() {
-        kept.push_str(line);
-        let Some(next) = lines.peek() else { break };
-        if let Some(fence) = FENCES.into_iter().find(|fence| line.trim_start().starts_with(fence)) {
-            fenced = match fenced {
-                None => Some(fence),
-                Some(open) if open == fence => None,
-                open => open,
-            };
-        }
-        let flows_on = fenced.is_none() && !line.trim().is_empty() && !next.trim().is_empty();
-        kept.push_str(if flows_on { "  \n" } else { "\n" });
-    }
-    kept
 }
 
 pub type LinkHandler = Rc<dyn Fn(&str, Option<&str>, Modifiers) -> bool>;
@@ -311,16 +290,11 @@ impl Replying {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Held(pub Signal<bool>);
-
 pub(super) fn quotable(
     shown: TextViewElement,
     context: impl Fn() -> SharedString + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
 ) -> View {
-    let held = use_context::<Held>().map(|held| held.0);
-    let held = move || held.is_some_and(|held| held.get());
     let marked = signal(None::<Marked>);
     let settled = signal(true);
     let replying = signal(None::<Replying>);
@@ -330,21 +304,17 @@ pub(super) fn quotable(
     let typed = signal(String::new());
     let let_go = signal(None::<(f32, f32)>);
     let room = signal((f32::INFINITY, 0.0_f32));
-    effect(move || {
-        if !held() {
-            settled.set(true);
-        }
-    });
-    let selected = move |text: &str, bounds: Option<Bounds<Points>>| {
+    let selected = move |text: &str, bounds: Option<Bounds<Points>>, dragging: bool| {
         let words = SharedString::from(text.split_whitespace().collect::<Vec<_>>().join(" "));
         match bounds {
             Some(bounds) if !words.is_empty() => {
                 let (left, top) = (bounds.origin.x.0, bounds.origin.y.0);
                 let (right, bottom) = (left + bounds.size.width.0, top + bounds.size.height.0);
-                settled.set(!untracked(held));
+                settled.set(!dragging);
                 marked.set(Some(Marked { words, over: Span { left, top, right, bottom } }));
             }
             _ => {
+                settled.set(true);
                 let was = marked.get_untracked();
                 spawn(async move {
                     timer(LINGER).await;
@@ -386,12 +356,16 @@ pub(super) fn quotable(
         view()
             .selectable(true)
             .selection_menu(vec![MenuItem::new("Quote").on_select(quote)])
-            .on_text_selection_change(move |event: &TextSelectionEvent| selected(&event.text, event.bounds))
+            .on_text_selection_change(move |event: &TextSelectionEvent| {
+                selected(&event.text, event.bounds, event.dragging)
+            })
             .child(shown)
             .into_element()
     } else {
         shown
-            .on_selection_change(move |event: &TextViewSelectionEvent| selected(&event.text, event.bounds))
+            .on_selection_change(move |event: &TextViewSelectionEvent| {
+                selected(&event.text, event.bounds, event.dragging)
+            })
             .into_element()
     };
     let close = move || {
@@ -538,11 +512,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_the_person_said_keeps_each_line_they_broke_but_not_inside_code() {
-        assert_eq!(kept_lines("this default state.\nWhat do you think?"), "this default state.  \nWhat do you think?");
-        assert_eq!(kept_lines("one\n\ntwo"), "one\n\ntwo");
-        assert_eq!(kept_lines("run\n```\nmake a\nmake b\n```\nthen"), "run  \n```\nmake a\nmake b\n```  \nthen");
-        assert_eq!(kept_lines("only"), "only");
+    fn preserve_line_breaks_keeps_each_line_in_prose_and_streams_incrementally() {
+        use nsh_base::text_view::{Inline, MarkdownOptions, MarkdownStream, Parser};
+        let options = MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() };
+        let mut stream = MarkdownStream::new(Parser::new().options(options));
+        let doc = stream.update("this default state.\nWhat do you think?");
+        assert!(matches!(
+            doc.blocks.as_slice(),
+            [TextBlock::Paragraph { content, .. }]
+                if content.iter().any(|i| matches!(i, Inline::Break))
+        ));
+        let doc = stream.update("this default state.\nWhat do you think?\n\n```\nmake a\nmake b\n```");
+        assert_eq!(doc.blocks.len(), 2);
+        assert!(matches!(&doc.blocks[1], TextBlock::CodeBlock(code) if code.code == "make a\nmake b"));
     }
 
     #[test]
