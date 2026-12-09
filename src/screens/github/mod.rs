@@ -704,12 +704,8 @@ pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, off
             ));
         }
         PrOffer::ChecksAwaitingApproval { url, .. } => {
-            let fallback_url = session
-                .pr_watch
-                .as_ref()
-                .map(|w| w.url.as_str())
-                .filter(|u| !u.is_empty())
-                .or_else(|| {
+            let fallback_url =
+                session.pr_watch.as_ref().map(|w| w.url.as_str()).filter(|u| !u.is_empty()).or_else(|| {
                     session
                         .links
                         .iter()

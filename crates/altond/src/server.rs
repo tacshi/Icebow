@@ -164,6 +164,8 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             event_parts: false,
             response_parts: false,
             shell: None,
+            ui_registered: false,
+            preview_open: false,
             watching: HashMap::new(),
             following: Following::default(),
         };
@@ -192,6 +194,8 @@ pub(crate) async fn serve(
         event_parts: false,
         response_parts: false,
         shell: None,
+        ui_registered: false,
+        preview_open: false,
         watching: HashMap::new(),
         following: Following::default(),
     };
@@ -227,8 +231,19 @@ struct Connection {
     event_parts: bool,
     response_parts: bool,
     shell: Option<Seq>,
+    ui_registered: bool,
+    preview_open: bool,
     watching: HashMap<SessionId, Seq>,
     following: Following,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.ui_registered {
+            self.host.preview_ui_disconnected();
+        }
+        self.host.set_preview_open(&mut self.preview_open, false);
+    }
 }
 
 impl Connection {
@@ -561,6 +576,7 @@ impl Connection {
                 | Call::PluginCardAction { .. }
                 | Call::PluginCall { .. }
                 | Call::PluginToolCall { .. }
+                | Call::PreviewCommand { .. }
                 | Call::UninstallAgent { .. }
                 | Call::SignOutAgent { .. }
                 | Call::UseResetTicket { .. }
@@ -636,6 +652,10 @@ impl Connection {
                 }
                 on_screen(Act::Look { display, view, width }).await
             }
+            call @ Call::PreviewCommand { .. } => {
+                errands_only()?;
+                host.answer_on(call, device.as_ref(), screen).await
+            }
             call => host.answer_on(call, device.as_ref(), screen).await,
         }
     }
@@ -646,11 +666,19 @@ impl Connection {
                 let snapshot = self.host.snapshot()?;
                 let seq = snapshot.seq();
                 self.shell = Some(seq);
+                if !self.ui_registered {
+                    self.ui_registered = true;
+                    self.host.preview_ui_connected();
+                }
                 if cursor != Some(seq) {
                     self.send(&Frame::Event(snapshot)).await?;
                 }
                 self.host.in_front();
                 Ok(json!({ "seq": seq }))
+            }
+            Call::PreviewStatus { open, .. } => {
+                self.host.set_preview_open(&mut self.preview_open, open);
+                Ok(Value::Null)
             }
             Call::Watch { session, cursor } => {
                 self.host.look_handed(&session);
@@ -807,6 +835,11 @@ impl Connection {
                 };
                 if send {
                     self.send(&Frame::CanvasRemoved { scope, producer, id }).await?;
+                }
+            }
+            Change::PreviewCommand { request_id, session, command } => {
+                if self.shell.is_some() {
+                    self.send(&Frame::PreviewCommand { request_id, session, command }).await?;
                 }
             }
         }

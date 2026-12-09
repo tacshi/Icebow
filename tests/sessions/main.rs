@@ -14,6 +14,7 @@ mod github;
 mod glance;
 mod pictures;
 mod pointing;
+mod preview;
 mod projects;
 mod push;
 mod settings;

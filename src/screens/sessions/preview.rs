@@ -318,15 +318,40 @@ fn warn_allow_tunnels(host: Host) {
     ));
 }
 
-fn forward_and_open(host: Host, remote_port: u16, rest: &str) {
-    if let Some(local_port) = host.forward_port(remote_port) {
-        drop(open_url(format!("http://127.0.0.1:{local_port}{rest}")));
+fn open_in_stage_or_browser(desk: Option<Desk>, host: Host, session: Option<SessionId>, url: &str) {
+    if let Some(desk) = desk {
+        match desk.open_preview_in_stage(host, session, url, true, None) {
+            Ok(_) => return,
+            Err(why) => {
+                if host.elsewhere() && !host.settings().is_some_and(|s| s.allow_tunnels) {
+                    warn_allow_tunnels(host);
+                    return;
+                }
+                host.say(why);
+                return;
+            }
+        }
+    }
+    if is_desktop() {
+        drop(open_url(url));
     }
 }
 
-/// Opens a known `http://localhost:<port>` URL owned by `host` on desktop: directly when `host`
-/// is local, or through an `alton-link` loopback tunnel when `host` is a paired remote computer.
-pub(in crate::screens) fn open_host_localhost_url(host: Host, url: &str) -> bool {
+/// Opens a known `http://localhost:<port>` URL owned by `host` in Alton's Right Stage Preview
+/// (tunneling automatically over `alton-link` when `host` is a paired remote computer).
+pub(in crate::screens) fn open_host_localhost_url(
+    desk: Option<Desk>,
+    host: Host,
+    session: Option<SessionId>,
+    url: &str,
+) -> bool {
+    if parse_localhost_url(url).is_none() {
+        return false;
+    }
+    if let Some(desk) = desk {
+        open_in_stage_or_browser(Some(desk), host, session, url);
+        return true;
+    }
     if !is_desktop() {
         return false;
     }
@@ -341,7 +366,9 @@ pub(in crate::screens) fn open_host_localhost_url(host: Host, url: &str) -> bool
         warn_allow_tunnels(host);
         return true;
     }
-    forward_and_open(host, remote_port, &rest);
+    if let Some(local_port) = host.forward_port(remote_port) {
+        drop(open_url(format!("http://127.0.0.1:{local_port}{rest}")));
+    }
     true
 }
 
@@ -354,38 +381,38 @@ pub(super) fn handle_localhost_link(
     url: &str,
     message: Option<&str>,
 ) -> bool {
-    if !is_desktop() || !desk.prefs().preview_tunnels() {
-        return false;
-    }
     let Some((remote_port, rest)) = parse_localhost_url(url) else {
         return false;
     };
 
-    // Remote session (main pane or Right Stage companion): tunnel directly to this session's host.
+    // Remote session (main pane or Right Stage companion): open in Stage Preview via tunnel.
     if feed_host.elsewhere() {
-        if !feed_host.settings().is_some_and(|settings| settings.allow_tunnels) {
-            warn_allow_tunnels(feed_host);
-            return true;
+        if !desk.prefs().preview_tunnels() {
+            return false;
         }
-        forward_and_open(feed_host, remote_port, &rest);
+        open_in_stage_or_browser(Some(desk), feed_host, feed_session, url);
         return true;
     }
 
     // Local session: check whether any connected paired remote computer may host this server.
     let all_hosts = desk.hosts();
-    let connected_remotes: Vec<(usize, Host)> = all_hosts
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, host)| host.elsewhere() && host.connected())
-        .collect();
+    let connected_remotes: Vec<(usize, Host)> = if desk.prefs().preview_tunnels() {
+        all_hosts.iter().copied().enumerate().filter(|(_, host)| host.elsewhere() && host.connected()).collect()
+    } else {
+        Vec::new()
+    };
     if connected_remotes.is_empty() {
-        return false;
+        open_in_stage_or_browser(Some(desk), feed_host, feed_session, url);
+        return true;
     }
 
-    // If an active tunnel already binds `remote_port` locally, opening it reaches the remote server.
-    if connected_remotes.iter().any(|(_, host)| host.tunnels().iter().any(|t| t.local == remote_port)) {
-        drop(open_url(format!("http://127.0.0.1:{remote_port}{rest}")));
+    // If an active tunnel already binds `remote_port` locally, open it via its owning remote host.
+    if let Some((_, remote_host)) =
+        connected_remotes.iter().find(|(_, host)| host.tunnels().iter().any(|t| t.local == remote_port))
+        && let Some(tunnel) = remote_host.tunnels().into_iter().find(|t| t.local == remote_port)
+    {
+        let logical = format!("http://localhost:{}{rest}", tunnel.remote);
+        open_in_stage_or_browser(Some(desk), *remote_host, feed_session, &logical);
         return true;
     }
 
@@ -480,20 +507,25 @@ pub(super) fn handle_localhost_link(
         .unwrap_or(PreviewDecision::OpenLocal);
 
         match decision {
-            PreviewDecision::OpenLocal => drop(open_url(fallback_url)),
-            PreviewDecision::OpenExistingLocal(local) => drop(open_url(format!("http://127.0.0.1:{local}{rest}"))),
+            PreviewDecision::OpenLocal => {
+                open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url);
+            }
+            PreviewDecision::OpenExistingLocal(local) => {
+                let local_url = format!("http://127.0.0.1:{local}{rest}");
+                open_in_stage_or_browser(Some(desk), feed_host, feed_session, &local_url);
+            }
             PreviewDecision::ForwardRemote(idx) => {
                 if let Some(&host) = all_hosts.get(idx) {
-                    forward_and_open(host, remote_port, &rest);
+                    open_in_stage_or_browser(Some(desk), host, feed_session, &fallback_url);
                 } else {
-                    drop(open_url(fallback_url));
+                    open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url);
                 }
             }
             PreviewDecision::NeedAllowTunnels(idx) => {
                 if let Some(&host) = all_hosts.get(idx) {
                     warn_allow_tunnels(host);
                 } else {
-                    drop(open_url(fallback_url));
+                    open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url);
                 }
             }
         }

@@ -5,6 +5,7 @@ mod looking;
 mod notices;
 mod palette;
 mod panels;
+mod preview;
 mod sessions;
 mod settings;
 mod simulator;

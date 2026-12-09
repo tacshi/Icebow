@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use alton_proto::{Canvas, CanvasScope, Event, SessionId};
+use alton_proto::{Canvas, CanvasScope, Event, PreviewCommand, SessionId};
 use anyhow::Result;
 use tokio::sync::broadcast;
 
@@ -33,6 +33,7 @@ pub(crate) enum Change {
     Simulators,
     Canvas(Box<Canvas>),
     CanvasRemoved { scope: CanvasScope, producer: String, id: String },
+    PreviewCommand { request_id: String, session: SessionId, command: PreviewCommand },
 }
 
 pub(super) struct Shared {

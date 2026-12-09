@@ -11,6 +11,7 @@ use crate::{
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     job::{JobId, JobShell, JobSync},
     plugin::PluginProposal,
+    preview::PreviewCommand,
     session::{Asker, Event},
     settings::{Chosen, HostSettings},
     terminal::{Cells, Ran, Shell, TerminalId},
@@ -95,6 +96,11 @@ pub enum Frame {
         scope: CanvasScope,
         producer: String,
         id: String,
+    },
+    PreviewCommand {
+        request_id: String,
+        session: SessionId,
+        command: PreviewCommand,
     },
     Bye {
         reason: String,
@@ -512,6 +518,21 @@ pub enum Call {
         #[serde(default = "default_canvas_producer")]
         producer: String,
         id: String,
+    },
+    #[serde(rename = "preview.command")]
+    PreviewCommand { session: SessionId, command: PreviewCommand },
+    #[serde(rename = "preview.reply")]
+    PreviewReply {
+        request_id: String,
+        ok: bool,
+        #[serde(default)]
+        result: Value,
+    },
+    #[serde(rename = "preview.status")]
+    PreviewStatus {
+        open: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     #[serde(rename = "plugins.list")]
     ListPlugins {},

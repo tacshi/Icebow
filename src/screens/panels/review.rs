@@ -101,7 +101,12 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         .child(inline_composer)
         .child(docked_hint)
         .child(row);
-    view().flex_shrink_0().border_t_1().border_color(|| theme().border.opacity(0.6)).bg(|| theme().background).child(foot)
+    view()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(|| theme().border.opacity(0.6))
+        .bg(|| theme().background)
+        .child(foot)
 }
 
 impl Surface for PlanSurface {

@@ -1591,10 +1591,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     right_stage.register(review::PlanSurface::new(desk));
     right_stage.register(changes::ChangesSurface::new(desk));
     right_stage.register(files::HandedFilesSurface::new(desk));
+    right_stage.register(crate::screens::preview::PreviewSurface::new(desk));
+    provide_context(desk);
     provide_context(right_stage);
     provide_context(QuoteCover::new(move || ways.covered()));
     stage::controller(desk);
     canvas::sync_canvases(desk);
+    crate::screens::preview::sync_preview(desk);
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =

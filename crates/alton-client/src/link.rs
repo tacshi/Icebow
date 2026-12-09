@@ -1,7 +1,8 @@
 use alton_proto::{
     Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
     HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem,
-    PluginSummary, Point, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    PluginSummary, Point, PreviewCommand, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture,
+    TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +258,11 @@ pub enum Update {
         scope: CanvasScope,
         producer: String,
         id: String,
+    },
+    PreviewCommand {
+        request_id: String,
+        session: SessionId,
+        command: PreviewCommand,
     },
     PluginAnswered {
         scope: CanvasScope,

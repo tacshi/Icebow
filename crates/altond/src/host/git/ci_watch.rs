@@ -1186,11 +1186,7 @@ mod tests {
         };
         let mut s = snap("sha1");
         s.number = 144;
-        s.checks.push(CheckItem {
-            name: "Windows".into(),
-            status: "in_progress".into(),
-            ..Default::default()
-        });
+        s.checks.push(CheckItem { name: "Windows".into(), status: "in_progress".into(), ..Default::default() });
         assert_eq!(reconcile_running_ci(&running, &s), None, "still running -> keep Running");
 
         s.checks[0].status = "completed".into();

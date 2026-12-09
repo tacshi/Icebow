@@ -227,13 +227,7 @@ impl Surface for SessionSurface {
                     .map(|role| format!("Reply to @{}\u{2026}", role.handle))
                     .unwrap_or_else(|| format!("Message {}\u{2026}", id.0));
                 let reply = compact_reply_bar(host, id, reply_placeholder);
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .test_id("stage-session-body")
-                    .child(feed)
-                    .child(reply)
-                    .into_element()
+                view().flex_1().min_h(px(0.0)).test_id("stage-session-body").child(feed).child(reply).into_element()
             })
         })
         .into_element()
