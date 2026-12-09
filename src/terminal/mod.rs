@@ -10,6 +10,64 @@ use nsh_core::prelude::*;
 pub(crate) use self::layout::{Across, Divider, PaneId, Slot, TabHead, Way};
 use self::layout::{Tabs, in_scope};
 
+/// Tracks DECCKM (`CSI ? 1 h` / `CSI ? 1 l`) and full reset (`ESC c`) across arbitrary PTY output
+/// chunks so arrow keys from the mobile key bar emit `ESC O x` when a program wants application
+/// cursor keys and `ESC [ x` otherwise.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ModeTracker {
+    state: ModeState,
+    application_cursor: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ModeState {
+    #[default]
+    Ground,
+    Esc,
+    CsiStart,
+    CsiPrivate {
+        param: u16,
+        has_digit: bool,
+        saw_one: bool,
+    },
+}
+
+impl ModeTracker {
+    fn reset(&mut self) {
+        self.state = ModeState::Ground;
+        self.application_cursor = false;
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.state = match (self.state, byte) {
+                (_, 0x1b) => ModeState::Esc,
+                (ModeState::Esc, b'[') => ModeState::CsiStart,
+                (ModeState::Esc, b'c') => {
+                    self.application_cursor = false;
+                    ModeState::Ground
+                }
+                (ModeState::CsiStart, b'?') => ModeState::CsiPrivate { param: 0, has_digit: false, saw_one: false },
+                (ModeState::CsiPrivate { param, saw_one, .. }, b'0'..=b'9') => ModeState::CsiPrivate {
+                    param: param.saturating_mul(10).saturating_add(u16::from(byte - b'0')),
+                    has_digit: true,
+                    saw_one,
+                },
+                (ModeState::CsiPrivate { param, has_digit, saw_one }, b';') => {
+                    ModeState::CsiPrivate { param: 0, has_digit: false, saw_one: saw_one || (has_digit && param == 1) }
+                }
+                (ModeState::CsiPrivate { param, has_digit, saw_one }, b'h' | b'l') => {
+                    if saw_one || (has_digit && param == 1) {
+                        self.application_cursor = byte == b'h';
+                    }
+                    ModeState::Ground
+                }
+                _ => ModeState::Ground,
+            };
+        }
+    }
+}
+
 /// What a shell printed, on its way to the view that shows it: kept until the view has its size,
 /// so that it is drawn at the size the shell drew it for, not the emulator's first one, nor while
 /// the view is hidden and has none.
@@ -18,6 +76,7 @@ struct Feed {
     view: Option<ComponentRef<Terminal>>,
     sized: bool,
     waiting: Vec<u8>,
+    modes: ModeTracker,
 }
 
 const MAX_WAITING: usize = 512 * 1024;
@@ -28,6 +87,10 @@ impl Feed {
     }
 
     fn take(&mut self, data: &[u8], fresh: bool) {
+        if fresh {
+            self.modes.reset();
+        }
+        self.modes.feed(data);
         match self.api() {
             Some(api) => {
                 if fresh {
@@ -226,8 +289,7 @@ impl Shells {
         self.listed.with(|all| {
             all.iter()
                 .find(|shell| {
-                    shell.ended.is_none()
-                        && shell.dev_server.as_ref().is_some_and(|server| server.port == Some(port))
+                    shell.ended.is_none() && shell.dev_server.as_ref().is_some_and(|server| server.port == Some(port))
                 })
                 .and_then(|shell| {
                     let server = shell.dev_server.as_ref()?;
@@ -476,6 +538,73 @@ impl Shells {
 
     pub(crate) fn typed(&self, id: &TerminalId, data: &str) {
         self.ask(Call::Input { terminal: id.clone(), data: Bytes(data.as_bytes().to_vec()) });
+    }
+
+    pub(crate) fn clear_input(&self, id: &TerminalId) {
+        self.feeds.with(|feeds| {
+            if let Some(api) = feeds.get(id).and_then(Feed::api) {
+                api.clear_input();
+            }
+        });
+    }
+
+    pub(crate) fn focused_pane(&self) -> Option<PaneId> {
+        self.tabs.with(Tabs::focused)
+    }
+
+    pub(crate) fn focused_is_agent(&self) -> bool {
+        let Some(id) = self.tabs.with(Tabs::focused_shell) else { return false };
+        self.shell(&id).is_some_and(|shell| shell.agent)
+    }
+
+    pub(crate) fn focused_application_cursor(&self) -> bool {
+        let Some(id) = self.tabs.with_untracked(Tabs::focused_shell) else { return false };
+        self.feeds.with(|feeds| feeds.get(&id).is_some_and(|feed| feed.modes.application_cursor))
+    }
+
+    pub(crate) fn send_to_focused(&self, data: &str) {
+        if data.is_empty() {
+            return;
+        }
+        let Some(id) = self.tabs.with_untracked(Tabs::focused_shell) else { return };
+        if self.shell(&id).is_some_and(|shell| shell.agent) {
+            return;
+        }
+        self.typed(&id, data);
+        self.clear_input(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_tracker_follows_decckm_across_chunks_and_resets() {
+        let mut tracker = ModeTracker::default();
+        assert!(!tracker.application_cursor);
+
+        // Split `ESC [ ? 1 h` across separate output chunks.
+        tracker.feed(b"hello \x1b[?");
+        assert!(!tracker.application_cursor);
+        tracker.feed(b"1hworld");
+        assert!(tracker.application_cursor);
+
+        // Multi-parameter DEC private mode sequence turning DECCKM off alongside another mode.
+        tracker.feed(b"\x1b[?2004;1l");
+        assert!(!tracker.application_cursor);
+
+        // Multi-parameter DEC private mode sequence turning DECCKM on with other modes.
+        tracker.feed(b"\x1b[?25;1;1049h");
+        assert!(tracker.application_cursor);
+
+        // Full terminal reset (`ESC c`) clears DECCKM.
+        tracker.feed(b"\x1bc");
+        assert!(!tracker.application_cursor);
+
+        // `1049h` does not falsely match `1h`.
+        tracker.feed(b"\x1b[?1049h");
+        assert!(!tracker.application_cursor);
     }
 }
 

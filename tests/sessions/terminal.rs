@@ -338,3 +338,93 @@ fn on_a_phone_and_tablet_swipe_gestures_control_sidebar_and_right_stage() -> Res
     phone.wait_for_gone("id:terminal", GONE)?;
     Ok(())
 }
+
+#[test]
+fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symbols() -> Result<(), String> {
+    let bench = Bench::new("mobile-key-bar");
+    let _host = bench.host(5);
+
+    // Desktop keeps the terminal clear of the mobile key bar.
+    let mut mac = bench.mac(PANES);
+    mac.wait_for("Nothing here yet")?;
+    mac.press("id:terminal-button")?;
+    mac.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert_eq!(mac.screen().count("id:terminal-key-bar")?, 0, "desktop does not show the mobile key bar");
+    drop(mac);
+
+    // Phone (390pt): core keys fit on screen without scrolling and drive the live shell.
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    phone.wait_for("id:terminal-key-bar")?;
+
+    let bar = phone.screen().layout("id:terminal-key-bar")?.ok_or("key bar not laid out")?.bounds;
+    assert!(bar.size.height.0 >= 44.0, "mobile key bar meets 44pt touch height: {bar:?}");
+
+    for core in [
+        "label:Escape",
+        "label:Tab",
+        "label:Control",
+        "label:Shift",
+        "label:Left arrow",
+        "label:Up arrow",
+        "label:Down arrow",
+        "label:Right arrow",
+        "label:Show keyboard",
+    ] {
+        let key = phone.screen().layout(core)?.ok_or_else(|| format!("{core} not laid out"))?.bounds;
+        assert!(
+            key.origin.x.0 >= 0.0 && key.origin.x.0 + key.size.width.0 <= PHONE + 0.5,
+            "{core} must fit inside the 390pt viewport without scrolling: {key:?}"
+        );
+    }
+
+    for extra in [
+        "label:Alt",
+        "label:Home",
+        "label:End",
+        "label:Page Up",
+        "label:Page Down",
+        "label:Slash",
+        "label:Hyphen",
+        "label:Pipe",
+        "label:Tilde",
+    ] {
+        assert_eq!(phone.screen().count(extra)?, 1, "{extra} should be present in the key bar");
+    }
+
+    // 1. Up arrow recalls history in the live shell.
+    type_keys(&mut phone, "echo keybarok\n")?;
+    phone.wait_for("text:/^keybarok$/")?;
+    phone.press("label:Up arrow")?;
+    phone.press_keys(&["enter"])?;
+    phone.wait_until("Up arrow to re-run previous command", GONE * 10, |screen| {
+        screen.count("text:/^keybarok$/").unwrap_or(0) >= 2
+    })?;
+
+    // 2. Sticky Ctrl + c interrupts a running process and automatically disarms.
+    type_keys(&mut phone, "sleep 30\n")?;
+    phone.wait(Duration::from_millis(150))?;
+    phone.press("label:Control")?;
+    phone.press_keys(&["c"])?;
+    type_keys(&mut phone, "echo aftersigint\n")?;
+    phone.wait_for_within("text:/^aftersigint$/", GONE * 10)?;
+
+    // 3. Left arrow + sticky Shift edits mid-line and uppercases the next character.
+    type_keys(&mut phone, "echo ab")?;
+    phone.press("label:Left arrow")?;
+    phone.press("label:Shift")?;
+    phone.press_keys(&["x", "enter"])?;
+    phone.wait_for_within("text:/^aXb$/", GONE * 10)?;
+
+    // 4. Quick symbol key inserts `/` directly into the shell.
+    type_keys(&mut phone, "echo a")?;
+    phone.press("label:Slash")?;
+    type_keys(&mut phone, "b\n")?;
+    phone.wait_for_within("text:/^a\\/b$/", GONE * 10)?;
+    Ok(())
+}
