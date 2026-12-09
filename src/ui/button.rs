@@ -9,7 +9,7 @@ use nsh_core::{
 use super::{
     icons::{Icon, icon, icon_of},
     motion,
-    text::{STRONG, Type, label},
+    text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
 };
 
@@ -1018,6 +1018,106 @@ pub fn system_menu<M>(
         .accessibility_label(move || Some(name()))
         .on_select(move |id: &SharedString| on_select(id))
         .child(view().min_w(px(0.0)).flex_shrink(1.0).accessibility_elements_hidden(true).child(content))
+}
+
+fn keycap_base(min_width: f32) -> ButtonElement {
+    let target = tokens::touch_target();
+    let height = (target - 12.0).max(32.0);
+    let reach_y = ((target - height) / 2.0).max(0.0);
+    let scale = motion::press_scale(true);
+    nsh_base::button()
+        .min_w(px(min_width))
+        .h(px(height))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .border_color(|| theme().border.opacity(0.85))
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .hit_slop(EdgeInsets { top: px(reach_y), right: px(2.0), bottom: px(reach_y), left: px(2.0) })
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.45))
+}
+
+/// A compact tactile keycap for a mobile accessory key bar (e.g. `Esc`, `Tab`, `/`, `|`).
+pub fn key_button(caption: &'static str, name: &'static str, monospace: bool) -> ButtonElement {
+    let face = if monospace {
+        mono(caption, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)
+    } else {
+        label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1)
+    };
+    keycap_base(34.0).px_2().accessibility_label(name).child(face)
+}
+
+/// A sticky modifier keycap (`Ctrl`, `Shift`, `Alt`) whose filled surface and accessibility
+/// selection state show when it is armed for the next key.
+pub fn key_toggle_button(
+    caption: &'static str,
+    name: &'static str,
+    armed: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    keycap_base(38.0)
+        .px_2()
+        .accessibility_label(name)
+        .selected(armed)
+        .style_when(armed, |s| {
+            s.bg(|| theme().primary).border_color(|| theme().primary).text_color(|| theme().primary_foreground)
+        })
+        .child(label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+}
+
+/// An icon-only keycap for directional arrows or keyboard visibility toggles.
+pub fn key_icon_button(
+    glyph: impl Fn() -> Icon + 'static,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    keycap_base(34.0).accessibility_label(move || Some(name())).child(icon_of(glyph, 15.0))
+}
+
+/// Subtle vertical separator between logical groups of keys inside a mobile key bar.
+pub fn key_bar_divider() -> View {
+    view().w(px(1.0)).h(px(18.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.8))
+}
+
+/// Docked accessory strip sitting at the bottom of a mobile terminal above the software keyboard:
+/// a horizontally scrollable key rail that keeps keyboard focus intact on tap, with a pinned
+/// trailing slot (e.g. hide/show keyboard).
+pub fn key_bar_frame<K, T>(keys: impl IntoChild<K>, trailing: impl IntoChild<T>) -> View {
+    let rail = scroll()
+        .horizontal()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .keyboard_taps(KeyboardTaps::Always)
+        .label("Terminal keys")
+        .child(view().flex_row().items_center().gap_1().px_1p5().h_full().child(keys));
+    let trail = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .h_full()
+        .px_1p5()
+        .border_l(px(1.0))
+        .border_color(|| theme().border.opacity(0.6))
+        .child(trailing);
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(tokens::touch_target()))
+        .bg(|| theme().muted.opacity(0.35))
+        .border_t(px(1.0))
+        .border_color(|| theme().border.opacity(0.7))
+        .test_id("terminal-key-bar")
+        .child(rail)
+        .child(trail)
 }
 
 #[cfg(test)]
