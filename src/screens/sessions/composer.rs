@@ -348,6 +348,11 @@ pub(super) fn editing(desk: Desk) -> impl IntoElement {
     )
 }
 
+pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &str) -> SharedString {
+    let parts = [computer.unwrap_or_default().trim(), title.trim(), when.trim()];
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ").into()
+}
+
 pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let all = move || desk.along().into_iter().map(along).collect::<Vec<_>>();
     let look = move |key: &SharedString| {
@@ -413,9 +418,9 @@ pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                 }
                 Offered::Session(listed) => {
                     let when = when_line(&listed.session, listed.host.now_ms());
-                    let under =
-                        if several { format!("{} \u{00b7} {when}", listed.host.computer_name()).into() } else { when };
-                    Offer { key, glyph: Icon::At, title: listed.session.title.into(), under }
+                    let computer = several.then(|| listed.host.computer_name());
+                    let under = session_offer_under(&listed.session.title, computer.as_deref(), &when);
+                    Offer { key, glyph: Icon::At, title: listed.session.id.0.into(), under }
                 }
                 Offered::File(file) => {
                     Offer { key, glyph: Icon::File, title: file.name.into(), under: file.under.into() }
