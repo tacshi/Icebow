@@ -858,6 +858,7 @@ impl Host {
                 let (base, handed) = self.jobs.open_files(&job)?;
                 Ok(json!({ "handed": handed, "from": base, "job": job }))
             }
+            Call::ListJobs {} => Ok(json!({ "jobs": self.jobs.running_summaries() })),
             Call::Open { session } => {
                 results.ensure_changes(&session)?;
                 let (openers, opener) = (results.openers(screen), results.opener(screen));
@@ -1207,5 +1208,23 @@ impl Host {
 
     pub(crate) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
         self.pairing.set_unasked(computer, unasked)
+    }
+
+    pub(crate) fn running_jobs(&self) -> Vec<alton_proto::JobSummary> {
+        self.jobs.running_summaries()
+    }
+
+    pub(crate) fn remember_peer_info(
+        &self,
+        computer: &HostId,
+        system: &str,
+        machine: &alton_proto::MachineInfo,
+        last_seen_ms: u64,
+    ) {
+        self.pairing.remember_peer_info(computer, system, machine, last_seen_ms);
+    }
+
+    pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<pairing::CachedPeerInfo> {
+        self.pairing.cached_peer_info(computer)
     }
 }

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, TailscaleStatus};
+use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, MachineInfo, TailscaleStatus};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use crate::{store::Store, vouch};
 const DEVICE_NAME: usize = 40;
 
 const UNASKED: &str = "unasked:";
+const PEER_INFO: &str = "peer-info:";
 const VOUCHED: &str = "vouched:";
 const VOUCHED_FOR: &str = "vouched-for:";
 const PENDING_VOUCH: &str = "vouch-pending:";
@@ -34,6 +35,16 @@ const PEER_LINK_EVERY: Duration = Duration::from_secs(15);
 struct PendingVouch {
     device: DeviceId,
     name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct CachedPeerInfo {
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub machine: MachineInfo,
+    #[serde(default)]
+    pub last_seen_ms: u64,
 }
 const TAILSCALE_TTL: Duration = Duration::from_secs(15);
 const NETWORK_CHANGE_COOLDOWN: Duration = Duration::from_secs(30);
@@ -210,6 +221,20 @@ impl Pairing {
     pub(super) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
         let key = format!("{UNASKED}{}", computer.0);
         if unasked { self.store().set(&key, "yes") } else { self.store().unset(&key) }
+    }
+
+    pub(super) fn remember_peer_info(&self, computer: &HostId, system: &str, machine: &MachineInfo, last_seen_ms: u64) {
+        let cached = CachedPeerInfo { system: system.to_owned(), machine: machine.clone(), last_seen_ms };
+        if let Ok(encoded) = serde_json::to_string(&cached) {
+            let key = format!("{PEER_INFO}{}", computer.0);
+            let _ = self.store().set(&key, &encoded);
+        }
+    }
+
+    pub(super) fn cached_peer_info(&self, computer: &HostId) -> Option<CachedPeerInfo> {
+        let key = format!("{PEER_INFO}{}", computer.0);
+        let raw = self.store().setting(&key).ok().flatten()?;
+        serde_json::from_str(&raw).ok()
     }
 
     pub(super) async fn reach(&self) -> Result<Value> {

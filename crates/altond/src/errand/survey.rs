@@ -1,9 +1,12 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use alton_client::{Client, Link, Update};
 use alton_proto::{
-    AgentOffer, Call, Computer, Described, DescribedAgent, Event, HostSettings, Project, SessionSummary,
-    active_option_name, default_model_name, is_effort_option, is_model_option,
+    AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings, JobSummary, Project,
+    SessionState, SessionSummary, active_option_name, default_model_name, is_effort_option, is_model_option,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -13,20 +16,36 @@ use super::{Place, door_of, place};
 use crate::host::Host;
 
 const REACHING: Duration = Duration::from_secs(20);
+const FLEET_REACHING: Duration = Duration::from_secs(10);
 const ANSWERING: Duration = Duration::from_secs(12);
+const JOBS_WAIT: Duration = Duration::from_secs(3);
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
 const MOST_SESSIONS: usize = 12;
 
-pub(crate) async fn survey(host: &Arc<Host>) -> Vec<Described> {
-    let asked: Vec<_> =
-        host.computers().into_iter().map(|computer| tokio::spawn(there(host.clone(), computer))).collect();
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub(crate) async fn survey(host: &Arc<Host>, computer_wanted: Option<&str>) -> Result<Vec<Described>> {
+    if let Some(wanted) = computer_wanted.map(str::trim).filter(|s| !s.is_empty()) {
+        let own = host.name();
+        return match place(own.as_deref(), host.computers(), wanted)? {
+            Place::Here => Ok(vec![here(host)]),
+            Place::There(computer) => Ok(vec![there(host.clone(), computer, REACHING).await]),
+        };
+    }
+    let asked: Vec<_> = host
+        .computers()
+        .into_iter()
+        .map(|computer| tokio::spawn(there(host.clone(), computer, FLEET_REACHING)))
+        .collect();
     let mut all = vec![here(host)];
     for asked in asked {
         if let Ok(described) = asked.await {
             all.push(described);
         }
     }
-    all
+    Ok(all)
 }
 
 fn enabled_agents(settings: &HostSettings) -> impl Iterator<Item = &AgentOffer> {
@@ -45,13 +64,40 @@ fn described_agent(agent: &AgentOffer, usual: Option<&str>) -> DescribedAgent {
     }
 }
 
+fn is_active_session(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Running | SessionState::Waiting)
+}
+
+fn described_config(settings: &HostSettings, auto_allow: bool, local_defaults_only: bool) -> DescribedConfig {
+    DescribedConfig {
+        auto_allow,
+        errand_defaults_only: settings.errand_defaults_only || local_defaults_only,
+        keep_awake: settings.keep_awake,
+        awake_now: settings.awake_now,
+        allow_tunnels: settings.allow_tunnels,
+        guardian: settings.guardian,
+        auto_failover: settings.auto_failover,
+        roles: settings.roles.iter().map(|r| r.handle.clone()).filter(|h| !h.is_empty()).collect(),
+        plugins: settings
+            .plugins
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| if p.name.is_empty() { p.id.clone() } else { p.name.clone() })
+            .collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn described(
     name: String,
     here: bool,
     runs_jobs: bool,
+    auto_allow: bool,
+    local_defaults_only: bool,
     settings: &HostSettings,
     projects: Vec<Project>,
     sessions: Vec<SessionSummary>,
+    jobs: Vec<JobSummary>,
 ) -> Described {
     let agent_details: Vec<DescribedAgent> =
         enabled_agents(settings).map(|agent| described_agent(agent, settings.taking.as_deref())).collect();
@@ -60,8 +106,10 @@ fn described(
         name,
         here,
         unreached: None,
+        last_seen_ms: 0,
         system: settings.system.clone(),
         machine: settings.machine.clone(),
+        config: Some(described_config(settings, auto_allow, local_defaults_only)),
         agents,
         agent_details,
         runs_jobs,
@@ -71,9 +119,10 @@ fn described(
             .into_iter()
             .filter(|session| !session.archived)
             .enumerate()
-            .filter(|(at, session)| *at < MOST_SESSIONS || !session.claims.is_empty())
+            .filter(|(at, session)| *at < MOST_SESSIONS || is_active_session(session) || !session.claims.is_empty())
             .map(|(_, session)| session)
             .collect(),
+        jobs,
     }
 }
 
@@ -84,29 +133,67 @@ fn here(host: &Host) -> Described {
         _ => (Vec::new(), Vec::new()),
     };
     let name = if settings.name.is_empty() { "This computer".to_owned() } else { settings.name.clone() };
-    described(name, true, true, &settings, projects, sessions)
+    let jobs = host.running_jobs();
+    described(name, true, true, settings.unasked, settings.errand_defaults_only, &settings, projects, sessions, jobs)
 }
 
-async fn there(host: Arc<Host>, computer: Computer) -> Described {
+async fn fetch_remote_jobs(reached: &Client) -> Vec<JobSummary> {
+    let asker = reached.asker();
+    let Ok(Ok(answer)) = tokio::task::spawn_blocking(move || asker.ask(Call::ListJobs {}, JOBS_WAIT)).await else {
+        return Vec::new();
+    };
+    serde_json::from_value(answer["jobs"].clone()).unwrap_or_default()
+}
+
+struct ReachedPeer {
+    runs_jobs: bool,
+    settings: HostSettings,
+    projects: Vec<Project>,
+    sessions: Vec<SessionSummary>,
+}
+
+async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Described {
     let (heard, mut updates) = mpsc::unbounded_channel();
     let reached = Client::connect(door_of(&host, &computer), move |update| drop(heard.send(update)));
     let unreached = "It did not answer now: it may be asleep, switched off, or on another network.";
-    wait_for_description(computer.name.clone(), &mut updates, || reached.ask(Call::Settings {}), REACHING, ANSWERING)
-        .await
-        .unwrap_or_else(|| Described {
-            name: computer.name.clone(),
-            unreached: Some(unreached.to_owned()),
-            ..Described::default()
-        })
+    let got = wait_for_peer(&mut updates, || reached.ask(Call::Settings {}), reaching, ANSWERING).await;
+    match got {
+        Some(peer) => {
+            host.remember_peer_info(&computer.id, &peer.settings.system, &peer.settings.machine, now_ms());
+            let jobs = if peer.runs_jobs { fetch_remote_jobs(&reached).await } else { Vec::new() };
+            let local_defaults_only = host.errand_defaults_only();
+            described(
+                computer.name,
+                false,
+                peer.runs_jobs,
+                computer.unasked,
+                local_defaults_only,
+                &peer.settings,
+                peer.projects,
+                peer.sessions,
+                jobs,
+            )
+        }
+        None => {
+            let cached = host.cached_peer_info(&computer.id);
+            Described {
+                name: computer.name,
+                unreached: Some(unreached.to_owned()),
+                last_seen_ms: cached.as_ref().map_or(0, |c| c.last_seen_ms),
+                system: cached.as_ref().map(|c| c.system.clone()).unwrap_or_default(),
+                machine: cached.map(|c| c.machine).unwrap_or_default(),
+                ..Described::default()
+            }
+        }
+    }
 }
 
-async fn wait_for_description(
-    name: String,
+async fn wait_for_peer(
     updates: &mut mpsc::UnboundedReceiver<Update>,
     mut ask_settings: impl FnMut() -> bool,
     reaching: Duration,
     answering: Duration,
-) -> Option<Described> {
+) -> Option<ReachedPeer> {
     let deadline = tokio::time::sleep(reaching);
     tokio::pin!(deadline);
     let (mut sessions, mut projects, mut settings, mut runs_jobs, mut connected) = (None, None, None, false, false);
@@ -132,9 +219,26 @@ async fn wait_for_description(
             }
         }
         if let (Some(sessions), Some(projects), Some(settings)) = (&sessions, &projects, &settings) {
-            return Some(described(name, false, runs_jobs, settings, projects.clone(), sessions.clone()));
+            return Some(ReachedPeer {
+                runs_jobs,
+                settings: settings.clone(),
+                projects: projects.clone(),
+                sessions: sessions.clone(),
+            });
         }
     }
+}
+
+#[cfg(test)]
+async fn wait_for_description(
+    name: String,
+    updates: &mut mpsc::UnboundedReceiver<Update>,
+    ask_settings: impl FnMut() -> bool,
+    reaching: Duration,
+    answering: Duration,
+) -> Option<Described> {
+    let peer = wait_for_peer(updates, ask_settings, reaching, answering).await?;
+    Some(described(name, false, peer.runs_jobs, false, false, &peer.settings, peer.projects, peer.sessions, Vec::new()))
 }
 
 async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -> Result<HostSettings> {
@@ -437,5 +541,93 @@ mod tests {
         producer.await.unwrap();
         assert!(got.is_some());
         assert_eq!(asked, 2);
+    }
+
+    #[test]
+    fn active_sessions_past_recent_limit_are_retained_and_config_is_summarized() {
+        let mut sessions: Vec<SessionSummary> = (0..15)
+            .map(|idx| SessionSummary {
+                id: alton_proto::SessionId(format!("w{idx}")),
+                title: format!("Task {idx}"),
+                asked: None,
+                projects: Vec::new(),
+                state: if idx == 14 { SessionState::Running } else { SessionState::Done },
+                says: String::new(),
+                updated_ms: 0,
+                settled: idx != 14,
+                next: None,
+                request: None,
+                changes: None,
+                handed: None,
+                attached: None,
+                chosen: Vec::new(),
+                held: Vec::new(),
+                agent: String::new(),
+                agents: Vec::new(),
+                since_ms: 0,
+                turns: 1,
+                archived: false,
+                created_ms: 0,
+                tasks: Vec::new(),
+                ci: None,
+                forks: false,
+                worktree_branch: None,
+                claims: Vec::new(),
+                links: Vec::new(),
+                plugin_links: Vec::new(),
+                pr_watch: None,
+                paused: None,
+                from: None,
+                role: None,
+                role_hooks_muted: false,
+                pinned: false,
+            })
+            .collect();
+        sessions[13].state = SessionState::Waiting;
+
+        let mut settings = minimal_settings();
+        settings.keep_awake = alton_proto::KeepAwake::Always;
+        settings.awake_now = true;
+        settings.allow_tunnels = true;
+        settings.guardian = true;
+        settings.auto_failover = true;
+        settings.roles = vec![alton_proto::RoleOffer {
+            handle: "reviewer".into(),
+            label: "Reviewer".into(),
+            ..alton_proto::RoleOffer::default()
+        }];
+        settings.plugins = vec![
+            serde_json::from_value(json!({
+                "id": "linear",
+                "name": "Linear",
+                "version": "1.0.0",
+                "enabled": true
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "disabled-one",
+                "name": "Disabled",
+                "version": "1.0.0",
+                "enabled": false
+            }))
+            .unwrap(),
+        ];
+
+        let out = described("Studio".into(), false, true, true, true, &settings, Vec::new(), sessions, Vec::new());
+        let ids: Vec<&str> = out.sessions.iter().map(|s| s.id.0.as_str()).collect();
+        assert!(ids.contains(&"w13"), "waiting session past MOST_SESSIONS should be kept: {ids:?}");
+        assert!(ids.contains(&"w14"), "running session past MOST_SESSIONS should be kept: {ids:?}");
+        assert!(!ids.contains(&"w12"), "done session past MOST_SESSIONS should be trimmed: {ids:?}");
+
+        let cfg = out.config.expect("config should be populated");
+        assert!(cfg.auto_allow);
+        assert!(cfg.errand_defaults_only);
+        assert_eq!(cfg.keep_awake, alton_proto::KeepAwake::Always);
+        assert!(cfg.awake_now);
+        assert!(cfg.allow_tunnels);
+        assert!(cfg.guardian);
+        assert!(cfg.auto_failover);
+        assert_eq!(cfg.roles, vec!["reviewer"]);
+        assert_eq!(cfg.plugins, vec!["Linear"]);
     }
 }
