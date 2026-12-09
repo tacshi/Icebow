@@ -84,10 +84,9 @@ fn project_line(folders: &[SharedString]) -> SharedString {
     }
 }
 
-/// Whether `branch` is this session's own auto-created worktree branch (`<id>`, or legacy
-/// `wt/<id>` / `alton/<id>`).
-pub(crate) fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
-    !id.is_empty() && (branch == id || branch.strip_prefix("wt/").or_else(|| branch.strip_prefix("alton/")) == Some(id))
+/// Whether `branch` is this session's own auto-created worktree branch (`<id>`).
+fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
+    !id.is_empty() && branch == id
 }
 
 /// A custom or switched worktree branch that differs from the session's own auto-created branch.
@@ -1096,13 +1095,11 @@ mod tests {
     #[test]
     fn session_row_distinguishes_own_worktree_from_custom_branch() {
         assert!(is_own_worktree_branch("w1187", "w1187"));
-        assert!(is_own_worktree_branch("w1187", "wt/w1187"));
-        assert!(is_own_worktree_branch("w1187", "alton/w1187"));
+        assert!(!is_own_worktree_branch("w1187", "wt/w1187"));
+        assert!(!is_own_worktree_branch("w1187", "alton/w1187"));
         assert!(!is_own_worktree_branch("w1187", "w1188"));
-        assert!(!is_own_worktree_branch("w1187", "wt/w1188"));
         assert!(!is_own_worktree_branch("w1187", "fix/oauth"));
         assert!(!is_own_worktree_branch("", ""));
-        assert!(!is_own_worktree_branch("", "wt/"));
 
         let mk = |id: &'static str, worktree_branch: Option<&'static str>| Face {
             state: SessionState::Done,
@@ -1123,14 +1120,10 @@ mod tests {
         };
 
         let own = mk("w1187", Some("w1187"));
-        let legacy_wt = mk("w1187", Some("wt/w1187"));
-        let legacy = mk("w1186", Some("alton/w1186"));
         let custom = mk("w1185", Some("fix/oauth"));
         let direct = mk("w1184", None);
 
         assert_eq!(custom_worktree_branch(&own), None);
-        assert_eq!(custom_worktree_branch(&legacy_wt), None);
-        assert_eq!(custom_worktree_branch(&legacy), None);
         assert_eq!(custom_worktree_branch(&custom), Some("fix/oauth".into()));
         assert_eq!(custom_worktree_branch(&direct), None);
 
@@ -1169,7 +1162,7 @@ mod tests {
                     .w(px(300.0))
                     .p_2()
                     .gap_2()
-                    .child(SessionRow(mk_face("w1187", "Own worktree", Some("wt/w1187"))).listed(
+                    .child(SessionRow(mk_face("w1187", "Own worktree", Some("w1187"))).listed(
                         "session-w1187",
                         || false,
                         || {},
@@ -1198,7 +1191,11 @@ mod tests {
         app.wait_for("id:session-w1185").unwrap();
         app.wait_for("id:session-w1184").unwrap();
         app.wait_for("text:/^fix\\/oauth$/").unwrap();
-        assert_eq!(app.screen().count("text:/^wt\\/w1187$/").unwrap(), 0, "own branch shows icon + id, not wt/ prefix");
+        assert_eq!(
+            app.screen().count("text:/^w1187$/").unwrap(),
+            1,
+            "own branch shows icon + id once, not a second branch badge"
+        );
         let custom_branch = app.screen().layout("text:/^fix\\/oauth$/").unwrap().expect("custom branch has layout");
         let custom_row = app.screen().layout("id:session-w1185").unwrap().expect("custom row has layout");
         assert!(custom_branch.bounds.size.width.0 > 0.0, "custom branch has positive width");
@@ -1229,7 +1226,7 @@ mod tests {
                 state: SessionState::Stopped,
                 folders: vec!["Leaflet".into()],
                 id: "w159".into(),
-                worktree_branch: Some("alton/w159".into()),
+                worktree_branch: Some("w159".into()),
                 from: None,
                 title: "Fix W1174 Issues On RockyMac".into(),
                 computer: "This PC".into(),

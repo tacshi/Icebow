@@ -1024,16 +1024,13 @@ impl Sessions {
     }
 
     /// The folders a session works in. Sessions with no project all work in one folder, so what their
-    /// agent keeps by folder, as its memory, rules and skills, carries from one to the next. One begun
-    /// in a folder of its own, before they shared one, stays there: its agent finds its earlier session
-    /// by that folder.
+    /// agent keeps by folder, as its memory, rules and skills, carries from one to the next.
     fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
         let folders = self.store().folders(session)?;
         if !folders.is_empty() {
             return Ok(folders);
         }
-        let own = self.shared.home().join("scratch").join(&session.0);
-        let folder = if own.is_dir() { own } else { self.shared.home().join("general") };
+        let folder = self.shared.home().join("general");
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
         Ok(vec![folder])
     }

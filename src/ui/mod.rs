@@ -49,9 +49,8 @@ pub(crate) use motion::{
 };
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
-    SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, is_own_worktree_branch,
-    offer_card, offering, picture, plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded,
-    waiting_list,
+    SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering, picture,
+    plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},

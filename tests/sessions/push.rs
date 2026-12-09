@@ -81,11 +81,11 @@ fn a_branch_pushed_offers_a_pull_request_that_its_agent_opens_and_whose_checks_s
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Note it and push")?;
     app.wait_for("text:/^Open a pull request for this branch\\?$/")?;
-    app.wait_for("text:/^Pushed [0-9a-f]{7} to alton.w[0-9]+$/")?;
+    app.wait_for("text:/^Pushed [0-9a-f]{7} to w[0-9]+$/")?;
     assert_eq!(app.screen().count("text:/^Watch the CI of this push\\?$/")?, 0, "a branch's push offers no CI");
     app.press("text:/^Open PR$/")?;
     app.wait_for_gone("text:/^Open a pull request for this branch\\?$/", GONE)?;
-    app.wait_for("text:/^Open a pull request for alton.w[0-9]+\\.$/")?;
+    app.wait_for("text:/^Open a pull request for w[0-9]+\\.$/")?;
     results(&mut app)?;
     app.wait_for_within(
         "id:results >> label:/^Pull request, #7 \u{b7} (Running|Passed|Failed)$/",

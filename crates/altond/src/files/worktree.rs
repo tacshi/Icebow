@@ -257,24 +257,25 @@ impl Worktree {
 
     /// Deletes the branch Alton made once it `landed`, unless work came onto it since, and says
     /// whether it is gone: one the person chose stays, unless they deleted it themselves. Also
-    /// deletes an orphaned `wt/<session>` (or legacy `alton/<session>`) branch when the agent
-    /// switched this worktree onto another branch and that branch holds nothing unmerged.
+    /// deletes an orphaned `<session>` branch when the agent switched this worktree onto another
+    /// branch and that branch holds nothing unmerged.
     pub(crate) fn forget_branch(&self, landed: Option<&Branch>) -> bool {
         let _ = out(git(&self.origin).args(["worktree", "prune"]));
         if self.made {
-            for own in self.own_session_branches() {
-                if own != self.branch && trunk(&self.origin).as_deref() != Some(own.as_str()) {
-                    let own_ref = format!("refs/heads/{own}");
-                    if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
-                        && !in_a_worktree(&self.origin, &own_ref)
-                    {
-                        let in_landed = landed.is_some_and(|l| {
-                            own_head == l.head
-                                || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
-                        });
-                        if in_landed || in_its_trunk(&self.origin, &own_head) {
-                            let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
-                        }
+            if let Some(own) = self.own_session_branch()
+                && own != self.branch
+                && trunk(&self.origin).as_deref() != Some(own.as_str())
+            {
+                let own_ref = format!("refs/heads/{own}");
+                if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
+                    && !in_a_worktree(&self.origin, &own_ref)
+                {
+                    let in_landed = landed.is_some_and(|l| {
+                        own_head == l.head
+                            || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
+                    });
+                    if in_landed || in_its_trunk(&self.origin, &own_head) {
+                        let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
                     }
                 }
             }
@@ -300,15 +301,9 @@ impl Worktree {
             .is_ok_and(|s| s.code() == Some(1))
     }
 
-    fn own_session_branches(&self) -> Vec<String> {
-        let Some(session) = self.at.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) else {
-            return Vec::new();
-        };
-        if session.starts_with('w') {
-            vec![session.to_owned(), format!("wt/{session}"), format!("alton/{session}")]
-        } else {
-            Vec::new()
-        }
+    fn own_session_branch(&self) -> Option<String> {
+        let session = self.at.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())?;
+        session.starts_with('w').then(|| session.to_owned())
     }
 
     /// The branch Alton made for this worktree, at the commit it is on: none for a branch the
@@ -563,42 +558,6 @@ mod tests {
         assert_eq!(word(git(&repo).args(["branch", "--list", "fast-debug"])).unwrap(), "");
         assert_eq!(word(git(&repo).args(["branch", "--list", "w65"])).unwrap(), "", "orphaned w65 goes");
         assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk is never deleted");
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    #[test]
-    fn switching_a_legacy_alton_branch_still_tidies_the_orphaned_branch() {
-        let home = std::env::temp_dir().join(format!("mf-worktree-legacy-orphan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let repo = home.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
-        run(&repo, &["init", "--quiet"]);
-        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
-        let mut worktree = Worktree {
-            origin: repo.clone(),
-            at: home.join("worktrees").join("w66").join("repo"),
-            branch: "alton/w66".into(),
-            made: true,
-        };
-        worktree.make_from(Base::Trunk).unwrap();
-
-        run(&worktree.at, &["switch", "--quiet", "-c", "feature-fix"]);
-        run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "fix it"]);
-        worktree.branch = "feature-fix".into();
-
-        assert!(worktree.remove());
-        let landed = worktree.made_branch().expect("the switched branch");
-        assert!(worktree.forget_branch(Some(&landed)));
-        assert_eq!(word(git(&repo).args(["branch", "--list", "feature-fix"])).unwrap(), "");
-        assert_eq!(word(git(&repo).args(["branch", "--list", "alton/w66"])).unwrap(), "", "legacy alton/w66 goes");
         let _ = std::fs::remove_dir_all(home);
     }
 

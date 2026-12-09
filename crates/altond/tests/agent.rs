@@ -1123,25 +1123,6 @@ fn sessions_with_no_project_share_one_folder() {
         assert!(ended(&updates, &session, SessionState::Done).projects.is_empty());
     }
     assert!(home.join("general").is_dir());
-    assert!(!home.join("scratch").exists());
-}
-
-#[test]
-fn a_session_begun_in_a_folder_of_its_own_goes_on_there() {
-    let (home, first, device, updates, _storefront) = bench("own");
-    device.send("Before they shared one", &[], None, None);
-    let session = started(&updates);
-    ended(&updates, &session, SessionState::Done);
-    drop(first);
-    std::fs::create_dir_all(home.join("scratch").join(&session.0)).unwrap();
-    let _second = host_with_agent(&home);
-    connected(&updates);
-    device.send("After the restart", &[], Some(&session), None);
-    let full = until(&updates, |update| match update {
-        Update::Message { text, .. } if text.contains("After the restart") => Some(text.clone()),
-        _ => None,
-    });
-    assert!(full.contains(&format!("picked up again, in `{}`", session.0)), "{full}");
 }
 
 #[test]

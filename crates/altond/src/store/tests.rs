@@ -542,10 +542,7 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
     let raw = store.made_places(&session.id).unwrap();
     assert_eq!(raw.len(), 1);
     assert_eq!(raw[0].folder, missing);
-    assert_eq!(
-        raw[0].branches,
-        vec![session.id.0.clone(), format!("wt/{}", session.id.0), format!("alton/{}", session.id.0)]
-    );
+    assert_eq!(raw[0].branches, vec![session.id.0.clone()]);
     assert!(raw[0].links.is_empty());
 
     // Resolving filters non-repositories without calling slug_of.

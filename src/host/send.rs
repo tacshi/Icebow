@@ -419,10 +419,7 @@ impl Host {
     /// apart, or else whatever that folder has checked out now.
     pub(crate) fn open_branch(&self) -> Option<SharedString> {
         let session = self.open_session()?;
-        let branch = session
-            .worktree_branch
-            .map(|branch| normalize_open_branch(&session.id.0, branch))
-            .or_else(|| self.project_branch_by_name(session.projects.first()?));
+        let branch = session.worktree_branch.or_else(|| self.project_branch_by_name(session.projects.first()?));
         branch.map(Into::into)
     }
 
@@ -990,10 +987,6 @@ fn prediction_for(open: &SessionSummary) -> Option<SharedString> {
         return None;
     }
     (open.state == SessionState::Done).then(|| open.next.clone()).flatten().map(Into::into)
-}
-
-pub(super) fn normalize_open_branch(session_id: &str, branch: String) -> String {
-    if crate::ui::is_own_worktree_branch(session_id, &branch) { session_id.to_owned() } else { branch }
 }
 
 #[cfg(test)]
