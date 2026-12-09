@@ -155,7 +155,12 @@ fn capability_badge(text_str: String, hex: Option<u32>) -> View {
     }
 }
 
-fn mcp_text_field(value: Signal<String>, placeholder: &'static str, a11y: &'static str, code_font: bool) -> impl IntoElement {
+fn mcp_text_field(
+    value: Signal<String>,
+    placeholder: &'static str,
+    a11y: &'static str,
+    code_font: bool,
+) -> impl IntoElement {
     let size = if fingers() { 16.0 } else { 13.5 };
     input()
         .value(move || value.get())
@@ -374,8 +379,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
                         Box::new(move || {
                             spawn(async move {
-                                let dialog =
-                                    OpenDialog::folders().title("Select plugin folder").button_label("Select");
+                                let dialog = OpenDialog::folders().title("Select plugin folder").button_label("Select");
                                 if let Ok(Some(mut folders)) = pick_paths(dialog).await
                                     && let Some(chosen) = folders.pop()
                                 {
@@ -488,7 +492,8 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             }
             if !p.secrets.is_empty() {
                 let all_set = p.secrets.iter().all(|s| s.configured);
-                let text = if all_set { "Keychain: set \u{2713}".to_owned() } else { "Keychain: needs secret".to_owned() };
+                let text =
+                    if all_set { "Keychain: set \u{2713}".to_owned() } else { "Keychain: needs secret".to_owned() };
                 pills.push(capability_badge(text, None).into_element());
             }
             if pills.is_empty() {
@@ -776,21 +781,17 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
         view().child(header).child(details).child(rule())
     };
 
-    view()
-        .child(anatomy)
-        .child(creator_card)
-        .child(install_section)
-        .child(group_of(
-            "Installed plugins",
-            spaced(
-                view()
-                    .child(when(
-                        move || plugins().is_empty(),
-                        || note("No plugins installed yet \u{2014} pick a starter above or connect an MCP server."),
-                    ))
-                    .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin)),
-            ),
-        ))
+    view().child(anatomy).child(creator_card).child(install_section).child(group_of(
+        "Installed plugins",
+        spaced(
+            view()
+                .child(when(
+                    move || plugins().is_empty(),
+                    || note("No plugins installed yet \u{2014} pick a starter above or connect an MCP server."),
+                ))
+                .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin)),
+        ),
+    ))
 }
 
 #[cfg(test)]

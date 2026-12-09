@@ -48,6 +48,9 @@ impl Host {
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Canvas(canvas) => self.hear_canvas(*canvas),
             Update::CanvasRemoved { scope, producer, id } => self.hear_canvas_removed(scope, producer, id),
+            Update::PreviewCommand { request_id, session, command } => {
+                self.hear_preview_command(request_id, session, command)
+            }
             Update::PluginAnswered { scope, plugin, canvas, call_id, result } => {
                 self.hear_plugin_answered(scope, plugin, canvas, call_id, result)
             }
@@ -548,6 +551,17 @@ impl Host {
         if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
             self.opened_file.set(None);
         }
+    }
+
+    fn hear_preview_command(&self, request_id: String, session: SessionId, command: alton_proto::PreviewCommand) {
+        self.preview_commands.update(|all| {
+            let next_seq = all.last().map_or(1, |entry| entry.seq + 1);
+            all.push(IncomingPreviewCommand { seq: next_seq, request_id, session, command });
+            if all.len() > 32 {
+                let drop_count = all.len() - 32;
+                all.drain(0..drop_count);
+            }
+        });
     }
 
     fn hear_refused(&self, why: String) {

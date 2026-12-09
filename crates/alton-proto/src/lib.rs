@@ -7,6 +7,7 @@ mod git;
 mod id;
 mod job;
 mod plugin;
+mod preview;
 mod session;
 mod settings;
 mod terminal;
@@ -40,6 +41,10 @@ pub use plugin::{
     PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus, PluginSourceItem,
     PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec, decode_plugin_tool_name, encode_plugin_tool_name,
     valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
+};
+pub use preview::{
+    MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, is_loopback_preview_url, normalize_loopback_url,
+    parse_loopback_http_url,
 };
 pub use session::notice;
 pub use session::{

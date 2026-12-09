@@ -220,6 +220,18 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
 
+    // Clear the opened preview when the user closes the Preview surface via Stage's close button
+    // (or closes Stage altogether), freeing the OS WebView and reporting status to the host.
+    let preview_surface_id = SurfaceId::preview();
+    let was_preview_open = Cell::new(false);
+    effect(move || {
+        let open = stage.is_surface_open(&preview_surface_id);
+        let prev = was_preview_open.replace(open);
+        if prev && !open {
+            untracked(|| desk.clear_opened_preview());
+        }
+    });
+
     if !is_desktop() {
         return;
     }

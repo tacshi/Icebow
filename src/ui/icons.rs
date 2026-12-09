@@ -96,6 +96,8 @@ pub enum Icon {
     Command,
     Plugin,
     Archive,
+    Globe,
+    Crosshair,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -336,6 +338,12 @@ impl Icon {
             }
             Icon::Archive => {
                 r#"<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>"#
+            }
+            Icon::Globe => {
+                r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
+            }
+            Icon::Crosshair => {
+                r#"<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>"#
             }
         }
     }

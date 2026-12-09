@@ -864,6 +864,9 @@ impl Keeper {
                 Frame::CanvasRemoved { scope, producer, id } => {
                     emit(&self.hear, Update::CanvasRemoved { scope, producer, id })
                 }
+                Frame::PreviewCommand { request_id, session, command } => {
+                    emit(&self.hear, Update::PreviewCommand { request_id, session, command })
+                }
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

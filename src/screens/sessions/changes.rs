@@ -323,17 +323,15 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         turns.into_iter().enumerate().map(named).collect::<Vec<_>>()
     };
 
-    let make_wrap_toggle = move || {
-        small_icon_button(
-            Icon::WrapText,
-            move || {
+    let make_wrap_toggle =
+        move || {
+            small_icon_button(Icon::WrapText, move || {
                 if wrap() { "Turn off line wrap".into() } else { "Wrap long lines".into() }
-            },
-        )
-        .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .selected(wrap)
-        .on_press(move || wrap_pref.set(Some(!wrap())))
-    };
+            })
+            .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .selected(wrap)
+            .on_press(move || wrap_pref.set(Some(!wrap())))
+        };
 
     let has_narrow_scope = move || turns().len() > 1 || projects().len() > 1;
     let controls = when(

@@ -36,6 +36,7 @@ pub(crate) struct Actions {
 enum CommandId {
     NewSession,
     ToggleTerminal,
+    OpenDevPreview,
     SplitTerminalRight,
     ZoomTerminalPane,
     ToggleGlance,
@@ -248,6 +249,14 @@ fn build_commands(
             "⌘,",
             Icon::Settings,
             CommandId::OpenSettings,
+        ),
+        cmd(
+            "preview",
+            "Open Dev Preview",
+            "Preview a local dev server in Right Stage",
+            "",
+            Icon::Globe,
+            CommandId::OpenDevPreview,
         ),
         cmd(
             "diag",
@@ -488,6 +497,24 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             CommandId::ToggleTerminal => {
                 if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
                     field.focus();
+                }
+            }
+            CommandId::OpenDevPreview => {
+                let host = desk.current();
+                let session = host.open_session().map(|s| s.id);
+                let url = session
+                    .as_ref()
+                    .and_then(|id| {
+                        host.shells()
+                            .dev_servers_for(id)
+                            .into_iter()
+                            .find(|s| s.ended.is_none())
+                            .and_then(|s| s.dev_server.and_then(|d| d.preview_url()))
+                    })
+                    .or_else(|| desk.opened_preview().map(|p| p.logical_url))
+                    .unwrap_or_else(|| "http://localhost:3000".to_owned());
+                if let Err(why) = desk.open_preview_in_stage(host, session, &url, true, None) {
+                    host.say(why);
                 }
             }
             CommandId::SplitTerminalRight => {

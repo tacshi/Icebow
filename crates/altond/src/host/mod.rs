@@ -10,6 +10,7 @@ mod github;
 mod jobs;
 mod pairing;
 pub(in crate::host) mod plugins;
+mod preview;
 mod pushes;
 mod results;
 mod sessions;
@@ -42,6 +43,7 @@ use self::{
     jobs::{Jobs, StartRequest},
     pairing::Pairing,
     plugins::{CanvasMutation, CanvasUpsert, HostBridge, PluginManager},
+    preview::PreviewHub,
     pushes::Pushes,
     results::Results,
     sessions::Sessions,
@@ -344,6 +346,7 @@ pub(crate) struct Host {
     claims: Arc<Claims>,
     activity: Arc<Activity>,
     pushes: Arc<Pushes>,
+    preview: PreviewHub,
     asking: AtomicBool,
 }
 
@@ -404,6 +407,7 @@ impl Host {
             claims,
             activity,
             pushes,
+            preview: PreviewHub::default(),
             asking,
         }))
     }
@@ -467,6 +471,18 @@ impl Host {
 
     pub(crate) fn note_screen(&self, device: Option<&DeviceId>) {
         self.activity.note_screen(device);
+    }
+
+    pub(crate) fn preview_ui_connected(&self) {
+        self.preview.ui_connected();
+    }
+
+    pub(crate) fn preview_ui_disconnected(&self) {
+        self.preview.ui_disconnected();
+    }
+
+    pub(crate) fn set_preview_open(&self, was_open: &mut bool, open: bool) {
+        self.preview.set_preview_open(was_open, open);
     }
 
     fn watch_wake(self: &Arc<Self>) {
@@ -604,6 +620,18 @@ impl Host {
                 sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
             }
             Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
+            Call::PreviewCommand { session, command } => {
+                if matches!(command, alton_proto::PreviewCommand::Open { .. } | alton_proto::PreviewCommand::Act { .. })
+                {
+                    self.reject_if_read_only_role(&session, "preview")?;
+                }
+                self.preview.execute(&self.shared, session, command).await
+            }
+            Call::PreviewReply { request_id, ok, result } => {
+                let accepted = self.preview.reply(&request_id, ok, result);
+                Ok(json!({ "accepted": accepted }))
+            }
+            Call::PreviewStatus { .. } => Ok(Value::Null),
             Call::ListPlugins {} => Ok(json!({ "plugins": self.plugins.list() })),
             Call::AddPlugin { path } => {
                 own_screen(screen, "Plugins are installed")?;

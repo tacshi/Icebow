@@ -13,6 +13,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{github, panels::background, sessions};
 use crate::{
+    desk::Desk,
     host::Host,
     stage::{Stage, SurfaceId},
     timeline,
@@ -86,11 +87,10 @@ impl Kind {
         }
     }
 
-    /// Checks, external plugin links, and desktop dev-server previews open in the browser; the rest open in Alton.
+    /// Checks and external plugin links open in the browser; dev-server previews and the rest open in Alton.
     fn leaves(&self) -> bool {
         matches!(self, Kind::Checks)
             || matches!(self, Kind::PluginLink { canvas, url, .. } if canvas.is_empty() && !url.is_empty())
-            || (is_desktop() && matches!(self, Kind::DevServer { url: Some(_), .. }))
     }
 }
 
@@ -115,11 +115,17 @@ fn dev_server_chip_says(shell: &Shell) -> String {
     }
 }
 
-fn open_dev_server(host: Host, terminal: &TerminalId, url: Option<&str>, live: bool) {
-    if is_desktop()
-        && live
+fn open_dev_server(
+    desk: Option<Desk>,
+    host: Host,
+    session: Option<SessionId>,
+    terminal: &TerminalId,
+    url: Option<&str>,
+    live: bool,
+) {
+    if live
         && let Some(url) = url
-        && sessions::open_host_localhost_url(host, url)
+        && sessions::open_host_localhost_url(desk, host, session, url)
     {
         return;
     }
@@ -341,9 +347,19 @@ fn open_checks(ci: Option<&Ci>) {
     }
 }
 
-fn open(host: Host, gh: github::Open, stage: Option<Stage>, session: &SessionSummary, kind: &Kind, live: bool) {
+fn open(
+    desk: Option<Desk>,
+    host: Host,
+    gh: github::Open,
+    stage: Option<Stage>,
+    session: &SessionSummary,
+    kind: &Kind,
+    live: bool,
+) {
     match kind {
-        Kind::DevServer { terminal, url } => open_dev_server(host, terminal, url.as_deref(), live),
+        Kind::DevServer { terminal, url } => {
+            open_dev_server(desk, host, Some(session.id.clone()), terminal, url.as_deref(), live)
+        }
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
         Kind::Checks => open_checks(session.ci.as_ref()),
@@ -386,6 +402,7 @@ fn lines(
     on_open: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let stage = use_context::<Stage>();
+    let desk = use_context::<Desk>();
     let session = move || of().and_then(|id| host.session(&id));
     let all = move || {
         let Some(session) = session() else { return Vec::new() };
@@ -434,7 +451,7 @@ fn lines(
                     if kind_press != Kind::PrAutoWake {
                         on_open();
                     }
-                    open(host, gh, stage, &session, &kind_press, is_live);
+                    open(desk, host, gh, stage, &session, &kind_press, is_live);
                 }
             })
             .child(listed(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end));
@@ -442,7 +459,7 @@ fn lines(
         if let Kind::DevServer { terminal, url } = kind {
             let logs_id = terminal.clone();
             let stop_id = terminal.clone();
-            let show_logs = is_desktop() && url.is_some();
+            let show_logs = url.is_some();
             let logs_btn = when(
                 move || show_logs && live(),
                 move || {
@@ -711,6 +728,7 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
 }
 
 pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
+    let desk = use_context::<Desk>();
     let id = stored(id);
     let of = move || host.session(&id.get());
     let servers = computed(move || {
@@ -724,7 +742,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             running_chip(Running::Server, "Dev server", says, || None).test_id("dev-server-chip").on_press(move || {
                 entry.with_untracked(|shell| {
                     let url = shell.dev_server.as_ref().and_then(|s| s.preview_url());
-                    open_dev_server(host, &shell.id, url.as_deref(), shell.ended.is_none());
+                    open_dev_server(desk, host, Some(id.get()), &shell.id, url.as_deref(), shell.ended.is_none());
                 });
             })
         },

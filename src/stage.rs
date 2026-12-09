@@ -46,6 +46,7 @@ impl SurfaceId {
     pub(crate) const PLAN: &'static str = "plan";
     pub(crate) const CHANGES: &'static str = "changes";
     pub(crate) const FILES: &'static str = "files";
+    pub(crate) const PREVIEW: &'static str = "preview";
 
     pub(crate) fn terminal() -> Self {
         Self(SharedString::from(Self::TERMINAL))
@@ -77,6 +78,10 @@ impl SurfaceId {
 
     pub(crate) fn files() -> Self {
         Self(SharedString::from(Self::FILES))
+    }
+
+    pub(crate) fn preview() -> Self {
+        Self(SharedString::from(Self::PREVIEW))
     }
 
     #[allow(dead_code)]
@@ -1037,5 +1042,29 @@ mod tests {
         s.close_surface(&file);
         assert_eq!(s.primary, Some(files));
         assert!(s.is_open());
+    }
+
+    #[test]
+    fn preview_surface_splits_cleanly_above_terminal_and_expands_full() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let preview = SurfaceId::preview();
+        let term = SurfaceId::terminal();
+
+        s.open(preview.clone());
+        assert_eq!(s.primary, Some(preview.clone()));
+        assert_eq!(s.presentation_of(&preview, true, false), Presentation::Docked);
+        assert_eq!(s.presentation_of(&preview, false, false), Presentation::Sheet);
+
+        s.toggle_full();
+        assert_eq!(s.presentation_of(&preview, true, false), Presentation::Full);
+        s.toggle_full();
+
+        s.split_below(term.clone());
+        assert_eq!(s.presentation_of(&preview, true, true), Presentation::SplitTop);
+        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+
+        s.close_surface(&preview);
+        assert_eq!(s.primary, Some(term));
+        assert_eq!(s.split_bottom, None);
     }
 }

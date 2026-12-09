@@ -578,6 +578,25 @@ pub(crate) struct OpenedGitHubItem {
     pub number: u64,
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct OpenedPreview {
+    pub host: Host,
+    pub session: Option<SessionId>,
+    /// Logical dev URL shown in the address bar (e.g. `http://localhost:5173/dashboard`).
+    pub logical_url: String,
+    /// Actual loopback URL loaded in the WebView (equals `logical_url` on local host,
+    /// or `http://127.0.0.1:<local_port><rest>` when tunneled from a remote host).
+    pub load_url: String,
+    /// Remote loopback port on `host` (when tunneled).
+    pub remote_port: Option<u16>,
+    /// Local forwarded loopback port on this client (when tunneled).
+    pub local_port: Option<u16>,
+    /// Optional request id from an agent `preview_open` call waiting for initial load.
+    pub pending_open_request: Option<String>,
+    /// Monotonic counter so opening the same URL again triggers a clean load/reload.
+    pub nonce: u64,
+}
+
 /// Picks the index of an online paired computer to fail over to when a client-only/mobile device's
 /// current computer is offline and has no session open (unless the user explicitly selected it).
 fn pick_failover_host_index(
@@ -622,6 +641,8 @@ pub(crate) struct Desk {
     plan_host: Signal<Option<Host>>,
     changes_host: Signal<Option<Host>>,
     handed_host: Signal<Option<Host>>,
+    opened_preview: Signal<Option<OpenedPreview>>,
+    preview_nonce: Stored<u64>,
     role_agent_override: Signal<Option<(String, String)>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
@@ -687,6 +708,8 @@ impl Desk {
             plan_host: signal(None),
             changes_host: signal(None),
             handed_host: signal(None),
+            opened_preview: signal(None),
+            preview_nonce: stored(0),
             role_agent_override: signal(None),
             asked: signal(None),
             offered: signal(0),
@@ -1048,6 +1071,98 @@ impl Desk {
             self.clear_opened_file();
             self.stage.close_surface(&crate::stage::SurfaceId::file());
         });
+    }
+
+    /// The live loopback dev preview currently open in Right Stage, if any.
+    pub(crate) fn opened_preview(&self) -> Option<OpenedPreview> {
+        self.opened_preview.get()
+    }
+
+    /// Opens a loopback dev server URL (`http://localhost:<port>...`) owned by `host` in Right
+    /// Stage Preview, tunneling automatically over `alton-link` when `host` is a paired remote
+    /// computer.
+    pub(crate) fn open_preview_in_stage(
+        &self,
+        host: Host,
+        session: Option<SessionId>,
+        raw_url: &str,
+        open_stage: bool,
+        pending_open_request: Option<String>,
+    ) -> Result<OpenedPreview, String> {
+        let Some((remote_port, rest)) = alton_proto::parse_loopback_http_url(raw_url) else {
+            return Err(format!("Live dev preview only accepts loopback HTTP URLs on port 1024+ (got `{raw_url}`)."));
+        };
+        let logical_url = format!("http://localhost:{remote_port}{rest}");
+        let (load_url, tunneled_remote, tunneled_local) = if host.elsewhere() {
+            if !host.settings().is_some_and(|settings| settings.allow_tunnels) {
+                let name = host.computer_name();
+                return Err(format!(
+                    "Turn on \u{201c}Allow localhost previews\u{201d} in {name}\u{2019}s Settings \u{2192} General to \
+                     preview its local servers here."
+                ));
+            }
+            let local_port = host
+                .forward_port(remote_port)
+                .ok_or_else(|| format!("Could not tunnel port {remote_port} from {}.", host.computer_name()))?;
+            (format!("http://127.0.0.1:{local_port}{rest}"), Some(remote_port), Some(local_port))
+        } else {
+            (logical_url.clone(), None, None)
+        };
+        let nonce = self.preview_nonce.with(|n| {
+            let next = *n + 1;
+            next
+        });
+        self.preview_nonce.replace(nonce);
+        let opened = OpenedPreview {
+            host,
+            session: session.or_else(|| host.open_session().map(|s| s.id)),
+            logical_url,
+            load_url,
+            remote_port: tunneled_remote,
+            local_port: tunneled_local,
+            pending_open_request,
+            nonce,
+        };
+        batch(|| {
+            if open_stage && self.glancing.get_untracked() {
+                self.glancing.set(false);
+            }
+            self.opened_preview.set(Some(opened.clone()));
+            if open_stage {
+                self.stage.open(crate::stage::SurfaceId::preview());
+            }
+        });
+        Ok(opened)
+    }
+
+    /// Updates the current preview's logical/load URL after in-page navigation without triggering
+    /// a reload loop.
+    pub(crate) fn update_preview_navigation(&self, logical_url: String, load_url: String) {
+        self.opened_preview.update(|slot| {
+            if let Some(open) = slot {
+                open.logical_url = logical_url;
+                open.load_url = load_url;
+            }
+        });
+    }
+
+    /// Clears any pending agent `preview_open` request id once answered.
+    pub(crate) fn take_pending_preview_open_request(&self) -> Option<String> {
+        let mut taken = None;
+        self.opened_preview.update(|slot| {
+            if let Some(open) = slot {
+                taken = open.pending_open_request.take();
+            }
+        });
+        taken
+    }
+
+    /// Clears the opened preview without touching Stage (called when Stage closes Preview).
+    pub(crate) fn clear_opened_preview(&self) {
+        if let Some(prev) = self.opened_preview.get_untracked() {
+            prev.host.report_preview_status(false, None);
+            self.opened_preview.set(None);
+        }
     }
 
     /// The GitHub pull request or issue currently displayed in the Right Stage, if any.

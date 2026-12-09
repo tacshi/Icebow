@@ -612,6 +612,7 @@ pub(crate) struct Host {
     canvases: Signal<Vec<Canvas>>,
     canvas_arrived: Signal<Option<CanvasArrival>>,
     plugin_answers: Signal<Vec<PluginAnswerEntry>>,
+    preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
     role_invoked: Signal<Option<(SessionId, SessionId, String, u64)>>,
@@ -642,6 +643,7 @@ impl Host {
                 canvases: signal(Vec::new()),
                 canvas_arrived: signal(None),
                 plugin_answers: signal(Vec::new()),
+                preview_commands: signal(Vec::new()),
                 source_items: signal(None),
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
@@ -1566,6 +1568,27 @@ impl Host {
             .unwrap_or_default();
         Some(items)
     }
+
+    pub(crate) fn preview_commands(&self) -> Vec<IncomingPreviewCommand> {
+        self.preview_commands.get()
+    }
+
+    pub(crate) fn reply_preview(&self, request_id: String, ok: bool, result: serde_json::Value) {
+        let _ = self.ask(Call::PreviewReply { request_id, ok, result });
+    }
+
+    pub(crate) fn report_preview_status(&self, open: bool, url: Option<String>) {
+        let _ = self.ask(Call::PreviewStatus { open, url });
+    }
+}
+
+/// An incoming host-initiated live dev preview command waiting to be handled by `PreviewSurface`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IncomingPreviewCommand {
+    pub seq: u64,
+    pub request_id: String,
+    pub session: SessionId,
+    pub command: alton_proto::PreviewCommand,
 }
 
 mod hear;

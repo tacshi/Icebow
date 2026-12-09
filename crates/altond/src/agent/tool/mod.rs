@@ -8,9 +8,10 @@ use std::{
 
 use alton_proto::{
     CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, Described, DescribedAgent, DescribedConfig, Errand,
-    ErrandState, GitHubApproval, GitHubKind, GitHubLink, JobShell, JobSummary, MergeMethod, RemoteJob, ReviewVerdict,
-    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
-    RoleHookMode, RoleOptionChoice, SessionId, SessionState, SessionSummary, Shell, TerminalId,
+    ErrandState, GitHubApproval, GitHubKind, GitHubLink, JobShell, JobSummary, MergeMethod, PreviewActKind,
+    PreviewCommand, PreviewFocus, RemoteJob, ReviewVerdict, RoleAccess, RoleAgentChoice, RoleConfigAction,
+    RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOptionChoice, SessionId,
+    SessionState, SessionSummary, Shell, TerminalId, normalize_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -33,6 +34,10 @@ const DRAW: &str = "draw";
 const CANVAS_OPEN: &str = "canvas_open";
 const CANVAS_UPDATE: &str = "canvas_update";
 const CANVAS_READ: &str = "canvas_read";
+const PREVIEW_OPEN: &str = "preview_open";
+const PREVIEW_INSPECT: &str = "preview_inspect";
+const PREVIEW_CONSOLE: &str = "preview_console";
+const PREVIEW_ACT: &str = "preview_act";
 const LINK_GITHUB: &str = "link_github_item";
 const WATCH_PR: &str = "watch_pull_request";
 const CI_LOGS: &str = "read_ci_logs";
@@ -52,7 +57,7 @@ pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 27] = [
+const BUSY: [(&str, &str); 31] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -67,6 +72,10 @@ const BUSY: [(&str, &str); 27] = [
     (CANVAS_OPEN, "Opening canvas\u{2026}"),
     (CANVAS_UPDATE, "Updating canvas\u{2026}"),
     (CANVAS_READ, "Reading canvas\u{2026}"),
+    (PREVIEW_OPEN, "Opening live dev preview\u{2026}"),
+    (PREVIEW_INSPECT, "Inspecting preview DOM\u{2026}"),
+    (PREVIEW_CONSOLE, "Reading preview console\u{2026}"),
+    (PREVIEW_ACT, "Interacting with preview\u{2026}"),
     (LINK_GITHUB, "Linking GitHub item\u{2026}"),
     (WATCH_PR, "Updating PR watch\u{2026}"),
     (CI_LOGS, "Reading CI logs\u{2026}"),
@@ -96,7 +105,15 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
     }
     matches!(
         tool,
-        LIST | LIST_AGENTS | CI_LOGS | LIST_ROLES | READ_ROLE_RESULT | LIST_ROLE_CONFIGS | CANVAS_READ | DRAW
+        LIST | LIST_AGENTS
+            | CI_LOGS
+            | LIST_ROLES
+            | READ_ROLE_RESULT
+            | LIST_ROLE_CONFIGS
+            | CANVAS_READ
+            | PREVIEW_INSPECT
+            | PREVIEW_CONSOLE
+            | DRAW
     )
     .then(|| busy(tool))
     .flatten()
@@ -166,8 +183,27 @@ pub(super) fn own(call: &Value) -> Option<&'static str> {
     own_inner(call, false, busy)
 }
 
+fn is_preview_eval_call(call: &Value) -> bool {
+    let checks = [
+        &call["rawInput"],
+        &call["rawInput"]["arguments"],
+        &call["rawInput"]["Arguments"],
+        &call["args"],
+        &call["arguments"],
+        &call["input"],
+    ];
+    checks.iter().any(|input| {
+        input["action"].as_str().is_some_and(|a| a.eq_ignore_ascii_case("eval"))
+            || input["script"].as_str().is_some_and(|s| !s.trim().is_empty())
+    })
+}
+
 pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
-    own_inner(call, true, auto_allow_lookup)
+    let found = own_inner(call, true, auto_allow_lookup)?;
+    if found == busy(PREVIEW_ACT).unwrap_or_default() && is_preview_eval_call(call) {
+        return None;
+    }
+    Some(found)
 }
 
 pub(super) fn auto_allow_read_only(call: &Value) -> Option<&'static str> {
@@ -439,6 +475,100 @@ fn tools() -> Value {
                     }
                 },
                 "required": ["id"]
+            }
+        },
+        {
+            "name": PREVIEW_OPEN,
+            "description": "Opens a live loopback dev server URL (`http://localhost:<port>...`, port 1024+) \
+                            in Alton's Right Stage Preview WebView and waits for initial load. Use for \
+                            visual dev previews and interactive DOM inspection alongside the user.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Loopback HTTP URL on port 1024+, e.g. `http://localhost:5173`."
+                    },
+                    "focus": {
+                        "type": "string",
+                        "enum": ["auto", "passive"],
+                        "description": "Auto-open Right Stage (`auto`, default) or stay `passive`."
+                    }
+                },
+                "required": ["url"]
+            }
+        },
+        {
+            "name": PREVIEW_INSPECT,
+            "description": "Inspects the live Right Stage dev preview DOM: returns URL, title, viewport, \
+                            any user-picked element, and either a compact interactive DOM tree with `@e1` refs \
+                            or deep details (outerHTML, computed styles, framework component) for a single \
+                            `selector` / `@eN` ref.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selector": {
+                        "type": "string",
+                        "description": "Optional CSS selector or `@eN` ref from a prior snapshot to inspect in detail."
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 12,
+                        "description": "Maximum tree depth for DOM snapshots (default 6)."
+                    },
+                    "include_styles": {
+                        "type": "boolean",
+                        "description": "Include computed layout/typography/color styles for a targeted selector (default true when selector is set)."
+                    }
+                }
+            }
+        },
+        {
+            "name": PREVIEW_CONSOLE,
+            "description": "Reads buffered console logs, uncaught runtime exceptions, and failed `fetch`/`XHR` \
+                            requests from the live Right Stage dev preview.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": {
+                        "type": "string",
+                        "enum": ["all", "error", "warn", "log", "network"],
+                        "description": "Optional filter (default `all`)."
+                    },
+                    "clear": {
+                        "type": "boolean",
+                        "description": "Clear the ring buffer after reading (default false)."
+                    }
+                }
+            }
+        },
+        {
+            "name": PREVIEW_ACT,
+            "description": "Interacts with the live Right Stage loopback dev preview: `click`, `fill`, `select`, \
+                            `scroll`, `press`, `reload`, or targeted `eval` (loopback-only; requires approval). \
+                            Targets accept `@eN` refs from `preview_inspect` or CSS selectors.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["click", "fill", "select", "scroll", "press", "reload", "eval"]
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "`@eN` ref or CSS selector (required for click/fill/select; optional for scroll/press)."
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "Text for `fill`, option value for `select`, key name for `press`, or direction/pixels for `scroll`."
+                    },
+                    "script": {
+                        "type": "string",
+                        "description": "JavaScript expression/body to evaluate when `action` is `eval`."
+                    }
+                },
+                "required": ["action"]
             }
         },
         {
@@ -1395,6 +1525,85 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
             let answer = alton_client::ask_once(home, read)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
+        PREVIEW_OPEN => {
+            let raw_url = text("url")?;
+            let url = normalize_loopback_url(&raw_url).ok_or_else(|| {
+                format!(
+                    "{name}: `url` must be a loopback HTTP URL on port 1024+ (e.g. http://localhost:5173); got `{raw_url}`."
+                )
+            })?;
+            let focus = match maybe("focus").as_deref() {
+                Some("passive") => PreviewFocus::Passive,
+                Some("auto") | None => PreviewFocus::Auto,
+                Some(other) => return Err(format!("{name}: unknown focus `{other}` (use auto or passive).")),
+            };
+            let answer = alton_client::ask_once(
+                home,
+                Call::PreviewCommand { session: session.clone(), command: PreviewCommand::Open { url, focus } },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        PREVIEW_INSPECT => {
+            let selector = maybe("selector");
+            let max_depth = given["max_depth"].as_u64().and_then(|n| u8::try_from(n).ok()).map(|n| n.clamp(1, 12));
+            let include_styles = given["include_styles"].as_bool().unwrap_or(selector.is_some());
+            let answer = alton_client::ask_once(
+                home,
+                Call::PreviewCommand {
+                    session: session.clone(),
+                    command: PreviewCommand::Inspect { selector, max_depth, include_styles },
+                },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        PREVIEW_CONSOLE => {
+            let level = maybe("level");
+            if let Some(ref lvl) = level
+                && !matches!(lvl.as_str(), "all" | "error" | "warn" | "log" | "network")
+            {
+                return Err(format!("{name}: unknown level `{lvl}` (use all, error, warn, log, or network)."));
+            }
+            let clear = given["clear"].as_bool().unwrap_or(false);
+            let answer = alton_client::ask_once(
+                home,
+                Call::PreviewCommand { session: session.clone(), command: PreviewCommand::Console { level, clear } },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        PREVIEW_ACT => {
+            let kind = match text("action")?.as_str() {
+                "click" => PreviewActKind::Click,
+                "fill" => PreviewActKind::Fill,
+                "select" => PreviewActKind::Select,
+                "scroll" => PreviewActKind::Scroll,
+                "press" => PreviewActKind::Press,
+                "reload" => PreviewActKind::Reload,
+                "eval" => PreviewActKind::Eval,
+                other => {
+                    return Err(format!(
+                        "{name}: unknown action `{other}` (use click, fill, select, scroll, press, reload, or eval)."
+                    ));
+                }
+            };
+            let target = maybe("target");
+            let value = maybe("value");
+            let script = maybe("script");
+            if matches!(kind, PreviewActKind::Click | PreviewActKind::Fill | PreviewActKind::Select) && target.is_none()
+            {
+                return Err(format!("{name}: `target` is required for this action."));
+            }
+            if kind == PreviewActKind::Eval && script.is_none() {
+                return Err(format!("{name}: `script` is required when `action` is `eval`."));
+            }
+            let answer = alton_client::ask_once(
+                home,
+                Call::PreviewCommand {
+                    session: session.clone(),
+                    command: PreviewCommand::Act { kind, target, value, script },
+                },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
         LIST_ROLES => {
             let answer = alton_client::ask_once(home, Call::ListRoles { session: session.clone() })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
@@ -1822,6 +2031,10 @@ mod tests {
                 CANVAS_OPEN,
                 CANVAS_UPDATE,
                 CANVAS_READ,
+                PREVIEW_OPEN,
+                PREVIEW_INSPECT,
+                PREVIEW_CONSOLE,
+                PREVIEW_ACT,
                 WAIT,
                 LINK_GITHUB,
                 WATCH_PR,
@@ -2370,6 +2583,51 @@ mod tests {
         assert_eq!(auto_allow(&json!({ "name": "mcp__alton__stop_dev_server" })), Some("Stopping dev server\u{2026}"));
         assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__start_dev_server" })), None);
         assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__stop_dev_server" })), None);
+    }
+
+    #[test]
+    fn preview_tools_are_listed_and_gate_eval() {
+        let listed = tools();
+        let names: Vec<&str> = listed.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&PREVIEW_OPEN));
+        assert!(names.contains(&PREVIEW_INSPECT));
+        assert!(names.contains(&PREVIEW_CONSOLE));
+        assert!(names.contains(&PREVIEW_ACT));
+
+        assert_eq!(
+            auto_allow(&json!({ "name": "mcp__alton__preview_open" })),
+            Some("Opening live dev preview\u{2026}")
+        );
+        assert_eq!(
+            auto_allow(&json!({ "name": "mcp__alton__preview_inspect" })),
+            Some("Inspecting preview DOM\u{2026}")
+        );
+        assert_eq!(
+            auto_allow(&json!({ "name": "mcp__alton__preview_console" })),
+            Some("Reading preview console\u{2026}")
+        );
+        assert_eq!(
+            auto_allow(
+                &json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "click", "target": "@e1" } })
+            ),
+            Some("Interacting with preview\u{2026}")
+        );
+        assert_eq!(
+            auto_allow(
+                &json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "eval", "script": "1+1" } })
+            ),
+            None
+        );
+        assert_eq!(
+            auto_allow_read_only(&json!({ "name": "mcp__alton__preview_inspect" })),
+            Some("Inspecting preview DOM\u{2026}")
+        );
+        assert_eq!(
+            auto_allow_read_only(&json!({ "name": "mcp__alton__preview_console" })),
+            Some("Reading preview console\u{2026}")
+        );
+        assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__preview_open" })), None);
+        assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__alton__preview_act" })), None);
     }
 
     #[test]
