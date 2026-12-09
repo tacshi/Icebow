@@ -213,8 +213,10 @@ impl Host {
         batch(|| {
             if started_known {
                 self.starting.set(None);
+                self.chosen_used.set(true);
             }
             self.sessions.set(sessions);
+            self.sessions_heard.set(true);
         });
         if more {
             self.ask(Call::Settings {});
@@ -286,6 +288,9 @@ impl Host {
                     }
                 });
                 self.started_view.set(Some((session.clone(), seq)));
+                if known {
+                    self.chosen_used.set(true);
+                }
             }
             if follow {
                 self.open_as(Some(session));

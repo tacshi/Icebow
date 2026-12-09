@@ -534,8 +534,10 @@ pub(crate) struct Host {
     link: Signal<Link>,
     transport: Signal<Option<alton_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
+    sessions_heard: Signal<bool>,
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
+    chosen_used: Signal<bool>,
     agent: Signal<Option<String>>,
     branching: Signal<Option<Branching>>,
     branches: Signal<Option<Branches>>,
@@ -650,8 +652,10 @@ impl Host {
                 link: signal(Link::Connecting),
                 transport: signal(None),
                 sessions: signal(Vec::new()),
+                sessions_heard: signal(false),
                 projects: signal(Vec::new()),
                 chosen: signal(Vec::new()),
+                chosen_used: signal(false),
                 agent: signal(None),
                 branching: signal(None),
                 branches: signal(None),
@@ -791,8 +795,10 @@ impl Host {
 
     fn forget_sessions_and_drafts(&self) {
         self.sessions.set(Vec::new());
+        self.sessions_heard.set(false);
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
+        self.chosen_used.set(false);
         self.agent.set(None);
         self.branching.set(None);
         self.branches.set(None);
@@ -862,8 +868,11 @@ impl Host {
             let known = self.projects.get_untracked();
             let new = projects.iter().find(|project| !known.iter().any(|known| known.id == project.id));
             if let Some(new) = new {
-                self.chosen.update(|chosen| chosen.push(new.id.clone()));
-                self.adding.set(false);
+                batch(|| {
+                    self.chosen.update(|chosen| chosen.push(new.id.clone()));
+                    self.chosen_used.set(false);
+                    self.adding.set(false);
+                });
             }
         }
         self.chosen.update(|chosen| chosen.retain(|id| projects.iter().any(|project| project.id == *id)));
@@ -906,6 +915,17 @@ impl Host {
 
     pub(crate) fn connected(&self) -> bool {
         self.link.with(|link| *link == Link::Connected)
+    }
+
+    /// Whether this host has delivered its initial sessions snapshot.
+    pub(crate) fn sessions_heard(&self) -> bool {
+        self.sessions_heard.get()
+    }
+
+    /// Whether the chosen folder(s) were already used to start a session, so a fresh start page
+    /// should refresh to the latest used project.
+    pub(crate) fn chosen_used(&self) -> bool {
+        self.chosen_used.get()
     }
 
     pub(crate) fn has_host(&self) -> bool {

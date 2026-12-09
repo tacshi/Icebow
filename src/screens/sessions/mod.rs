@@ -1330,7 +1330,8 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     });
     let recent = computed(move || {
         let ranked = desk.recent_projects();
-        if settling.get() {
+        let unheard = desk.hosts().into_iter().any(|host| host.connected() && !host.sessions_heard());
+        if settling.get() || unheard {
             kept.borrow_mut().clear();
         }
         let shown = keep_order(&mut kept.borrow_mut(), ranked, |(host, project, _)| (host.key(), project.id.clone()));
@@ -1357,17 +1358,23 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             return;
         }
         let here = desk.current();
-        if !here.chose_none() {
+        if !here.chose_none() && !here.chosen_used() {
             return looked.set(true);
         }
         let list = recent.get();
-        if let Some((_, latest, _)) = list.iter().find(|(there, ..)| *there == here && there.connected()) {
-            looked.set(true);
-            let id = latest.id.clone();
-            untracked(|| here.work_in(&id));
-        } else if !here.connected()
-            && let Some((there, latest, _)) = list.into_iter().find(|(there, ..)| there.connected())
-        {
+        if here.connected() {
+            if !here.sessions_heard() {
+                return;
+            }
+            if let Some((_, latest, _)) = list.iter().find(|(there, ..)| *there == here) {
+                looked.set(true);
+                let id = latest.id.clone();
+                untracked(|| here.work_in(&id));
+            }
+        } else if let Some((there, latest, _)) = list.into_iter().find(|(there, ..)| there.connected()) {
+            if !there.sessions_heard() {
+                return;
+            }
             looked.set(true);
             untracked(|| desk.start_in(&there, &latest.id));
         }
@@ -1443,16 +1450,13 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             picked_tile_row(glyph_tile(Icon::Chat), "Just chat", chat_under, view().child(chat_key), folderless)
                 .accessibility_label("Just chat, no folder")
                 .on_press(choose_chat);
-        let pinned_row = dynamic(move || match pinned.get() {
-            Some(entry) => project(signal(entry).read_only()).into_element(),
-            None => view().into_element(),
-        });
+        let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));
         let rows = view()
             .gap_0p5()
             .child(just_chat)
             .child(view().px_2().py_0p5().child(rule()))
-            .child(pinned_row)
-            .child(each(move || recent.get(), key, move |known, _| project(known)));
+            .child(each(move || recent.get(), key, move |known, _| project(known)))
+            .child(pinned_row);
         let listed = listing_with(head, more, move || all() > RECENT, open_all, rows);
         let hint = desktop.then(|| note(shortcut_hint()).text_center().px_2p5());
         view().gap_3().child(listed).child(hint)
