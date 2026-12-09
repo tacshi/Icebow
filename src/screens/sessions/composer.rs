@@ -833,7 +833,7 @@ pub(super) fn role_route_pill(desk: Desk) -> impl IntoElement {
 }
 
 /// Dismissible inline offer bar above the Line when a resting session has high context
-/// utilization (>= 80%) or a large idle context window (>= 100k tokens, idle >= 5 min).
+/// utilization (>= 80%) or warning-level idle utilization (>= 70% and >= 100k tokens, idle >= 5 min).
 pub(super) fn context_nudge_pill(desk: Desk) -> impl IntoElement {
     let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
     let now = signal(nsh_core::time::unix_ms());

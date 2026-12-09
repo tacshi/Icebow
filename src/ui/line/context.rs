@@ -20,6 +20,7 @@ const RING_SIZE: f32 = 14.0;
 const WARN_PCT: u8 = 70;
 const HIGH_PCT: u8 = 88;
 const NUDGE_PCT: u8 = 80;
+const IDLE_NUDGE_PCT: u8 = WARN_PCT;
 const IDLE_NUDGE_TOKENS: u64 = 100_000;
 const IDLE_NUDGE_MS: u64 = 5 * 60 * 1000;
 
@@ -57,19 +58,18 @@ pub fn format_cost(cost_micro: u64, currency: Option<&str>) -> SharedString {
 }
 
 /// Returns a short, non-intrusive nudge reason when a resting session would benefit from
-/// compaction: either utilization reached 80%+ or a 100k+ token thread has been idle past
-/// typical prompt-cache TTL (5 minutes).
+/// compaction: either utilization reached 80%+ or warning-level utilization (70%+ and 100k+
+/// tokens) has been idle past typical prompt-cache TTL (5 minutes).
 pub fn context_nudge_reason(used: u64, size: u64, resting: bool, idle_ms: u64) -> Option<SharedString> {
     if !resting || used == 0 {
         return None;
     }
-    if let Some(pct) = (ContextUsage { used, size, ..ContextUsage::default() }).percent()
-        && pct >= NUDGE_PCT
-    {
+    let pct = (ContextUsage { used, size, ..ContextUsage::default() }).percent()?;
+    if pct >= NUDGE_PCT {
         return Some(format!("Context at {pct}%").into());
     }
-    if used >= IDLE_NUDGE_TOKENS && idle_ms >= IDLE_NUDGE_MS {
-        return Some(format!("{} tokens in an idle session", ContextUsage::format_tokens(used)).into());
+    if pct >= IDLE_NUDGE_PCT && used >= IDLE_NUDGE_TOKENS && idle_ms >= IDLE_NUDGE_MS {
+        return Some(format!("Context at {pct}% \u{00b7} idle").into());
     }
     None
 }
@@ -420,13 +420,32 @@ mod tests {
         assert_eq!(context_nudge_reason(140_000, 200_000, true, 10_000), None, "70% fresh session is quiet");
         assert_eq!(context_nudge_reason(168_000, 200_000, true, 10_000).as_deref(), Some("Context at 84%"));
         assert_eq!(
-            context_nudge_reason(118_000, 1_000_000, true, 6 * 60 * 1000).as_deref(),
-            Some("118k tokens in an idle session")
+            context_nudge_reason(204_000, 1_000_000, true, 10 * 60 * 1000),
+            None,
+            "low percentage on a large context window does not nudge even when idle"
         );
         assert_eq!(
-            context_nudge_reason(80_000, 1_000_000, true, 10 * 60 * 1000),
+            context_nudge_reason(118_000, 1_000_000, true, 6 * 60 * 1000),
             None,
-            "under 100k idle tokens does not nudge"
+            "12% of a 1M window does not nudge"
+        );
+        assert_eq!(
+            context_nudge_reason(204_000, 0, true, 10 * 60 * 1000),
+            None,
+            "unknown context window size does not nudge"
+        );
+        assert_eq!(
+            context_nudge_reason(140_000, 200_000, true, 6 * 60 * 1000).as_deref(),
+            Some("Context at 70% \u{00b7} idle")
+        );
+        assert_eq!(
+            context_nudge_reason(720_000, 1_000_000, true, 6 * 60 * 1000).as_deref(),
+            Some("Context at 72% \u{00b7} idle")
+        );
+        assert_eq!(
+            context_nudge_reason(48_000, 64_000, true, 10 * 60 * 1000),
+            None,
+            "under 100k idle tokens does not nudge below 80%"
         );
     }
 
