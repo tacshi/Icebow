@@ -6,7 +6,7 @@ use nsh_core::{prelude::*, time::unix_ms};
 use crate::{
     host::Host,
     timeline,
-    ui::{Icon, dialog_frame, listed as named_row, note, printout, row_button},
+    ui::{Icon, Ink, Type, dialog_frame, glyph_tile, ink, label, note, printout, row_button, tile_row},
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -109,24 +109,32 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                         move || task.with(|task| timeline::live(task) && task.can_stop),
                         move || {
                             let key = key.clone();
-                            row_button("Stop").on_press(move || {
+                            view().pr_2().child(row_button("Stop").on_press(move || {
                                 if let Some(session) = id() {
                                     host.command(Call::StopTask { session, task: key.clone() });
                                 }
-                            })
+                            }))
                         },
                     )
                 };
-                let row = named_row(Icon::Terminal, name, says, move || task.with(timeline::live), stop);
+                let live = move || task.with(timeline::live);
+                let under = label(says, Type::Micro).number_of_lines(1).style_with(move |s| {
+                    if live() {
+                        s.text_color(|| ink(Ink::Live))
+                    } else {
+                        s.text_color(|| nsh_base::theme().muted_foreground)
+                    }
+                });
                 let pick = {
                     let key = key.clone();
-                    crate::ui::pressable()
+                    tile_row(glyph_tile(Icon::Terminal), name, under, view())
+                        .px_2()
                         .accessibility_label(move || Some(SharedString::from(format!("Show what {} printed", name()))))
                         .on_press(move || host.look_at_task(Some(key.clone())))
-                        .child(row)
                 };
+                let head = view().flex_row().items_center().gap_2().mx(px(-8.0)).child(pick).child(stop);
                 let shown = when(chosen, move || printed(host, task));
-                view().child(pick).child(shown).into_element()
+                view().child(head).child(shown).into_element()
             };
             let body =
                 view().px(px(16.0)).pt_3().pb_1().gap_1().child(each(tasks, |task: &Task| task.id.clone(), task_row));

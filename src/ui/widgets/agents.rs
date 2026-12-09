@@ -118,6 +118,7 @@ pub fn agent_list<B: IntoElement + 'static>(
             .pl_3()
             .pr_2()
             .py_2p5()
+            .style_when(move || row().act.is_empty(), |s| s.pr_3())
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
