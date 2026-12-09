@@ -1496,8 +1496,11 @@ impl Sessions {
             self.busy(session, |busy| *busy = Busy::default());
         }
         let outcome = match did {
-            Did::Step(text) => self.record(session, Item::Step { text: text.clone(), moment: false }, Some(&text)),
-            Did::Moment(text) => self.record(session, Item::Step { text, moment: true }, None),
+            Did::Step { text, detail, update } => {
+                let says = (!update).then_some(text.as_str());
+                self.record(session, Item::Step { text: text.clone(), moment: false, detail }, says)
+            }
+            Did::Moment(text) => self.record(session, Item::Step { text, moment: true, detail: None }, None),
             Did::Said(text) => {
                 let text = self.pictures_kept(session, &text);
                 let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
@@ -1955,7 +1958,7 @@ impl Sessions {
     }
 
     pub(super) fn step(&self, session: &SessionId, text: &str) {
-        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: false }, Some(text));
+        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: false, detail: None }, Some(text));
     }
 
     pub(super) fn record_spawned(&self, session: &SessionId, item: Item) {
@@ -1966,7 +1969,7 @@ impl Sessions {
     }
 
     fn moment(&self, session: &SessionId, text: &str) {
-        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: true }, None);
+        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: true, detail: None }, None);
     }
 
     pub(self) fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {

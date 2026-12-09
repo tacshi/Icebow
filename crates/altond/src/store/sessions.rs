@@ -1220,7 +1220,7 @@ fn apply_request_answer(
         .plan
         .map(|text| Item::Proposal { text })
         .into_iter()
-        .chain([Item::Step { text: said.to_owned(), moment: true }])
+        .chain([Item::Step { text: said.to_owned(), moment: true, detail: None }])
         .collect();
     let last = tx.query_row(
         "UPDATE sessions SET state = ?2, request = ?3, says = ?4, updated_ms = ?5, items = items + ?6

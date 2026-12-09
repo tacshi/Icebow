@@ -975,6 +975,10 @@ fn opened_feed_live(
             },
             move |all, first| host.show_pictures(all, first, Some(id())),
             move |going: Going| {
+                if let Going::File(path) = going {
+                    desk.open_file_in_stage(host, &id(), path.as_ref());
+                    return;
+                }
                 if let Going::Canvas { producer, id: canvas_id } = going {
                     let scope = alton_proto::CanvasScope::Session { session: id() };
                     desk.stage().open(crate::stage::SurfaceId::canvas_scoped(

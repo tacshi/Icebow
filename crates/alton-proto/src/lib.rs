@@ -19,7 +19,8 @@ pub use canvas::{
     default_canvas_theme, merge_json_state, prepare_canvas_html, valid_canvas_slug,
 };
 pub use control::{
-    Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, Todo, TodoState,
+    Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
+    StepStatus, Todo, TodoState,
 };
 pub use device::{
     Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,

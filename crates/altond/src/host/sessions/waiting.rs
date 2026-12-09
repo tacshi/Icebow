@@ -224,8 +224,11 @@ impl Sessions {
     }
 
     fn go_on(self: &Arc<Self>, session: &SessionId, name: &str) -> Result<()> {
-        let said =
-            Item::Step { text: format!("{name} can work again, so this goes on where it stopped"), moment: true };
+        let said = Item::Step {
+            text: format!("{name} can work again, so this goes on where it stopped"),
+            moment: true,
+            detail: None,
+        };
         match self.again(session, said, 0, None) {
             Ok(_) => self.ask(session, GO_ON, Vec::new(), None, None),
             Err(_) => self.keep_paused(session, None),

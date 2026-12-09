@@ -856,7 +856,7 @@ fn now_ms() -> u64 {
 
 fn did_of(shown: shape::Shown) -> Did {
     match shown {
-        shape::Shown::Step(step) => Did::Step(step),
+        shape::Shown::Step { text, detail, update } => Did::Step { text, detail, update },
         shape::Shown::Moment(moment) => Did::Moment(moment),
         shape::Shown::Said(words) => Did::Said(words),
         shape::Shown::Picture(picture) => Did::Picture(picture),
@@ -1393,7 +1393,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if let Some(over) = opened.over {
             let told = if self.before.is_some() { ", told what came before" } else { " and remembers nothing of it" };
-            (self.did)(turn, Did::Step(format!("{over}{told}")));
+            (self.did)(turn, Did::Step { text: format!("{over}{told}"), detail: None, update: false });
         }
         (self.did)(turn, Did::Forks(opened.forks));
         if !opened.replayed.is_empty() {
@@ -1730,7 +1730,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             match guardian::review_read_only(params, &roots) {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
-                        (self.did)(self.last, Did::Step(format!("Read-only allowed: {summary}")));
+                        (self.did)(
+                            self.last,
+                            Did::Step { text: format!("Read-only allowed: {summary}"), detail: None, update: false },
+                        );
                         let outcome = json!({ "outcome": "selected", "optionId": yes });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
                         return wire(&mut self.session)?.send(reply).await;
@@ -1740,7 +1743,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     // Without a "reject once" of its own the request is cancelled: it must never
                     // fall through to the routines and Guardian that may allow it.
                     self.read_only_denied = Some(reason.clone());
-                    (self.did)(self.last, Did::Step(format!("Read-only blocked: {reason}")));
+                    (self.did)(
+                        self.last,
+                        Did::Step { text: format!("Read-only blocked: {reason}"), detail: None, update: false },
+                    );
                     let outcome = match shape::reject_once(params) {
                         Some(no) => json!({ "outcome": "selected", "optionId": no }),
                         None => json!({ "outcome": "cancelled" }),
@@ -1770,7 +1776,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             match guardian::review(params, &roots, self.start.classifier.as_ref()).await {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
-                        (self.did)(self.last, Did::Step(format!("Guardian allowed: {summary}")));
+                        (self.did)(
+                            self.last,
+                            Did::Step { text: format!("Guardian allowed: {summary}"), detail: None, update: false },
+                        );
                         let outcome = json!({ "outcome": "selected", "optionId": yes });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
                         return wire(&mut self.session)?.send(reply).await;
@@ -1778,7 +1787,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 guardian::Verdict::Deny(reason) => {
                     if let Some(no) = shape::reject_once(params) {
-                        (self.did)(self.last, Did::Step(format!("Guardian blocked: {reason}")));
+                        (self.did)(
+                            self.last,
+                            Did::Step { text: format!("Guardian blocked: {reason}"), detail: None, update: false },
+                        );
                         let outcome = json!({ "outcome": "selected", "optionId": no });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
                         return wire(&mut self.session)?.send(reply).await;
@@ -1917,7 +1929,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     ) {
                         EmptyPromptEnd::ContinueReadOnly(reason) => {
                             self.read_only_continuations += 1;
-                            (self.did)(turn, Did::Step("Continuing without blocked command".into()));
+                            (self.did)(
+                                turn,
+                                Did::Step {
+                                    text: "Continuing without blocked command".into(),
+                                    detail: None,
+                                    update: false,
+                                },
+                            );
                             self.follow.push_back(Said {
                                 turn,
                                 of: None,

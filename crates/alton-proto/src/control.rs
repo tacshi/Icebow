@@ -1087,6 +1087,82 @@ pub enum Answer {
     Error(String),
 }
 
+fn is_step_done(status: &StepStatus) -> bool {
+    *status == StepStatus::Done
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    #[default]
+    Done,
+    Running,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StepFile {
+    /// File path (absolute, `~/...`, or relative to the session's folders).
+    pub path: String,
+    /// Optional 1-based inclusive `(start, end)` line range (e.g. `(560, 630)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(u32, u32)>,
+}
+
+impl StepFile {
+    /// Address passed to `results.readFile` / `results.openFile`, preserving any line range.
+    pub fn target(&self) -> String {
+        match self.lines {
+            Some((start, end)) if start == end => format!("{}#L{start}", self.path),
+            Some((start, end)) => format!("{}#L{start}-L{end}", self.path),
+            None => self.path.clone(),
+        }
+    }
+}
+
+/// Optional structured details attached to an agent timeline step (command/output drawer and/or
+/// clickable file reference).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StepDetail {
+    /// Stable tool call id so later updates fold onto the same step in-place.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "is_step_done")]
+    pub status: StepStatus,
+    /// Shell command or tool query shown at the top of an expanded step drawer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Working directory where `command` ran, formatted compactly (`~/...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Bounded, ANSI-stripped command/tool output or diff preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Whether `output` was truncated to fit the storage budget.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
+    /// Exit code reported for a command step, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// File referenced by this step (clickable to open in Alton's file viewer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<StepFile>,
+}
+
+impl StepDetail {
+    pub fn is_expandable(&self) -> bool {
+        self.command.as_deref().is_some_and(|text| !text.trim().is_empty())
+            || self.output.as_deref().is_some_and(|text| !text.trim().is_empty())
+            || self.exit_code.is_some()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty() && self.status == StepStatus::Done && !self.is_expandable() && self.file.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum Item {
@@ -1094,6 +1170,8 @@ pub enum Item {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         moment: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<StepDetail>,
     },
     Withdrawn {
         held: String,
@@ -1346,15 +1424,31 @@ mod tests {
             session: SessionId("w1".into()),
             seq: Seq(2),
             at: 0,
-            item: Item::Step { text: "Reading".into(), moment: false },
+            item: Item::Step { text: "Reading".into(), moment: false, detail: None },
         };
         let json = json!({ "frame": "item", "session": "w1", "seq": 2, "item": "step", "text": "Reading" });
         assert_eq!(wire(&step), json);
         assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), step);
-        let attached = Item::Step { text: "Attached notes.txt".into(), moment: true };
+        let attached = Item::Step { text: "Attached notes.txt".into(), moment: true, detail: None };
         let json = json!({ "item": "step", "text": "Attached notes.txt", "moment": true });
         assert_eq!(serde_json::to_value(&attached).unwrap(), json);
         assert_eq!(serde_json::from_value::<Item>(json).unwrap(), attached);
+        let detailed = Item::Step {
+            text: "Find state.sqlite path usage".into(),
+            moment: false,
+            detail: Some(StepDetail {
+                id: "call_1".into(),
+                status: StepStatus::Done,
+                command: Some("rg -n state.sqlite src".into()),
+                cwd: Some("~/Alton".into()),
+                output: Some("src/main.rs:1:state.sqlite".into()),
+                cut: false,
+                exit_code: Some(0),
+                file: Some(StepFile { path: "src/main.rs".into(), lines: Some((10, 20)) }),
+            }),
+        };
+        let detailed_json = serde_json::to_value(&detailed).unwrap();
+        assert_eq!(serde_json::from_value::<Item>(detailed_json).unwrap(), detailed);
         let timed = json!({ "frame": "item", "session": "w1", "seq": 3, "at": 1700, "item": "step", "text": "Run" });
         let Frame::Item { at, .. } = serde_json::from_value::<Frame>(timed).unwrap() else { panic!("an item") };
         assert_eq!(at, 1700);

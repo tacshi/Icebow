@@ -15,6 +15,7 @@ mod notice;
 mod pictures;
 mod plugin_card;
 pub(super) mod prose;
+mod step;
 mod tile;
 pub(super) mod todos;
 pub(super) mod turn;

@@ -193,7 +193,7 @@ impl Sessions {
         self.tell(Change::Shell(event));
         if resume {
             let text = moment.unwrap_or_else(|| format!("Continued with {name}, told what came before"));
-            let said = Item::Step { text, moment: true };
+            let said = Item::Step { text, moment: true, detail: None };
             self.again(session, said, 0, None)?;
             self.ask(session, HANDOVER_GO_ON, Vec::new(), None, None)
         } else {
@@ -224,7 +224,7 @@ mod tests {
         let opening = Opening { text: "Support displaying this file".into(), files: Vec::new() };
         let conversation = vec![
             timed(1, said("Fix the flaky test")),
-            timed(2, Item::Step { text: "Ran the tests".into(), moment: false }),
+            timed(2, Item::Step { text: "Ran the tests".into(), moment: false, detail: None }),
             timed(3, Item::Note { text: "Looking at the race condition.".into() }),
             timed(4, Item::Message { text: "It was a race; fixed.".into(), turn: 1 }),
             timed(5, said("Now open a PR")),
@@ -300,8 +300,15 @@ mod tests {
         };
         let opening = Opening { text: "Support displaying this file of agy".into(), files: vec![file] };
         let conversation = vec![
-            timed(1, Item::Step { text: "Attached Pasted image.png".into(), moment: true }),
-            timed(2, Item::Step { text: "Went on with Antigravity, told what came before".into(), moment: true }),
+            timed(1, Item::Step { text: "Attached Pasted image.png".into(), moment: true, detail: None }),
+            timed(
+                2,
+                Item::Step {
+                    text: "Went on with Antigravity, told what came before".into(),
+                    moment: true,
+                    detail: None,
+                },
+            ),
             timed(3, said("continue")),
         ];
         let brief = told(&home, Some(opening), conversation, Some(3)).unwrap();

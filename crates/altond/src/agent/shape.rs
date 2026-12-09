@@ -2,12 +2,15 @@ use std::collections::HashMap;
 
 use alton_proto::{
     AgentCommand, AgentOption, Choice, ChoiceKind, CompactionStatus, CompactionTrigger, ContextUsage, OptionChoice,
-    Point, Request, Todo, TodoState,
+    Point, Request, StepDetail, StepFile, StepStatus, Todo, TodoState,
 };
 use serde_json::{Value, json};
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
+const MAX_STEP_OUTPUT: usize = 16 * 1024;
+const STEP_OUTPUT_HEAD: usize = 8 * 1024;
+const STEP_OUTPUT_TAIL: usize = 7 * 1024;
 const COMPACTING: &str = "Compacting context\u{2026}";
 const WRITING: &str = "Writing\u{2026}";
 const THINKING: &str = "Thinking\u{2026}";
@@ -15,7 +18,11 @@ const WORKING: &str = "Working\u{2026}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
-    Step(String),
+    Step {
+        text: String,
+        detail: Option<StepDetail>,
+        update: bool,
+    },
     Moment(String),
     Said(String),
     Picture(super::Picture),
@@ -26,8 +33,16 @@ pub(super) enum Shown {
     Busy(Option<String>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EmittedStep {
+    text: String,
+    detail: Option<StepDetail>,
+    update: bool,
+}
+
 #[derive(Default)]
 struct Call {
+    id: String,
     name: String,
     title: String,
     own: Option<String>,
@@ -39,6 +54,14 @@ struct Call {
     patches: bool,
     shown: bool,
     read: Option<String>,
+    file: Option<StepFile>,
+    command: Option<String>,
+    cwd: Option<String>,
+    output: String,
+    output_cut: bool,
+    exit_code: Option<i32>,
+    status: StepStatus,
+    last_emitted: Option<(String, Option<StepDetail>)>,
     pictured: usize,
     proposed: bool,
     /// Its place among the turn's calls, first 0.
@@ -438,6 +461,413 @@ fn changes_suffix(changes: Option<(usize, usize)>) -> String {
     }
 }
 
+fn strip_ansi(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    i += 1;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                }
+                b']' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        cleaned.push(ch);
+        i += ch.len_utf8();
+    }
+    let normalized = cleaned.replace("\r\n", "\n");
+    let mut out = String::with_capacity(normalized.len());
+    for (idx, part) in normalized.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed = part.trim_end_matches('\r');
+        let visible = trimmed.rsplit('\r').next().unwrap_or(trimmed);
+        out.push_str(visible);
+    }
+    out
+}
+
+fn cap_output(text: &str) -> (String, bool) {
+    let trimmed = text.trim_end_matches(['\n', '\r', ' ', '\t']);
+    if trimmed.len() <= MAX_STEP_OUTPUT {
+        return (trimmed.to_owned(), false);
+    }
+    let mut head_end = trimmed.floor_char_boundary(STEP_OUTPUT_HEAD.min(trimmed.len()));
+    if let Some(nl) = trimmed[..head_end].rfind('\n')
+        && head_end - nl <= 512
+    {
+        head_end = nl;
+    }
+    let tail_min = trimmed.len().saturating_sub(STEP_OUTPUT_TAIL);
+    let mut tail_start = trimmed.ceil_char_boundary(tail_min);
+    if let Some(nl) = trimmed[tail_start..].find('\n')
+        && nl <= 512
+    {
+        tail_start += nl + 1;
+    }
+    if tail_start <= head_end {
+        return (trimmed[..trimmed.floor_char_boundary(MAX_STEP_OUTPUT)].to_owned(), true);
+    }
+    let joined =
+        format!("{}\n\n\u{2026} (output truncated) \u{2026}\n\n{}", &trimmed[..head_end], &trimmed[tail_start..]);
+    (joined, true)
+}
+
+fn input_str<'a>(update: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for container in [&update["rawInput"], &update["args"]] {
+        for key in keys {
+            if let Some(value) = container[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn input_u32(update: &Value, keys: &[&str]) -> Option<u32> {
+    for container in [&update["rawInput"], &update["args"]] {
+        for key in keys {
+            if let Some(value) = container[key].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn call_command(update: &Value, verb: Option<&str>, kind: &str) -> Option<String> {
+    if let Some(cmd) = input_str(update, &["command", "CommandLine", "cmd", "script"]) {
+        return Some(cmd.to_owned());
+    }
+    if verb == Some("Search") {
+        let query = input_str(update, &["Query", "query", "pattern", "Pattern", "glob", "Glob", "regex"]);
+        let where_in = input_str(update, &["SearchPath", "DirectoryPath", "path", "Path"]);
+        return match (query, where_in) {
+            (Some(q), Some(p)) => Some(format!("{q} in {}", homely(p, crate::projects::home_dir().as_deref()))),
+            (Some(q), None) => Some(q.to_owned()),
+            (None, Some(p)) => Some(homely(p, crate::projects::home_dir().as_deref())),
+            (None, None) => None,
+        };
+    }
+    if kind == "fetch"
+        && let Some(url) = input_str(update, &["url", "Url", "URI", "uri", "query", "Query"])
+    {
+        return Some(url.to_owned());
+    }
+    None
+}
+
+fn call_cwd(update: &Value) -> Option<String> {
+    let raw = input_str(update, &["Cwd", "cwd", "workdir", "working_directory", "workingDirectory"])
+        .or_else(|| update["_meta"]["terminal_info"]["cwd"].as_str().map(str::trim).filter(|s| !s.is_empty()))?;
+    Some(homely(raw, crate::projects::home_dir().as_deref()))
+}
+
+fn call_lines(update: &Value) -> Option<(u32, u32)> {
+    let start = input_u32(update, &["StartLine", "start_line", "startLine"]);
+    let end = input_u32(update, &["EndLine", "end_line", "endLine"]);
+    if let Some(start) = start {
+        let end = end.unwrap_or(start);
+        return Some((start.min(end), start.max(end)));
+    }
+    let offset = input_u32(update, &["offset", "Offset"]);
+    let limit = input_u32(update, &["limit", "Limit"]);
+    match (offset, limit) {
+        (Some(offset), Some(limit)) => Some((offset, offset.saturating_add(limit.saturating_sub(1)))),
+        (Some(offset), None) => Some((offset, offset)),
+        (None, Some(limit)) => Some((1, limit)),
+        (None, None) => {
+            if let Some(line) = input_u32(update, &["line", "Line"]) {
+                return Some((line, line));
+            }
+            let loc_line = update["locations"]
+                .as_array()?
+                .iter()
+                .find_map(|loc| loc["line"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0))?;
+            Some((loc_line, loc_line))
+        }
+    }
+}
+
+fn call_file(update: &Value, name: &str, kind: &str, append: bool, writes: bool, patches: bool) -> Option<StepFile> {
+    if kind == "execute" {
+        return None;
+    }
+    let verb = file_verb(name, kind, append, writes, patches);
+    if matches!(verb, Some("Delete" | "Search")) {
+        return None;
+    }
+    let raw_path = input_str(update, &["file_path", "Path", "path", "filePath", "TargetFile", "AbsolutePath"])
+        .or_else(|| {
+            update["content"].as_array()?.iter().find_map(|part| {
+                (part["type"] == "diff")
+                    .then(|| part["path"].as_str().map(str::trim).filter(|p| !p.is_empty()))
+                    .flatten()
+            })
+        })
+        .or_else(|| {
+            verb.is_some().then(|| {
+                update["locations"]
+                    .as_array()?
+                    .iter()
+                    .find_map(|loc| loc["path"].as_str().map(str::trim).filter(|p| !p.is_empty()))
+            })?
+        })?;
+    let clean = raw_path.strip_prefix(r"\\?\").unwrap_or(raw_path).to_owned();
+    Some(StepFile { path: clean, lines: call_lines(update) })
+}
+
+fn format_diff_preview(old: &str, new: &str) -> String {
+    let old_lines = lines_of(old);
+    let new_lines = lines_of(new);
+    let prefix = old_lines.iter().zip(&new_lines).take_while(|(a, b)| a == b).count();
+    let old_mid = &old_lines[prefix..];
+    let new_mid = &new_lines[prefix..];
+    let suffix = old_mid.iter().rev().zip(new_mid.iter().rev()).take_while(|(a, b)| a == b).count();
+    let old_changed = &old_mid[..old_mid.len() - suffix];
+    let new_changed = &new_mid[..new_mid.len() - suffix];
+    let mut out = String::new();
+    let ctx_before = prefix.saturating_sub(2);
+    for line in &old_lines[ctx_before..prefix] {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in old_changed {
+        out.push_str("- ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in new_changed {
+        out.push_str("+ ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    let ctx_after_start = old_lines.len() - suffix;
+    let ctx_after_end = (ctx_after_start + 2).min(old_lines.len());
+    for line in &old_lines[ctx_after_start..ctx_after_end] {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.trim_end_matches('\n').to_owned()
+}
+
+fn diff_preview_from_input(update: &Value) -> Option<String> {
+    let input = &update["rawInput"];
+    for (list, old_key, new_key) in [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string")] {
+        if let Some(edits) = input[list].as_array().filter(|edits| !edits.is_empty()) {
+            let mut blocks = Vec::new();
+            for edit in edits {
+                if let (Some(old), Some(new)) = (edit[old_key].as_str(), edit[new_key].as_str()) {
+                    let preview = format_diff_preview(old, new);
+                    if !preview.is_empty() {
+                        blocks.push(preview);
+                    }
+                }
+            }
+            if !blocks.is_empty() {
+                return Some(blocks.join("\n\u{22ef}\n"));
+            }
+        }
+    }
+    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string")] {
+        if let (Some(old), Some(new)) = (input[old_key].as_str(), input[new_key].as_str()) {
+            let preview = format_diff_preview(old, new);
+            if !preview.is_empty() {
+                return Some(preview);
+            }
+        }
+    }
+    None
+}
+
+fn parse_exit_code_preamble(text: &str) -> (Option<i32>, &str) {
+    let Some(rest) = text.strip_prefix("Command exited with code ") else {
+        return (None, text);
+    };
+    let Some((code_str, after)) = rest.split_once('.') else {
+        return (None, text);
+    };
+    let Ok(code) = code_str.trim().parse::<i32>() else {
+        return (None, text);
+    };
+    let body = after.trim_start_matches(['\r', '\n']);
+    let body = body.strip_prefix("Command output:").map(|b| b.trim_start_matches(['\r', '\n'])).unwrap_or(body);
+    (Some(code), body)
+}
+
+enum OutputChunk {
+    Append(String),
+    Replace(String),
+}
+
+fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option<i32>) {
+    let meta = &update["_meta"];
+    let mut exit_code = meta["terminal_exit"]["exit_code"]
+        .as_i64()
+        .or_else(|| update["rawOutput"]["exitCode"].as_i64())
+        .or_else(|| update["rawOutput"]["exit_code"].as_i64())
+        .and_then(|code| i32::try_from(code).ok());
+
+    if let Some(delta) = meta["terminal_output_delta"]["data"].as_str()
+        && !delta.is_empty()
+    {
+        return (Some(OutputChunk::Append(strip_ansi(delta))), exit_code);
+    }
+    if let Some(full) = meta["terminal_output"]["data"].as_str()
+        && !full.is_empty()
+    {
+        return (Some(OutputChunk::Replace(strip_ansi(full))), exit_code);
+    }
+    if is_read {
+        return (None, exit_code);
+    }
+    if let Some(parts) = update["content"].as_array() {
+        let mut diffs = Vec::new();
+        let mut texts = Vec::new();
+        for part in parts {
+            if part["type"] == "diff"
+                && let Some(new) = part["newText"].as_str()
+            {
+                let old = part["oldText"].as_str().unwrap_or("");
+                let preview = format_diff_preview(old, new);
+                if !preview.is_empty() {
+                    diffs.push(preview);
+                }
+            } else if part["type"] == "content"
+                && part["content"]["type"] == "text"
+                && let Some(text) = part["content"]["text"].as_str()
+            {
+                texts.push(text);
+            } else if part["type"] == "text"
+                && let Some(text) = part["text"].as_str()
+            {
+                texts.push(text);
+            }
+        }
+        if !diffs.is_empty() {
+            return (Some(OutputChunk::Replace(diffs.join("\n\u{22ef}\n"))), exit_code);
+        }
+        if !texts.is_empty() {
+            let joined = texts.join("\n");
+            let cleaned = strip_ansi(&joined);
+            let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
+            if exit_code.is_none() {
+                exit_code = parsed_code;
+            }
+            if !body.trim().is_empty() {
+                return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
+            }
+        }
+    }
+    let raw = &update["rawOutput"];
+    if let Some(raw_str) = raw.as_str() {
+        let cleaned = strip_ansi(raw_str);
+        let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
+        if exit_code.is_none() {
+            exit_code = parsed_code;
+        }
+        if !body.trim().is_empty() {
+            return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
+        }
+    } else if raw.is_object() {
+        if let Some(output) = raw["output"].as_str().or_else(|| raw["text"].as_str()) {
+            let cleaned = strip_ansi(output);
+            let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
+            if exit_code.is_none() {
+                exit_code = parsed_code;
+            }
+            if !body.trim().is_empty() {
+                return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
+            }
+        }
+        let stdout = raw["stdout"].as_str().map(strip_ansi).unwrap_or_default();
+        let stderr = raw["stderr"].as_str().map(strip_ansi).unwrap_or_default();
+        match (!stdout.trim().is_empty(), !stderr.trim().is_empty()) {
+            (true, true) => {
+                let mut combined = stdout;
+                if !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&stderr);
+                return (Some(OutputChunk::Replace(combined)), exit_code);
+            }
+            (true, false) => return (Some(OutputChunk::Replace(stdout)), exit_code),
+            (false, true) => return (Some(OutputChunk::Replace(stderr)), exit_code),
+            (false, false) => {}
+        }
+    }
+    if let Some(preview) = diff_preview_from_input(update) {
+        return (Some(OutputChunk::Replace(preview)), exit_code);
+    }
+    (None, exit_code)
+}
+
+fn call_detail(call: &Call) -> Option<StepDetail> {
+    let command = call.command.clone().or_else(|| {
+        if call.kind != "execute" {
+            return None;
+        }
+        let title = call.title.trim();
+        let generic = title.is_empty()
+            || title.eq_ignore_ascii_case("terminal")
+            || title.eq_ignore_ascii_case("bash")
+            || title.eq_ignore_ascii_case("run_command")
+            || title.eq_ignore_ascii_case("manage_task");
+        (!generic).then(|| title.to_owned())
+    });
+    let (output, cut) = if call.output.trim().is_empty() {
+        (None, false)
+    } else {
+        let (capped, was_cut) = cap_output(&call.output);
+        (Some(capped), call.output_cut || was_cut)
+    };
+    let detail = StepDetail {
+        id: call.id.clone(),
+        status: call.status,
+        command,
+        cwd: call.cwd.clone(),
+        output,
+        cut,
+        exit_code: call.exit_code,
+        file: call.file.clone(),
+    };
+    if !detail.is_expandable() && detail.file.is_none() && detail.status == StepStatus::Done {
+        return None;
+    }
+    Some(detail)
+}
+
 fn step(call: &Call) -> Option<String> {
     let title = call.title.trim();
     if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
@@ -486,20 +916,24 @@ impl Turn {
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let step = self.step(update);
+        let new_step = step.as_ref().is_some_and(|s| !s.update);
         let compaction = self.compaction(update);
         let went_on = match kind {
             "tool_call" => true,
             "compaction_update" => update["status"] != "cancelled",
-            "plan" | "agent_thought_chunk" => step.is_some(),
+            "plan" | "agent_thought_chunk" => new_step,
             _ => false,
         };
         let said = if went_on { self.said() } else { None };
         let todos = self.todos(update);
         let proposal = self.proposal(update);
         let pictures = self.pictures(update);
-        let busy = self.busy(update, step.is_some());
+        let busy = self.busy(update, new_step);
         let noticed = notice(update).map(Shown::Moment);
-        let steps = step.map(Shown::Step).into_iter().chain(noticed);
+        let steps = step
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
+            .into_iter()
+            .chain(noticed);
         said.into_iter()
             .chain(todos)
             .chain(proposal)
@@ -649,7 +1083,7 @@ impl Turn {
         fresh
     }
 
-    fn step(&mut self, update: &Value) -> Option<String> {
+    fn step(&mut self, update: &Value) -> Option<EmittedStep> {
         match update["sessionUpdate"].as_str()? {
             "agent_message_chunk" => {
                 self.message.push(update["content"]["text"].as_str().unwrap_or(""));
@@ -666,7 +1100,7 @@ impl Turn {
                 self.thought.drain(..end);
                 (!name.is_empty() && name != self.thinking).then(|| {
                     self.thinking.clone_from(&name);
-                    name
+                    EmittedStep { text: name, detail: None, update: false }
                 })
             }
             "plan" => {
@@ -674,16 +1108,21 @@ impl Turn {
                 let doing = line(doing["content"].as_str()?, STEP);
                 (doing != self.doing && !doing.is_empty()).then(|| {
                     self.doing.clone_from(&doing);
-                    doing
+                    EmittedStep { text: doing, detail: None, update: false }
                 })
             }
             kind @ ("tool_call" | "tool_call_update") => {
                 let order = self.calls.len();
-                let call = self
-                    .calls
-                    .entry(update["toolCallId"].as_str()?.to_owned())
-                    .or_insert_with(|| Call { order, ..Call::default() });
-                call.ended |= matches!(update["status"].as_str(), Some("completed" | "failed"));
+                let id = update["toolCallId"].as_str()?;
+                let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call {
+                    id: id.to_owned(),
+                    order,
+                    ..Call::default()
+                });
+                let status_str = update["status"].as_str();
+                let terminal_exited = update["_meta"]["terminal_exit"].is_object();
+                let ended_now = matches!(status_str, Some("completed" | "failed")) || terminal_exited;
+                call.ended |= ended_now;
                 if call.own.is_none() {
                     call.own = super::tool::own(update).map(str::to_owned);
                 }
@@ -721,18 +1160,87 @@ impl Turn {
                 if let Some(read) = call_path(update) {
                     call.read = Some(read.to_owned());
                 }
+                let verb = file_verb(&call.name, &call.kind, call.append, call.writes, call.patches);
+                if let Some(cmd) = call_command(update, verb, &call.kind) {
+                    call.command = Some(cmd);
+                }
+                if let Some(cwd) = call_cwd(update) {
+                    call.cwd = Some(cwd);
+                }
+                if let Some(file) = call_file(update, &call.name, &call.kind, call.append, call.writes, call.patches) {
+                    match &mut call.file {
+                        Some(existing) => {
+                            existing.path = file.path;
+                            if file.lines.is_some() {
+                                existing.lines = file.lines;
+                            }
+                        }
+                        None => call.file = Some(file),
+                    }
+                }
+                let is_read = verb == Some("Read");
+                let (chunk, code) = extract_output(update, is_read);
+                if let Some(code) = code {
+                    call.exit_code = Some(code);
+                }
+                match chunk {
+                    Some(OutputChunk::Append(delta)) => {
+                        call.output.push_str(&delta);
+                        if call.output.len() > MAX_STEP_OUTPUT * 2 {
+                            let (capped, _) = cap_output(&call.output);
+                            call.output = capped;
+                            call.output_cut = true;
+                        }
+                    }
+                    Some(OutputChunk::Replace(full)) => {
+                        let (capped, cut) = cap_output(&full);
+                        call.output = capped;
+                        call.output_cut = cut;
+                    }
+                    None => {}
+                }
+                match status_str {
+                    Some("in_progress" | "pending") => call.status = StepStatus::Running,
+                    Some("failed") => call.status = StepStatus::Failed,
+                    Some("completed") => {
+                        call.status =
+                            if call.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                    }
+                    _ if terminal_exited => {
+                        call.status =
+                            if call.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                    }
+                    _ => {}
+                }
+
                 let named = update["title"].is_string()
                     && (kind == "tool_call_update"
                         || update["rawInput"].as_object().is_some_and(|input| !input.is_empty()));
                 let waits = kind == "tool_call_update" && call.kind == "execute" && call.purpose.is_none();
-                let going = matches!(update["status"].as_str(), Some("in_progress" | "completed" | "failed"));
+                let going = matches!(status_str, Some("in_progress" | "completed" | "failed"));
                 // A plan written for the person to review shows as itself, not as the file written.
                 call.shown |= proposed(update).is_some();
-                if call.shown || !(going || named && !waits) {
+                if call.shown {
+                    if !ended_now || call.last_emitted.is_none() {
+                        return None;
+                    }
+                    let text = step(call)?;
+                    let detail = call_detail(call);
+                    let next = (text.clone(), detail.clone());
+                    if call.last_emitted.as_ref() == Some(&next) {
+                        return None;
+                    }
+                    call.last_emitted = Some(next);
+                    return Some(EmittedStep { text, detail, update: true });
+                }
+                if !(going || named && !waits) {
                     return None;
                 }
                 call.shown = true;
-                step(call)
+                let text = step(call)?;
+                let detail = call_detail(call);
+                call.last_emitted = Some((text.clone(), detail.clone()));
+                Some(EmittedStep { text, detail, update: false })
             }
             _ => None,
         }
@@ -1250,6 +1758,20 @@ mod tests {
 
     use super::*;
 
+    fn plain_step(text: &str) -> Shown {
+        Shown::Step { text: text.to_owned(), detail: None, update: false }
+    }
+
+    fn new_step_texts(shown: &[Shown]) -> Vec<String> {
+        shown
+            .iter()
+            .filter_map(|item| match item {
+                Shown::Step { text, update: false, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn the_names_codex_gives_its_thoughts_are_steps_and_a_thought_with_none_is_not() {
         let mut turn = Turn::default();
@@ -1267,9 +1789,9 @@ mod tests {
             shown,
             vec![
                 Shown::Busy(Some(THINKING.to_owned())),
-                Shown::Step("Checking required guidance".to_owned()),
+                plain_step("Checking required guidance"),
                 Shown::Busy(None),
-                Shown::Step("Reading the docs".to_owned())
+                plain_step("Reading the docs")
             ]
         );
         assert!(turn.shown(&thought("I should read the file before I change it.")).is_empty());
@@ -1298,9 +1820,13 @@ mod tests {
         let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit", "rawInput": {}, "status": "pending" });
         assert_eq!(turn.step(&open), None);
         let named = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Edit calc.py", "rawInput": { "file_path": "/repo/calc.py" } });
-        assert_eq!(turn.step(&named).as_deref(), Some("Edit calc.py"));
+        let emitted = turn.step(&named).unwrap();
+        assert_eq!(emitted.text, "Edit calc.py");
+        assert!(!emitted.update);
         let more = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Edit calc.py", "status": "completed" });
-        assert_eq!(turn.step(&more), None);
+        let completed = turn.step(&more).unwrap();
+        assert!(completed.update);
+        assert_eq!(completed.detail.as_ref().map(|d| d.status), Some(StepStatus::Done));
     }
 
     #[test]
@@ -1313,7 +1839,12 @@ mod tests {
             json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update" }),
             json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update", "status": "completed" }),
         ];
-        let steps: Vec<String> = recorded.iter().filter_map(|update| turn.step(update)).collect();
+        let steps: Vec<String> = recorded
+            .iter()
+            .filter_map(|update| turn.step(update))
+            .filter(|emitted| !emitted.update)
+            .map(|emitted| emitted.text)
+            .collect();
         assert_eq!(steps, ["List files and show README and tides.csv"]);
     }
 
@@ -1325,10 +1856,10 @@ mod tests {
         let named = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "python3 -m unittest", "rawInput": { "command": "python3 -m unittest" } });
         assert_eq!(turn.step(&named), None);
         let going = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress" });
-        assert_eq!(turn.step(&going).as_deref(), Some("Run python3 -m unittest"));
+        assert_eq!(turn.step(&going).map(|s| s.text).as_deref(), Some("Run python3 -m unittest"));
         let long = format!("cargo test {}", "--package one ".repeat(20));
         let at_once = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": long, "kind": "execute", "rawInput": { "command": long } });
-        let shown = turn.step(&at_once).unwrap();
+        let shown = turn.step(&at_once).unwrap().text;
         assert!(
             shown.starts_with("Run cargo test --package one")
                 && shown.ends_with('…')
@@ -1341,7 +1872,7 @@ mod tests {
     fn a_picture_a_tool_gives_back_is_shown_once_with_the_file_it_was_read_from() {
         let mut turn = Turn::default();
         let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read shot.png", "kind": "read", "rawInput": { "file_path": "/code/out/shot.png" } });
-        assert_eq!(turn.shown(&read), [Shown::Step("Read shot.png".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&read)), ["Read shot.png"]);
         let image =
             json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
         let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [image] });
@@ -1417,7 +1948,7 @@ mod tests {
         let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Fetch", "kind": "fetch", "rawInput": {} });
         assert_eq!(turn.step(&open), None);
         let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
-        assert_eq!(turn.step(&done).as_deref(), Some("Fetch"));
+        assert_eq!(turn.step(&done).map(|s| s.text).as_deref(), Some("Fetch"));
         let search = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "ToolSearch", "kind": "other", "rawInput": {} });
         assert_eq!(turn.step(&search), None);
         let found = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed" });
@@ -1431,7 +1962,7 @@ mod tests {
             { "content": "Find every use of postcode", "status": "completed" },
             { "content": "Rename the field", "status": "in_progress" },
             { "content": "Run the tests", "status": "pending" } ] });
-        assert_eq!(turn.step(&plan).as_deref(), Some("Rename the field"));
+        assert_eq!(turn.step(&plan).map(|s| s.text).as_deref(), Some("Rename the field"));
         assert_eq!(turn.step(&plan), None);
     }
 
@@ -1454,7 +1985,7 @@ mod tests {
                 item("Run the tests", TodoState::Waiting),
             ])
         );
-        assert_eq!(shown[1], Shown::Step("Rename the field".to_owned()));
+        assert_eq!(shown[1], plain_step("Rename the field"));
         assert_eq!(turn.shown(&list("in_progress")), [], "the same list again shows nothing");
         let done = turn.shown(&list("completed"));
         assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done));
@@ -1483,7 +2014,7 @@ mod tests {
                     item("Create b.txt", TodoState::Going),
                     item("List the folder", TodoState::Waiting),
                 ]),
-                Shown::Step("Create b.txt".to_owned()),
+                plain_step("Create b.txt"),
             ]
         );
         assert_eq!(turn.shown(&call("tool_call_update", "completed", "in_progress")), []);
@@ -1505,16 +2036,12 @@ mod tests {
             |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
         assert_eq!(turn.shown(&says("I'll look at the tests first.")), [Shown::Busy(Some(WRITING.into()))]);
         let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read cart.spec.ts", "kind": "read", "rawInput": { "path": "cart.spec.ts" } });
-        assert_eq!(
-            turn.shown(&read),
-            [
-                Shown::Said("I'll look at the tests first.".into()),
-                Shown::Step("Read cart.spec.ts".into()),
-                Shown::Busy(None)
-            ]
-        );
+        let after_read = turn.shown(&read);
+        assert_eq!(after_read[0], Shown::Said("I'll look at the tests first.".into()));
+        assert_eq!(new_step_texts(&after_read), ["Read cart.spec.ts"]);
+        assert_eq!(after_read[2], Shown::Busy(None));
         let run = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Run it", "kind": "other", "rawInput": { "n": 50 } });
-        assert_eq!(turn.shown(&run), [Shown::Step("Run it".into())]);
+        assert_eq!(turn.shown(&run), [plain_step("Run it")]);
         turn.shown(&says("The timer was the cause. "));
         turn.shown(&says("It is fixed."));
         assert_eq!(turn.message(), "The timer was the cause. It is fixed.");
@@ -1577,7 +2104,7 @@ mod tests {
         let input = |command: &str, description: &str| json!({ "command": command, "description": description });
         let run = |id: &str, input: Value| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": input["command"], "kind": "execute", "status": "in_progress", "rawInput": input });
         let build = "Build the merged app and run its unit tests";
-        assert_eq!(turn.shown(&run("t1", input("cargo test -p alton", build))), [Shown::Step(build.into())]);
+        assert_eq!(new_step_texts(&turn.shown(&run("t1", input("cargo test -p alton", build)))), [build]);
         let named = json!({ "claudeCode": { "toolName": "mcp__alton__claim" } });
         let claim = |id: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "mcp__alton__claim", "kind": "other", "rawInput": { "what": "Alton's target folder" }, "_meta": named });
         turn.shown(&claim("t2"));
@@ -1587,8 +2114,8 @@ mod tests {
         turn.shown(&check);
         turn.shown(&claim("t4"));
         turn.shown(&ended("t4"));
-        assert_eq!(turn.shown(&ended("t1")), [Shown::Busy(Some("Waiting for cargo clippy to finish".into()))]);
-        assert_eq!(turn.shown(&ended("t3")), [Shown::Busy(Some(WORKING.into()))], "nothing runs any more");
+        assert!(turn.shown(&ended("t1")).contains(&Shown::Busy(Some("Waiting for cargo clippy to finish".into()))));
+        assert!(turn.shown(&ended("t3")).contains(&Shown::Busy(Some(WORKING.into()))), "nothing runs any more");
     }
 
     #[test]
@@ -1630,13 +2157,13 @@ mod tests {
         let call = |id: &str, name: &str, input: Value| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": name, "title": name, "kind": "execute", "status": "in_progress", "rawInput": input });
         let checked = call("t1", "manage_task", json!({ "Action": "status", "TaskId": "c/task-642" }));
         let checking = "Checked on a command it runs in the background";
-        assert!(turn.shown(&checked).contains(&Shown::Step(checking.into())));
+        assert_eq!(new_step_texts(&turn.shown(&checked)), [checking]);
         let stopped = call("t2", "manage_task", json!({ "Action": "kill", "TaskId": "c/task-642" }));
-        assert!(turn.shown(&stopped).contains(&Shown::Step("Stopped a command it ran in the background".into())));
+        assert_eq!(new_step_texts(&turn.shown(&stopped)), ["Stopped a command it ran in the background"]);
         let asked = call("t3", "ask_question", json!({ "questions": "[]" }));
-        assert!(!turn.shown(&asked).iter().any(|shown| matches!(shown, Shown::Step(_))));
+        assert!(!turn.shown(&asked).iter().any(|shown| matches!(shown, Shown::Step { .. })));
         let summed = call("t4", "run_command", json!({ "CommandLine": "ls -la", "toolSummary": "List the files" }));
-        assert!(turn.shown(&summed).contains(&Shown::Step("List the files".into())));
+        assert_eq!(new_step_texts(&turn.shown(&summed)), ["List the files"]);
     }
 
     #[test]
@@ -1667,10 +2194,7 @@ mod tests {
         assert_eq!(turn.ours("early", drawing), None);
         let call = |id: &str, title: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "other", "rawInput": { "title": "A circle" } });
         assert_eq!(turn.shown(&call("early", "Draw a picture")), [Shown::Busy(Some(drawing.into()))]);
-        assert_eq!(
-            turn.shown(&call("late", "Draw a picture")),
-            [Shown::Step("Draw a picture".into()), Shown::Busy(None)]
-        );
+        assert_eq!(turn.shown(&call("late", "Draw a picture")), [plain_step("Draw a picture"), Shown::Busy(None)]);
         assert_eq!(turn.ours("late", drawing).as_deref(), Some("Draw a picture"));
         turn.shown(&call("named", "mcp__alton__draw"));
         assert_eq!(turn.ours("named", drawing), None);
@@ -1944,7 +2468,7 @@ mod tests {
         let walkthrough = json!({ "sessionUpdate": "tool_call", "toolCallId": "call_9", "name": "write_file", "status": "completed",
             "kind": "edit", "title": "File walkthrough.md",
             "rawInput": { "ArtifactMetadata": { "RequestFeedback": false, "UserFacing": true }, "Content": "Done." } });
-        assert_eq!(Turn::default().shown(&walkthrough)[0], Shown::Step("Write walkthrough.md +1".to_owned()));
+        assert_eq!(new_step_texts(&Turn::default().shown(&walkthrough)), ["Write walkthrough.md +1"]);
     }
 
     #[test]
@@ -1953,9 +2477,13 @@ mod tests {
         let read = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "read_file",
             "status": "in_progress", "kind": "read", "title": "File scripts/publish.sh",
-            "rawInput": { "Path": "/repo/scripts/publish.sh" }
+            "rawInput": { "Path": "/repo/scripts/publish.sh", "StartLine": 10, "EndLine": 45 }
         });
-        assert_eq!(turn.shown(&read), [Shown::Step("Read scripts/publish.sh".to_owned())]);
+        let read_shown = turn.shown(&read);
+        assert_eq!(new_step_texts(&read_shown), ["Read scripts/publish.sh"]);
+        let Shown::Step { detail: Some(read_detail), .. } = &read_shown[0] else { panic!("step detail") };
+        assert_eq!(read_detail.file, Some(StepFile { path: "/repo/scripts/publish.sh".into(), lines: Some((10, 45)) }));
+        assert_eq!(read_detail.output, None);
 
         let edit = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "edit_file",
@@ -1966,7 +2494,12 @@ mod tests {
                 "Replacement": "fn main() {\n    new_one();\n    new_two();\n}\n"
             }
         });
-        assert_eq!(turn.shown(&edit), [Shown::Step("Edit src/main.rs +2 -1".to_owned())]);
+        let edit_shown = turn.shown(&edit);
+        assert_eq!(new_step_texts(&edit_shown), ["Edit src/main.rs +2 -1"]);
+        let Shown::Step { detail: Some(edit_detail), .. } = &edit_shown[0] else { panic!("step detail") };
+        assert_eq!(edit_detail.file, Some(StepFile { path: "/repo/src/main.rs".into(), lines: None }));
+        assert!(edit_detail.output.as_deref().unwrap_or_default().contains("-     old_line();"));
+        assert!(edit_detail.output.as_deref().unwrap_or_default().contains("+     new_one();"));
 
         let multi = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c3", "name": "edit_file",
@@ -1979,21 +2512,24 @@ mod tests {
                 ]
             }
         });
-        assert_eq!(turn.shown(&multi), [Shown::Step("Edit src/lib.rs +1 -1".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&multi)), ["Edit src/lib.rs +1 -1"]);
 
         let append = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "write_file",
             "status": "in_progress", "kind": "edit", "title": "File notes.md",
             "rawInput": { "Path": "/repo/notes.md", "Append": true, "Content": "line 1\nline 2\n" }
         });
-        assert_eq!(turn.shown(&append), [Shown::Step("Append notes.md +2".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&append)), ["Append notes.md +2"]);
 
         let delete = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c5", "name": "delete_file",
             "status": "in_progress", "kind": "delete", "title": "File old.rs",
             "rawInput": { "Path": "/repo/old.rs" }
         });
-        assert_eq!(turn.shown(&delete), [Shown::Step("Delete old.rs".to_owned())]);
+        let delete_shown = turn.shown(&delete);
+        assert_eq!(new_step_texts(&delete_shown), ["Delete old.rs"]);
+        let Shown::Step { detail: Some(delete_detail), .. } = &delete_shown[0] else { panic!("step detail") };
+        assert_eq!(delete_detail.file, None, "deleted files are not clickable");
 
         let diff_content = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c6", "name": "write_file",
@@ -2001,28 +2537,128 @@ mod tests {
             "rawInput": { "Path": "/repo/Cargo.toml", "Overwrite": true, "Content": "a\nb\nc\n" },
             "content": [{ "type": "diff", "path": "Cargo.toml", "oldText": "a\nold\nc\n", "newText": "a\nb\nc\n" }]
         });
-        assert_eq!(turn.shown(&diff_content), [Shown::Step("Write Cargo.toml +1 -1".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&diff_content)), ["Write Cargo.toml +1 -1"]);
 
         let bare_file = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c7", "name": "edit_file",
             "status": "in_progress", "kind": "edit", "title": "File",
             "rawInput": { "Path": "/repo/src/a.rs" }
         });
-        assert_eq!(turn.shown(&bare_file), [Shown::Step("Edit /repo/src/a.rs".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&bare_file)), ["Edit /repo/src/a.rs"]);
 
         let unnamed_write = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c8",
             "status": "in_progress", "kind": "edit", "title": "File out.txt",
             "rawInput": { "path": "/repo/out.txt", "content": "one\ntwo\n" }
         });
-        assert_eq!(turn.shown(&unnamed_write), [Shown::Step("Write out.txt +2".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&unnamed_write)), ["Write out.txt +2"]);
 
         let inferred_patch = json!({
             "sessionUpdate": "tool_call", "toolCallId": "c9",
             "status": "in_progress", "kind": "other", "title": "File src/x.rs",
             "rawInput": { "file_path": "/repo/src/x.rs", "old_string": "a\n", "new_string": "b\n" }
         });
-        assert_eq!(turn.shown(&inferred_patch), [Shown::Step("Edit src/x.rs +1 -1".to_owned())]);
+        assert_eq!(new_step_texts(&turn.shown(&inferred_patch)), ["Edit src/x.rs +1 -1"]);
+    }
+
+    #[test]
+    fn command_steps_capture_command_cwd_ansi_stripped_output_and_exit_code_on_completion() {
+        let mut turn = Turn::default();
+        let start = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cmd_1",
+            "name": "run_command",
+            "kind": "execute",
+            "status": "in_progress",
+            "title": "rg -n state.sqlite crates/altond/src",
+            "rawInput": {
+                "CommandLine": "rg -n state.sqlite crates/altond/src",
+                "Cwd": "/repo/Alton",
+                "toolSummary": "Find state.sqlite path usage"
+            }
+        });
+        let first = turn.shown(&start);
+        let Shown::Step { text, detail: Some(detail), update } = &first[0] else { panic!("initial step") };
+        assert_eq!(text, "Find state.sqlite path usage");
+        assert!(!update);
+        assert_eq!(detail.id, "cmd_1");
+        assert_eq!(detail.status, StepStatus::Running);
+        assert_eq!(detail.command.as_deref(), Some("rg -n state.sqlite crates/altond/src"));
+        assert_eq!(detail.cwd.as_deref(), Some("/repo/Alton"));
+        assert_eq!(detail.output, None);
+
+        let delta = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "cmd_1",
+            "_meta": {
+                "terminal_output_delta": { "terminal_id": "cmd_1", "data": "\x1b[32mcrates/altond/src/store/mod.rs\x1b[0m:6:state.sqlite\r\n" }
+            }
+        });
+        assert!(turn.shown(&delta).is_empty(), "streaming deltas accumulate without spamming timeline items");
+
+        let done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "cmd_1",
+            "status": "completed",
+            "_meta": { "terminal_exit": { "terminal_id": "cmd_1", "exit_code": 0 } }
+        });
+        let finished = turn.shown(&done);
+        let Shown::Step { text, detail: Some(detail), update } = &finished[0] else { panic!("updated step") };
+        assert_eq!(text, "Find state.sqlite path usage");
+        assert!(update);
+        assert_eq!(detail.id, "cmd_1");
+        assert_eq!(detail.status, StepStatus::Done);
+        assert_eq!(detail.exit_code, Some(0));
+        assert_eq!(detail.output.as_deref(), Some("crates/altond/src/store/mod.rs:6:state.sqlite"));
+
+        // Non-zero exit code parsed from rawOutput preamble marks the step Failed.
+        let agy_fail = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cmd_2",
+            "name": "run_command",
+            "kind": "execute",
+            "status": "completed",
+            "title": "cargo test",
+            "rawInput": { "CommandLine": "cargo test", "toolSummary": "Run tests" },
+            "rawOutput": "Command exited with code 101.\n\nCommand output:\nerror[E0425]: cannot find value"
+        });
+        let failed = turn.shown(&agy_fail);
+        let Shown::Step { detail: Some(detail), .. } = &failed[0] else { panic!("failed step") };
+        assert_eq!(detail.status, StepStatus::Failed);
+        assert_eq!(detail.exit_code, Some(101));
+        assert_eq!(detail.output.as_deref(), Some("error[E0425]: cannot find value"));
+    }
+
+    #[test]
+    fn claude_read_offset_and_limit_produce_file_line_range_without_storing_file_body() {
+        let mut turn = Turn::default();
+        let read = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "r1",
+            "name": "Read",
+            "kind": "read",
+            "status": "completed",
+            "title": "Read crates/altond/src/store/tests.rs",
+            "rawInput": { "file_path": "/repo/crates/altond/src/store/tests.rs", "offset": 560, "limit": 71 },
+            "content": [{ "type": "content", "content": { "type": "text", "text": "huge file contents..." } }]
+        });
+        let shown = turn.shown(&read);
+        let Shown::Step { detail: Some(detail), .. } = &shown[0] else { panic!("read step") };
+        assert_eq!(
+            detail.file,
+            Some(StepFile { path: "/repo/crates/altond/src/store/tests.rs".into(), lines: Some((560, 630)) })
+        );
+        assert_eq!(detail.output, None);
+    }
+
+    #[test]
+    fn cap_output_preserves_head_and_tail_when_over_budget() {
+        let big = format!("HEAD_MARKER\n{}\nTAIL_MARKER", "x".repeat(MAX_STEP_OUTPUT + 2048));
+        let (capped, cut) = cap_output(&big);
+        assert!(cut);
+        assert!(capped.starts_with("HEAD_MARKER"));
+        assert!(capped.ends_with("TAIL_MARKER"));
+        assert!(capped.contains("output truncated"));
     }
 
     #[test]

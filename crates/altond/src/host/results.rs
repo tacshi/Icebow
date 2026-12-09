@@ -99,16 +99,15 @@ fn resolve_readable(
     if clean.is_empty() {
         return None;
     }
-    let candidate = if let Some(path) = attached::path_at(clean) {
-        path
+    let file = if let Some(path) = attached::path_at(clean) {
+        path.canonicalize().ok().filter(|file| file.is_file())?
     } else if let Some(rest) = clean.strip_prefix("~/") {
-        user_home?.join(rest)
+        user_home?.join(rest).canonicalize().ok().filter(|file| file.is_file())?
     } else if clean.contains("://") {
         return None;
     } else {
-        folders.first()?.join(clean)
+        folders.iter().find_map(|folder| folder.join(clean).canonicalize().ok().filter(|file| file.is_file()))?
     };
-    let file = candidate.canonicalize().ok().filter(|file| file.is_file())?;
     if let Some((folder, file)) = folders.iter().find_map(|folder| {
         let folder = folder.canonicalize().ok()?;
         file.starts_with(&folder).then(|| (folder, file.clone()))
