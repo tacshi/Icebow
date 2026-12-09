@@ -2,6 +2,7 @@
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
 mod brought;
+mod canvas_share;
 mod canvases;
 mod compact;
 mod dev_servers;

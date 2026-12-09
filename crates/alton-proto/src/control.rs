@@ -519,6 +519,18 @@ pub enum Call {
         producer: String,
         id: String,
     },
+    /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `wrangler deploy --temporary`.
+    #[serde(rename = "canvas.share")]
+    CanvasShare {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default = "default_canvas_producer")]
+        producer: String,
+        id: String,
+        /// Current UI theme token map (`dark`, `bg`, `fg`, ...) baked into the exported snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme: Option<Value>,
+    },
     #[serde(rename = "preview.command")]
     PreviewCommand { session: SessionId, command: PreviewCommand },
     #[serde(rename = "preview.reply")]

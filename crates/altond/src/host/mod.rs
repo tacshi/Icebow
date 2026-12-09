@@ -621,6 +621,9 @@ impl Host {
                 sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
             }
             Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
+            Call::CanvasShare { session, producer, id, theme } => {
+                sessions.canvas_share(session.as_ref(), &producer, &id, theme).await
+            }
             Call::PreviewCommand { session, command } => {
                 if matches!(command, alton_proto::PreviewCommand::Open { .. } | alton_proto::PreviewCommand::Act { .. })
                 {

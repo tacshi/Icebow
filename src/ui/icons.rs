@@ -98,6 +98,7 @@ pub enum Icon {
     Archive,
     Globe,
     Crosshair,
+    Share,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -345,6 +346,9 @@ impl Icon {
             Icon::Crosshair => {
                 r#"<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>"#
             }
+            Icon::Share => {
+                r#"<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" x2="12" y1="2" y2="15"/>"#
+            }
         }
     }
 
@@ -475,6 +479,12 @@ mod tests {
         assert_ne!(Icon::Plugin, Icon::Command);
         assert_ne!(Icon::Plugin.body(), Icon::Command.body());
         let drawing = nsh_core::svg::drawing(&Icon::Plugin.bar_symbol()).expect("valid plugin icon SVG");
+        assert!(!drawing.ops.is_empty());
+    }
+
+    #[test]
+    fn share_icon_draws_cleanly() {
+        let drawing = nsh_core::svg::drawing(&Icon::Share.bar_symbol()).expect("valid share icon SVG");
         assert!(!drawing.ops.is_empty());
     }
 }
