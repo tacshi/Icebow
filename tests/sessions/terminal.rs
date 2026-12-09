@@ -428,3 +428,61 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
     phone.wait_for_within("text:/^a\\/b$/", GONE * 10)?;
     Ok(())
 }
+
+#[test]
+fn on_a_phone_the_terminal_keeps_the_latest_line_above_the_keyboard_and_scrolls_to_it_on_input() -> Result<(), String> {
+    let bench = Bench::new("phone-terminal-keyboard");
+    let _host = bench.host(5);
+    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+    config.viewport = Size::new(Points(393.0), Points(852.0));
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.environment.idiom = nsh_core::platform::Idiom::Phone;
+    config.environment.safe_area =
+        nsh_core::geometry::Edges { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let mut phone = Headless::start(config).unwrap();
+    phone.wait_for("Nothing here yet")?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    // Print enough output to overflow the viewport before the keyboard rises.
+    type_keys(&mut phone, "seq 1 60; echo firstmarker\n")?;
+    phone.wait_for("text:/^firstmarker$/")?;
+
+    // Raise the software keyboard: the terminal shrinks above it and keeps the latest line visible,
+    // while the hidden input sink stays at the top of the terminal clear of the keyboard.
+    let keyboard_top = 852.0 - 301.0;
+    phone.set_environment("keyboard-up", |env: &mut nsh_core::platform::Environment| {
+        env.keyboard_height = Points(301.0);
+        env.keyboard_duration = 250.0;
+    })?;
+    phone.wait(Duration::from_millis(200))?;
+
+    let term = phone.screen().layout("id:terminal")?.ok_or("terminal is not laid out")?;
+    let term_bottom = term.bounds.origin.y.0 + term.bounds.size.height.0;
+    assert!(term_bottom <= keyboard_top + 0.5, "terminal must stop above the keyboard ({keyboard_top}pt): {term:?}");
+    let sink = phone.screen().layout("label:/^Terminal$/")?;
+    if let Some(sink) = sink {
+        let sink_bottom = sink.bounds.origin.y.0 + sink.bounds.size.height.0;
+        assert!(
+            sink_bottom < keyboard_top - 12.0,
+            "hidden terminal input must stay clear of the keyboard so iOS does not pan the root: {sink:?}"
+        );
+    }
+    let first = phone.screen().layout("text:/^firstmarker$/")?.ok_or("firstmarker not laid out")?;
+    assert!(
+        !first.clipped && first.bounds.origin.y.0 + first.bounds.size.height.0 <= keyboard_top + 0.5,
+        "latest line must remain visible above the keyboard after keyboard opens: {first:?}"
+    );
+
+    // Additional output while the keyboard is up keeps following the latest line above the keyboard.
+    type_keys(&mut phone, "seq 61 120; echo secondmarker\n")?;
+    phone.wait_for("text:/^secondmarker$/")?;
+    let second = phone.screen().layout("text:/^secondmarker$/")?.ok_or("secondmarker not laid out")?;
+    assert!(
+        !second.clipped && second.bounds.origin.y.0 + second.bounds.size.height.0 <= keyboard_top + 0.5,
+        "new latest line must be visible above the keyboard: {second:?}"
+    );
+    Ok(())
+}
