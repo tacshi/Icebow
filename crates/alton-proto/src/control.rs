@@ -639,7 +639,10 @@ pub enum Call {
         wait: u64,
     },
     #[serde(rename = "errands.computers")]
-    Survey {},
+    Survey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<String>,
+    },
     #[serde(rename = "errands.agents")]
     ListAgents {
         #[serde(default)]
@@ -728,6 +731,9 @@ pub enum Call {
     StopJob { job: JobId },
     #[serde(rename = "jobs.files")]
     JobFiles { job: JobId },
+    /// Lists active agentless background jobs on this host (`jobs.list`).
+    #[serde(rename = "jobs.list")]
+    ListJobs {},
     #[serde(rename = "screen.look")]
     Look {
         #[serde(default)]
@@ -1526,5 +1532,21 @@ mod tests {
         let encoded = wire(&files);
         assert_eq!(encoded["method"], "jobs.files");
         assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), files);
+
+        let list_jobs = Frame::Req { id: 45, call: Call::ListJobs {} };
+        let encoded = wire(&list_jobs);
+        assert_eq!(encoded["method"], "jobs.list");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), list_jobs);
+
+        let legacy_survey = json!({ "frame": "req", "id": 46, "method": "errands.computers", "params": {} });
+        assert_eq!(
+            serde_json::from_value::<Frame>(legacy_survey).unwrap(),
+            Frame::Req { id: 46, call: Call::Survey { computer: None } }
+        );
+        let targeted_survey = Frame::Req { id: 47, call: Call::Survey { computer: Some("Studio PC".into()) } };
+        let encoded = wire(&targeted_survey);
+        assert_eq!(encoded["method"], "errands.computers");
+        assert_eq!(encoded["params"]["computer"], "Studio PC");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), targeted_survey);
     }
 }
