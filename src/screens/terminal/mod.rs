@@ -6,6 +6,7 @@ use nsh_core::{element::desktop::MenuItem, keymap::When, platform::Os, prelude::
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
+mod keys;
 
 use crate::{
     desk::Desk,
@@ -604,6 +605,7 @@ fn shell_view(
     shells: Shells,
     id: TerminalId,
     slot: ReadSignal<Slot>,
+    modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let view_of = component_ref::<nsh_base::Terminal>();
@@ -687,7 +689,16 @@ fn shell_view(
                 .leaves_on_escape(true)
                 .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
                 .on_data(move |data: &SharedString| {
-                    if !shells.shell(&typing).is_some_and(|shell| shell.agent) {
+                    if shells.shell(&typing).is_some_and(|shell| shell.agent) {
+                        return;
+                    }
+                    let armed = modifiers.get_untracked();
+                    if !armed.is_empty() {
+                        let data = keys::apply_modifiers(data, armed);
+                        modifiers.set(keys::Modifiers::default());
+                        shells.typed(&typing, &data);
+                        shells.clear_input(&typing);
+                    } else {
                         shells.typed(&typing, data);
                     }
                 })
@@ -707,6 +718,7 @@ fn pane(
     shells: Shells,
     slot: ReadSignal<Slot>,
     room: Signal<Size<Points>>,
+    modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let rect = move || slot.get().rect;
@@ -726,10 +738,12 @@ fn pane(
     view()
         .group()
         .absolute()
-        .left(move || px(rect().x * width() + inset()))
-        .top(move || px(rect().y * height() + inset()))
-        .w(move || px((rect().w * width() - inset() * 2.0).max(0.0)))
-        .h(move || px((rect().h * height() - inset() * 2.0).max(0.0)))
+        .left(move || if framed() { Length::from(px(rect().x * width() + inset())) } else { Length::from(px(0.0)) })
+        .top(move || if framed() { Length::from(px(rect().y * height() + inset())) } else { Length::from(px(0.0)) })
+        .right(move || if framed() { auto() } else { Length::from(px(0.0)) })
+        .bottom(move || if framed() { auto() } else { Length::from(px(0.0)) })
+        .w(move || if framed() { Length::from(px((rect().w * width() - inset() * 2.0).max(0.0))) } else { auto() })
+        .h(move || if framed() { Length::from(px((rect().h * height() - inset() * 2.0).max(0.0))) } else { auto() })
         .overflow_hidden()
         .bg(|| theme().background)
         .style_when(move || !slot.get().shown, |s| s.hidden())
@@ -740,7 +754,7 @@ fn pane(
         .child(dynamic(move || match shell.get() {
             Some(id) => {
                 let on_quote = on_quote.clone();
-                untracked(|| shell_view(stage, shells, id, slot, on_quote).into_element())
+                untracked(|| shell_view(stage, shells, id, slot, modifiers, on_quote).into_element())
             }
             None => untracked(|| waiting_view(shells, slot).into_element()),
         }))
@@ -826,10 +840,16 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
 
 fn body(stage: Stage, shells: Shells, on_quote: Rc<dyn Fn(Quote)>) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
+    let modifiers = signal(keys::Modifiers::default());
+    effect(move || {
+        let _ = shells.focused_pane();
+        let _ = shells.is_visible();
+        modifiers.set(keys::Modifiers::default());
+    });
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
     let has_splits = move || !dividers().is_empty();
-    view()
+    let panes_area = view()
         .flex_1()
         .min_h(px(0.0))
         .relative()
@@ -839,8 +859,15 @@ fn body(stage: Stage, shells: Shells, on_quote: Rc<dyn Fn(Quote)>) -> impl IntoE
                 room.set(bounds.size);
             }
         })
-        .child(each(slots, |slot: &Slot| slot.pane, move |slot, _| pane(stage, shells, slot, room, on_quote.clone())))
-        .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)))
+        .child(each(
+            slots,
+            |slot: &Slot| slot.pane,
+            move |slot, _| pane(stage, shells, slot, room, modifiers, on_quote.clone()),
+        ))
+        .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)));
+    let mobile_keys =
+        (!is_desktop()).then(|| when(move || !shells.focused_is_agent(), move || keys::bar(shells, modifiers)));
+    view().flex_1().min_h(px(0.0)).child(panes_area).child(mobile_keys)
 }
 
 /// Terminal registered as a built-in [`Surface`] inside the Right Stage.

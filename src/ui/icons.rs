@@ -26,6 +26,10 @@ pub enum Icon {
     Close,
     ChevronRight,
     ChevronLeft,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
     Back,
     External,
     Phone,
@@ -163,6 +167,10 @@ impl Icon {
             Icon::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
             Icon::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
             Icon::ChevronLeft => r#"<path d="m15 18-6-6 6-6"/>"#,
+            Icon::ArrowUp => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
+            Icon::ArrowDown => r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#,
+            Icon::ArrowLeft => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
+            Icon::ArrowRight => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
             Icon::Back => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
             Icon::Home => {
                 r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
@@ -444,8 +452,14 @@ mod tests {
         let right_foot = rgba_at(19, 19);
         assert!(crown[3] > 200 && crown[0] > 200 && crown[1] > 160, "arch crown should be opaque yellow: {crown:?}");
         assert!(left_mid[3] > 200 && left_mid[1] > left_mid[0], "left shoulder should carry green glow: {left_mid:?}");
-        assert!(right_mid[3] > 200 && right_mid[0] > right_mid[1], "right shoulder should carry red glow: {right_mid:?}");
-        assert!(right_foot[3] > 200 && right_foot[2] > right_foot[0], "lower foot should carry blue base: {right_foot:?}");
+        assert!(
+            right_mid[3] > 200 && right_mid[0] > right_mid[1],
+            "right shoulder should carry red glow: {right_mid:?}"
+        );
+        assert!(
+            right_foot[3] > 200 && right_foot[2] > right_foot[0],
+            "lower foot should carry blue base: {right_foot:?}"
+        );
     }
 
     #[test]

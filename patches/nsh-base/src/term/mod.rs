@@ -174,6 +174,7 @@ struct Term {
     rev: Signal<u64>,
     cx: Scope<TerminalEvent>,
     sink: ElementRef,
+    rows: ElementRef,
     focused: Signal<bool>,
     /// What an input method is composing in the hidden input (empty
     /// before it shows any text), `None` when nothing is: drawn at the
@@ -346,6 +347,15 @@ impl Term {
         }
     }
 
+    fn send_input(&self, data: &str) {
+        if !data.is_empty() {
+            if !self.emu.borrow().modes().alternate_screen {
+                self.rows.scroll_to_end(false);
+            }
+            self.send(data);
+        }
+    }
+
     /// A layout gave the cells `size`. The first one applies at once;
     /// later ones wait until the size has held [`RESIZE_SETTLE`], so a drag
     /// (a split's handle, a window's edge) neither re-wraps the emulator
@@ -405,7 +415,7 @@ impl Term {
             sink.live = live;
             sink.changed(text)
         };
-        self.send(&typed);
+        self.send_input(&typed);
     }
 
     /// An input method's composition in the hidden input started, changed
@@ -420,7 +430,7 @@ impl Term {
             sink.live = live;
             sink.composed(c.composing)
         };
-        self.send(&typed);
+        self.send_input(&typed);
     }
 
     /// Empties the hidden input after a line was sent: a phone's keyboard
@@ -446,15 +456,15 @@ impl Term {
             sink.sent.is_empty() && !sink.composing
         };
         if key == "Backspace" && empty {
-            self.send(&BACKSPACE.to_string());
+            self.send_input(&BACKSPACE.to_string());
         }
     }
 
     fn paste(&self, text: &str) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         match self.emu.borrow().modes().bracketed_paste {
-            true => self.send(&format!("\x1b[200~{text}\x1b[201~")),
-            false => self.send(&text),
+            true => self.send_input(&format!("\x1b[200~{text}\x1b[201~")),
+            false => self.send_input(&text),
         }
     }
 
@@ -483,7 +493,7 @@ impl Term {
                             return;
                         }
                         let data = bytes.encode(modes);
-                        term.send(&data);
+                        term.send_input(&data);
                         if data == "\r" {
                             term.clear_input();
                         }
@@ -545,6 +555,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         rev: signal(0),
         cx,
         sink: element_ref(),
+        rows: element_ref(),
         focused: signal(false),
         composition: signal(None),
         rows_frame: signal(Bounds::default()),
@@ -572,7 +583,9 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     let rows = virtual_list(count, move |at| {
         row(row_term.clone(), props, font, cell_width, at)
     })
+    .element_ref(&term.rows)
     .alignment(ListAlignment::Bottom)
+    .follow_end(move || props.line_height.get() * 2.0)
     .estimated_item_size(props.line_height.get_untracked())
     // A tap on the lines reaches the press that focuses the sink, while
     // the keyboard shows for another input or for the terminal itself: a
@@ -1072,19 +1085,28 @@ fn sink(
     );
     // The cursor's cell in the terminal's points: the rows end at the
     // bottom of their frame (the list follows the end), what is left of a
-    // row's height above them.
+    // row's height above them. On touch devices the software keyboard and its
+    // candidate bar are docked at the bottom of the screen rather than at the
+    // input's rect, so keeping the hidden sink at the top-left of the terminal
+    // avoids spurious keyboard-avoidance panning while the viewport resizes.
+    let desktop = is_desktop();
     let place = {
         let term = term.clone();
         computed(move || {
+            if !desktop {
+                return point(Points::ZERO, Points::ZERO);
+            }
             term.rev.get();
             let at = term.emu.borrow().cursor_position();
             let frame = term.rows_frame.get();
             let lh = props.line_height.get();
             let rows = term.size.get().unwrap_or_default().rows as f32;
             let above = (frame.size.height - lh * rows).max(Points(0.0));
+            let max_x = frame.origin.x + (frame.size.width - Points(1.0)).max(Points(0.0));
+            let max_y = frame.origin.y + (frame.size.height - lh).max(Points(0.0));
             point(
-                frame.origin.x + cell_width.get() * at.col as f32,
-                frame.origin.y + above + lh * at.row as f32,
+                (frame.origin.x + cell_width.get() * at.col as f32).clamp(frame.origin.x, max_x),
+                (frame.origin.y + above + lh * at.row as f32).clamp(frame.origin.y, max_y),
             )
         })
     };
@@ -1094,7 +1116,13 @@ fn sink(
         .left(move || Length::from(place.get().x))
         .top(move || Length::from(place.get().y))
         .w(px(1.0))
-        .h(move || Length::from(lh()))
+        .h(move || {
+            if desktop {
+                Length::from(lh())
+            } else {
+                Length::from(px(1.0))
+            }
+        })
         .pointer_events(PointerEvents::None)
         .p_0()
         .border(px(0.0))
@@ -1129,7 +1157,7 @@ fn sink(
         .on_paste(move |p: &PasteEvent| paste.paste(&p.text))
         .on_key_press(move |k: &str| key.sink_key(k))
         .on_submit(move |_: &str| {
-            submit.send("\r");
+            submit.send_input("\r");
             submit.clear_input();
         })
         .on_focus(move || focus.focused.set(true))
