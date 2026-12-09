@@ -934,6 +934,144 @@ fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -
 }
 
 #[test]
+fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session() -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+
+    let bench = Bench::new("stage-sheet-back");
+    let _host = bench.host(5);
+
+    // 1. Phone (iOS): opening a Stage sheet on a session or composing page sets `prevent_back`
+    //    (`pop_on_back = false`) on the top NavPage so tapping `<` dispatches `BackRequest` and
+    //    collapses the sheet instead of popping the page; Android/system `back()` does the same.
+    let screens: Arc<Mutex<Vec<(nsh_core::NodeId, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let tracked = Arc::clone(&screens);
+    let mut phone = bench.touch(PHONE);
+    phone.observe(move |_, batch| {
+        let mut list = tracked.lock().unwrap();
+        for item in &batch.items {
+            match item {
+                nsh_core::MountItem::ScreenConfig { id, config } => {
+                    if let Some(entry) = list.iter_mut().find(|(node, _)| *node == *id) {
+                        entry.1 = config.prevent_back;
+                    } else {
+                        list.push((*id, config.prevent_back));
+                    }
+                }
+                nsh_core::MountItem::Delete { id } => {
+                    list.retain(|(node, _)| *node != *id);
+                }
+                _ => {}
+            }
+        }
+    });
+    let top_screen = || -> (nsh_core::NodeId, bool) {
+        let list = screens.lock().unwrap();
+        *list.last().expect("at least one NavPage mounted")
+    };
+
+    phone.wait_for("Nothing here yet")?;
+    say(&mut phone, "The first thing")?;
+    phone.wait_for(FOLDED)?;
+    let (session_page, prevent_before) = top_screen();
+    assert!(!prevent_before, "session page pops normally when no Stage sheet is open");
+
+    // Open Terminal in the Stage sheet over the open session.
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_for("id:terminal")?;
+    phone.settle();
+    let (page_id, prevent_open) = top_screen();
+    assert_eq!(page_id, session_page, "opening the sheet stays on the session page");
+    assert!(prevent_open, "session page keeps itself (`pop_on_back = false`) while Stage sheet is open");
+
+    // Tap the iOS/Android system navigation `<` back button (direct `BackRequest` on the NavPage).
+    phone.engine().control().dispatch_event(
+        session_page,
+        nsh_core::EventKind::BackRequest,
+        nsh_core::EventPayload::None,
+    );
+    phone.wait_for_gone("id:terminal", GONE)?;
+    phone.wait_for(FOLDED)?;
+    let (_, prevent_after) = top_screen();
+    assert!(!prevent_after, "collapsing the sheet restores `pop_on_back = true`");
+
+    // Re-open the Stage sheet and verify swipe-back from the left edge collapses it (while middle
+    // drags and short edge drags leave it open).
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_for("id:terminal")?;
+    phone.wait_for("id:stage-sheet-back-edge")?;
+    phone.drag("id:stage", nsh_engine::Point::new(Points(200.0), Points(0.0)), nsh_testing::DragOptions::default())?;
+    phone.wait_for("id:terminal")?;
+    phone.drag(
+        "id:stage-sheet-back-edge",
+        nsh_engine::Point::new(Points(30.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:terminal")?;
+    phone.drag(
+        "id:stage-sheet-back-edge",
+        nsh_engine::Point::new(Points(200.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for_gone("id:terminal", GONE)?;
+    phone.wait_for(FOLDED)?;
+    let (_, prevent_after_swipe) = top_screen();
+    assert!(!prevent_after_swipe, "swiping back to collapse the sheet restores `pop_on_back = true`");
+
+    // Re-open the Stage sheet and trigger system back (`Ways::takes_back`).
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_for("id:terminal")?;
+    phone.back()?;
+    phone.wait_for_gone("id:terminal", GONE)?;
+    phone.wait_for(FOLDED)?;
+
+    // With the sheet collapsed, back now leaves the session for the list.
+    phone.back()?;
+    phone.wait_for_gone(FOLDED, GONE)?;
+    phone.wait_for("text:/^Done$/")?;
+
+    // 2. Phone New Session (`Composing`) page: tapping `<` collapses the Stage sheet without leaving.
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_for("id:terminal")?;
+    phone.settle();
+    let (composing_page, prevent_composing) = top_screen();
+    assert!(prevent_composing, "composing page keeps itself while Stage sheet is open");
+    phone.engine().control().dispatch_event(
+        composing_page,
+        nsh_core::EventKind::BackRequest,
+        nsh_core::EventPayload::None,
+    );
+    phone.wait_for_gone("id:terminal", GONE)?;
+    phone.wait_for(LINE)?;
+    let (_, prevent_composing_after) = top_screen();
+    assert!(!prevent_composing_after, "collapsing the sheet on composing restores `pop_on_back = true`");
+    phone.back()?;
+    phone.wait_for("text:/^Done$/")?;
+    drop(phone);
+
+    // 3. Narrow desktop (`!panes()`): the top-bar Back button collapses the Stage sheet too.
+    let mut narrow = bench.mac(PHONE);
+    narrow.wait_for("text:/^Done$/")?;
+    narrow.press("The first thing")?;
+    narrow.wait_for(FOLDED)?;
+    narrow.press("id:terminal-button")?;
+    narrow.wait_for("id:terminal")?;
+    assert!(narrow.screen().enabled("id:go-back")?, "Back button is enabled while Stage sheet is open");
+    narrow.press("id:go-back")?;
+    narrow.wait_for_gone("id:terminal", GONE)?;
+    narrow.wait_for(FOLDED)?;
+    Ok(())
+}
+
+#[test]
 fn with_no_session_open_a_wide_window_offers_its_recent_projects_and_leaves_its_sessions_to_the_inbox()
 -> Result<(), String> {
     let bench = Bench::new("home");
