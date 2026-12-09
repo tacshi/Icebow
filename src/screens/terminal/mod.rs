@@ -622,7 +622,9 @@ fn shell_view(
                 return false;
             }
             let slot = slot.get_untracked();
-            slot.focused && slot.shown && untracked(|| shells.is_visible())
+            slot.focused
+                && slot.shown
+                && untracked(|| shells.is_visible() && stage.is_surface_visible(&SurfaceId::terminal()))
         }
     };
     let focus = move || {
@@ -638,11 +640,15 @@ fn shell_view(
             }
         }
     };
-    effect(move || {
+    let active_pane = computed(move || {
         let slot = slot.get();
+        slot.focused && slot.shown
+    });
+    effect(move || {
+        let focused = active_pane.get();
         let open = shells.is_visible();
         let _ = shells.focus_tick();
-        if slot.focused && slot.shown && open {
+        if focused && open && untracked(|| stage.is_surface_visible(&SurfaceId::terminal())) {
             untracked(focus);
             // When the terminal window or tab was hidden (`display: none`), its unhide style
             // update can commit after this effect; focusing again on the next tick runs once the
@@ -666,6 +672,7 @@ fn shell_view(
         }
     };
     let (typing, sizing) = (id.clone(), id.clone());
+    let first_size = std::cell::Cell::new(true);
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -687,7 +694,7 @@ fn shell_view(
                 .on_resize(move |event: &TerminalEvent| {
                     if let Some(size) = cells_of(event) {
                         shells.sized(&sizing, size);
-                        if wants_focus() {
+                        if first_size.replace(false) && wants_focus() {
                             focus();
                         }
                     }
@@ -929,6 +936,22 @@ impl Surface for TerminalSurface {
                 if active {
                     let start = if host == desk.current() { host.shell_start() } else { Start::default() };
                     shells.ensure_tab(start);
+                }
+            });
+        });
+
+        // Return keyboard focus to the active terminal on desktop when Stage chrome actions
+        // (Fill/Restore, switching surfaces, splitting/unsplitting) take focus while Terminal is
+        // the primary surface.
+        let last_stage_focus = std::cell::Cell::new(untracked(|| ctx.stage.focus_tick()));
+        effect(move || {
+            let tick = ctx.stage.focus_tick();
+            if last_stage_focus.replace(tick) == tick {
+                return;
+            }
+            untracked(|| {
+                if is_desktop() && ctx.active.get() && ctx.stage.primary().as_ref() == Some(&SurfaceId::terminal()) {
+                    active_host.get().shells().refocus();
                 }
             });
         });

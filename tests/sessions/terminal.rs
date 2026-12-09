@@ -338,3 +338,54 @@ fn on_a_phone_and_tablet_swipe_gestures_control_sidebar_and_right_stage() -> Res
     phone.wait_for_gone("id:terminal", GONE)?;
     Ok(())
 }
+
+#[test]
+fn on_a_computer_resizing_the_terminal_does_not_steal_keyboard_focus_from_the_line() -> Result<(), String> {
+    let bench = Bench::new("resize-no-steal");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("id:terminal-button")?;
+    app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    app.type_text(LINE, "draft")?;
+    app.wait_for("text:/^draft$/")?;
+
+    // Resizing the window resizes the open terminal (past its 80ms settle delay); the terminal
+    // must not reclaim keyboard focus from the Line.
+    app.set_viewport(Size::new(Points(1240.0), Points(800.0)))?;
+    app.wait(Duration::from_millis(200))?;
+    app.press_keys(&["o", "k"])?;
+    app.wait_for("text:/^draftok$/")?;
+    Ok(())
+}
+
+#[test]
+fn on_a_phone_dismissing_the_keyboard_does_not_reclaim_terminal_focus_on_resize() -> Result<(), String> {
+    let bench = Bench::new("phone-kb-dismiss");
+    let _host = bench.host(5);
+    let mut phone = bench.touch(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    // Keyboard opens, then the user dismisses it: the terminal expands as keyboard_height returns
+    // to 0, and its settled resize must not re-focus the terminal (which would bounce the keyboard
+    // back open on iOS).
+    phone.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(300.0))?;
+    phone.wait(Duration::from_millis(200))?;
+    let focus_count = |phone: &Headless| {
+        phone.screen().commands().iter().filter(|(_, cmd)| matches!(cmd, nsh_core::Command::Focus)).count()
+    };
+    let sink = phone.screen().id("id:terminal >> label:Terminal")?;
+    let before = focus_count(&phone);
+    phone.engine().control().dispatch_event(sink, nsh_core::EventKind::Blur, nsh_core::EventPayload::None);
+    phone.settle();
+    phone.set_environment("the keyboard goes", |e| e.keyboard_height = Points(0.0))?;
+    phone.wait(Duration::from_millis(200))?;
+    assert_eq!(focus_count(&phone), before, "dismissing the keyboard must not let terminal resize send Focus again");
+    Ok(())
+}
