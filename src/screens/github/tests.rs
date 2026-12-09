@@ -188,11 +188,8 @@ fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_o
         state: "open".into(),
         query: String::new(),
     };
-    let detail_call = Call::GitHubDetail {
-        project: ProjectId("p1".into()),
-        kind: GitHubKind::PullRequest,
-        number: 144,
-    };
+    let detail_call =
+        Call::GitHubDetail { project: ProjectId("p1".into()), kind: GitHubKind::PullRequest, number: 144 };
     let mut cache = GitHubCache {
         list_loading: true,
         list_request: Some(list_call.clone()),
@@ -325,6 +322,7 @@ fn offered_ci_roles_filters_offer_mode_respects_mute_and_builds_prompts() {
         role: None,
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
     };
 
     let role = |handle: &str, mode: RoleHookMode| RoleOffer {

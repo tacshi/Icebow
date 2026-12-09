@@ -4,7 +4,8 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use alton_proto::{
-    HandedFile, PluginProposal, PluginProposalAction, Saying, SessionId, SessionState, Shell, valid_plugin_id,
+    CompactMode, CompactionStatus, HandedFile, Item, PluginProposal, PluginProposalAction, Saying, SessionId,
+    SessionState, Shell, valid_plugin_id,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -103,6 +104,54 @@ impl Sessions {
         }
         let folders = self.folders(session).unwrap_or_default();
         self.plugins.prepare_turn_prompt(session, turn, text, &folders, origin_plugin).await
+    }
+
+    /// Runs `session.compact.before` interceptors under a bounded deadline (skipping `@role`
+    /// sidecars), allowing plugins such as `repo-memory` to checkpoint state or append
+    /// must-preserve instructions before compaction starts.
+    pub(super) async fn plugin_before_compact(
+        &self,
+        session: &SessionId,
+        mode: CompactMode,
+        instructions: Option<String>,
+    ) -> Option<String> {
+        let summary = self.store().summary(session).ok().flatten();
+        if summary.as_ref().is_some_and(|s| s.role.is_some()) {
+            return instructions;
+        }
+        let usage = summary.and_then(|s| s.context_usage);
+        let used_tokens = usage.as_ref().map(|u| u.used);
+        let context_window = usage.as_ref().map(|u| u.size).filter(|s| *s > 0);
+        let folders = self.folders(session).unwrap_or_default();
+        let patch = self
+            .plugins
+            .intercept_compact_before(session, mode, instructions.as_deref(), used_tokens, context_window, &folders)
+            .await;
+        patch.apply_to_instructions(instructions)
+    }
+
+    /// Emits a durable `session.compacted` outbox event when a compaction finishes or fails.
+    pub(super) fn plugin_compacted(&self, session: &SessionId, item: &Item) {
+        let Item::Compacted { id, status, trigger, before_tokens, after_tokens, summary, error } = item else {
+            return;
+        };
+        if !matches!(status, CompactionStatus::Completed | CompactionStatus::Failed) {
+            return;
+        }
+        self.plugins.emit_hook(
+            "session.compacted",
+            Some(session),
+            json!({
+                "session": session.0,
+                "compaction_id": id,
+                "status": status,
+                "trigger": trigger,
+                "before_tokens": before_tokens,
+                "after_tokens": after_tokens,
+                "summary": summary,
+                "error": error,
+            }),
+        );
     }
 
     pub(super) fn plugin_dev_server_started(

@@ -3,6 +3,7 @@
 
 mod brought;
 mod canvases;
+mod compact;
 mod dev_servers;
 #[cfg(test)]
 mod exit_tests;
@@ -143,6 +144,8 @@ struct Live {
     outputs: HashMap<String, Option<PathBuf>>,
     busy: Busy,
     words: agent::Words,
+    compaction: Option<compact::ActiveCompaction>,
+    compaction_guard: compact::CompactionGuard,
 }
 
 #[derive(Default)]
@@ -354,6 +357,7 @@ impl Sessions {
                 | Item::PluginCard { .. }
                 | Item::Point { .. }
                 | Item::Rewound { .. }
+                | Item::Compacted { .. }
                 | Item::Withdrawn { .. }
                 | Item::Unknown => {}
             }
@@ -454,6 +458,21 @@ impl Sessions {
             && let Some(held) = self.hold(session, said, screen, origin_plugin.as_deref())?
         {
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
+        }
+        if steering.is_none()
+            && said.from.is_none()
+            && origin_plugin.is_none()
+            && about.is_empty()
+            && !has_files
+            && said.mentions.is_empty()
+            && said.roles.is_empty()
+            && said.brought.is_empty()
+            && said.ran.is_none()
+            && let Some(session) = &said.session
+            && let Some(instructions) = compact::parse_compact_slash(text)
+        {
+            let turn = self.compact_inner(session, instructions, alton_proto::CompactMode::Auto, queued)?;
+            return Ok(Sent { session: session.clone(), turn: Some(turn), held: None });
         }
         let files = attached::taken(self.shared.home(), &said.files, screen == Screen::Own)?;
         let kept: Vec<HandedFile> =
@@ -1135,6 +1154,9 @@ impl Sessions {
         let mut disabled_tools = Vec::new();
         if let Some(p) = profile {
             env.extend(p.env);
+            if let Some((_, command)) = &taking {
+                agent::Dialect::apply_compaction_env(command, p.auto_compact_pct, p.auto_compact_window, &mut env);
+            }
             disabled_tools = p.disabled_tools;
         }
         if let Some(role) = &role_meta {
@@ -1178,7 +1200,18 @@ impl Sessions {
         let agent_name = agent.clone();
         live.insert(
             session.clone(),
-            Live { id, name: agent, asks, turn, steers: false, outputs: HashMap::new(), busy, words },
+            Live {
+                id,
+                name: agent,
+                asks,
+                turn,
+                steers: false,
+                outputs: HashMap::new(),
+                busy,
+                words,
+                compaction: None,
+                compaction_guard: compact::CompactionGuard::default(),
+            },
         );
         drop(live);
         if prepare.is_some() {
@@ -1322,12 +1355,21 @@ impl Sessions {
                             to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
                         });
                     }
+                    Some(Ask::Compact { turn, compaction_id, instructions, mode, chosen }) => {
+                        let instructions = self.plugin_before_compact(session, mode, instructions).await;
+                        let _ = to_agent.as_ref().map(|to| {
+                            to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen })
+                        });
+                    }
                     Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
                     None => (open, to_agent) = (false, None),
                 },
                 report = reported.recv() => match report {
                     Some((turn, did)) => {
-                        let asked_any = matches!(did, Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. });
+                        let asked_any = matches!(
+                            did,
+                            Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. } | Did::ContextUsage(_)
+                        );
                         let current =
                             self.live().get(session).is_some_and(|live| live.id == id && (live.turn == turn || asked_any));
                         if !current {
@@ -1338,8 +1380,11 @@ impl Sessions {
                         let pushes = if ended {
                             stepped = None;
                             self.keep_after(session, turn, true).await
+                        } else if matches!(did, Did::CompactionDone { .. }) {
+                            stepped = None;
+                            Vec::new()
                         } else {
-                            if !matches!(did, Did::Saying(_)) {
+                            if !matches!(did, Did::Saying(_) | Did::ContextUsage(_) | Did::Compaction(_)) {
                                 stepped = Some(turn);
                             }
                             Vec::new()
@@ -1429,11 +1474,14 @@ impl Sessions {
     }
 
     fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
-        let asked = matches!(did, Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. });
+        let asked = matches!(did, Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. } | Did::ContextUsage(_));
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return;
         }
-        if matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_)) {
+        if matches!(
+            did,
+            Did::Finished(_) | Did::CompactionDone { .. } | Did::Stopped | Did::Out { .. } | Did::Failed(_)
+        ) {
             self.busy(session, |busy| *busy = Busy::default());
         }
         let outcome = match did {
@@ -1494,6 +1542,9 @@ impl Sessions {
             Did::Commands(commands) => {
                 self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_commands(&agent, &commands))
             }
+            Did::ContextUsage(usage) => self.handle_context_usage(session, usage),
+            Did::Compaction(event) => self.handle_compaction(session, event),
+            Did::CompactionDone { handoff } => self.handle_compaction_done(session, handoff),
             Did::Finished(message) => {
                 let message = self.pictures_kept(session, &message);
                 let says = agent::opening(&message);

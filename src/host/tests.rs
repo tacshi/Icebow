@@ -79,6 +79,7 @@ fn pending_start(seq: u64, shown: bool) -> PendingStart {
         summary: SessionSummary {
             role_hooks_muted: false,
             pinned: false,
+            context_usage: None,
             id: SessionId(STARTING_ID.to_owned()),
             title: "New chat".to_owned(),
             asked: Some("New chat".to_owned()),

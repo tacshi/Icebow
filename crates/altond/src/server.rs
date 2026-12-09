@@ -521,6 +521,7 @@ impl Connection {
                 | Call::Find { .. }
                 | Call::Fork { .. }
                 | Call::Rewind { .. }
+                | Call::Compact { .. }
                 | Call::Invite {}
                 | Call::Reach {}
                 | Call::Introduce { .. }

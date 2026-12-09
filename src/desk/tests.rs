@@ -35,6 +35,7 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
     let session = |projects: &[&str], updated_ms| alton_proto::SessionSummary {
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
         id: alton_proto::SessionId(format!("w{updated_ms}")),
         title: String::new(),
         asked: None,
@@ -174,6 +175,7 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
     let session = alton_proto::SessionSummary {
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
         id: alton_proto::SessionId("w173".into()),
         title: "Debug Screen Recording Issue".into(),
         asked: None,
@@ -246,6 +248,7 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
     let base = |state, settled| alton_proto::SessionSummary {
         role_hooks_muted: false,
         pinned: false,
+        context_usage: None,
         id: alton_proto::SessionId("w1".into()),
         title: String::new(),
         asked: None,

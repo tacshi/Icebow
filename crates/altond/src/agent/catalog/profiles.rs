@@ -48,6 +48,12 @@ pub struct AgentProfile {
     /// Short note describing when to pick this profile (surfaced to users and orchestrators).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// Optional automatic compaction threshold as a percentage of the context window (`10..=99`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_pct: Option<u8>,
+    /// Optional context window / auto-compact token limit override (e.g. `1_000_000` or `200_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_window: Option<u64>,
 }
 
 /// Fully resolved profile ready to launch an ACP agent process.
@@ -61,6 +67,8 @@ pub(crate) struct ResolvedProfile {
     pub options: BTreeMap<String, String>,
     pub disabled_tools: Vec<String>,
     pub notes: Option<String>,
+    pub auto_compact_pct: Option<u8>,
+    pub auto_compact_window: Option<u64>,
 }
 
 pub fn path(home: &Path) -> PathBuf {
@@ -140,6 +148,8 @@ impl ProfilesFile {
         let mut disabled_tools: Vec<String> = Vec::new();
         let mut label: Option<String> = None;
         let mut notes: Option<String> = None;
+        let mut auto_compact_pct: Option<u8> = None;
+        let mut auto_compact_window: Option<u64> = None;
 
         for (_, profile) in &chain {
             if !profile.command.is_empty() {
@@ -172,6 +182,12 @@ impl ProfilesFile {
             if let Some(n) = profile.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 notes = Some(n.to_owned());
             }
+            if let Some(pct) = profile.auto_compact_pct {
+                auto_compact_pct = Some(pct.clamp(10, 99));
+            }
+            if let Some(window) = profile.auto_compact_window.filter(|w| *w > 0) {
+                auto_compact_window = Some(window);
+            }
         }
 
         if command.is_empty() {
@@ -188,6 +204,8 @@ impl ProfilesFile {
             options,
             disabled_tools,
             notes,
+            auto_compact_pct,
+            auto_compact_window,
         }))
     }
 }
@@ -216,7 +234,9 @@ mod tests {
                 "EXTRA_FLAG": "1"
               },
               "disabled_tools": ["start_session"],
-              "options": { "model": "opus" }
+              "options": { "model": "opus" },
+              "auto_compact_pct": 65,
+              "auto_compact_window": 1000000
             },
             "claude-worker": {
               "label": "Claude Worker",
@@ -228,7 +248,8 @@ mod tests {
               },
               "disabled_tools": ["message_session"],
               "options": { "model": "sonnet" },
-              "notes": "Read-only triage worker"
+              "notes": "Read-only triage worker",
+              "auto_compact_pct": 75
             }
           }
         }"#;
@@ -243,6 +264,8 @@ mod tests {
         assert_eq!(resolved.disabled_tools, vec!["start_session", "message_session"]);
         assert_eq!(resolved.options.get("model").map(String::as_str), Some("sonnet"));
         assert_eq!(resolved.notes.as_deref(), Some("Read-only triage worker"));
+        assert_eq!(resolved.auto_compact_pct, Some(75));
+        assert_eq!(resolved.auto_compact_window, Some(1_000_000));
     }
 
     #[test]

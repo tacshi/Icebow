@@ -219,8 +219,8 @@ fn a_real_agent_told_to_sum_up_says_so_in_the_session() {
     turn("Reply with the single word: tide. Use no tools.");
     let shown = turn("/compact");
     assert!(
-        shown.iter().any(|step| step.starts_with("The agent") && step.contains("the work so far")),
-        "no step said it summed up: {shown:?}"
+        shown.iter().any(|step| step.starts_with("Compacted") || step.starts_with("Compacting")),
+        "no step recorded compaction: {shown:?}"
     );
 }
 

@@ -11,15 +11,44 @@ use std::{
 
 use alton_link::{Code, DialError, Doors, Given, Invitation, Line, PortProbe};
 use alton_proto::{
-    Answer, Call, CanvasScope, Event, Frame, Hello, HostId, Item, Reader, Seq, SessionId, Shell, TerminalId, agree,
-    encode, try_encode,
+    Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Frame, Hello, HostId, Item, Reader,
+    Seq, SessionId, Shell, TerminalId, agree, encode, try_encode,
 };
 
 use crate::{
-    link::{By, CanvasRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update},
+    link::{
+        By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step,
+        Update,
+    },
     pair,
     sessions::{Heard, Sessions},
 };
+
+fn compaction_label(
+    status: CompactionStatus,
+    before_tokens: Option<u64>,
+    after_tokens: Option<u64>,
+    error: Option<&str>,
+) -> String {
+    match status {
+        CompactionStatus::InProgress => "Compacting context\u{2026}".to_owned(),
+        CompactionStatus::Completed => match (before_tokens, after_tokens) {
+            (Some(before), Some(after)) => format!(
+                "Compacted \u{00b7} {} \u{2192} {}",
+                ContextUsage::format_tokens(before),
+                ContextUsage::format_tokens(after),
+            ),
+            (None, Some(after)) => format!("Compacted \u{00b7} {} tokens", ContextUsage::format_tokens(after)),
+            _ => "Compacted".to_owned(),
+        },
+        CompactionStatus::Failed => match error.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(why) => format!("Compaction failed: {why}"),
+            None => "Compaction failed".to_owned(),
+        },
+        CompactionStatus::Cancelled => "Compaction cancelled".to_owned(),
+        CompactionStatus::Unknown => "Compacted".to_owned(),
+    }
+}
 
 const RETRY: Duration = Duration::from_millis(1000);
 const ANSWERS: Duration = Duration::from_secs(3);
@@ -301,6 +330,10 @@ impl Client {
     /// gives back, or it is none when there is no connection to give it on.
     pub fn say(&self, call: Call) -> Option<Said> {
         self.shared.awaited(call, Asking::Said).map(Said)
+    }
+
+    pub fn compact(&self, session: SessionId, instructions: Option<String>, mode: CompactMode) -> bool {
+        self.ask(Call::Compact { session, instructions, mode })
     }
 }
 
@@ -679,6 +712,7 @@ impl Keeper {
                             role: None,
                             spawned: None,
                             offer: None,
+                            compacted: None,
                             files: Vec::new(),
                             mentions: Vec::new(),
                             todos: Vec::new(),
@@ -785,6 +819,27 @@ impl Keeper {
                                 said.point = Some(point);
                             }
                             Item::Rewound { to } => timeline.steps.retain(|step| step.seq < to),
+                            Item::Compacted { id, status, trigger, before_tokens, after_tokens, summary, error } => {
+                                let label = compaction_label(status, before_tokens, after_tokens, error.as_deref());
+                                let info = CompactionRef {
+                                    id: id.clone(),
+                                    status,
+                                    trigger,
+                                    before_tokens,
+                                    after_tokens,
+                                    summary,
+                                    error,
+                                };
+                                if let Some(existing) =
+                                    timeline.steps.iter_mut().find(|s| s.compacted.as_ref().is_some_and(|c| c.id == id))
+                                {
+                                    existing.text = label;
+                                    existing.compacted = Some(info);
+                                    existing.at = at;
+                                } else {
+                                    timeline.steps.push(Step { compacted: Some(info), ..step(label, By::Compacted) });
+                                }
+                            }
                             Item::Unknown => continue,
                         }
                         if !timeline.replaying {

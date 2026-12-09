@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{AgentCommand, AgentOption, Point, SignIn};
+use alton_proto::{
+    AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger, ContextUsage, Point, SignIn,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
@@ -59,8 +61,19 @@ struct Wire {
 /// what it says.
 #[derive(Debug, Clone)]
 pub(crate) struct Refused {
+    code: Option<i64>,
     said: String,
     out: Option<Out>,
+}
+
+impl Refused {
+    fn is_method_not_found(&self) -> bool {
+        if self.code == Some(-32601) {
+            return true;
+        }
+        let lower = self.said.to_ascii_lowercase();
+        lower.contains("method not found") || lower.contains("unknown method") || lower.contains("not implemented")
+    }
 }
 
 impl std::fmt::Display for Refused {
@@ -73,7 +86,7 @@ impl std::error::Error for Refused {}
 
 fn refusal(error: &Value) -> Refused {
     let (out, said) = out::of(error);
-    Refused { said, out }
+    Refused { code: error["code"].as_i64(), said, out }
 }
 
 /// What keeps the agent from working, when that is why it refused, with the words it gave.
@@ -366,6 +379,7 @@ struct EarlyUpdates {
     commands: Vec<AgentCommand>,
     mode: Option<String>,
     name: Option<String>,
+    usage: Option<ContextUsage>,
 }
 
 impl EarlyUpdates {
@@ -385,6 +399,9 @@ impl EarlyUpdates {
         }
         if let Some(name) = shape::session_name(update) {
             self.name = Some(name);
+        }
+        if let Some(usage) = shape::context_usage(update, now_ms()) {
+            self.usage = Some(usage);
         }
     }
 }
@@ -420,6 +437,7 @@ struct Opened {
     options: Vec<AgentOption>,
     commands: Vec<AgentCommand>,
     name: Option<String>,
+    usage: Option<ContextUsage>,
     legacy_modes: bool,
     legacy_models: bool,
     over: Option<String>,
@@ -560,6 +578,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
                 options,
                 commands: early.commands,
                 name: early.name,
+                usage: early.usage,
                 legacy_modes,
                 legacy_models,
                 over: None,
@@ -595,6 +614,7 @@ async fn open(command: &[String], start: &Start) -> Result<Opened> {
         options,
         commands: early.commands,
         name: early.name,
+        usage: early.usage,
         legacy_modes,
         legacy_models,
         over,
@@ -802,8 +822,26 @@ fn aside_prompt(said: &str, replied: &str) -> String {
 
 const STEER: &str = "_session/steering";
 const REWIND: &str = "_session/rewind";
+const COMPACT: &str = "session/compact";
 const AGAIN: Duration = Duration::from_millis(500);
 const STOP_TASK: &str = "_session/async_task/stop";
+
+fn handoff_compact_prompt(instructions: Option<&str>) -> String {
+    let mut prompt = String::from(
+        "Compact this session into a concise, self-contained handoff summary so work can continue in a fresh context \
+         window. Do NOT run any tools, edit any files, or perform new work\u{2014}only write the handoff summary.\n\n\
+         Include:\n\
+         1. **Goal & Constraints**: What the person wants and any explicit requirements or preferences.\n\
+         2. **Completed Work**: What was implemented or changed, with exact file paths, symbol names, and key decisions.\n\
+         3. **Current State**: Build/test results, exact error messages (if any), and branch or uncommitted state.\n\
+         4. **Open Items & Next Steps**: What remains to be done next.",
+    );
+    if let Some(focus) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str("\n\nPay special attention to preserving: ");
+        prompt.push_str(focus);
+    }
+    prompt
+}
 
 fn asks_for_predictions() -> bool {
     std::env::var("ALTON_PREDICT").map_or(true, |say| say != "off")
@@ -821,6 +859,7 @@ fn did_of(shown: shape::Shown) -> Did {
         shape::Shown::Picture(picture) => Did::Picture(picture),
         shape::Shown::Todos(items) => Did::Todos(items),
         shape::Shown::Proposal(plan) => Did::Proposal(plan),
+        shape::Shown::Compaction(event) => Did::Compaction(event),
         shape::Shown::Busy(busy) => Did::Busy(busy),
     }
 }
@@ -892,11 +931,40 @@ enum Guess {
     Asked(u64),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactKind {
+    NativeRpc,
+    NativeSlash,
+    FreshHandoff,
+}
+
 enum Doing {
     Idle,
-    Prompted { turn: u64, asked: Option<u64>, speaking: Speaking },
-    OnItsOwn { turn: u64, speaking: Speaking },
-    Guessing { turn: u64, state: Guess, seen: shape::Turn },
+    Prompted {
+        turn: u64,
+        asked: Option<u64>,
+        speaking: Speaking,
+    },
+    Compacting {
+        turn: u64,
+        compaction_id: String,
+        trigger: CompactionTrigger,
+        asked: u64,
+        kind: CompactKind,
+        speaking: Speaking,
+        saw_native_update: bool,
+        instructions: Option<String>,
+        allow_handoff_fallback: bool,
+    },
+    OnItsOwn {
+        turn: u64,
+        speaking: Speaking,
+    },
+    Guessing {
+        turn: u64,
+        state: Guess,
+        seen: shape::Turn,
+    },
 }
 
 struct Session {
@@ -1066,6 +1134,7 @@ struct Runner<F> {
     did: F,
     session: Option<Session>,
     options: Vec<AgentOption>,
+    commands: Vec<AgentCommand>,
     legacy_modes: bool,
     legacy_models: bool,
     /// What the person chose of the agent's options and its session does not have yet, in order.
@@ -1075,6 +1144,7 @@ struct Runner<F> {
     ran: Ran,
     tool_calls: ToolCalls,
     waiting: VecDeque<Said>,
+    pending_compact: Option<(u64, String, Option<String>, CompactMode)>,
     steering: HashMap<u64, Said>,
     follow: VecDeque<Said>,
     doing: Doing,
@@ -1110,12 +1180,15 @@ struct Runner<F> {
 impl<F: Fn(u64, Did)> Runner<F> {
     async fn go(&mut self, asks: &mut UnboundedReceiver<Ask>) -> Result<()> {
         loop {
-            if matches!(self.doing, Doing::Idle)
-                && self.choosing.is_none()
-                && let Some(said) = self.waiting.pop_front()
-            {
-                self.begin(said).await?;
-                continue;
+            if matches!(self.doing, Doing::Idle) && self.choosing.is_none() {
+                if let Some(said) = self.waiting.pop_front() {
+                    self.begin(said).await?;
+                    continue;
+                }
+                if let Some((turn, compaction_id, instructions, mode)) = self.pending_compact.take() {
+                    self.compact(turn, compaction_id, instructions, mode).await?;
+                    continue;
+                }
             }
             if !self.open && matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.choosing.is_none() {
                 return Ok(());
@@ -1127,7 +1200,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             };
             let stilled = match &self.doing {
                 Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet,
-                Doing::Idle | Doing::Guessing { .. } => None,
+                Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
             };
             let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
             let cancel_at = self.stopping;
@@ -1173,7 +1246,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn working(&self) -> bool {
-        matches!(self.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })
+        matches!(self.doing, Doing::Prompted { .. } | Doing::Compacting { .. } | Doing::OnItsOwn { .. })
     }
 
     fn is_stopping(&self) -> bool {
@@ -1185,16 +1258,31 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.read_only_denied = None;
         self.read_only_continuations = 0;
         self.tool_calls.clear();
-        if let Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } =
-            std::mem::replace(&mut self.doing, Doing::Idle)
-        {
-            if let Some(plan) = speaking.proposed.take() {
-                (self.did)(turn, Did::Proposal(plan));
+        match std::mem::replace(&mut self.doing, Doing::Idle) {
+            Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
+                if let Some(plan) = speaking.proposed.take() {
+                    (self.did)(turn, Did::Proposal(plan));
+                }
+                self.start.words.clear();
+                (self.did)(turn, Did::Stopped);
+                self.follow.clear();
+                self.steering.clear();
             }
-            self.start.words.clear();
-            (self.did)(turn, Did::Stopped);
-            self.follow.clear();
-            self.steering.clear();
+            Doing::Compacting { turn, compaction_id, trigger, .. } => {
+                self.start.words.clear();
+                (self.did)(
+                    turn,
+                    Did::Compaction(super::CompactionEvent {
+                        id: compaction_id,
+                        status: CompactionStatus::Cancelled,
+                        trigger,
+                        summary: String::new(),
+                        error: None,
+                    }),
+                );
+                (self.did)(turn, Did::Stopped);
+            }
+            Doing::Idle | Doing::Guessing { .. } => {}
         }
         if timed_out {
             crate::host_log!(
@@ -1311,7 +1399,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(turn, Did::Offers(self.options.clone()));
         }
         if !opened.commands.is_empty() {
+            self.commands = opened.commands.clone();
             (self.did)(turn, Did::Commands(opened.commands));
+        }
+        if let Some(usage) = opened.usage {
+            (self.did)(turn, Did::ContextUsage(usage));
         }
         if let Some(name) = opened.name {
             (self.did)(turn, Did::Named(name));
@@ -1550,7 +1642,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         if kind == "available_commands_update" {
-            (self.did)(self.last, Did::Commands(shape::commands(update)));
+            let cmds = shape::commands(update);
+            self.commands = cmds.clone();
+            (self.did)(self.last, Did::Commands(cmds));
+        }
+        if let Some(usage) = shape::context_usage(update, now_ms()) {
+            (self.did)(self.last, Did::ContextUsage(usage));
         }
         if let Some(name) = shape::session_name(update) {
             (self.did)(self.last, Did::Named(name));
@@ -1565,6 +1662,23 @@ impl<F: Fn(u64, Did)> Runner<F> {
         match &mut self.doing {
             Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
                 speaking.heard(*turn, update, &self.did);
+            }
+            Doing::Compacting { kind: CompactKind::FreshHandoff, speaking, .. } => {
+                drop(speaking.seen.shown(update));
+            }
+            Doing::Compacting { turn, compaction_id, trigger, speaking, saw_native_update, .. } => {
+                for shown in speaking.seen.shown(update) {
+                    match shown {
+                        shape::Shown::Compaction(mut event) => {
+                            *saw_native_update = true;
+                            event.id = compaction_id.clone();
+                            event.trigger = *trigger;
+                            (self.did)(*turn, Did::Compaction(event));
+                        }
+                        shape::Shown::Busy(busy) => (self.did)(*turn, Did::Busy(busy)),
+                        _ => {}
+                    }
+                }
             }
             Doing::Guessing { state: Guess::Asked(_), seen, .. } if !aside => drop(seen.shown(update)),
             Doing::Guessing { turn, .. } => {
@@ -1588,6 +1702,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.is_other_session(params) {
             let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
             return wire(&mut self.session)?.send(cancelled).await;
+        }
+        if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) {
+            let outcome = match shape::reject_once(params) {
+                Some(no) => json!({ "outcome": "selected", "optionId": no }),
+                None => json!({ "outcome": "cancelled" }),
+            };
+            let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+            return wire(&mut self.session)?.send(reply).await;
         }
         let enriched = self.tool_calls.enrich(params);
         let params = enriched.as_ref();
@@ -1767,6 +1889,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     return Ok(());
                 }
                 let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
+                if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+                    (self.did)(*turn, Did::ContextUsage(usage));
+                }
                 *asked = None;
                 let empty_reply = speaking.seen.message().trim().is_empty() && speaking.proposed.is_none();
                 if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
@@ -1805,6 +1930,142 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 self.read_only_denied = None;
                 return self.go_on().await;
+            }
+            Doing::Compacting { asked, .. } if *asked == id => {
+                if self.stopping.take().is_some() {
+                    self.finish_stop(false);
+                    return Ok(());
+                }
+                let Doing::Compacting {
+                    turn,
+                    compaction_id,
+                    trigger,
+                    kind,
+                    mut speaking,
+                    saw_native_update,
+                    instructions,
+                    allow_handoff_fallback,
+                    ..
+                } = std::mem::replace(&mut self.doing, Doing::Idle)
+                else {
+                    return Ok(());
+                };
+                let message = speaking.seen.take_message();
+                self.start.words.clear();
+                match (kind, result) {
+                    (CompactKind::NativeRpc, Err(refused)) if refused.is_method_not_found() => {
+                        if self.has_compact_command() {
+                            return self
+                                .start_slash_compact(turn, compaction_id, instructions, allow_handoff_fallback)
+                                .await;
+                        }
+                        if allow_handoff_fallback {
+                            return self.start_handoff_compact(turn, compaction_id, instructions).await;
+                        }
+                        (self.did)(
+                            turn,
+                            Did::Compaction(super::CompactionEvent {
+                                id: compaction_id,
+                                status: CompactionStatus::Failed,
+                                trigger,
+                                summary: String::new(),
+                                error: Some("This agent does not support native compaction.".into()),
+                            }),
+                        );
+                        (self.did)(turn, Did::CompactionDone { handoff: false });
+                        return Ok(());
+                    }
+                    (CompactKind::NativeRpc, Ok(val)) => {
+                        if let Some(usage) = shape::prompt_usage(&val, now_ms()) {
+                            (self.did)(turn, Did::ContextUsage(usage));
+                        }
+                        if !saw_native_update {
+                            let summary = shape::extract_compaction_summary(&val["summary"]);
+                            (self.did)(
+                                turn,
+                                Did::Compaction(super::CompactionEvent {
+                                    id: compaction_id,
+                                    status: CompactionStatus::Completed,
+                                    trigger,
+                                    summary,
+                                    error: None,
+                                }),
+                            );
+                        }
+                        (self.did)(turn, Did::CompactionDone { handoff: false });
+                        return Ok(());
+                    }
+                    (CompactKind::NativeSlash, Ok(ended)) => {
+                        if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+                            (self.did)(turn, Did::ContextUsage(usage));
+                        }
+                        if !saw_native_update {
+                            (self.did)(
+                                turn,
+                                Did::Compaction(super::CompactionEvent {
+                                    id: compaction_id,
+                                    status: CompactionStatus::Completed,
+                                    trigger,
+                                    summary: message,
+                                    error: None,
+                                }),
+                            );
+                        }
+                        (self.did)(turn, Did::CompactionDone { handoff: false });
+                        return Ok(());
+                    }
+                    (CompactKind::FreshHandoff, Ok(ended)) => {
+                        if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+                            (self.did)(turn, Did::ContextUsage(usage));
+                        }
+                        let summary = message.trim().to_owned();
+                        if summary.is_empty() {
+                            (self.did)(
+                                turn,
+                                Did::Compaction(super::CompactionEvent {
+                                    id: compaction_id,
+                                    status: CompactionStatus::Failed,
+                                    trigger,
+                                    summary: String::new(),
+                                    error: Some("The agent returned an empty compaction summary.".into()),
+                                }),
+                            );
+                            (self.did)(turn, Did::CompactionDone { handoff: false });
+                            return Ok(());
+                        }
+                        // Drop the live ACP session so the next turn starts cleanly in a fresh
+                        // context window seeded with this structured handoff summary.
+                        self.session = None;
+                        self.start.agent_session = None;
+                        self.before = None;
+                        (self.did)(
+                            turn,
+                            Did::Compaction(super::CompactionEvent {
+                                id: compaction_id,
+                                status: CompactionStatus::Completed,
+                                trigger: CompactionTrigger::HostHandoff,
+                                summary,
+                                error: None,
+                            }),
+                        );
+                        (self.did)(turn, Did::CompactionDone { handoff: true });
+                        return Ok(());
+                    }
+                    (_, Err(refused)) => {
+                        (self.did)(
+                            turn,
+                            Did::Compaction(super::CompactionEvent {
+                                id: compaction_id,
+                                status: CompactionStatus::Failed,
+                                trigger,
+                                summary: String::new(),
+                                error: Some(refused.said),
+                            }),
+                        );
+                        (self.did)(turn, Did::CompactionDone { handoff: false });
+                        return Ok(());
+                    }
+                }
             }
             Doing::Guessing { state: Guess::Opening(asked), .. } if *asked == id => {
                 let opened = result.ok().and_then(|opened| {
@@ -1946,6 +2207,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 (self.did)(turn, Did::Rewound { operation, outcome });
                 Ok(())
             }
+            Ask::Compact { turn, compaction_id, instructions, mode, chosen } => {
+                self.chosen = chosen.into();
+                if matches!(self.doing, Doing::Guessing { .. }) {
+                    self.abandon_guess().await;
+                }
+                if matches!(self.doing, Doing::Guessing { .. }) || self.choosing.is_some() {
+                    self.pending_compact = Some((turn, compaction_id, instructions, mode));
+                    Ok(())
+                } else {
+                    self.compact(turn, compaction_id, instructions, mode).await
+                }
+            }
             Ask::Steer { turn, text, files } => {
                 let said = Said { turn, of: None, text, files, wakes: true };
                 let steering = self.session.as_ref().map(|session| session.wire.dialect.steering);
@@ -2026,6 +2299,175 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
+    fn has_compact_command(&self) -> bool {
+        self.commands.iter().any(|c| c.name.eq_ignore_ascii_case("compact"))
+    }
+
+    async fn compact(
+        &mut self,
+        turn: u64,
+        compaction_id: String,
+        instructions: Option<String>,
+        mode: CompactMode,
+    ) -> Result<()> {
+        if self.working() {
+            (self.did)(
+                turn,
+                Did::Compaction(super::CompactionEvent {
+                    id: compaction_id,
+                    status: CompactionStatus::Failed,
+                    trigger: CompactionTrigger::Manual,
+                    summary: String::new(),
+                    error: Some("The session is still working. Wait for it to finish, then compact.".into()),
+                }),
+            );
+            (self.did)(turn, Did::CompactionDone { handoff: false });
+            return Ok(());
+        }
+        self.last = turn;
+        self.abandon_guess().await;
+        self.doing = Doing::Idle;
+        self.opened().await?;
+        self.choose().await;
+        let has_rpc = self.session.as_ref().is_some_and(|s| s.wire.dialect.native_compact_rpc);
+        let has_slash = self.has_compact_command();
+        match mode {
+            CompactMode::FreshHandoff => self.start_handoff_compact(turn, compaction_id, instructions).await,
+            CompactMode::Native => {
+                if has_rpc {
+                    self.start_rpc_compact(turn, compaction_id, instructions, false).await
+                } else if has_slash {
+                    self.start_slash_compact(turn, compaction_id, instructions, false).await
+                } else {
+                    (self.did)(
+                        turn,
+                        Did::Compaction(super::CompactionEvent {
+                            id: compaction_id,
+                            status: CompactionStatus::Failed,
+                            trigger: CompactionTrigger::Manual,
+                            summary: String::new(),
+                            error: Some("This agent does not support native compaction.".into()),
+                        }),
+                    );
+                    (self.did)(turn, Did::CompactionDone { handoff: false });
+                    Ok(())
+                }
+            }
+            CompactMode::Auto => {
+                if has_rpc {
+                    self.start_rpc_compact(turn, compaction_id, instructions, true).await
+                } else if has_slash {
+                    self.start_slash_compact(turn, compaction_id, instructions, true).await
+                } else {
+                    self.start_handoff_compact(turn, compaction_id, instructions).await
+                }
+            }
+        }
+    }
+
+    async fn start_rpc_compact(
+        &mut self,
+        turn: u64,
+        compaction_id: String,
+        instructions: Option<String>,
+        allow_handoff_fallback: bool,
+    ) -> Result<()> {
+        let session = self.session.as_mut().context("an agent session was just opened")?;
+        let mut params = json!({ "sessionId": session.id });
+        if let Some(focus) = instructions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params["instructions"] = json!(focus);
+        }
+        (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
+        let asked = session.wire.request(COMPACT, params).await?;
+        self.stopping = None;
+        self.start.words.clear();
+        self.doing = Doing::Compacting {
+            turn,
+            compaction_id,
+            trigger: CompactionTrigger::Manual,
+            asked,
+            kind: CompactKind::NativeRpc,
+            speaking: Speaking::new(self.start.words.clone()),
+            saw_native_update: false,
+            instructions,
+            allow_handoff_fallback,
+        };
+        Ok(())
+    }
+
+    async fn start_slash_compact(
+        &mut self,
+        turn: u64,
+        compaction_id: String,
+        instructions: Option<String>,
+        allow_handoff_fallback: bool,
+    ) -> Result<()> {
+        let text = match instructions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(focus) => format!("/compact {focus}"),
+            None => "/compact".to_owned(),
+        };
+        let said = Said { turn, of: None, text, files: Vec::new(), wakes: false };
+        let session = self.session.as_mut().context("an agent session was just opened")?;
+        (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
+        let asked = session.wire.say(&session.id, &said).await?;
+        self.stopping = None;
+        self.start.words.clear();
+        self.doing = Doing::Compacting {
+            turn,
+            compaction_id,
+            trigger: CompactionTrigger::Manual,
+            asked,
+            kind: CompactKind::NativeSlash,
+            speaking: Speaking::new(self.start.words.clone()),
+            saw_native_update: false,
+            instructions,
+            allow_handoff_fallback,
+        };
+        Ok(())
+    }
+
+    async fn start_handoff_compact(
+        &mut self,
+        turn: u64,
+        compaction_id: String,
+        instructions: Option<String>,
+    ) -> Result<()> {
+        let mut prompt = handoff_compact_prompt(instructions.as_deref());
+        let mut files = Vec::new();
+        if let Some(before) = self.before.take() {
+            prompt = format!("{}\n\n{}", before.text, prompt);
+            files = before.files;
+        }
+        let said = Said { turn, of: None, text: prompt, files, wakes: false };
+        let session = self.session.as_mut().context("an agent session was just opened")?;
+        (self.did)(
+            turn,
+            Did::Compaction(super::CompactionEvent {
+                id: compaction_id.clone(),
+                status: CompactionStatus::InProgress,
+                trigger: CompactionTrigger::HostHandoff,
+                summary: String::new(),
+                error: None,
+            }),
+        );
+        (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
+        let asked = session.wire.say(&session.id, &said).await?;
+        self.stopping = None;
+        self.start.words.clear();
+        self.doing = Doing::Compacting {
+            turn,
+            compaction_id,
+            trigger: CompactionTrigger::HostHandoff,
+            asked,
+            kind: CompactKind::FreshHandoff,
+            speaking: Speaking::new(self.start.words.clone()),
+            saw_native_update: false,
+            instructions,
+            allow_handoff_fallback: false,
+        };
+        Ok(())
+    }
+
     async fn steer_on_its_own(&mut self, said: Said) -> Result<()> {
         let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) else {
             return self.queue(said).await;
@@ -2094,6 +2536,7 @@ pub(super) async fn run(
         did,
         session: None,
         options: Vec::new(),
+        commands: Vec::new(),
         legacy_modes: false,
         legacy_models: false,
         chosen: VecDeque::new(),
@@ -2102,6 +2545,7 @@ pub(super) async fn run(
         ran: Ran::default(),
         tool_calls: ToolCalls::default(),
         waiting: VecDeque::new(),
+        pending_compact: None,
         steering: HashMap::new(),
         follow: VecDeque::new(),
         doing: Doing::Idle,

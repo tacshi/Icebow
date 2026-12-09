@@ -322,6 +322,15 @@ pub enum Call {
     ReadFile { session: SessionId, path: String },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
+    /// Compacts a resting session's context via native provider compaction or host-driven fresh handoff.
+    #[serde(rename = "sessions.compact")]
+    Compact {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+        #[serde(default)]
+        mode: crate::CompactMode,
+    },
     #[serde(rename = "sessions.fork")]
     Fork {
         session: SessionId,
@@ -1163,6 +1172,22 @@ pub enum Item {
     Rewound {
         to: u64,
     },
+    /// A context compaction event in the session timeline, folded in-place by `id`.
+    Compacted {
+        id: String,
+        #[serde(default)]
+        status: crate::CompactionStatus,
+        #[serde(default)]
+        trigger: crate::CompactionTrigger,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -1366,6 +1391,46 @@ mod tests {
         let fork = json!({ "frame": "req", "id": 4, "method": "sessions.fork", "params": { "session": "w1" } });
         let Frame::Req { call, .. } = serde_json::from_value::<Frame>(fork).unwrap() else { panic!("a request") };
         assert_eq!(call, Call::Fork { session: SessionId("w1".into()), before: None });
+    }
+
+    #[test]
+    fn compact_call_and_compacted_item_round_trip() {
+        let call = Frame::Req {
+            id: 9,
+            call: Call::Compact {
+                session: SessionId("w1".into()),
+                instructions: Some("keep auth diff".into()),
+                mode: crate::CompactMode::FreshHandoff,
+            },
+        };
+        let encoded = wire(&call);
+        assert_eq!(encoded["method"], "sessions.compact");
+        assert_eq!(encoded["params"]["mode"], "fresh_handoff");
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), call);
+
+        let minimal = json!({ "frame": "req", "id": 10, "method": "sessions.compact", "params": { "session": "w1" } });
+        let Frame::Req { call: parsed, .. } = serde_json::from_value::<Frame>(minimal).unwrap() else {
+            panic!("a request");
+        };
+        assert_eq!(
+            parsed,
+            Call::Compact { session: SessionId("w1".into()), instructions: None, mode: crate::CompactMode::Auto }
+        );
+
+        let compacted = Item::Compacted {
+            id: "c1".into(),
+            status: crate::CompactionStatus::Completed,
+            trigger: crate::CompactionTrigger::Manual,
+            before_tokens: Some(168_000),
+            after_tokens: Some(31_000),
+            summary: "Kept auth state.".into(),
+            error: None,
+        };
+        let encoded_item = serde_json::to_value(&compacted).unwrap();
+        assert_eq!(encoded_item["item"], "compacted");
+        assert_eq!(encoded_item["status"], "completed");
+        assert_eq!(encoded_item["trigger"], "manual");
+        assert_eq!(serde_json::from_value::<Item>(encoded_item).unwrap(), compacted);
     }
 
     #[test]

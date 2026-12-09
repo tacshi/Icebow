@@ -6,6 +6,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, prelude::*, time::unix_ms};
 
 use super::{
     asking::plan_tile,
+    compaction::compaction_divider,
     drawing::{WIDE, drawn, flowchart, flowcharts},
     notice::{
         AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice,
@@ -18,8 +19,8 @@ use super::{
 };
 use crate::{
     timeline::{
-        Answer, Back, Block, CanvasCard, Entry, Folds, Fork, Going, Picture, PluginCardData, Reply, RoleCard, Said,
-        SpawnedCard, Stands, Visual, Work, ago, is_video, lasted,
+        Answer, Back, Block, CanvasCard, CompactionCard, Entry, Folds, Fork, Going, Picture, PluginCardData, Reply,
+        RoleCard, Said, SpawnedCard, Stands, Visual, Work, ago, is_video, lasted,
     },
     ui::{
         button::{Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
@@ -662,6 +663,7 @@ enum Shape {
     Role,
     Spawned,
     RoleOffer,
+    Compacted,
 }
 
 fn is_automated(said: &Said) -> bool {
@@ -685,6 +687,7 @@ fn shape(block: &Block) -> Shape {
         Block::Role(_) => Shape::Role,
         Block::Spawned(_) => Shape::Spawned,
         Block::RoleOffer(_) => Shape::RoleOffer,
+        Block::Compacted(_) => Shape::Compacted,
     }
 }
 
@@ -710,7 +713,12 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
-            Block::Canvas(_) | Block::PluginCard(_) | Block::Role(_) | Block::Spawned(_) | Block::RoleOffer(_) => {}
+            Block::Canvas(_)
+            | Block::PluginCard(_)
+            | Block::Role(_)
+            | Block::Spawned(_)
+            | Block::RoleOffer(_)
+            | Block::Compacted(_) => {}
         }
     }
     all
@@ -903,6 +911,15 @@ pub fn history(
                     }
                 });
                 automated_card(notice, on_ask, view(), signal(false), Some(press)).into_element()
+            }
+            Shape::Compacted => {
+                let shown = move || {
+                    block.with(|(_, block)| match block {
+                        Block::Compacted(card) => card.clone(),
+                        _ => CompactionCard::default(),
+                    })
+                };
+                compaction_divider(shown, on_go).into_element()
             }
             Shape::Work => {
                 let shown = move || {

@@ -966,6 +966,25 @@ impl Host {
         self.steps.with(|all| timeline::pinned_todos(all.get(session).map(Vec::as_slice).unwrap_or_default(), turn))
     }
 
+    /// Number of completed context compactions recorded in `session`'s timeline.
+    pub(crate) fn compactions_of(&self, session: &SessionId) -> usize {
+        self.steps.with(|all| {
+            all.get(session)
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| {
+                            s.by == alton_client::By::Compacted
+                                && s.compacted
+                                    .as_ref()
+                                    .is_some_and(|c| c.status == alton_proto::CompactionStatus::Completed)
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+    }
+
     /// What Glance's tile of `session` shows of its work, from the steps followed so far.
     pub(crate) fn glimpse(&self, session: &SessionSummary) -> timeline::Glimpse {
         let live = session.state == SessionState::Running;

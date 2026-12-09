@@ -1,0 +1,237 @@
+//! Timeline hairline divider for `Item::Compacted` with live progress state, token delta,
+//! tap-to-expand summary drawer, and 1-tap fresh-handoff recovery when native compaction fails.
+
+use alton_proto::{CompactMode, CompactionStatus, CompactionTrigger};
+use nsh_base::{text_view, theme};
+use nsh_core::prelude::*;
+
+use crate::{
+    timeline::{CompactionCard, Going},
+    ui::{
+        button::{Size as ButtonSize, Variant, button, focus_ring},
+        icons::{Icon, icon, icon_of},
+        motion,
+        status::breathing_dot,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
+};
+
+fn trigger_tag(trigger: CompactionTrigger) -> &'static str {
+    match trigger {
+        CompactionTrigger::Auto => "Automatic",
+        CompactionTrigger::Manual => "Manual",
+        CompactionTrigger::HostHandoff => "Fresh handoff",
+        CompactionTrigger::Unknown => "Compacted",
+    }
+}
+
+fn spoken_divider(card: &CompactionCard, expanded: bool) -> SharedString {
+    if !card.summary.is_empty() {
+        let toggle = if expanded { "hide summary" } else { "show summary" };
+        format!("{}, {toggle}", card.label).into()
+    } else {
+        card.label.clone()
+    }
+}
+
+pub(super) fn compaction_divider(
+    shown: impl Fn() -> CompactionCard + Copy + 'static,
+    on_go: impl Fn(Going) + Copy + 'static,
+) -> View {
+    let expanded = signal(false);
+    let has_summary = move || !shown().summary.is_empty();
+    let is_failed = move || shown().status == CompactionStatus::Failed;
+    let is_running = move || shown().status == CompactionStatus::InProgress;
+    let label_text = move || shown().label;
+    let summary_text = move || shown().summary;
+    let trigger_text = move || SharedString::from(trigger_tag(shown().trigger));
+
+    let lead = dynamic(move || match shown().status {
+        CompactionStatus::InProgress => breathing_dot(Ink::Live).into_element(),
+        CompactionStatus::Failed => {
+            view().text_color(|| theme().destructive).child(icon(Icon::Close, 12.0)).into_element()
+        }
+        CompactionStatus::Completed | CompactionStatus::Cancelled | CompactionStatus::Unknown => {
+            view().text_color(|| theme().muted_foreground).child(icon(Icon::Shrink, 12.0)).into_element()
+        }
+    });
+
+    let pill_content = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(lead)
+        .child(label(label_text, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1).style_with(move |s| {
+            if is_failed() {
+                s.text_color(|| theme().destructive)
+            } else if is_running() {
+                s.text_color(|| theme().foreground)
+            } else {
+                s.text_color(|| theme().muted_foreground)
+            }
+        }))
+        .child(when(has_summary, move || {
+            view()
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(move || if expanded.get() { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0))
+        }));
+
+    let center = nsh_base::button()
+        .flex_row()
+        .items_center()
+        .px_2p5()
+        .py_1()
+        .min_h(px(if tokens::fingers() { 36.0 } else { 24.0 }))
+        .rounded_full()
+        .border_1()
+        .border_color(move || if is_failed() { theme().destructive.opacity(0.35) } else { theme().border.opacity(0.8) })
+        .bg(move || if expanded.get() { theme().muted } else { theme().card })
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|h| h.bg(|| theme().muted))
+        .active(|a| a.bg(|| theme().border.opacity(0.45)))
+        .focus_visible(focus_ring)
+        .disabled(move || !has_summary())
+        .accessibility_label(move || Some(spoken_divider(&shown(), expanded.get())))
+        .on_press(move || {
+            if untracked(has_summary) {
+                expanded.update(|open| *open = !*open);
+            }
+        })
+        .child(pill_content);
+
+    let line = || view().flex_1().h(px(1.0)).bg(|| theme().border.opacity(0.7));
+
+    let divider_row =
+        view().w_full().flex_row().items_center().gap_2p5().py_1().child(line()).child(center).child(line());
+
+    let recovery = when(is_failed, move || {
+        view().w_full().flex_row().justify_center().pt_0p5().child(
+            button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact via fresh handoff")).on_press(
+                move || {
+                    on_go(Going::Compact { instructions: None, mode: CompactMode::FreshHandoff });
+                },
+            ),
+        )
+    });
+
+    let drawer = when(
+        move || expanded.get() && has_summary(),
+        move || {
+            view()
+                .w_full()
+                .px_3p5()
+                .py_2p5()
+                .gap_1p5()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .bg(|| theme().card)
+                .border_1()
+                .border_color(|| theme().border)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            label("Compaction summary", Type::Micro)
+                                .font_weight(STRONG)
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(label(trigger_text, Type::Micro).text_color(|| theme().muted_foreground)),
+                )
+                .child(
+                    text_view()
+                        .text_size(px(tokens::prose() - 1.5))
+                        .line_height(px(tokens::prose_line() - 2.0))
+                        .text_color(|| theme().foreground)
+                        .markdown(move || Some(summary_text())),
+                )
+        },
+    );
+
+    view().w_full().gap_1p5().child(divider_row).child(recovery).child(drawer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn CompactionBench() -> impl IntoElement {
+        let failed = signal(false);
+        let recovered = signal(false);
+        let card = move || {
+            if failed.get() {
+                CompactionCard {
+                    id: "c2".into(),
+                    label: "Compaction failed: Not enough messages.".into(),
+                    status: CompactionStatus::Failed,
+                    trigger: CompactionTrigger::Manual,
+                    before_tokens: Some(12_000),
+                    after_tokens: None,
+                    summary: SharedString::default(),
+                    error: Some("Not enough messages.".into()),
+                }
+            } else {
+                CompactionCard {
+                    id: "c1".into(),
+                    label: "Compacted \u{00b7} 168k \u{2192} 31k".into(),
+                    status: CompactionStatus::Completed,
+                    trigger: CompactionTrigger::Manual,
+                    before_tokens: Some(168_000),
+                    after_tokens: Some(31_000),
+                    summary: "Kept tide parser fix and failing test context.".into(),
+                    error: None,
+                }
+            }
+        };
+        let content = move || {
+            view()
+                .size_full()
+                .p_4()
+                .gap_2()
+                .child(compaction_divider(card, move |going| {
+                    if matches!(going, Going::Compact { mode: CompactMode::FreshHandoff, .. }) {
+                        recovered.set(true);
+                    }
+                }))
+                .child(
+                    button(Variant::Ghost, ButtonSize::Sm, || SharedString::from("Switch to failed"))
+                        .test_id("switch-failed")
+                        .on_press(move || failed.set(true)),
+                )
+                .child(when(move || recovered.get(), || label("Recovered via handoff", Type::Micro)))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn compaction_divider_expands_summary_and_offers_fresh_handoff_recovery_on_failure() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<CompactionBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size { width: px(640.0), height: px(420.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:/Compacted · 168k → 31k/").unwrap();
+        assert_eq!(app.screen().count("text:/Compaction summary/").unwrap(), 0);
+
+        app.press("label:/show summary/").unwrap();
+        app.wait_for("text:/Compaction summary/").unwrap();
+        app.wait_for("text:/Manual/").unwrap();
+
+        app.press("label:/hide summary/").unwrap();
+        assert_eq!(app.screen().count("text:/Compaction summary/").unwrap(), 0);
+
+        app.press("id:switch-failed").unwrap();
+        app.wait_for("text:/Compact via fresh handoff/").unwrap();
+        app.press("text:/Compact via fresh handoff/").unwrap();
+        app.wait_for("text:Recovered via handoff").unwrap();
+    }
+}

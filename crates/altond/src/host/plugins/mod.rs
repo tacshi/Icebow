@@ -50,8 +50,8 @@ use self::{
         parse_plugin_opener_id, stage_plugin_proposal, synthesize_mcp_manifest_json,
     },
     intercept::{
-        CLASSIFY_INTERCEPT_TIMEOUT, SPAWN_INTERCEPT_TIMEOUT, TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT,
-        WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
+        CLASSIFY_INTERCEPT_TIMEOUT, COMPACT_INTERCEPT_TIMEOUT, CompactInterceptPatch, SPAWN_INTERCEPT_TIMEOUT,
+        TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
     },
     manifest::{MANIFEST_FILE, PluginManifest, PluginsState, ResolvedSeedCanvas, read_plugin_asset},
     mcp_bridge::McpBridgeProcess,
@@ -1706,6 +1706,47 @@ impl PluginManager {
                     "session.turn.before",
                     &payload,
                     TURN_INTERCEPT_TIMEOUT,
+                )
+                .await
+            {
+                out.merge_response(&slot.manifest.id, &res);
+            }
+        }
+        out
+    }
+
+    pub(crate) async fn intercept_compact_before(
+        &self,
+        session: &SessionId,
+        mode: alton_proto::CompactMode,
+        instructions: Option<&str>,
+        used_tokens: Option<u64>,
+        context_window: Option<u64>,
+        folders: &[PathBuf],
+    ) -> CompactInterceptPatch {
+        let mut out = CompactInterceptPatch::default();
+        let slots = self.interceptor_slots("session.compact.before");
+        if slots.is_empty() {
+            return out;
+        }
+        let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let payload = json!({
+            "session": session.0,
+            "mode": mode,
+            "instructions": instructions,
+            "used_tokens": used_tokens,
+            "context_window": context_window,
+            "folders": folders_str,
+        });
+        for slot in slots {
+            if let Ok(Some(res)) = slot
+                .run_intercept(
+                    &self.alton_home,
+                    &self.bridge,
+                    &self.triggers,
+                    "session.compact.before",
+                    &payload,
+                    COMPACT_INTERCEPT_TIMEOUT,
                 )
                 .await
             {

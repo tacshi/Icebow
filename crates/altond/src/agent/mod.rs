@@ -20,7 +20,9 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{AgentCommand, AgentOption, Point, Request};
+use alton_proto::{
+    AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger, ContextUsage, Point, Request,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use acp::{Probed, TerminalLogin};
@@ -28,6 +30,7 @@ pub(crate) use browser::Browser;
 pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login, parse_rfc3339_ms};
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
+pub(crate) use dialect::Dialect;
 pub(crate) use guardian::{AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict};
 pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
@@ -169,10 +172,27 @@ pub(crate) enum Ask {
         operation: u64,
         cursor: String,
     },
+    Compact {
+        turn: u64,
+        compaction_id: String,
+        instructions: Option<String>,
+        mode: CompactMode,
+        chosen: Vec<(String, String)>,
+    },
     Ours {
         call: String,
         busy: String,
     },
+}
+
+/// Structured compaction lifecycle update emitted by an ACP agent or host-driven handoff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompactionEvent {
+    pub id: String,
+    pub status: CompactionStatus,
+    pub trigger: CompactionTrigger,
+    pub summary: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +229,15 @@ pub(crate) enum Did {
         value: String,
     },
     Commands(Vec<AgentCommand>),
+    /// Latest context window utilization reported via ACP `usage_update`.
+    ContextUsage(ContextUsage),
+    /// Structured compaction lifecycle transition (`in_progress`, `completed`, `failed`, `cancelled`).
+    Compaction(CompactionEvent),
+    /// A `sessions.compact` request finished; when `handoff` is true, the host clears `agent_session`
+    /// so the next turn opens a fresh ACP session seeded with the summary.
+    CompactionDone {
+        handoff: bool,
+    },
     Asked(Request),
     /// The person let the agent run more without asking, for the rest of the session: all it may
     /// run so now, by the words each such command starts with.

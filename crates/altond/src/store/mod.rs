@@ -273,7 +273,8 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'plugin', plugin, 'id', item_id, 'kind_label', kind_label,
             'title', title, 'url', url, 'canvas', canvas))
         FROM (SELECT plugin, item_id, kind_label, title, url, canvas
-              FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms))
+              FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
+    context_usage
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -350,6 +351,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         role_hooks_muted: row.get(31)?,
         pinned: row.get(32)?,
+        context_usage: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -491,6 +493,7 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             let _ = tx.execute("ALTER TABLE plugin_cursors ADD COLUMN failed_seq INTEGER NOT NULL DEFAULT 0", []);
             let _ = tx.execute("ALTER TABLE plugin_cursors ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0", []);
+            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN context_usage TEXT", []);
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new() })
@@ -701,6 +704,45 @@ impl Store {
             write_held(&tx, id, &held)?;
         }
         let timed = put(&tx, id, place, &said)?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((timed, event)))
+    }
+
+    pub(crate) fn begin_compact(
+        &mut self,
+        session: &SessionId,
+        item: &Item,
+        says: &str,
+        taken: Taken<'_>,
+        queued: Option<&str>,
+    ) -> Result<Option<(Timed, Event)>> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let prior: Option<String> =
+            tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let history = push_agent(agents_from(prior), taken.agent);
+        let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
+        let place = tx
+            .query_row(
+                "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
+                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
+                 hops = ?5, paused = NULL
+                 WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
+                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
+                seq,
+            )
+            .optional()?;
+        let Some(place) = place else { return Ok(None) };
+        if let Some(queued) = queued {
+            let mut held = held_in(&tx, id)?;
+            if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
+                bail!("That message is no longer next in the queue.")
+            }
+            held.remove(0);
+            write_held(&tx, id, &held)?;
+        }
+        let timed = put(&tx, id, place, item)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))
