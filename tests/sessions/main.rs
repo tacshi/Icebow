@@ -1144,6 +1144,81 @@ fn with_no_session_open_a_wide_window_offers_its_recent_projects_and_leaves_its_
 }
 
 #[test]
+fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_project_is_chosen() -> Result<(), String>
+{
+    let bench = Bench::new("recent-order");
+    let _host = bench.host(5);
+    // Add `homepage` last so it has the highest `added_ms` even though the other five projects will
+    // be used more recently.
+    for name in ["alton", "soflover", "mpdf", "leaflet", "tides", "homepage"] {
+        bench.project(name);
+    }
+    {
+        let mut seed = bench.mac(PANES);
+        seed.wait_for("text:Where to run")?;
+        for (name, prompt) in [
+            ("tides", "Work in tides"),
+            ("leaflet", "Work in leaflet"),
+            ("mpdf", "Work in mpdf"),
+            ("soflover", "Work in soflover"),
+            ("alton", "Work in alton"),
+        ] {
+            seed.press("label:/^Where: /")?;
+            seed.wait_for(&format!("label:/^{name}(, chosen)?$/"))?;
+            seed.press(&format!("label:/^{name}(, chosen)?$/"))?;
+            seed.wait_for(&format!("label:Where: {name}"))?;
+            say(&mut seed, prompt)?;
+            seed.wait_for("text:/^Nothing was done/")?;
+            seed.press("label:New session")?;
+            seed.wait_for("text:Where to run")?;
+        }
+    }
+
+    // Fresh launch against the existing host: `Update::Projects` arrives before `Update::Sessions`.
+    // The start page must wait for sessions before auto-picking and must show the latest used
+    // project (`alton`) first, never the most recently added one (`homepage`).
+    let mut app = bench.mac(PANES);
+    app.wait_for("text:Where to run")?;
+    app.wait_for("label:Where: alton")?;
+    for name in ["alton", "soflover", "mpdf", "leaflet", "tides"] {
+        app.wait_for(&format!("label:Work in {name}"))?;
+    }
+    let leads = |app: &Headless, first: &str, then: &str| {
+        Ok::<_, String>(
+            top_of(app, &format!("label:Work in {first}"))? < top_of(app, &format!("label:Work in {then}"))?,
+        )
+    };
+    assert!(leads(&app, "alton", "soflover")?, "alton was used last and must sit at the top");
+    assert!(leads(&app, "soflover", "mpdf")?, "soflover precedes mpdf");
+    assert!(leads(&app, "mpdf", "leaflet")?, "mpdf precedes leaflet");
+    assert!(leads(&app, "leaflet", "tides")?, "leaflet precedes tides");
+    assert_eq!(app.screen().count("label:Work in homepage")?, 0, "homepage is outside the top 5 recent projects");
+
+    // Explicitly picking an older project from All projects must not hoist it above the recent 5.
+    app.press("text:All projects (6)")?;
+    app.wait_for("label:homepage")?;
+    app.press("label:homepage")?;
+    app.wait_for("label:Where: homepage")?;
+    app.wait_for("label:Work in homepage")?;
+    assert!(leads(&app, "alton", "tides")?, "alton still leads after picking an older project");
+    assert!(leads(&app, "tides", "homepage")?, "an older picked project sits below the recent 5, never at the top");
+
+    // Start a session in `homepage`, then do newer work in the existing `alton` session; clicking
+    // New session must select `alton` (the latest used) rather than keeping stale `homepage`.
+    say(&mut app, "Check homepage")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.press("id:inbox >> Work in alton")?;
+    say(&mut app, "Follow up in alton")?;
+    app.wait_for("text:/Alton heard: “Follow up in alton”/")?;
+    app.press("label:New session")?;
+    app.wait_for("text:Where to run")?;
+    app.wait_for("label:Where: alton")?;
+    app.wait_for("label:Work in homepage")?;
+    assert!(leads(&app, "alton", "homepage")?, "alton leads above homepage after newer work in alton");
+    Ok(())
+}
+
+#[test]
 fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String> {
     let bench = Bench::new("resize");
     let _host = bench.host(5);

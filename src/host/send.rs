@@ -433,7 +433,10 @@ impl Host {
     }
 
     pub(crate) fn work_in(&self, project: &ProjectId) {
-        self.chosen.set(vec![project.clone()]);
+        batch(|| {
+            self.chosen.set(vec![project.clone()]);
+            self.chosen_used.set(false);
+        });
     }
 
     /// Whether the next session's work goes in `project`, among those chosen.
@@ -447,13 +450,19 @@ impl Host {
     }
 
     pub(crate) fn work_in_no_folder(&self) {
-        self.chosen.set(Vec::new());
+        batch(|| {
+            self.chosen.set(Vec::new());
+            self.chosen_used.set(false);
+        });
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
-        self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
-            Some(at) => drop(chosen.remove(at)),
-            None => chosen.push(project.clone()),
+        batch(|| {
+            self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
+                Some(at) => drop(chosen.remove(at)),
+                None => chosen.push(project.clone()),
+            });
+            self.chosen_used.set(false);
         });
     }
 
