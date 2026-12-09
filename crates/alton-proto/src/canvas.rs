@@ -86,6 +86,262 @@ pub struct CanvasEvent {
     pub at: u64,
 }
 
+/// Result of publishing a standalone Canvas snapshot to Cloudflare Drop / temporary Workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasShareResult {
+    /// Live public temporary URL (e.g. `https://<slug>.<account>.workers.dev`).
+    pub url: String,
+    /// Optional Cloudflare dashboard claim URL to keep the deployment beyond 60 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_url: Option<String>,
+    /// Estimated Unix timestamp (milliseconds) when the temporary deployment expires (~60 min).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// CLI runner used to publish (`wrangler`, `bunx`, `npx`, or `pnpm`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runner: String,
+}
+
+/// Strict offline CSP used by both live Canvases and exported standalone HTML snapshots.
+pub const CANVAS_OFFLINE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; img-src data: blob:; \
+    font-src data:; media-src data: blob:; \
+    connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
+
+/// Base reset CSS shared by live Canvases and exported standalone HTML snapshots.
+pub const CANVAS_BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(--alton-bg);color:var(--alton-fg);\
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;\
+    -webkit-font-smoothing:antialiased;box-sizing:border-box;}*,*::before,*::after{box-sizing:inherit;}";
+
+/// Default dark theme tokens used when a caller does not supply a theme object.
+pub fn default_canvas_theme() -> Value {
+    serde_json::json!({
+        "dark": true,
+        "bg": "#141413",
+        "fg": "#ecebe6",
+        "card": "#1c1c1a",
+        "muted": "#262623",
+        "mutedFg": "#a3a29a",
+        "accent": "#ecebe6",
+        "accentFg": "#141413",
+        "border": "#2e2e2a",
+    })
+}
+
+/// Escapes a JSON value for safe embedding inside an inline `<script>` tag.
+pub fn canvas_js_json(value: &Value) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn escape_html_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Finds the closing `>` of an HTML tag starting at `bytes[start] == b'<'`, respecting quoted attrs.
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i + 1),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Strips any author-supplied `<meta http-equiv=...>` tags (such as `content-security-policy` or
+/// `refresh`), respecting quoted attribute values so embedded `>` characters cannot truncate the match.
+fn strip_http_equiv_meta(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes.get(i + 1..i + 5).is_some_and(|t| t.eq_ignore_ascii_case(b"meta"))
+            && bytes.get(i + 5).is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+            && let Some(end) = find_tag_end(bytes, i)
+        {
+            let tag = &raw[i..end];
+            if tag.to_ascii_lowercase().contains("http-equiv") {
+                out.push_str(&raw[last..i]);
+                last = end;
+                i = end;
+                continue;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&raw[last..]);
+    out
+}
+
+/// Skips ASCII whitespace and complete `<!-- ... -->` comments from `pos`.
+fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
+    loop {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if bytes.get(pos..pos + 4) == Some(b"<!--")
+            && let Some(rel_end) = bytes[pos + 4..].windows(3).position(|w| w == b"-->")
+        {
+            pos += 4 + rel_end + 3;
+            continue;
+        }
+        return pos;
+    }
+}
+
+/// Matches an opening tag `<name ...>` at `bytes[pos]` (case-insensitive) and returns the index
+/// immediately after its closing `>`, provided it is not self-closing (`/>`).
+fn consume_open_tag(bytes: &[u8], pos: usize, name: &[u8]) -> Option<usize> {
+    let n = name.len();
+    if bytes.get(pos) != Some(&b'<') {
+        return None;
+    }
+    if !bytes.get(pos + 1..pos + 1 + n).is_some_and(|t| t.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    let next = *bytes.get(pos + 1 + n)?;
+    if !(next.is_ascii_whitespace() || next == b'>') {
+        return None;
+    }
+    let end = find_tag_end(bytes, pos)?;
+    let before_gt = bytes[pos + 1 + n..end - 1].iter().rev().find(|b| !b.is_ascii_whitespace()).copied();
+    if before_gt == Some(b'/') {
+        return None;
+    }
+    Some(end)
+}
+
+/// Wraps `raw_html` with Alton's strict offline CSP, viewport, base CSS, and `extra_head` at byte 0
+/// inside `<head>` so author HTML cannot precede or override the CSP.
+pub fn prepare_canvas_html(raw_html: &str, extra_head: &str) -> String {
+    let cleaned = strip_http_equiv_meta(raw_html);
+    let head_inject = format!(
+        "<meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"{CANVAS_OFFLINE_CSP}\">\
+         <style>{CANVAS_BASE_CSS}</style>{extra_head}"
+    );
+    let bytes = cleaned.as_bytes();
+    let mut pos = skip_ws_and_comments(bytes, 0);
+    if bytes.get(pos..pos + 9).is_some_and(|t| t.eq_ignore_ascii_case(b"<!doctype"))
+        && let Some(end) = find_tag_end(bytes, pos)
+    {
+        pos = skip_ws_and_comments(bytes, end);
+    }
+    if let Some(after_html) = consume_open_tag(bytes, pos, b"html") {
+        pos = skip_ws_and_comments(bytes, after_html);
+        if let Some(after_head) = consume_open_tag(bytes, pos, b"head") {
+            return format!("<!doctype html><html><head>{head_inject}{}", &cleaned[after_head..]);
+        }
+    } else if let Some(after_head) = consume_open_tag(bytes, pos, b"head") {
+        return format!("<!doctype html><html><head>{head_inject}{}</html>", &cleaned[after_head..]);
+    }
+    format!("<!doctype html><html><head>{head_inject}</head><body>{cleaned}</body></html>")
+}
+
+/// Builds a self-contained standalone HTML document for sharing or exporting a Canvas outside Alton.
+///
+/// Bakes the current `state` and `theme` tokens, preserves the offline CSP, and provides a local
+/// `window.alton` shim so interactive widgets using `state`, `setState`, `onState`, and CSS theme
+/// variables continue to work in any browser without requiring `window.nsh`.
+pub fn build_standalone_canvas_html(raw_html: &str, title: &str, state: &Value, theme: Option<&Value>) -> String {
+    let fallback_theme = default_canvas_theme();
+    let theme = theme.filter(|v| v.is_object()).unwrap_or(&fallback_theme);
+    let state_js = canvas_js_json(state);
+    let theme_js = canvas_js_json(theme);
+    let has_title = raw_html.to_ascii_lowercase().contains("<title");
+    let title_tag = if !has_title && !title.trim().is_empty() {
+        format!("<title>{}</title>", escape_html_text(title.trim()))
+    } else {
+        String::new()
+    };
+    let shim = format!(
+        r#"{title_tag}<script>(function(){{
+  const stateListeners = new Set();
+  const themeListeners = new Set();
+  function applyThemeVars(t) {{
+    if (!t || typeof t !== 'object') return;
+    const root = document.documentElement;
+    if (!root) return;
+    root.style.setProperty('--alton-bg', t.bg || '');
+    root.style.setProperty('--alton-fg', t.fg || '');
+    root.style.setProperty('--alton-card', t.card || '');
+    root.style.setProperty('--alton-muted', t.muted || '');
+    root.style.setProperty('--alton-muted-fg', t.mutedFg || '');
+    root.style.setProperty('--alton-accent', t.accent || '');
+    root.style.setProperty('--alton-accent-fg', t.accentFg || '');
+    root.style.setProperty('--alton-border', t.border || '');
+    root.style.colorScheme = t.dark ? 'dark' : 'light';
+  }}
+  function merge(base, patch) {{
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+    const out = (base && typeof base === 'object' && !Array.isArray(base)) ? Object.assign({{}}, base) : {{}};
+    for (const k of Object.keys(patch)) {{
+      if (patch[k] === null) delete out[k];
+      else out[k] = merge(out[k], patch[k]);
+    }}
+    return out;
+  }}
+  const alton = {{
+    standalone: true,
+    state: {state_js},
+    theme: {theme_js},
+    onState(fn) {{
+      if (typeof fn === 'function') stateListeners.add(fn);
+      return () => stateListeners.delete(fn);
+    }},
+    onTheme(fn) {{
+      if (typeof fn === 'function') themeListeners.add(fn);
+      return () => themeListeners.delete(fn);
+    }},
+    emit(action, payload) {{
+      if (typeof console !== 'undefined' && console.info) {{
+        console.info('[Alton standalone canvas] emit ignored:', action, payload);
+      }}
+    }},
+    setState(patch) {{
+      alton.state = merge(alton.state, patch);
+      stateListeners.forEach((fn) => {{ try {{ fn(alton.state); }} catch (e) {{ console.error(e); }} }});
+    }},
+    call(method) {{
+      return Promise.reject(new Error('Host plugin call unavailable in shared snapshot: ' + String(method || '')));
+    }},
+  }};
+  window.alton = alton;
+  applyThemeVars(alton.theme);
+  document.addEventListener('DOMContentLoaded', () => applyThemeVars(alton.theme), {{ once: true }});
+}})();</script>"#
+    );
+    prepare_canvas_html(raw_html, &shim)
+}
+
 /// Validates a canvas `id` or `producer` slug (ASCII lowercase letters, digits, `-`, `_`).
 pub fn valid_canvas_slug(slug: &str) -> bool {
     !slug.is_empty()
@@ -148,5 +404,50 @@ mod tests {
         };
         let wire = serde_json::to_value(&canvas).unwrap();
         assert_eq!(serde_json::from_value::<Canvas>(wire).unwrap(), canvas);
+    }
+
+    #[test]
+    fn standalone_canvas_html_bakes_csp_title_state_theme_and_local_shim() {
+        let raw = r#"<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><script>window.seen = window.alton.state;</script></body></html>"#;
+        let state = json!({ "count": 42, "note": "</script><script>x()</script>" });
+        let theme = json!({ "dark": false, "bg": "#ffffff", "fg": "#111111" });
+        let out = build_standalone_canvas_html(raw, "Pricing <Calc>", &state, Some(&theme));
+
+        let csp_pos = out.find(CANVAS_OFFLINE_CSP).expect("offline CSP injected");
+        let title_pos = out.find("<title>Pricing &lt;Calc&gt;</title>").expect("escaped title injected");
+        let shim_pos = out.find("standalone: true").expect("standalone shim injected");
+        let author_pos = out.find("window.seen = window.alton.state;").expect("author script kept");
+        assert!(csp_pos < title_pos);
+        assert!(title_pos < shim_pos);
+        assert!(shim_pos < author_pos);
+        assert!(!out.contains("default-src *"));
+        assert!(!out.contains("</script><script>x()</script>"));
+        assert!(out.contains("\\u003c/script\\u003e"));
+        assert!(out.contains("#ffffff"));
+    }
+
+    #[test]
+    fn standalone_canvas_html_preserves_existing_title_and_wraps_fragments() {
+        let with_title = "<html><head><title>Own</title></head><body>Hi</body></html>";
+        let out = build_standalone_canvas_html(with_title, "Fallback", &json!({}), None);
+        assert!(out.contains("<title>Own</title>"));
+        assert!(!out.contains("<title>Fallback</title>"));
+
+        let fragment = build_standalone_canvas_html("<div>Hello</div>", "Card", &json!({ "ok": true }), None);
+        assert!(fragment.starts_with("<!doctype html><html><head>"));
+        assert!(fragment.contains("<title>Card</title>"));
+        assert!(fragment.ends_with("<body><div>Hello</div></body></html>"));
+    }
+
+    #[test]
+    fn canvas_share_result_round_trips() {
+        let shared = CanvasShareResult {
+            url: "https://pricing-calc.demo.workers.dev".into(),
+            claim_url: Some("https://dash.cloudflare.com/claim?token=abc".into()),
+            expires_at: Some(1_700_003_600_000),
+            runner: "npx".into(),
+        };
+        let wire = serde_json::to_value(&shared).unwrap();
+        assert_eq!(serde_json::from_value::<CanvasShareResult>(wire).unwrap(), shared);
     }
 }

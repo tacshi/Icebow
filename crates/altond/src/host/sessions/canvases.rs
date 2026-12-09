@@ -230,6 +230,30 @@ impl Sessions {
     pub(in crate::host) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<alton_proto::Canvas>> {
         self.store().canvases(session)
     }
+
+    pub(in crate::host) async fn canvas_share(
+        &self,
+        session: Option<&SessionId>,
+        producer: &str,
+        id: &str,
+        theme: Option<Value>,
+    ) -> Result<Value> {
+        let producer = producer.trim();
+        let id = id.trim();
+        if !alton_proto::valid_canvas_slug(producer) || !alton_proto::valid_canvas_slug(id) {
+            bail!("Canvas producer and id must use lowercase letters, digits, `-`, or `_`.");
+        }
+        let scope = match session {
+            Some(session) => alton_proto::CanvasScope::session(session.clone()),
+            None => alton_proto::CanvasScope::Host,
+        };
+        let canvas = self
+            .store()
+            .canvas(&scope, producer, id)?
+            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
+        let shared = super::canvas_share::publish_canvas(&canvas, theme.as_ref()).await?;
+        Ok(serde_json::to_value(shared)?)
+    }
 }
 
 fn unsafe_svg(svg: &str) -> bool {

@@ -14,8 +14,9 @@ mod terminal;
 mod wire;
 
 pub use canvas::{
-    CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch, CanvasScope, MAX_CANVAS_HTML,
-    MAX_CANVAS_STATE, merge_json_state, valid_canvas_slug,
+    CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
+    CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html, canvas_js_json,
+    default_canvas_theme, merge_json_state, prepare_canvas_html, valid_canvas_slug,
 };
 pub use control::{
     Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, Todo, TodoState,
