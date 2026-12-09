@@ -1,3 +1,5 @@
+use rusqlite::Transaction;
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -217,3 +219,29 @@ CREATE TABLE IF NOT EXISTS plugin_schedules (
     last_status TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (plugin, schedule_id)
 );";
+
+const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("plugin_cursors", "failed_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("plugin_cursors", "failed_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "context_usage", "TEXT"),
+];
+
+pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    for &(table, column, definition) in COLUMN_MIGRATIONS {
+        if !has_column(tx, table, column)? {
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])?;
+        }
+    }
+    Ok(())
+}
+
+fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = tx.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
