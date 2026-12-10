@@ -918,11 +918,13 @@ impl Composer {
             }
             let text = markdown_of(from.state().doc());
             *written.borrow_mut() = text.clone();
-            if draft.get_untracked() != text {
-                draft.set(text);
-            }
-            asked_after_change();
-            after_change();
+            batch(|| {
+                if draft.get_untracked() != text {
+                    draft.set(text);
+                }
+                asked_after_change();
+                after_change();
+            });
             spell_after_change(spell::caret_after_boundary(&from.state()));
         };
         let classes = move || {

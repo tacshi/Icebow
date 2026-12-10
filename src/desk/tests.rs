@@ -5,8 +5,9 @@ use alton_proto::{AgentCommand, Project, ProjectId};
 use super::{
     about,
     composer::{
-        asked_for, auto_pick_role_agent, finish_staged, found_by, fresh_slot, named_offer_rank, pasted_name,
-        pick_empty_offers, picked_name, session_mention_rank, session_offer_tier, without_active_at_query, written_in,
+        asked_for, auto_pick_role_agent, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
+        pasted_name, pick_empty_offers, picked_name, session_mention_rank, session_offer_tier, without_active_at_query,
+        written_in,
     },
     found_in,
     hosts::{
@@ -331,6 +332,66 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         pick_empty_offers(vec!["r1", "r2", "r3"], vec![], vec!["s1", "s2", "s3", "s4"], 6),
         vec!["r1", "r2", "r3", "s1", "s2", "s3"]
     );
+
+    // Non-empty `@w17`: a working or done/unsettled prefix match (`w179`, `w178`) must rank ahead
+    // of an old settled exact match (`w17`), while exact still beats prefix within the same tier.
+    let working_w179 = session_offer_tier(&base(alton_proto::SessionState::Running, false));
+    let done_w178 = session_offer_tier(&base(alton_proto::SessionState::Done, false));
+    let settled_w17 = session_offer_tier(&base(alton_proto::SessionState::Done, true));
+    let settled_w177 = session_offer_tier(&base(alton_proto::SessionState::Done, true));
+    assert_eq!(
+        merge_non_empty_offers(
+            vec![],
+            vec![],
+            vec![
+                (working_w179, session_mention_rank("w179", "w17").unwrap(), "ROCKYPC:w179"),
+                (done_w178, session_mention_rank("w178", "w17").unwrap(), "ROCKYPC:w178"),
+                (settled_w177, session_mention_rank("w177", "w17").unwrap(), "ROCKYPC:w177"),
+                (settled_w17, session_mention_rank("w17", "w17").unwrap(), "This Mac:w17"),
+            ],
+            6,
+        ),
+        vec!["ROCKYPC:w179", "ROCKYPC:w178", "This Mac:w17", "ROCKYPC:w177"]
+    );
+
+    // Within the same lifecycle tier (e.g. both working), exact match wins over prefix match.
+    assert_eq!(
+        merge_non_empty_offers(
+            vec![],
+            vec![],
+            vec![
+                (0, session_mention_rank("w179", "w17").unwrap(), "w179"),
+                (0, session_mention_rank("w17", "w17").unwrap(), "w17"),
+            ],
+            6,
+        ),
+        vec!["w17", "w179"]
+    );
+
+    // Exact `@w179` across two computers puts working ahead of old settled, and roles/files ahead
+    // of sessions at equal primary priority.
+    assert_eq!(
+        merge_non_empty_offers(
+            vec![(0, "role:prefix"), (1, "role:sub")],
+            vec![(0, "file:prefix"), (1, "file:sub"), (2, "file:path")],
+            vec![
+                (0, session_mention_rank("w179", "w179").unwrap(), "ROCKYPC:w179"),
+                (1, session_mention_rank("w179", "w179").unwrap(), "done:w179"),
+                (2, session_mention_rank("w179", "w179").unwrap(), "This Mac:w179"),
+            ],
+            10,
+        ),
+        vec![
+            "role:prefix",
+            "file:prefix",
+            "ROCKYPC:w179",
+            "role:sub",
+            "file:sub",
+            "done:w179",
+            "file:path",
+            "This Mac:w179",
+        ]
+    );
 }
 
 #[test]
@@ -351,6 +412,9 @@ fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
     assert_eq!(written_in("mail ada@example.com ", "w4"), "mail ada@example.com w4 ");
     assert_eq!(without_active_at_query("Do the same for Staithes @w1", "w1"), "Do the same for Staithes ");
     assert_eq!(without_active_at_query("Check w1 and @w2 next", "w2"), "Check w1 and  next");
+    assert_eq!(without_active_at_query("Check @w179, please", "w179"), "Check , please");
+    assert_eq!(without_active_at_query("Check @w179.", "w179"), "Check .");
+    assert_eq!(without_active_at_query("Check @w179", "w17"), "Check @w179");
     assert_eq!(without_active_at_query("mail user@w1", "w1"), "mail user@w1");
 }
 
