@@ -106,3 +106,68 @@ fn stage_and_preview_header_tooltips_open_below_their_buttons() -> Result<(), St
 
     Ok(())
 }
+
+#[test]
+fn split_stage_keeps_preview_tab_reachable_when_third_tab_opens() -> Result<(), String> {
+    let bench = Bench::new("preview-split-tabs");
+    let _emulator = Emulator::start();
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+
+    // Open Preview in docked Right Stage.
+    app.press_key("mod+shift+p")?;
+    app.wait_for("id:command-palette")?;
+    app.type_text("id:palette-input", "preview")?;
+    app.wait_for("text:/Open Dev Preview/")?;
+    app.press_key("enter")?;
+    app.wait_for("id:preview-url-bar")?;
+
+    // Open Terminal alongside Preview, focus Preview, and split Terminal below it.
+    app.press("id:terminal-button")?;
+    app.wait_for("id:stage-switcher")?;
+    app.wait_for("id:stage-tab-preview")?;
+    app.wait_for("id:stage-tab-terminal")?;
+    app.press("id:stage-tab-preview")?;
+    app.wait_for("label:Split below")?;
+    app.press("label:Split below")?;
+    app.wait_for("id:stage-split-resize")?;
+    app.wait_for_gone("id:stage-switcher", GONE)?;
+
+    // Opening a 3rd tab (Simulator) must reveal the top switcher with Preview and Simulator
+    // while keeping Terminal pinned in the bottom split and avoiding duplicate Stage actions.
+    app.wait_for_within("id:simulator-button", GONE * 5)?;
+    app.press("id:simulator-button")?;
+    app.wait_for("id:simulator")?;
+    app.wait_for("id:stage-switcher")?;
+    app.wait_for("id:stage-tab-preview")?;
+    app.wait_for("id:stage-tab-simulator")?;
+    assert_eq!(app.screen().count("id:stage-tab-terminal")?, 0, "bottom split pane stays out of the top switcher bar");
+    assert_eq!(app.screen().count("id:stage >> label:Unsplit panel")?, 1, "unsplit button is not duplicated");
+    assert_eq!(app.screen().count("id:stage >> label:Fill the window")?, 1, "fill button is not duplicated");
+    let sim = app.screen().layout("id:simulator")?.ok_or("Simulator not laid out")?.bounds;
+    let term = app.screen().layout("id:terminal")?.ok_or("Terminal not laid out")?.bounds;
+    assert!(
+        term.origin.y.0 >= sim.origin.y.0 + sim.size.height.0 - 2.0,
+        "Terminal stays split below the active top tab: sim={sim:?}, term={term:?}"
+    );
+
+    // Clicking Preview's tab brings Preview back to the top pane without disturbing the split.
+    app.press("id:stage-tab-preview")?;
+    app.wait_for("id:preview-url-bar")?;
+    app.wait_for("id:stage-split-resize")?;
+
+    // Keyboard tab cycling cycles top tabs only and keeps Terminal pinned below.
+    app.press_key("mod+shift+]")?;
+    app.wait_for("id:simulator")?;
+    app.wait_for("id:stage-split-resize")?;
+
+    // Closing Simulator via its tab pill brings Preview back as the sole top pane above Terminal
+    // and hides the redundant switcher bar again.
+    app.press("id:stage-tab-simulator >> label:Hide the simulator")?;
+    app.wait_for_gone("id:stage-switcher", GONE)?;
+    app.wait_for("id:preview-url-bar")?;
+    app.wait_for("id:stage-split-resize")?;
+
+    Ok(())
+}

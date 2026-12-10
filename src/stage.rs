@@ -329,7 +329,8 @@ impl StageState {
             self.split_bottom = None;
         }
         if self.primary.as_ref() == Some(id) {
-            self.primary = self.split_bottom.take().or_else(|| self.open_order.last().cloned());
+            let next_top = self.open_order.iter().rev().find(|open| self.split_bottom.as_ref() != Some(*open)).cloned();
+            self.primary = next_top.or_else(|| self.split_bottom.take());
         }
         if self.primary.is_none() {
             self.mode = StageMode::Closed;
@@ -388,6 +389,16 @@ impl StageState {
         }
     }
 
+    /// Surfaces shown in the top switcher bar: all open surfaces when unsplit, or all non-bottom
+    /// open surfaces when a vertical split is active (the bottom pane owns its own header).
+    fn switcher_tabs(&self, split_active: bool) -> Vec<SurfaceId> {
+        if split_active {
+            self.open_order.iter().filter(|id| self.split_bottom.as_ref() != Some(*id)).cloned().collect()
+        } else {
+            self.open_order.clone()
+        }
+    }
+
     fn focus_surface(&mut self, id: SurfaceId) {
         self.last_surface = Some(id.clone());
         if !self.open_order.contains(&id) {
@@ -395,11 +406,9 @@ impl StageState {
             return;
         }
         if self.split_bottom.as_ref() == Some(&id) {
-            // Promote bottom split to primary (and clear split if user explicitly picks its tab).
-            let prev = self.primary.replace(id);
-            if prev.is_some() {
-                self.split_bottom = prev;
-            }
+            // Promote bottom split to primary and clear the split when the user picks its tab.
+            self.split_bottom = None;
+            self.primary = Some(id);
         } else {
             self.primary = Some(id);
         }
@@ -408,20 +417,22 @@ impl StageState {
         }
     }
 
-    fn cycle(&mut self, by: isize) {
-        if self.open_order.len() <= 1 || !self.is_open() {
+    fn cycle(&mut self, by: isize, split_active: bool) {
+        if !self.is_open() {
             return;
         }
-        let current =
-            self.primary.as_ref().and_then(|id| self.open_order.iter().position(|open| open == id)).unwrap_or(0);
-        let len = self.open_order.len() as isize;
-        let next = (current as isize + by).rem_euclid(len) as usize;
-        let chosen = self.open_order[next].clone();
-        if self.split_bottom.as_ref() == Some(&chosen) {
-            self.split_bottom = self.primary.replace(chosen);
-        } else {
-            self.primary = Some(chosen);
+        let tabs = self.switcher_tabs(split_active);
+        if tabs.len() <= 1 {
+            return;
         }
+        let current = self.primary.as_ref().and_then(|id| tabs.iter().position(|open| open == id)).unwrap_or(0);
+        let len = tabs.len() as isize;
+        let next = (current as isize + by).rem_euclid(len) as usize;
+        let chosen = tabs[next].clone();
+        if self.split_bottom.as_ref() == Some(&chosen) {
+            self.split_bottom = None;
+        }
+        self.primary = Some(chosen);
     }
 }
 
@@ -468,8 +479,8 @@ impl Shown {
         self.with(|s| s.split_bottom.clone())
     }
 
-    pub(crate) fn open_order(&self) -> Vec<SurfaceId> {
-        self.with(|s| s.open_order.clone())
+    pub(crate) fn switcher_tabs(&self, split_active: bool) -> Vec<SurfaceId> {
+        self.with(|s| s.switcher_tabs(split_active))
     }
 
     pub(crate) fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
@@ -750,8 +761,8 @@ impl Stage {
         self.bump_focus();
     }
 
-    pub(crate) fn cycle(&self, by: isize) {
-        self.state.update(|s| s.cycle(by));
+    pub(crate) fn cycle(&self, by: isize, split_active: bool) {
+        self.state.update(|s| s.cycle(by, split_active));
         self.bump_focus();
     }
 
@@ -1239,9 +1250,9 @@ mod tests {
         // Add Canvas, cycle between Terminal and Canvas.
         s.open(canvas.clone());
         assert_eq!(s.primary, Some(canvas.clone()));
-        s.cycle(1);
+        s.cycle(1, false);
         assert_eq!(s.primary, Some(term.clone()));
-        s.cycle(-1);
+        s.cycle(-1, false);
         assert_eq!(s.primary, Some(canvas.clone()));
 
         // Toggle Full remembers opens_as across close/reopen.
@@ -1333,11 +1344,16 @@ mod tests {
         assert_eq!(s.presentation_of(&gh, true, true), Presentation::SplitTop);
         assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
 
-        // Closing GitHub promotes Terminal and clears the split; File stays in open_order.
+        // Closing GitHub keeps the split intact by promoting File to the top pane.
         s.close_surface(&gh);
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+        assert_eq!(s.switcher_tabs(true), vec![file.clone()]);
+
+        // Closing the last top surface then promotes Terminal and clears the split.
+        s.close_surface(&file);
         assert_eq!(s.primary, Some(term));
         assert_eq!(s.split_bottom, None);
-        assert!(s.open_order.contains(&file));
     }
 
     #[test]
@@ -1361,12 +1377,17 @@ mod tests {
         s.split_below(term.clone());
         assert_eq!(s.presentation_of(&plan, true, true), Presentation::SplitTop);
         assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
+        assert_eq!(s.switcher_tabs(true), vec![plan.clone(), file.clone()]);
 
-        // Approving/closing Plan promotes Terminal cleanly while File stays in open_order.
+        // Approving/closing Plan reveals File in the top pane while Terminal stays split below.
         s.close_surface(&plan);
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+
+        // Closing File promotes Terminal and clears the split.
+        s.close_surface(&file);
         assert_eq!(s.primary, Some(term));
         assert_eq!(s.split_bottom, None);
-        assert!(s.open_order.contains(&file));
     }
 
     #[test]
@@ -1437,5 +1458,45 @@ mod tests {
         s.close_surface(&preview);
         assert_eq!(s.primary, Some(term));
         assert_eq!(s.split_bottom, None);
+    }
+
+    #[test]
+    fn split_stage_keeps_preview_reachable_when_third_tab_opens() {
+        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let preview = SurfaceId::preview();
+        let term = SurfaceId::terminal();
+        let file = SurfaceId::file();
+
+        // Preview split above Terminal: both surfaces are visible, so no top switcher tabs needed.
+        s.open(preview.clone());
+        s.split_below(term.clone());
+        assert_eq!(s.switcher_tabs(true), vec![preview.clone()]);
+
+        // Opening a 3rd tab (File) keeps Preview in the top switcher alongside File while
+        // Terminal remains pinned in the bottom split.
+        s.open(file.clone());
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+        assert_eq!(s.switcher_tabs(true), vec![preview.clone(), file.clone()]);
+        assert_eq!(s.switcher_tabs(false), vec![preview.clone(), term.clone(), file.clone()]);
+
+        // Cycling tabs while split cycles only the top pane and never demotes Preview/File below.
+        s.cycle(1, true);
+        assert_eq!(s.primary, Some(preview.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+        s.cycle(1, true);
+        assert_eq!(s.primary, Some(file.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+
+        // Clicking Preview's tab focuses it without disturbing the bottom split.
+        s.focus_surface(preview.clone());
+        assert_eq!(s.primary, Some(preview.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+
+        // Closing File leaves Preview on top above Terminal with 1 top tab again.
+        s.close_surface(&file);
+        assert_eq!(s.primary, Some(preview.clone()));
+        assert_eq!(s.split_bottom, Some(term));
+        assert_eq!(s.switcher_tabs(true), vec![preview]);
     }
 }
