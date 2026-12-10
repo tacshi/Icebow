@@ -240,6 +240,31 @@ pub(super) fn pick_empty_offers<T>(extras: Vec<T>, files: Vec<T>, sessions: Vec<
     out
 }
 
+/// Merges non-empty `@` offers across roles/plugins, files, and sessions:
+/// - Roles/plugins: `(match_rank, 0, 0)` (prefix = 0, substring/label = 1)
+/// - Files: `(file.rank, 1, 0)` (name prefix = 0, name contains = 1, path = 2, subsequence = 3)
+/// - Sessions: `(tier, 2, match_rank)` (working = 0, done/unsettled = 1, settled = 2; exact ID = 0
+///   ahead of prefix = 1 within the same lifecycle tier)
+///
+/// Ranking sessions by lifecycle `tier` ahead of exact-vs-prefix `match_rank` ensures a working or
+/// unsettled prefix match (e.g. `@w17` -> working `w179`) beats an old settled exact match (`w17`),
+/// while exact matches still win within the same tier so shorter IDs stay reachable.
+pub(super) fn merge_non_empty_offers<T>(
+    extras: Vec<(u8, T)>,
+    files: Vec<(u8, T)>,
+    sessions: Vec<(u8, u8, T)>,
+    limit: usize,
+) -> Vec<T> {
+    let mut all: Vec<((u8, u8, u8), T)> = extras
+        .into_iter()
+        .map(|(rank, item)| ((rank, 0u8, 0u8), item))
+        .chain(files.into_iter().map(|(rank, item)| ((rank, 1u8, 0u8), item)))
+        .chain(sessions.into_iter().map(|(tier, rank, item)| ((tier, 2u8, rank), item)))
+        .collect();
+    all.sort_by_key(|(priority, _)| *priority);
+    all.into_iter().map(|(_, item)| item).take(limit).collect()
+}
+
 /// Matches an `@` query against a session's id (`w1208`) only — never its title, since titles
 /// often look alike. Accepts empty queries (listing recent sessions), `w` / `w<digits>`
 /// (`@w1208`), and numeric shorthand (`@1208`). Exact matches rank ahead of prefix matches.
@@ -281,8 +306,8 @@ pub(super) fn asked_for(draft: &str) -> Option<&str> {
     (begins && !after.contains(char::is_whitespace)).then_some(after)
 }
 
-/// Strips whitespace-bounded `@<typed>` autocomplete tokens from `draft` so an in-progress `@w1`
-/// query does not mark session `w1` as already taken before the person picks from the `@` menu.
+/// Strips active `@<typed>` autocomplete tokens from `draft` so an in-progress `@w1` query does
+/// not mark session `w1` as already taken before the person picks from the `@` menu.
 pub(super) fn without_active_at_query(draft: &str, typed: &str) -> String {
     if typed.is_empty() {
         return draft.to_owned();
@@ -293,7 +318,7 @@ pub(super) fn without_active_at_query(draft: &str, typed: &str) -> String {
     while let Some(pos) = rest.find(&token) {
         let before_ok = rest[..pos].chars().next_back().is_none_or(char::is_whitespace);
         let after = &rest[pos + token.len()..];
-        let after_ok = after.chars().next().is_none_or(char::is_whitespace);
+        let after_ok = after.chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_');
         if before_ok && after_ok {
             out.push_str(&rest[..pos]);
             rest = after;
@@ -583,18 +608,11 @@ impl Desk {
             let sessions: Vec<Offered> = sessions.map(|(_, listed)| Offered::Session(Box::new(listed))).collect();
             return pick_empty_offers(extras, files, sessions, OFFERED);
         }
-        // Within equal match quality, priority is: @roles & plugins -> files -> working -> done -> settled.
-        let mut all: Vec<((u8, u8), Offered)> = extras
-            .into_iter()
-            .map(|(rank, offered)| ((rank, 0u8), offered))
-            .chain(files.map(|file| ((file.rank, 1u8), Offered::File(file))))
-            .chain(sessions.map(|(rank, listed)| {
-                let kind = 2u8 + session_offer_tier(&listed.session);
-                ((rank, kind), Offered::Session(Box::new(listed)))
-            }))
+        let files: Vec<(u8, Offered)> = files.map(|file| (file.rank, Offered::File(file))).collect();
+        let sessions: Vec<(u8, u8, Offered)> = sessions
+            .map(|(rank, listed)| (session_offer_tier(&listed.session), rank, Offered::Session(Box::new(listed))))
             .collect();
-        all.sort_by_key(|(priority, _)| *priority);
-        all.into_iter().map(|(_, offered)| offered).take(OFFERED).collect()
+        merge_non_empty_offers(extras, files, sessions, OFFERED)
     }
 
     pub(crate) fn take(&self, offered: &Offered) {
