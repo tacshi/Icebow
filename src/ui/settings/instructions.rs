@@ -1,0 +1,380 @@
+//! Foldable agent instruction lists: editable habit templates (with restore menu) and
+//! read-only workings reference items.
+
+use alton_proto::Instruction;
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_core::prelude::*;
+
+use super::{
+    choices::PICK_LIST,
+    fields::kept_words_with,
+    rows::{danger_row_button, note, pill, quiet_pill, row_button, rule, toggle},
+};
+use crate::ui::{
+    button::{Size, focus_ring, system_menu},
+    icons::{Icon, icon, icon_of},
+    motion,
+    text::{Type, label},
+    tokens::{self, Corner, Ink},
+};
+
+/// Scope and word count shown on the compact second line of an instruction row.
+fn piece_meta(piece: &Instruction) -> SharedString {
+    let words = piece.yours.as_deref().unwrap_or(&piece.altons).split_whitespace().count();
+    let count = if words == 1 { "1 word".to_owned() } else { format!("{words} words") };
+    if piece.goes_to.is_empty() {
+        SharedString::from(count)
+    } else {
+        SharedString::from(format!("{} \u{b7} {count}", piece.goes_to))
+    }
+}
+
+/// The pieces of what Alton tells agents that the person may change, as a compact foldable list:
+/// each row toggles with a switch (matching Agents) and unfolds to edit or remove the template.
+/// Removed templates can be restored from a menu below the list.
+pub fn habits(
+    all: impl Fn() -> Vec<Instruction> + Copy + 'static,
+    on_keep: impl Fn(&str, String) + Copy + 'static,
+    on_switch: impl Fn(&str, bool) + Copy + 'static,
+    on_delete: impl Fn(&str) + Copy + 'static,
+    on_restore: impl Fn(&str) + Copy + 'static,
+) -> View {
+    let open: Signal<Option<String>> = signal(None);
+    let active = move || all().into_iter().filter(|piece| !piece.deleted).collect::<Vec<_>>();
+    let removed = move || all().into_iter().filter(|piece| piece.deleted).collect::<Vec<_>>();
+    let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
+        view().child(when(move || at.get() > 0, rule)).child(habit(piece, open, on_keep, on_switch, on_delete))
+    };
+    let empty = when(
+        move || active().is_empty(),
+        || view().py_3().child(note("All templates removed. Restore any of them below.")),
+    );
+    let restore = when(
+        move || !removed().is_empty(),
+        move || {
+            view()
+                .child(when(move || !active().is_empty(), rule))
+                .child(view().py_2p5().flex_row().items_center().child(restore_templates(removed, on_restore)))
+        },
+    );
+    view().child(each(active, |piece: &Instruction| piece.id.clone(), row)).child(empty).child(restore)
+}
+
+/// A compact foldable instruction row: chevron, title, status pills, scope/word count, and a
+/// switch consistent with Agents. Unfolds to show the editor, reset, and Delete.
+fn habit(
+    piece: ReadSignal<Instruction>,
+    open: Signal<Option<String>>,
+    on_keep: impl Fn(&str, String) + Copy + 'static,
+    on_switch: impl Fn(&str, bool) + Copy + 'static,
+    on_delete: impl Fn(&str) + Copy + 'static,
+) -> View {
+    let id = stored(piece.with_untracked(|piece| piece.id.clone()));
+    let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
+    let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
+    let off = move || piece.with(|piece| piece.off);
+    let opened = computed(move || open.with(|open| open.as_deref() == Some(id.get().as_str())));
+    let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+    let spoken = {
+        let name = name.clone();
+        move || {
+            let state = if opened.get() { "Hide details" } else { "Show details" };
+            Some(SharedString::from(format!("{name}. {state}")))
+        }
+    };
+    let title = view()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_1p5()
+        .child(
+            label(name.clone(), Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
+        )
+        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours")))
+        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated")))
+        .child(when(off, || quiet_pill("Off")));
+    let meta =
+        label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
+    let fold = nsh_base::button()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .py_2p5()
+        .pr_2()
+        .focus_visible(focus_ring)
+        .accessibility_label(spoken)
+        .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) }))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
+        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(title).child(meta));
+    let switch = view().flex_shrink_0().pl_2().child(toggle(
+        format!("Use {}", name),
+        move || !off(),
+        move |on| {
+            if !on && opened.get_untracked() {
+                open.set(None);
+            }
+            on_switch(&id.get(), !on);
+        },
+    ));
+    let head = view()
+        .flex_row()
+        .items_center()
+        .px_2p5()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+        .child(fold)
+        .child(switch);
+    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.altons.clone()));
+    let details = when(
+        move || opened.get(),
+        move || {
+            let moved = when(
+                move || !off() && piece.with(|piece| piece.moved),
+                move || {
+                    let mine = move || piece.with(|piece| piece.yours.clone().unwrap_or_default());
+                    view()
+                        .gap_1p5()
+                        .p_3()
+                        .rounded(|| tokens::corner(Corner::Medium))
+                        .bg(|| tokens::ink(Ink::AttentionWash))
+                        .child(label(
+                            "Alton\u{2019}s own words for this changed since you put yours in their place. They now say:",
+                            Type::Step,
+                        ))
+                        .child(
+                            label(text(|piece| piece.altons.clone()), Type::Step)
+                                .text_pretty()
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            view().flex_row().child(row_button("Keep mine").on_press(move || on_keep(&id.get(), mine()))),
+                        )
+                },
+            );
+            let altons = text(|piece| piece.altons.clone());
+            let delete = danger_row_button("Delete").on_press(move || {
+                open.set(None);
+                on_delete(&id.get());
+            });
+            let words = kept_words_with(
+                name.clone(),
+                kept,
+                altons,
+                "Empty turns it off.",
+                move |words| on_keep(&id.get(), words),
+                delete,
+            );
+            view().pl(px(34.0)).pr_2p5().pb_3().pt_0p5().gap_2().child(moved).child(words)
+        },
+    );
+    let at = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
+    view()
+        .test_id(&at)
+        .mx(px(-10.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
+        .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
+        .child(head)
+        .child(details)
+}
+
+/// A menu for restoring removed template instructions individually or all at once.
+fn restore_templates(
+    removed: impl Fn() -> Vec<Instruction> + Copy + 'static,
+    on_restore: impl Fn(&str) + Copy + 'static,
+) -> AnyElement {
+    let listed = signal(false);
+    let trigger_text = move || {
+        let count = removed().len();
+        SharedString::from(format!("Restore removed ({count})"))
+    };
+    let spoken = trigger_text;
+    let trigger = nsh_base::button()
+        .h(px(Size::Sm.height()))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_2()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .selected(move || listed.get())
+        .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
+        .accessibility_label(move || Some(spoken()))
+        .child(label(trigger_text, Type::Step).number_of_lines(1))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+    if !is_desktop() {
+        let items = move || {
+            let list = removed();
+            let many = list.len() > 1;
+            let mut entries: Vec<MenuButtonItem> =
+                list.into_iter().map(|piece| MenuButtonItem::new(piece.id, piece.name)).collect();
+            if many {
+                entries.push(MenuButtonItem::new("*", "Restore all"));
+            }
+            entries
+        };
+        return system_menu(spoken, items, move |id: &str| on_restore(id), trigger).into_element();
+    }
+    let list = move || {
+        let item_row = move |piece: ReadSignal<Instruction>, _| {
+            let id = stored(piece.with_untracked(|p| p.id.clone()));
+            let name = move || SharedString::from(piece.with(|p| p.name.clone()));
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(SharedString::from(format!("Restore {}", name()))))
+                .on_press(move || {
+                    listed.set(false);
+                    on_restore(&id.get());
+                })
+                .child(label(name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        };
+        let restore_all = when(
+            move || removed().len() > 1,
+            move || {
+                view().child(view().my_1().child(rule())).child(
+                    nsh_base::button()
+                        .flex_row()
+                        .items_center()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(|| tokens::corner(Corner::Small))
+                        .transition_all()
+                        .duration(motion::INSTANT)
+                        .ease_out()
+                        .hover(|s| s.bg(|| theme().muted))
+                        .focus_visible(focus_ring)
+                        .accessibility_label("Restore all")
+                        .on_press(move || {
+                            listed.set(false);
+                            on_restore("*");
+                        })
+                        .child(label("Restore all", Type::Step).font_weight(FontWeight::MEDIUM)),
+                )
+            },
+        );
+        let choices = view()
+            .p_1p5()
+            .gap_0p5()
+            .child(each(removed, |piece: &Instruction| piece.id.clone(), item_row))
+            .child(restore_all);
+        view()
+            .w(px(tokens::floating(240.0)))
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(scroll().max_h(px(PICK_LIST)).child(choices))
+    };
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::Start)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger)
+            .child(dynamic(list)),
+        Placement::Bottom,
+        Align::Start,
+    )
+    .into_element()
+}
+
+/// The pieces of what Alton tells agents that say how Alton works, in Alton's words, folded
+/// until opened.
+pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
+    let open: Signal<Option<String>> = signal(None);
+    let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
+        let id = stored(piece.with_untracked(|piece| piece.id.clone()));
+        let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
+        let opened = computed(move || open.with(|open| open.as_deref() == Some(id.get().as_str())));
+        let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+        let spoken = {
+            let name = name.clone();
+            move || {
+                let state = if opened.get() { "Hide details" } else { "Show details" };
+                Some(SharedString::from(format!("{name}. {state}")))
+            }
+        };
+        let meta = label(move || piece.with(piece_meta), Type::Meta)
+            .number_of_lines(1)
+            .text_color(|| theme().muted_foreground);
+        let fold = nsh_base::button()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .px_2p5()
+            .py_2p5()
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) }))
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap_0p5()
+                    .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+                    .child(meta),
+            );
+        let words = when(
+            move || opened.get(),
+            move || {
+                view().pl(px(34.0)).pr_2p5().pb_3().pt_0p5().child(
+                    label(move || SharedString::from(piece.with(|piece| piece.altons.clone())), Type::Step)
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground),
+                )
+            },
+        );
+        let at_id = piece.with_untracked(|piece| format!("instruction-{}", piece.id));
+        let item = view()
+            .test_id(&at_id)
+            .mx(px(-10.0))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .overflow_hidden()
+            .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
+            .child(fold)
+            .child(words);
+        view().child(when(move || at.get() > 0, rule)).child(item)
+    };
+    view().child(each(all, |piece: &Instruction| piece.id.clone(), row))
+}
