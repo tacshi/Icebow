@@ -1,0 +1,1021 @@
+use alton_proto::{
+    AgentOption, ChoiceKind, CompactionStatus, CompactionTrigger, ContextUsage, OptionChoice, Request, StepFile,
+    StepStatus, Todo, TodoState,
+};
+use serde_json::json;
+
+use super::{
+    calls::homely,
+    requests::{ASKS, PLANNED},
+    session::LONGEST_NAME,
+    *,
+};
+
+#[test]
+fn a_replay_gives_each_message_it_can_go_back_before_with_its_words_and_skips_alton_s_own_questions() {
+    let said = |id: &str, text: &str| json!({ "sessionUpdate": "user_message_chunk", "messageId": id, "content": { "type": "text", "text": text } });
+    let point = |id: &str| {
+        json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{id}"),
+            "capabilities": { "fork": {}, "rewind": {} },
+            "anchor": { "type": "user_message", "messageId": id, "position": "before" } })
+    };
+    let mut replay = super::Replay::default();
+    for update in [
+        said("a", "Fix the tides"),
+        said("b", "Guess what they say next"),
+        point("b"),
+        said("c", "Now the "),
+        said("c", "moon"),
+        point("c"),
+    ] {
+        replay.hear(&update);
+    }
+    let points = replay.points("Guess what they say next");
+    assert_eq!(points.len(), 1);
+    assert_eq!((points[0].0.as_str(), points[0].1.cursor.as_str()), ("Now the moon", "before:c"));
+    assert!(points[0].1.fork && points[0].1.rewind);
+}
+
+fn plain_step(text: &str) -> Shown {
+    Shown::Step { text: text.to_owned(), detail: None, update: false }
+}
+
+fn new_step_texts(shown: &[Shown]) -> Vec<String> {
+    shown
+        .iter()
+        .filter_map(|item| match item {
+            Shown::Step { text, update: false, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_names_codex_gives_its_thoughts_are_steps_and_a_thought_with_none_is_not() {
+    let mut turn = Turn::default();
+    let thought =
+        |text: &str| json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": text } });
+    let mut shown = Vec::new();
+    for text in [
+        "**Checking requ",
+        "ired guidance**\n\nI need to look at the **AGENTS.md** first.",
+        "\n\n**Reading the docs**\n\nThen",
+    ] {
+        shown.extend(turn.shown(&thought(text)));
+    }
+    assert_eq!(
+        shown,
+        vec![
+            Shown::Busy(Some(THINKING.to_owned())),
+            plain_step("Checking required guidance"),
+            Shown::Busy(None),
+            plain_step("Reading the docs")
+        ]
+    );
+    assert!(turn.shown(&thought("I should read the file before I change it.")).is_empty());
+    assert_eq!(turn.message(), "");
+}
+
+#[test]
+fn the_name_an_agent_gives_its_session_is_one_plain_line() {
+    let info = |title: Value| json!({ "sessionUpdate": "session_info_update", "title": title });
+    assert_eq!(session_name(&info(json!("Fix the tax totals"))).as_deref(), Some("Fix the tax totals"));
+    assert_eq!(
+        session_name(&info(json!("  \u{201c}Fix the\n tax totals.\u{201d} "))).as_deref(),
+        Some("Fix the tax totals")
+    );
+    assert_eq!(session_name(&info(json!("   "))), None);
+    assert_eq!(session_name(&info(Value::Null)), None);
+    assert_eq!(session_name(&json!({ "sessionUpdate": "session_info_update", "_meta": {} })), None);
+    assert_eq!(session_name(&json!({ "sessionUpdate": "plan", "title": "Fix the tax totals" })), None);
+    let long = session_name(&info(json!("word ".repeat(40)))).unwrap();
+    assert!(long.ends_with('\u{2026}') && long.chars().count() <= LONGEST_NAME + 1, "{long}");
+}
+
+#[test]
+fn a_call_named_in_an_update_becomes_one_step() {
+    let mut turn = Turn::default();
+    let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit", "rawInput": {}, "status": "pending" });
+    assert_eq!(turn.step(&open), None);
+    let named = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Edit calc.py", "rawInput": { "file_path": "/repo/calc.py" } });
+    let emitted = turn.step(&named).unwrap();
+    assert_eq!(emitted.text, "Edit calc.py");
+    assert!(!emitted.update);
+    let more = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Edit calc.py", "status": "completed" });
+    let completed = turn.step(&more).unwrap();
+    assert!(completed.update);
+    assert_eq!(completed.detail.as_ref().map(|d| d.status), Some(StepStatus::Done));
+}
+
+#[test]
+fn a_command_reads_as_what_it_is_for() {
+    let mut turn = Turn::default();
+    let recorded = [
+        json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call", "name": "Bash", "rawInput": {}, "status": "pending", "title": "Terminal", "kind": "execute" }),
+        json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update", "rawInput": { "command": "cd /code/tide-tables && ls -la && cat README* && echo ---- && cat tides.csv" }, "title": "cd /code/tide-tables && ls -la && cat README* && echo ---- && cat tides.csv" }),
+        json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update", "rawInput": { "command": "ls -la && cat README* && echo ---- && cat tides.csv", "description": "List files and show README and tides.csv" }, "title": "ls -la && cat README* && echo ---- && cat tides.csv" }),
+        json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update" }),
+        json!({ "toolCallId": "toolu_01Vnn", "sessionUpdate": "tool_call_update", "status": "completed" }),
+    ];
+    let steps: Vec<String> = recorded
+        .iter()
+        .filter_map(|update| turn.step(update))
+        .filter(|emitted| !emitted.update)
+        .map(|emitted| emitted.text)
+        .collect();
+    assert_eq!(steps, ["List files and show README and tides.csv"]);
+}
+
+#[test]
+fn a_command_with_no_purpose_is_said_to_be_run_and_a_long_one_is_cut() {
+    let mut turn = Turn::default();
+    let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal", "kind": "execute", "rawInput": {} });
+    assert_eq!(turn.step(&open), None);
+    let named = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "python3 -m unittest", "rawInput": { "command": "python3 -m unittest" } });
+    assert_eq!(turn.step(&named), None);
+    let going = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress" });
+    assert_eq!(turn.step(&going).map(|s| s.text).as_deref(), Some("Run python3 -m unittest"));
+    let long = format!("cargo test {}", "--package one ".repeat(20));
+    let at_once = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": long, "kind": "execute", "rawInput": { "command": long } });
+    let shown = turn.step(&at_once).unwrap().text;
+    assert!(
+        shown.starts_with("Run cargo test --package one")
+            && shown.ends_with('…')
+            && shown.chars().count() <= STEP + 1,
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_picture_a_tool_gives_back_is_shown_once_with_the_file_it_was_read_from() {
+    let mut turn = Turn::default();
+    let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read shot.png", "kind": "read", "rawInput": { "file_path": "/code/out/shot.png" } });
+    assert_eq!(new_step_texts(&turn.shown(&read)), ["Read shot.png"]);
+    let image =
+        json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
+    let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [image] });
+    let picture = super::super::Picture {
+        kind: "image/png".to_owned(),
+        bytes: vec![0x89, b'P', b'N', b'G'],
+        read: Some("/code/out/shot.png".to_owned()),
+    };
+    assert_eq!(turn.shown(&done), [Shown::Picture(picture)]);
+    assert_eq!(turn.shown(&done), [], "a picture is not shown again");
+}
+
+#[test]
+fn a_picture_codex_views_by_its_path_is_taken_from_the_file_at_once_and_a_link_to_other_files_is_not() {
+    let folder = std::env::temp_dir().join(format!("alton-viewed-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let shot = folder.join("screen shot.png");
+    std::fs::write(&shot, [0x89, b'P', b'N', b'G']).unwrap();
+    let notes = folder.join("notes.txt");
+    std::fs::write(&notes, "tides").unwrap();
+    let path = shot.to_string_lossy().into_owned();
+    let viewed = |id: &str, uri: &str| {
+        let link = json!({ "type": "content", "content": { "type": "resource_link", "name": uri, "uri": uri } });
+        json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": format!("View Image {uri}"), "kind": "read",
+            "status": "completed", "rawInput": { "path": uri }, "content": [link] })
+    };
+    let picture = super::super::Picture {
+        kind: "image/png".to_owned(),
+        bytes: vec![0x89, b'P', b'N', b'G'],
+        read: Some(path.clone()),
+    };
+    let mut turn = Turn::default();
+    let shown = turn.shown(&viewed("v1", &path));
+    assert_eq!(shown.last(), Some(&Shown::Picture(picture.clone())), "{shown:?}");
+    let address = crate::attached::address(&shot);
+    assert!(turn.shown(&viewed("v2", &address)).contains(&Shown::Picture(picture)));
+    let other = turn.shown(&viewed("v3", &notes.to_string_lossy()));
+    assert!(!other.iter().any(|shown| matches!(shown, Shown::Picture(_))), "{other:?}");
+    let gone = turn.shown(&viewed("v4", &folder.join("gone.png").to_string_lossy()));
+    assert!(!gone.iter().any(|shown| matches!(shown, Shown::Picture(_))), "{gone:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_picture_given_whole_is_not_shown_again_from_the_file_it_names() {
+    let mut turn = Turn::default();
+    let image =
+        json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
+    let link = json!({ "type": "content", "content": { "type": "resource_link", "name": "/tmp/x.png", "uri": "/tmp/x.png" } });
+    let (uri, path) = if cfg!(windows) {
+        ("file:///C:/code/out/plot.png", r"C:\code\out\plot.png")
+    } else {
+        ("file:///code/out/plot.png", "/code/out/plot.png")
+    };
+    let embedded = json!({ "type": "content", "content": { "type": "resource",
+        "resource": { "uri": uri, "mimeType": "image/png", "blob": "iVBORw==" } } });
+    let done = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Plot", "kind": "other",
+        "status": "completed", "content": [image, link, embedded] });
+    let pictures: Vec<Option<String>> = turn
+        .shown(&done)
+        .into_iter()
+        .filter_map(|shown| match shown {
+            Shown::Picture(picture) => Some(picture.read),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures, [None, Some(path.to_owned())]);
+}
+
+#[test]
+fn a_call_never_named_shows_as_it_was_opened_and_a_tool_search_never_shows() {
+    let mut turn = Turn::default();
+    let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Fetch", "kind": "fetch", "rawInput": {} });
+    assert_eq!(turn.step(&open), None);
+    let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
+    assert_eq!(turn.step(&done).map(|s| s.text).as_deref(), Some("Fetch"));
+    let search = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "ToolSearch", "kind": "other", "rawInput": {} });
+    assert_eq!(turn.step(&search), None);
+    let found = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed" });
+    assert_eq!(turn.step(&found), None);
+}
+
+#[test]
+fn the_plan_entry_in_progress_is_a_step_once() {
+    let mut turn = Turn::default();
+    let plan = json!({ "sessionUpdate": "plan", "entries": [
+        { "content": "Find every use of postcode", "status": "completed" },
+        { "content": "Rename the field", "status": "in_progress" },
+        { "content": "Run the tests", "status": "pending" } ] });
+    assert_eq!(turn.step(&plan).map(|s| s.text).as_deref(), Some("Rename the field"));
+    assert_eq!(turn.step(&plan), None);
+}
+
+#[test]
+fn a_to_do_list_is_shown_whole_each_time_it_changes() {
+    let mut turn = Turn::default();
+    let list = |second: &str| {
+        json!({ "sessionUpdate": "plan", "entries": [
+            { "content": "Find every use of postcode", "status": "completed" },
+            { "content": "Rename the field", "status": second },
+            { "content": "Run the tests", "status": "pending" } ] })
+    };
+    let item = |text: &str, state| Todo { text: text.to_owned(), state };
+    let shown = turn.shown(&list("in_progress"));
+    assert_eq!(
+        shown[0],
+        Shown::Todos(vec![
+            item("Find every use of postcode", TodoState::Done),
+            item("Rename the field", TodoState::Going),
+            item("Run the tests", TodoState::Waiting),
+        ])
+    );
+    assert_eq!(shown[1], plain_step("Rename the field"));
+    assert_eq!(turn.shown(&list("in_progress")), [], "the same list again shows nothing");
+    let done = turn.shown(&list("completed"));
+    assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done));
+}
+
+#[test]
+fn the_steps_antigravity_keeps_with_its_own_tool_are_its_to_dos_and_the_call_no_step() {
+    let mut turn = Turn::default();
+    let steps = |second: &str| {
+        json!({ "steps": [
+            { "status": "done", "title": "Create a.txt" },
+            { "status": second, "title": "Create b.txt" },
+            { "status": "pending", "title": "List the folder" } ] })
+    };
+    let call = |kind: &str, status: &str, second: &str| {
+        json!({ "sessionUpdate": kind, "toolCallId": "call_11128023967374919546", "name": "update_steps",
+            "args": steps(second), "status": status, "kind": "other", "title": "Run update_steps",
+            "rawInput": steps(second) })
+    };
+    let item = |text: &str, state| Todo { text: text.to_owned(), state };
+    assert_eq!(
+        turn.shown(&call("tool_call", "in_progress", "in_progress")),
+        [
+            Shown::Todos(vec![
+                item("Create a.txt", TodoState::Done),
+                item("Create b.txt", TodoState::Going),
+                item("List the folder", TodoState::Waiting),
+            ]),
+            plain_step("Create b.txt"),
+        ]
+    );
+    assert_eq!(turn.shown(&call("tool_call_update", "completed", "in_progress")), []);
+    let bare = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call_11128023967374919546",
+        "name": "update_steps", "status": "completed", "kind": "other", "title": "Run update_steps" });
+    assert_eq!(turn.shown(&bare), []);
+    let done = turn.shown(&call("tool_call", "in_progress", "done"));
+    assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done), "{done:?}");
+    for (status, state) in [("skipped", TodoState::Skipped), ("failed", TodoState::Failed)] {
+        let over = turn.shown(&call("tool_call", "in_progress", status));
+        assert!(matches!(&over[..], [Shown::Todos(items)] if items[1].state == state), "{status}: {over:?}");
+    }
+}
+
+#[test]
+fn the_last_message_is_what_was_said_after_the_last_tool() {
+    let mut turn = Turn::default();
+    let says =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+    assert_eq!(turn.shown(&says("I'll look at the tests first.")), [Shown::Busy(Some(WRITING.into()))]);
+    let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read cart.spec.ts", "kind": "read", "rawInput": { "path": "cart.spec.ts" } });
+    let after_read = turn.shown(&read);
+    assert_eq!(after_read[0], Shown::Said("I'll look at the tests first.".into()));
+    assert_eq!(new_step_texts(&after_read), ["Read cart.spec.ts"]);
+    assert_eq!(after_read[2], Shown::Busy(None));
+    let run = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Run it", "kind": "other", "rawInput": { "n": 50 } });
+    assert_eq!(turn.shown(&run), [plain_step("Run it")]);
+    turn.shown(&says("The timer was the cause. "));
+    turn.shown(&says("It is fixed."));
+    assert_eq!(turn.message(), "The timer was the cause. It is fixed.");
+}
+
+#[test]
+fn a_call_of_altons_own_tool_is_no_step_by_its_title_or_by_its_name() {
+    let mut turn = Turn::default();
+    let by_title = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__alton__start_session", "kind": "other", "rawInput": { "computer": "The studio PC" } });
+    assert_eq!(turn.shown(&by_title), [Shown::Busy(Some("Working in another session\u{2026}".into()))]);
+    let named = json!({ "claudeCode": { "toolName": "mcp__alton__list_computers" } });
+    let by_name = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "List computers", "kind": "other", "rawInput": { "all": true }, "_meta": named });
+    assert_eq!(turn.shown(&by_name), [Shown::Busy(Some("Looking at your computers\u{2026}".into()))]);
+    let lazy_claim = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t3",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool claim",
+        "kind": "other",
+        "rawInput": { "ServerName": "alton", "ToolName": "claim", "Arguments": { "what": "the screen", "why": "check UI" } }
+    });
+    assert_eq!(turn.shown(&lazy_claim), [Shown::Busy(Some("Claiming it\u{2026}".into()))]);
+}
+
+#[test]
+fn what_the_agent_is_busy_with_between_steps_is_told_once_as_it_changes() {
+    let mut turn = Turn::default();
+    let says = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here's the sketch:" } });
+    assert_eq!(turn.shown(&says), [Shown::Busy(Some("Writing\u{2026}".into()))]);
+    assert_eq!(turn.shown(&says), []);
+    let named = json!({ "claudeCode": { "toolName": "mcp__alton__draw" } });
+    let draw = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "mcp__alton__draw", "kind": "other", "rawInput": {}, "status": "pending", "_meta": named });
+    let drawing = Shown::Busy(Some("Drawing\u{2026}".into()));
+    assert_eq!(turn.shown(&draw), [Shown::Said("Here's the sketch:Here's the sketch:".into()), drawing]);
+    let titled = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "mcp__alton__draw", "rawInput": { "title": "The dialog" } });
+    assert_eq!(turn.shown(&titled), []);
+    let drawn = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
+    assert_eq!(turn.shown(&drawn), [Shown::Busy(Some(WORKING.into()))]);
+    let thinks =
+        json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Now the" } });
+    assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
+    turn.shown(&says);
+    let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read", "kind": "read", "rawInput": {} });
+    assert_eq!(turn.shown(&read)[1..], [Shown::Busy(Some(WORKING.into()))]);
+}
+
+#[test]
+fn a_call_of_altons_own_tool_as_codex_tells_it_is_no_step_and_is_what_the_agent_is_busy_with_until_it_ends() {
+    let mut turn = Turn::default();
+    let input = json!({ "server": "alton", "tool": "start_session", "arguments": { "request": "Build it" } });
+    let begun = json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "mcp.alton.start_session", "kind": "execute", "status": "in_progress", "rawInput": input });
+    assert_eq!(turn.shown(&begun), [Shown::Busy(Some("Working in another session\u{2026}".into()))]);
+    let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawInput": input });
+    assert_eq!(turn.shown(&done), [Shown::Busy(Some(WORKING.into()))]);
+}
+
+#[test]
+fn a_call_of_altons_own_tool_ended_while_a_command_runs_leaves_that_command_as_what_goes_on() {
+    let mut turn = Turn::default();
+    let input = |command: &str, description: &str| json!({ "command": command, "description": description });
+    let run = |id: &str, input: Value| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": input["command"], "kind": "execute", "status": "in_progress", "rawInput": input });
+    let build = "Build the merged app and run its unit tests";
+    assert_eq!(new_step_texts(&turn.shown(&run("t1", input("cargo test -p alton", build)))), [build]);
+    let named = json!({ "claudeCode": { "toolName": "mcp__alton__claim" } });
+    let claim = |id: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "mcp__alton__claim", "kind": "other", "rawInput": { "what": "Alton's target folder" }, "_meta": named });
+    turn.shown(&claim("t2"));
+    let ended = |id: &str| json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" });
+    assert_eq!(turn.shown(&ended("t2")), [Shown::Busy(Some(build.into()))], "the build still runs");
+    let check = json!({ "sessionUpdate": "tool_call", "toolCallId": "t3", "title": "cargo clippy", "kind": "execute", "status": "in_progress", "rawInput": { "command": "cargo clippy" } });
+    turn.shown(&check);
+    turn.shown(&claim("t4"));
+    turn.shown(&ended("t4"));
+    assert!(turn.shown(&ended("t1")).contains(&Shown::Busy(Some("Waiting for cargo clippy to finish".into()))));
+    assert!(turn.shown(&ended("t3")).contains(&Shown::Busy(Some(WORKING.into()))), "nothing runs any more");
+}
+
+#[test]
+fn writing_and_thinking_are_over_once_the_words_stop_but_a_tool_goes_on() {
+    let mut turn = Turn::default();
+    assert_eq!(turn.quiet(), None);
+    turn.shown(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here:" } }));
+    assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+    assert_eq!(turn.quiet(), None);
+    let named = json!({ "claudeCode": { "toolName": "mcp__alton__draw" } });
+    turn.shown(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Draw", "rawInput": {}, "_meta": named }));
+    assert_eq!(turn.quiet(), None);
+    let thinks = json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Hmm" } });
+    assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
+    assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+}
+
+#[test]
+fn an_agent_gone_quiet_while_a_command_of_its_turn_runs_is_waiting_for_that_command() {
+    let mut turn = Turn::default();
+    let run = |id: &str, command: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": "run_command", "title": command, "kind": "execute", "status": "in_progress", "rawInput": { "CommandLine": command } });
+    let says = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Waiting on the build." } });
+    turn.shown(&run("t1", "bash tests/shots.sh github"));
+    turn.shown(&run("t2", "cargo test -p altond"));
+    turn.shown(&says);
+    let waiting = |command: &str| Some(Shown::Busy(Some(format!("Waiting for {command} to finish"))));
+    assert_eq!(turn.quiet(), waiting("bash tests/shots.sh github"), "the first that still runs");
+    turn.shown(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }));
+    turn.shown(&says);
+    assert_eq!(turn.quiet(), waiting("cargo test -p altond"));
+    turn.shown(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "failed" }));
+    turn.shown(&says);
+    assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+}
+
+#[test]
+fn antigravitys_tools_for_its_own_work_read_as_what_they_do_and_its_questions_are_no_step() {
+    let mut turn = Turn::default();
+    let call = |id: &str, name: &str, input: Value| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": name, "title": name, "kind": "execute", "status": "in_progress", "rawInput": input });
+    let checked = call("t1", "manage_task", json!({ "Action": "status", "TaskId": "c/task-642" }));
+    let checking = "Checked on a command it runs in the background";
+    assert_eq!(new_step_texts(&turn.shown(&checked)), [checking]);
+    let stopped = call("t2", "manage_task", json!({ "Action": "kill", "TaskId": "c/task-642" }));
+    assert_eq!(new_step_texts(&turn.shown(&stopped)), ["Stopped a command it ran in the background"]);
+    let asked = call("t3", "ask_question", json!({ "questions": "[]" }));
+    assert!(!turn.shown(&asked).iter().any(|shown| matches!(shown, Shown::Step { .. })));
+    let summed = call("t4", "run_command", json!({ "CommandLine": "ls -la", "toolSummary": "List the files" }));
+    assert_eq!(new_step_texts(&turn.shown(&summed)), ["List the files"]);
+}
+
+#[test]
+fn while_it_plans_an_agent_with_no_always_of_its_own_is_given_altons_after_its_allow() {
+    let asked = |options: Value| {
+        let call = json!({ "toolCallId": "t1", "title": "ls -la", "kind": "execute" });
+        request(&json!({ "toolCall": call, "options": options }), 1)
+    };
+    let names = |request: Request| request.choices.into_iter().map(|choice| choice.name).collect::<Vec<_>>();
+    let antigravity = json!([
+        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+        { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+    ]);
+    assert_eq!(names(while_planning(asked(antigravity))), ["Allow", "Allow all while it plans", "Deny"]);
+    let claude = json!([
+        { "optionId": "allow", "name": "Yes", "kind": "allow_once" },
+        { "optionId": "always", "name": "Yes, and don't ask again for ls", "kind": "allow_always" },
+        { "optionId": "reject", "name": "No", "kind": "reject_once" }
+    ]);
+    assert_eq!(names(while_planning(asked(claude))), ["Yes", "Yes, and don't ask again for ls", "No"]);
+    assert_eq!(allow_once(&json!({ "options": [{ "optionId": "go", "kind": "allow_once" }] })), Some(&json!("go")));
+}
+
+#[test]
+fn a_call_altons_tool_owns_by_its_id_is_its_own_from_then_on_and_one_its_name_hid_is_told() {
+    let mut turn = Turn::default();
+    let drawing = "Drawing\u{2026}";
+    assert_eq!(turn.ours("early", drawing), None);
+    let call = |id: &str, title: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "other", "rawInput": { "title": "A circle" } });
+    assert_eq!(turn.shown(&call("early", "Draw a picture")), [Shown::Busy(Some(drawing.into()))]);
+    assert_eq!(turn.shown(&call("late", "Draw a picture")), [plain_step("Draw a picture"), Shown::Busy(None)]);
+    assert_eq!(turn.ours("late", drawing).as_deref(), Some("Draw a picture"));
+    turn.shown(&call("named", "mcp__alton__draw"));
+    assert_eq!(turn.ours("named", drawing), None);
+}
+
+#[test]
+fn a_sessions_sentence_is_the_opening_of_the_message() {
+    assert_eq!(
+        opening("**Fixed.** The timer in `cart.spec.ts` was the cause. I ran it 50 times.\n\n- one\n- two"),
+        "Fixed. The timer in cart.spec.ts was the cause."
+    );
+    assert_eq!(
+        opening("## Summary\n\nIt uses v2.1 of the API. No changes were needed. More."),
+        "It uses v2.1 of the API. No changes were needed."
+    );
+    assert_eq!(opening("# Only a heading"), "Only a heading");
+    assert_eq!(opening("One line with no full stop"), "One line with no full stop");
+    assert_eq!(opening(""), "");
+    assert!(opening(&"word ".repeat(100)).chars().count() <= SENTENCE + 1);
+}
+
+#[test]
+fn a_prediction_is_the_first_suggestion_and_an_empty_list_withdraws_it() {
+    let says = json!({ "sessionUpdate": "prompt_suggestions_update", "suggestions": [{ "prompt": [{ "type": "text", "text": " Add Thursday's times " }] }] });
+    assert_eq!(predicted(&says), Some(Some("Add Thursday's times".into())));
+    let withdraws = json!({ "sessionUpdate": "prompt_suggestions_update", "suggestions": [] });
+    assert_eq!(predicted(&withdraws), Some(None));
+    assert_eq!(predicted(&json!({ "sessionUpdate": "plan", "entries": [] })), None);
+}
+
+#[test]
+fn summing_up_a_long_agent_session_emits_structured_compaction_updates() {
+    let mut turn = Turn::default();
+    turn.shown(
+        &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }),
+    );
+    let begun = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" });
+    assert_eq!(
+        turn.shown(&begun),
+        [
+            Shown::Said("Before.".into()),
+            Shown::Compaction(super::super::CompactionEvent {
+                id: "c1".into(),
+                status: CompactionStatus::InProgress,
+                trigger: CompactionTrigger::Auto,
+                summary: String::new(),
+                error: None,
+            }),
+            Shown::Busy(Some(COMPACTING.into())),
+        ]
+    );
+    let chunk_a = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "The person " } });
+    let chunk_b = json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "asked for tides." } });
+    assert_eq!(turn.shown(&chunk_a), []);
+    assert_eq!(turn.shown(&chunk_b), []);
+    let done = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed" });
+    assert_eq!(
+        turn.shown(&done),
+        [
+            Shown::Compaction(super::super::CompactionEvent {
+                id: "c1".into(),
+                status: CompactionStatus::Completed,
+                trigger: CompactionTrigger::Auto,
+                summary: "The person asked for tides.".into(),
+                error: None,
+            }),
+            Shown::Busy(None),
+        ]
+    );
+    assert_eq!(turn.message(), "");
+    let explicit = json!({
+        "sessionUpdate": "compaction_update",
+        "compactionId": "c2",
+        "status": "completed",
+        "summary": [{ "type": "text", "text": "Explicit summary." }]
+    });
+    assert_eq!(
+        turn.shown(&explicit),
+        [Shown::Compaction(super::super::CompactionEvent {
+            id: "c2".into(),
+            status: CompactionStatus::Completed,
+            trigger: CompactionTrigger::Auto,
+            summary: "Explicit summary.".into(),
+            error: None,
+        })]
+    );
+    let failed = json!({ "sessionUpdate": "compaction_update", "compactionId": "c3", "status": "failed", "error": "Not enough messages to compact." });
+    assert_eq!(
+        turn.shown(&failed),
+        [Shown::Compaction(super::super::CompactionEvent {
+            id: "c3".into(),
+            status: CompactionStatus::Failed,
+            trigger: CompactionTrigger::Auto,
+            summary: String::new(),
+            error: Some("Not enough messages to compact.".into()),
+        })]
+    );
+    let called_off = json!({ "sessionUpdate": "compaction_update", "compactionId": "c4", "status": "cancelled" });
+    assert_eq!(
+        turn.shown(&called_off),
+        [Shown::Compaction(super::super::CompactionEvent {
+            id: "c4".into(),
+            status: CompactionStatus::Cancelled,
+            trigger: CompactionTrigger::Auto,
+            summary: String::new(),
+            error: None,
+        })]
+    );
+}
+
+#[test]
+fn context_usage_parses_acp_usage_update_and_cost() {
+    let update = json!({
+        "sessionUpdate": "usage_update",
+        "used": 142_500,
+        "size": 200_000,
+        "cost": { "amount": 0.0425, "currency": "USD" }
+    });
+    assert_eq!(
+        context_usage(&update, 999),
+        Some(ContextUsage {
+            used: 142_500,
+            size: 200_000,
+            cost_micro: Some(42_500),
+            currency: Some("USD".into()),
+            updated_ms: 999,
+        })
+    );
+    assert_eq!(context_usage(&json!({ "sessionUpdate": "plan", "entries": [] }), 999), None);
+    let ended = json!({ "stopReason": "end_turn", "usage": { "used": 31_000, "size": 200_000 } });
+    assert_eq!(
+        prompt_usage(&ended, 1000),
+        Some(ContextUsage { used: 31_000, size: 200_000, cost_micro: None, currency: None, updated_ms: 1000 })
+    );
+    // Per-turn token counters without context window size/used are ignored so we don't confuse
+    // cumulative turn tokens with active context occupancy.
+    let turn_only = json!({ "stopReason": "end_turn", "usage": { "inputTokens": 500, "outputTokens": 120 } });
+    assert_eq!(prompt_usage(&turn_only, 1000), None);
+}
+
+#[test]
+fn a_notice_is_a_moment_of_the_work_and_never_part_of_the_agents_words() {
+    let mut turn = Turn::default();
+    let says =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+    turn.shown(&says("I found two places "));
+    let warned = json!({ "sessionUpdate": "notice", "severity": "warning", "title": "Codex could not update marketplace `brooks-lint-marketplace`: git clone timed out after 30s" });
+    let moment = "Codex could not update marketplace brooks-lint-marketplace: git clone timed out after 30s";
+    assert_eq!(turn.shown(&warned), [Shown::Moment(moment.into())]);
+    turn.shown(&says("where the code breaks a promise."));
+    assert_eq!(turn.message(), "I found two places where the code breaks a promise.");
+    let told = json!({ "sessionUpdate": "notice", "severity": "info", "title": "Model rerouted:", "description": "Switched to gpt-5.5-mini." });
+    assert_eq!(turn.shown(&told), [Shown::Moment("Model rerouted: Switched to gpt-5.5-mini.".into())]);
+    assert_eq!(turn.shown(&json!({ "sessionUpdate": "notice", "severity": "info", "title": " " })), []);
+}
+
+#[test]
+fn a_request_keeps_the_agents_own_choices() {
+    let asked = json!({
+        "toolCall": { "toolCallId": "toolu_01Fji", "rawInput": { "command": "echo y > asked.txt", "description": "Create asked.txt containing y" }, "title": "echo y > asked.txt", "kind": "execute" },
+        "options": [
+            { "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
+            { "optionId": "allow-with-updates", "name": "Yes, and allow access to repo-a/ and echo y * commands", "kind": "allow_always" },
+            { "optionId": "reject", "name": "No", "kind": "reject_once" },
+            { "optionId": "later", "name": "Ask me later", "kind": "a_kind_added_since" }
+        ]
+    });
+    let request = request(&asked, 1);
+    assert_eq!((request.id.as_str(), request.title.as_str()), ("toolu_01Fji", "Create asked.txt containing y"));
+    assert_eq!(request.what.as_deref(), Some("echo y > asked.txt"));
+    let kinds: Vec<_> = request.choices.iter().map(|choice| choice.kind).collect();
+    assert_eq!(kinds, [ChoiceKind::AllowOnce, ChoiceKind::AllowAlways, ChoiceKind::RejectOnce, ChoiceKind::Other]);
+    assert_eq!(request.choices[1].name, "Yes, and allow access to repo-a/ and echo y * commands");
+    let antigravity = json!({
+        "toolCall": { "sessionUpdate": "tool_call", "toolCallId": "call_9233697534692621528", "name": "run_command",
+            "status": "pending", "kind": "execute", "title": "ls -la",
+            "rawInput": { "CommandLine": "ls -la", "WaitMsBeforeAsync": 5000, "toolSummary": "List workspace directory contents" } },
+        "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "deny", "name": "Deny", "kind": "reject_once" }]
+    });
+    let agy = super::request(&antigravity, 2);
+    assert_eq!((agy.title.as_str(), agy.what.as_deref()), ("List workspace directory contents", Some("ls -la")));
+    let edit = json!({
+        "toolCall": { "toolCallId": "call_7", "name": "edit_file", "kind": "edit",
+            "title": "File ../../../../.alton/worktrees/w98/Alton/src/screens/tray.rs",
+            "rawInput": { "Path": "/srv/.alton/worktrees/w98/Alton/src/screens/tray.rs" } },
+        "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+    });
+    let edits = super::request(&edit, 3);
+    assert_eq!(edits.what.as_deref(), Some("Edit /srv/.alton/worktrees/w98/Alton/src/screens/tray.rs"));
+    let read = json!({ "toolCall": { "name": "view_file", "kind": "read", "title": "File src/main.rs" } });
+    assert_eq!(super::request(&read, 5).what.as_deref(), Some("Read src/main.rs"));
+    let home = std::path::Path::new("/srv");
+    assert_eq!(homely("/srv/.alton/w98/a.rs", Some(home)), "~/.alton/w98/a.rs");
+    assert_eq!(homely("/elsewhere/a.rs", Some(home)), "/elsewhere/a.rs");
+    let bare = super::request(&json!({ "options": [] }), 4);
+    assert_eq!((bare.id.as_str(), bare.title.as_str(), bare.what), ("r4", "It asks to be allowed this.", None));
+}
+
+#[test]
+fn a_read_only_role_takes_the_mode_in_which_the_agent_asks() {
+    let mode = |value: &str| OptionChoice { value: value.into(), name: value.into(), about: String::new() };
+    let offered = |choices: &[&str], current: &str| AgentOption {
+        id: "mode".into(),
+        name: "Mode".into(),
+        choices: choices.iter().map(|value| mode(value)).collect(),
+        current: current.into(),
+        ..AgentOption::default()
+    };
+    let claude = offered(&["default", "acceptEdits", "plan", "bypassPermissions"], "bypassPermissions");
+    assert_eq!(asking_mode(&[claude]), Some(("mode".into(), "default".into())));
+    let codex = offered(&["read-only", "auto", "full-access"], "full-access");
+    assert_eq!(asking_mode(&[codex]), Some(("mode".into(), "read-only".into())));
+    assert_eq!(asking_mode(&[offered(&["auto", "plan"], "auto")]), None);
+}
+
+#[test]
+fn antigravitys_modes_answer_the_plan_it_asks_about_in_words_auto_mode_first() {
+    let mode =
+        |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), about: String::new() };
+    let modes = AgentOption {
+        id: "mode".into(),
+        name: "Mode".into(),
+        choices: vec![
+            mode("default", "Default"),
+            mode("accept-edits", "Accept Edits"),
+            mode("auto", "Auto"),
+            mode("plan", "Plan"),
+        ],
+        current: "plan".into(),
+        ..AgentOption::default()
+    };
+    assert_eq!(planning(std::slice::from_ref(&modes)).map(|option| option.id.as_str()), Some("mode"));
+    let asked = approval("# Plan: Add notes.md\n\nOne line.", &modes, 3);
+    let offered: Vec<(&str, &str, ChoiceKind)> =
+        asked.choices.iter().map(|choice| (choice.id.as_str(), choice.name.as_str(), choice.kind)).collect();
+    assert_eq!(
+        offered,
+        [
+            ("auto", "Yes, and use auto mode", ChoiceKind::AllowAlways),
+            ("accept-edits", "Yes, and auto-accept edits", ChoiceKind::AllowAlways),
+            ("default", "Yes, manually approve edits", ChoiceKind::AllowOnce),
+            (KEEP_PLANNING, "No, keep planning", ChoiceKind::RejectOnce)
+        ]
+    );
+    assert_eq!(
+        (asked.id.as_str(), asked.title.as_str(), asked.what.as_deref()),
+        ("plan-3", PLANNED, Some("Add notes.md"))
+    );
+    let working = AgentOption { current: "default".into(), ..modes };
+    assert!(planning(&[working]).is_none(), "out of plan mode, a plan written is only kept");
+}
+
+#[test]
+fn the_plan_antigravity_writes_for_review_is_kept_once_written_and_is_no_step() {
+    // As agy 1.5.20 writes its plan in plan mode, then asks for approval in words.
+    let plan = "# Add `notes.md` to Workspace\n\n## Goal Description\nCreate a new file named `notes.md`.\n";
+    let input = json!({ "ArtifactMetadata": { "RequestFeedback": true, "Summary": "Implementation plan to create notes.md", "UserFacing": true },
+        "Content": plan, "Overwrite": true, "Path": "/Users/ada/.gemini/antigravity-cli/brain/03ca/implementation_plan.md" });
+    let write = |status: &str| {
+        json!({ "sessionUpdate": if status == "in_progress" { "tool_call" } else { "tool_call_update" },
+            "toolCallId": "call_2544", "name": "write_file", "status": status, "kind": "edit",
+            "title": "File ../../../Users/ada/.gemini/antigravity-cli/brain/03ca/implementation_plan.md", "rawInput": input })
+    };
+    let mut turn = Turn::default();
+    let shown: Vec<Shown> = [write("in_progress"), write("completed"), write("completed")]
+        .iter()
+        .flat_map(|update| turn.shown(update))
+        .filter(|shown| !matches!(shown, Shown::Busy(_)))
+        .collect();
+    assert_eq!(shown, [Shown::Proposal(plan.trim().to_owned())]);
+    let walkthrough = json!({ "sessionUpdate": "tool_call", "toolCallId": "call_9", "name": "write_file", "status": "completed",
+        "kind": "edit", "title": "File walkthrough.md",
+        "rawInput": { "ArtifactMetadata": { "RequestFeedback": false, "UserFacing": true }, "Content": "Done." } });
+    assert_eq!(new_step_texts(&Turn::default().shown(&walkthrough)), ["Write walkthrough.md +1"]);
+}
+
+#[test]
+fn antigravity_file_operations_show_their_verb_and_line_changes() {
+    let mut turn = Turn::default();
+    let read = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "read_file",
+        "status": "in_progress", "kind": "read", "title": "File scripts/publish.sh",
+        "rawInput": { "Path": "/repo/scripts/publish.sh", "StartLine": 10, "EndLine": 45 }
+    });
+    let read_shown = turn.shown(&read);
+    assert_eq!(new_step_texts(&read_shown), ["Read scripts/publish.sh"]);
+    let Shown::Step { detail: Some(read_detail), .. } = &read_shown[0] else { panic!("step detail") };
+    assert_eq!(read_detail.file, Some(StepFile { path: "/repo/scripts/publish.sh".into(), lines: Some((10, 45)) }));
+    assert_eq!(read_detail.output, None);
+
+    let edit = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "edit_file",
+        "status": "in_progress", "kind": "edit", "title": "File src/main.rs",
+        "rawInput": {
+            "Path": "/repo/src/main.rs",
+            "Target": "fn main() {\n    old_line();\n}\n",
+            "Replacement": "fn main() {\n    new_one();\n    new_two();\n}\n"
+        }
+    });
+    let edit_shown = turn.shown(&edit);
+    assert_eq!(new_step_texts(&edit_shown), ["Edit src/main.rs +2 -1"]);
+    let Shown::Step { detail: Some(edit_detail), .. } = &edit_shown[0] else { panic!("step detail") };
+    assert_eq!(edit_detail.file, Some(StepFile { path: "/repo/src/main.rs".into(), lines: None }));
+    assert!(edit_detail.output.as_deref().unwrap_or_default().contains("-     old_line();"));
+    assert!(edit_detail.output.as_deref().unwrap_or_default().contains("+     new_one();"));
+
+    let multi = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c3", "name": "edit_file",
+        "status": "in_progress", "kind": "edit", "title": "File src/lib.rs",
+        "rawInput": {
+            "Path": "/repo/src/lib.rs",
+            "Edits": [
+                { "Target": "a\nb\n", "Replacement": "a\nb\nc\n" },
+                { "Target": "x\ny\n", "Replacement": "x\n" }
+            ]
+        }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&multi)), ["Edit src/lib.rs +1 -1"]);
+
+    let append = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "write_file",
+        "status": "in_progress", "kind": "edit", "title": "File notes.md",
+        "rawInput": { "Path": "/repo/notes.md", "Append": true, "Content": "line 1\nline 2\n" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&append)), ["Append notes.md +2"]);
+
+    let delete = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c5", "name": "delete_file",
+        "status": "in_progress", "kind": "delete", "title": "File old.rs",
+        "rawInput": { "Path": "/repo/old.rs" }
+    });
+    let delete_shown = turn.shown(&delete);
+    assert_eq!(new_step_texts(&delete_shown), ["Delete old.rs"]);
+    let Shown::Step { detail: Some(delete_detail), .. } = &delete_shown[0] else { panic!("step detail") };
+    assert_eq!(delete_detail.file, None, "deleted files are not clickable");
+
+    let diff_content = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c6", "name": "write_file",
+        "status": "completed", "kind": "edit", "title": "File Cargo.toml",
+        "rawInput": { "Path": "/repo/Cargo.toml", "Overwrite": true, "Content": "a\nb\nc\n" },
+        "content": [{ "type": "diff", "path": "Cargo.toml", "oldText": "a\nold\nc\n", "newText": "a\nb\nc\n" }]
+    });
+    assert_eq!(new_step_texts(&turn.shown(&diff_content)), ["Write Cargo.toml +1 -1"]);
+
+    let bare_file = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c7", "name": "edit_file",
+        "status": "in_progress", "kind": "edit", "title": "File",
+        "rawInput": { "Path": "/repo/src/a.rs" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&bare_file)), ["Edit /repo/src/a.rs"]);
+
+    let unnamed_write = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c8",
+        "status": "in_progress", "kind": "edit", "title": "File out.txt",
+        "rawInput": { "path": "/repo/out.txt", "content": "one\ntwo\n" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&unnamed_write)), ["Write out.txt +2"]);
+
+    let inferred_patch = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c9",
+        "status": "in_progress", "kind": "other", "title": "File src/x.rs",
+        "rawInput": { "file_path": "/repo/src/x.rs", "old_string": "a\n", "new_string": "b\n" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&inferred_patch)), ["Edit src/x.rs +1 -1"]);
+}
+
+#[test]
+fn command_steps_capture_command_cwd_ansi_stripped_output_and_exit_code_on_completion() {
+    let mut turn = Turn::default();
+    let start = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cmd_1",
+        "name": "run_command",
+        "kind": "execute",
+        "status": "in_progress",
+        "title": "rg -n state.sqlite crates/altond/src",
+        "rawInput": {
+            "CommandLine": "rg -n state.sqlite crates/altond/src",
+            "Cwd": "/repo/Alton",
+            "toolSummary": "Find state.sqlite path usage"
+        }
+    });
+    let first = turn.shown(&start);
+    let Shown::Step { text, detail: Some(detail), update } = &first[0] else { panic!("initial step") };
+    assert_eq!(text, "Find state.sqlite path usage");
+    assert!(!update);
+    assert_eq!(detail.id, "cmd_1");
+    assert_eq!(detail.status, StepStatus::Running);
+    assert_eq!(detail.command.as_deref(), Some("rg -n state.sqlite crates/altond/src"));
+    assert_eq!(detail.cwd.as_deref(), Some("/repo/Alton"));
+    assert_eq!(detail.output, None);
+
+    let delta = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "cmd_1",
+        "_meta": {
+            "terminal_output_delta": { "terminal_id": "cmd_1", "data": "\x1b[32mcrates/altond/src/store/mod.rs\x1b[0m:6:state.sqlite\r\n" }
+        }
+    });
+    assert!(turn.shown(&delta).is_empty(), "streaming deltas accumulate without spamming timeline items");
+
+    let done = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "cmd_1",
+        "status": "completed",
+        "_meta": { "terminal_exit": { "terminal_id": "cmd_1", "exit_code": 0 } }
+    });
+    let finished = turn.shown(&done);
+    let Shown::Step { text, detail: Some(detail), update } = &finished[0] else { panic!("updated step") };
+    assert_eq!(text, "Find state.sqlite path usage");
+    assert!(update);
+    assert_eq!(detail.id, "cmd_1");
+    assert_eq!(detail.status, StepStatus::Done);
+    assert_eq!(detail.exit_code, Some(0));
+    assert_eq!(detail.output.as_deref(), Some("crates/altond/src/store/mod.rs:6:state.sqlite"));
+
+    // Non-zero exit code parsed from rawOutput preamble marks the step Failed.
+    let agy_fail = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cmd_2",
+        "name": "run_command",
+        "kind": "execute",
+        "status": "completed",
+        "title": "cargo test",
+        "rawInput": { "CommandLine": "cargo test", "toolSummary": "Run tests" },
+        "rawOutput": "Command exited with code 101.\n\nCommand output:\nerror[E0425]: cannot find value"
+    });
+    let failed = turn.shown(&agy_fail);
+    let Shown::Step { detail: Some(detail), .. } = &failed[0] else { panic!("failed step") };
+    assert_eq!(detail.status, StepStatus::Failed);
+    assert_eq!(detail.exit_code, Some(101));
+    assert_eq!(detail.output.as_deref(), Some("error[E0425]: cannot find value"));
+}
+
+#[test]
+fn claude_read_offset_and_limit_produce_file_line_range_without_storing_file_body() {
+    let mut turn = Turn::default();
+    let read = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "r1",
+        "name": "Read",
+        "kind": "read",
+        "status": "completed",
+        "title": "Read crates/altond/src/store/tests.rs",
+        "rawInput": { "file_path": "/repo/crates/altond/src/store/tests.rs", "offset": 560, "limit": 71 },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "huge file contents..." } }]
+    });
+    let shown = turn.shown(&read);
+    let Shown::Step { detail: Some(detail), .. } = &shown[0] else { panic!("read step") };
+    assert_eq!(
+        detail.file,
+        Some(StepFile { path: "/repo/crates/altond/src/store/tests.rs".into(), lines: Some((560, 630)) })
+    );
+    assert_eq!(detail.output, None);
+}
+
+#[test]
+fn a_plan_to_approve_comes_whole_named_by_its_first_line_with_auto_mode_first() {
+    let plan = "# Plan: Fix the **Tuesday** times\n\n1. Read the tide tables\n2. Fix Tuesday\n";
+    let claude = json!({
+        "toolCall": { "toolCallId": "toolu_01Plan", "title": "Approve Plan", "rawInput": { "plan": plan } },
+        "options": [
+            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
+            { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context and use auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
+            { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" }
+        ]
+    });
+    let asked = request(&claude, 1);
+    assert_eq!(asked.plan.as_deref(), Some(plan.trim()));
+    assert_eq!((asked.title.as_str(), asked.what.as_deref()), (PLANNED, Some("Fix the Tuesday times")));
+    let ids: Vec<&str> = asked.choices.iter().map(|choice| choice.id.as_str()).collect();
+    assert_eq!(ids, ["exit-plan-auto", "exit-plan-default", "exit-plan-clear-auto", "exit-plan-bypass", "reject"]);
+    let codex = json!({
+        "toolCall": { "toolCallId": "plan-review:i1", "title": "Implement this plan?", "kind": "switch_mode",
+            "rawInput": { "plan": "Rename the field, then run the tests." } },
+        "options": [
+            { "optionId": "implement_plan", "name": "Yes, implement this plan", "kind": "allow_once" },
+            { "optionId": "revise_plan", "name": "No, and tell Codex what to do differently", "kind": "reject_once" }
+        ]
+    });
+    let asked = request(&codex, 2);
+    assert_eq!(asked.what.as_deref(), Some("Rename the field, then run the tests."));
+    assert_eq!(asked.choices[0].id, "implement_plan");
+    let empty = json!({ "toolCall": { "title": "Approve Plan", "rawInput": { "plan": "  " } }, "options": [] });
+    let asked = request(&empty, 3);
+    assert_eq!((asked.plan, asked.title.as_str(), asked.what.as_deref()), (None, ASKS, Some("Approve Plan")));
+}
+
+#[test]
+fn legacy_modes_models_and_current_mode_update_parse_cleanly() {
+    let legacy = json!({
+        "modes": {
+            "currentModeId": "plan",
+            "availableModes": [
+                { "id": "ask", "name": "Ask", "description": "Ask before acting" },
+                { "id": "plan", "name": "Plan" }
+            ]
+        },
+        "models": {
+            "currentModelId": "gpt-5",
+            "availableModels": [
+                { "modelId": "gpt-5", "name": "GPT-5" },
+                { "modelId": "sonnet", "name": "Sonnet" }
+            ]
+        }
+    });
+    let parsed = options(&legacy);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!((parsed[0].id.as_str(), parsed[0].current.as_str()), ("model", "gpt-5"));
+    assert_eq!((parsed[1].id.as_str(), parsed[1].current.as_str()), ("mode", "plan"));
+    assert_eq!(legacy_option_kinds(&legacy), (true, true));
+
+    // configOptions take precedence over legacy modes/models when both exist.
+    let both = json!({
+        "configOptions": [{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": "auto",
+            "options": [{ "value": "auto", "name": "Auto" }]
+        }],
+        "modes": {
+            "currentModeId": "plan",
+            "availableModes": [{ "id": "plan", "name": "Plan" }]
+        },
+        "models": {
+            "currentModelId": "sonnet",
+            "availableModels": [{ "modelId": "sonnet", "name": "Sonnet" }]
+        }
+    });
+    let parsed_both = options(&both);
+    assert_eq!(parsed_both.len(), 2);
+    assert_eq!(parsed_both[0].current, "auto");
+    assert_eq!(parsed_both[1].id, "model");
+    assert_eq!(legacy_option_kinds(&both), (false, true));
+
+    assert_eq!(
+        current_mode_update(&json!({ "sessionUpdate": "current_mode_update", "currentModeId": "code" })),
+        Some("code".to_owned())
+    );
+    assert_eq!(
+        current_mode_update(&json!({ "sessionUpdate": "current_mode_update", "modeId": "ask" })),
+        Some("ask".to_owned())
+    );
+    assert_eq!(current_mode_update(&json!({ "sessionUpdate": "config_option_update" })), None);
+}
