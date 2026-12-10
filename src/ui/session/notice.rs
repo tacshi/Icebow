@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use alton_proto::{Quote, RoleHookEvent, SessionId, SessionState};
-use nsh_base::{ButtonElement, text_view, text_view::MarkdownOptions, theme};
+use nsh_base::{text_view, text_view::MarkdownOptions, theme};
 use nsh_core::prelude::*;
 
 use super::{
@@ -9,9 +9,10 @@ use super::{
     words,
 };
 use crate::{
+    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     timeline::{RoleCard, RoleOfferCard, SpawnedCard},
     ui::{
-        button::{Size, focus_ring, sized_button},
+        button::{Size, action_badge, bindable, focus_ring, sized_button},
         icons::{Icon, icon, icon_of},
         line::Fill,
         motion,
@@ -395,8 +396,9 @@ fn badge_fg(tone: Tone) -> AdaptiveColor {
 fn card_action_button(
     action: impl Fn() -> CardAction + Copy + 'static,
     source: impl Fn() -> SharedString + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
     open_it: Rc<dyn Fn()>,
-) -> ButtonElement {
+) -> AnyElement {
     let scale = motion::press_scale(false);
     let viewing = move || action() == CardAction::Viewing;
     let lead = when(
@@ -413,56 +415,57 @@ fn card_action_button(
         move || action() == CardAction::Open,
         || view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 12.0)),
     );
-    sized_button(Size::Xs)
-        .border_1()
-        .style_when(move || action() == CardAction::Open, |s| s.pr_2())
-        .style_when(move || action() != CardAction::Open, |s| s.gap_1p5())
-        .bg(move || match action() {
-            CardAction::Open => theme().card,
-            CardAction::Viewing => tokens::ink(Ink::LiveWash),
-            CardAction::Run => theme().primary,
-        })
-        .border_color(move || match action() {
-            CardAction::Open => theme().border,
-            CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.20),
-            CardAction::Run => theme().primary,
-        })
-        .text_color(move || match action() {
-            CardAction::Open => theme().foreground,
-            CardAction::Viewing => tokens::ink(Ink::Live),
-            CardAction::Run => theme().primary_foreground,
-        })
-        .hover(move |s| {
-            s.bg(move || match action() {
-                CardAction::Open => theme().muted,
-                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.18),
-                CardAction::Run => tokens::ink(Ink::PrimaryHover),
+    let btn =
+        sized_button(Size::Xs)
+            .border_1()
+            .style_when(move || action() == CardAction::Open, |s| s.pr_2())
+            .style_when(move || action() != CardAction::Open, |s| s.gap_1p5())
+            .bg(move || match action() {
+                CardAction::Open => theme().card,
+                CardAction::Viewing => tokens::ink(Ink::LiveWash),
+                CardAction::Run => theme().primary,
             })
             .border_color(move || match action() {
                 CardAction::Open => theme().border,
-                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.28),
-                CardAction::Run => tokens::ink(Ink::PrimaryHover),
+                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.20),
+                CardAction::Run => theme().primary,
             })
-        })
-        .active(move |s| {
-            s.bg(move || match action() {
-                CardAction::Open => theme().border,
-                CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.26),
-                CardAction::Run => tokens::ink(Ink::PrimaryHover),
+            .text_color(move || match action() {
+                CardAction::Open => theme().foreground,
+                CardAction::Viewing => tokens::ink(Ink::Live),
+                CardAction::Run => theme().primary_foreground,
             })
-            .scale(scale)
-        })
-        .selected(viewing)
-        .test_id(&format!("open-{}", untracked(source).trim_start_matches('@')))
-        .accessibility_label(move || Some(SharedString::from(format!("{} {}", action().label(), source()))))
-        .on_press(move || open_it())
-        .child(lead)
-        .child(
-            label(move || SharedString::from(action().label()), Type::Meta).number_of_lines(1).style_with(move |s| {
-                s.font_weight(if action() == CardAction::Open { FontWeight::MEDIUM } else { STRONG })
-            }),
-        )
-        .child(trail)
+            .hover(move |s| {
+                s.bg(move || match action() {
+                    CardAction::Open => theme().muted,
+                    CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.18),
+                    CardAction::Run => tokens::ink(Ink::PrimaryHover),
+                })
+                .border_color(move || match action() {
+                    CardAction::Open => theme().border,
+                    CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.28),
+                    CardAction::Run => tokens::ink(Ink::PrimaryHover),
+                })
+            })
+            .active(move |s| {
+                s.bg(move || match action() {
+                    CardAction::Open => theme().border,
+                    CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.26),
+                    CardAction::Run => tokens::ink(Ink::PrimaryHover),
+                })
+                .scale(scale)
+            })
+            .selected(viewing)
+            .test_id(&format!("open-{}", untracked(source).trim_start_matches('@')))
+            .accessibility_label(move || Some(SharedString::from(format!("{} {}", action().label(), source()))))
+            .on_press(move || open_it())
+            .child(lead)
+            .child(label(move || SharedString::from(action().label()), Type::Meta).number_of_lines(1).style_with(
+                move |s| s.font_weight(if action() == CardAction::Open { FontWeight::MEDIUM } else { STRONG }),
+            ))
+            .child(trail)
+            .child(action_badge(ActionId::CardPrimary, false, active));
+    bindable(ActionId::CardPrimary, btn)
 }
 
 /// Option A + D: Left-aligned System Event Card for automated Alton wakes, with a semantic accent
@@ -475,6 +478,25 @@ pub(super) fn automated_card(
     open_it: Option<Rc<dyn Fn()>>,
 ) -> impl IntoElement {
     let open = signal(false);
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    if let Some(kb) = current_keybindings() {
+        let primary = open_it.clone().map(|open_it| {
+            Rc::new(move || {
+                open_it();
+                true
+            }) as Rc<dyn Fn() -> bool>
+        });
+        let inspect = Rc::new(move || {
+            open.update(|v| *v = !*v);
+            true
+        });
+        let card_id = kb.register_card(
+            CardPriority::Notice,
+            CardHandlers { primary, inspect: Some(inspect), ..CardHandlers::default() },
+        );
+        effect(move || active_sig.set(kb.is_active_card(card_id)));
+    }
     let tone = move || notice().tone;
     let source = move || notice().source;
     let subject = move || notice().subject;
@@ -549,35 +571,39 @@ pub(super) fn automated_card(
                     move || !tag().is_empty(),
                     move || label(tag, Type::Micro).text_color(|| theme().muted_foreground),
                 ))
-                .child(open_it.map(|open_it| card_action_button(action, source, open_it))),
+                .child(open_it.map(|open_it| card_action_button(action, source, active, open_it))),
         );
 
-    let toggle = nsh_base::button()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .pl_1p5()
-        .pr_2()
-        .py_1()
-        .ml(px(-6.0))
-        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
-        .self_start()
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || {
-            Some(SharedString::from(if open.get() {
-                "Hide prompt sent to the agent"
-            } else {
-                "Show prompt sent to the agent"
-            }))
-        })
-        .on_press(move || open.update(|v| *v = !*v))
-        .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
-        .child(label(move || SharedString::from(if open.get() { "Hide prompt" } else { "Prompt" }), Type::Micro));
+    let toggle = bindable(
+        ActionId::CardInspect,
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl_1p5()
+            .pr_2()
+            .py_1()
+            .ml(px(-6.0))
+            .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+            .self_start()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .focus_visible(focus_ring)
+            .accessibility_label(move || {
+                Some(SharedString::from(if open.get() {
+                    "Hide prompt sent to the agent"
+                } else {
+                    "Show prompt sent to the agent"
+                }))
+            })
+            .on_press(move || open.update(|v| *v = !*v))
+            .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
+            .child(label(move || SharedString::from(if open.get() { "Hide prompt" } else { "Prompt" }), Type::Micro))
+            .child(action_badge(ActionId::CardInspect, false, active)),
+    );
 
     let expanded = when(
         move || open.get(),

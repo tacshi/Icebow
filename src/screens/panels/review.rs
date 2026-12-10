@@ -2,7 +2,7 @@
 //! asks, the person reads it beside the conversation, quotes what they would change, and approves
 //! it or sends it back with revisions; one the session keeps from before opens read-only.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use alton_proto::{Request, SessionId};
 use nsh_base::{input, theme};
@@ -12,10 +12,11 @@ use super::requests;
 use crate::{
     desk::Desk,
     host::{Host, Reviewed},
+    keybindings::{ActionId, CardPriority, current_keybindings},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, STRONG, Size, Type, Variant, button, compact, corner, icon_of, ink, label, plan_name,
-        quotes_going, reading, small_icon_button_of,
+        Corner, Icon, Ink, STRONG, Size, Type, Variant, action_button, bindable, compact, corner, icon_of, ink, label,
+        plan_name, quotes_going, reading, small_icon_button_of,
     },
 };
 
@@ -86,13 +87,34 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
                 .text_color(|| theme().muted_foreground)
         },
     );
-    let revise = when(saying, move || {
-        button(Variant::Primary, Size::Sm, "Revise the plan").on_press(move || {
-            host.revise();
-            desk.stage().close_opened_plan();
-        })
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    let do_revise: Rc<dyn Fn()> = Rc::new(move || {
+        host.revise();
+        desk.stage().close_opened_plan();
     });
-    let choices = requests::plan_buttons(host, session, request, saying, move || desk.stage().close_opened_plan());
+    let revise_click = do_revise.clone();
+    let revise = when(saying, move || {
+        let revise_click = revise_click.clone();
+        bindable(
+            ActionId::CardPrimary,
+            action_button(Variant::Primary, Size::Sm, "Revise the plan", ActionId::CardPrimary, active)
+                .on_press(move || revise_click()),
+        )
+    });
+    let (choices, handlers) = requests::plan_buttons_bound(
+        host,
+        session,
+        request,
+        saying,
+        Some(do_revise),
+        move || desk.stage().close_opened_plan(),
+        active,
+    );
+    if let Some(kb) = current_keybindings() {
+        let id = kb.register_card(CardPriority::PlanSurface, handlers);
+        effect(move || active_sig.set(kb.is_active_card(id)));
+    }
     let row = view().flex_row().flex_wrap().gap_2().child(revise).children(choices);
     let foot = view()
         .w_full()

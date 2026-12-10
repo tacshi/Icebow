@@ -1,0 +1,870 @@
+//! Reactive keybindings store, scoped action dispatch bus, active card target stack, arrival
+//! safety guard, and NSH keyboard/gamepad bridge.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use nsh_core::{
+    keymap::{Keystroke, When},
+    platform::Os,
+    prelude::*,
+    time::unix_ms,
+};
+
+use super::{
+    binding::{Binding, GlyphStyle, PadChord},
+    catalog::{ActionId, ActionScope, Preset},
+    gamepad::{self, GamepadEvent, GamepadInfo},
+    store::{BadgeMode, KeybindingsConfig},
+};
+
+static NEXT_REG_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_REG_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Which input family the user interacted with most recently, used to choose between keyboard and
+/// controller badges when both are bound to an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastInput {
+    Keyboard,
+    Gamepad,
+}
+
+/// Priority tier for resolving which mounted interactive card receives `card.*` actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CardPriority {
+    Notice = 1,
+    Plugin = 2,
+    Offer = 3,
+    Request = 4,
+    PlanSurface = 5,
+}
+
+/// Handlers for semantic button slots on a mounted interactive card.
+/// Each closure returns `true` if it performed an action (false if disabled/unavailable).
+#[derive(Clone, Default)]
+pub(crate) struct CardHandlers {
+    pub(crate) primary: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) secondary: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) reject: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) reject_always: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) inspect: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) choices: Vec<Rc<dyn Fn() -> bool>>,
+    pub(crate) prev_page: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) next_page: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) skip: Option<Rc<dyn Fn() -> bool>>,
+}
+
+impl CardHandlers {
+    fn invoke(&self, action: ActionId) -> bool {
+        let call = |slot: &Option<Rc<dyn Fn() -> bool>>| slot.as_ref().is_some_and(|f| f());
+        match action {
+            ActionId::CardPrimary => call(&self.primary),
+            ActionId::CardSecondary => call(&self.secondary),
+            ActionId::CardReject => call(&self.reject),
+            ActionId::CardRejectAlways => call(&self.reject_always),
+            ActionId::CardInspect => call(&self.inspect),
+            ActionId::CardChoice1 => self.choices.first().is_some_and(|f| f()),
+            ActionId::CardChoice2 => self.choices.get(1).is_some_and(|f| f()),
+            ActionId::CardChoice3 => self.choices.get(2).is_some_and(|f| f()),
+            ActionId::CardChoice4 => self.choices.get(3).is_some_and(|f| f()),
+            ActionId::CardChoice5 => self.choices.get(4).is_some_and(|f| f()),
+            ActionId::CardPrevPage => call(&self.prev_page),
+            ActionId::CardNextPage => call(&self.next_page),
+            ActionId::CardSkip => call(&self.skip),
+            _ => false,
+        }
+    }
+}
+
+struct CardRegistration {
+    id: u64,
+    priority: CardPriority,
+    mounted_at_ms: f64,
+    handlers: CardHandlers,
+}
+
+type ActionHandler = Rc<dyn Fn() -> bool>;
+type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
+
+/// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad connection state, card
+/// action stack, and live recorder coordination.
+#[derive(Clone, Copy)]
+pub(crate) struct Keybindings {
+    config: Signal<KeybindingsConfig>,
+    folder: Stored<Option<PathBuf>>,
+    revision: Signal<u64>,
+    connected_pad: Signal<Option<GamepadInfo>>,
+    last_input: Signal<LastInput>,
+    used_shortcut: Signal<bool>,
+    overlay_blocks_cards: Signal<bool>,
+    /// Active quick-bind modal target (opened by right-click -> "Bind key..." on any button).
+    quick_bind: Signal<Option<ActionId>>,
+    /// Active gamepad capture listener while recording in Settings or Quick-Bind.
+    pad_capture: Stored<Option<(u64, PadCaptureCallback)>>,
+    is_recording: Signal<bool>,
+    handlers: Stored<HashMap<ActionId, Vec<(u64, ActionHandler)>>>,
+    cards: Stored<Vec<CardRegistration>>,
+    cards_version: Signal<u64>,
+    selected_card: Signal<Option<u64>>,
+    feed_scroll: Stored<Option<Rc<dyn Fn(f32)>>>,
+    on_open_shortcuts: Stored<Option<Rc<dyn Fn()>>>,
+    on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
+}
+
+impl Keybindings {
+    /// Loads `keybindings.json` from `folder` and starts the desktop gamepad listener when
+    /// running on a real desktop session.
+    pub(crate) fn start(folder: PathBuf) -> Self {
+        let initial = KeybindingsConfig::read(&folder);
+        let kb = Self::from_config(initial, Some(folder));
+        if is_desktop() {
+            kb.spawn_gamepad_loop();
+        }
+        kb
+    }
+
+    /// Creates an in-memory `Keybindings` instance (for headless tests without disk or hardware
+    /// polling).
+    #[cfg(test)]
+    pub(crate) fn in_memory(config: KeybindingsConfig) -> Self {
+        Self::from_config(config, None)
+    }
+
+    fn from_config(config: KeybindingsConfig, folder: Option<PathBuf>) -> Self {
+        Self {
+            config: signal(config),
+            folder: stored(folder),
+            revision: signal(1),
+            connected_pad: signal(None),
+            last_input: signal(LastInput::Keyboard),
+            used_shortcut: signal(false),
+            overlay_blocks_cards: signal(false),
+            quick_bind: signal(None),
+            pad_capture: stored(None),
+            is_recording: signal(false),
+            handlers: stored(HashMap::new()),
+            cards: stored(Vec::new()),
+            cards_version: signal(0),
+            selected_card: signal(None),
+            feed_scroll: stored(None),
+            on_open_shortcuts: stored(None),
+            on_blur_empty_composer: stored(None),
+        }
+    }
+
+    fn spawn_gamepad_loop(self) {
+        let Some(mut rx) = gamepad::start() else { return };
+        drop(spawn(async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    GamepadEvent::Connected(info) => {
+                        let _ = self.connected_pad.try_set(Some(info));
+                    }
+                    GamepadEvent::Disconnected => {
+                        let _ = self.connected_pad.try_set(None);
+                    }
+                    GamepadEvent::Trigger { chord, repeat } => {
+                        self.handle_gamepad_chord(chord, repeat);
+                    }
+                    GamepadEvent::AnalogScroll(delta) => {
+                        let _ = self.last_input.try_set(LastInput::Gamepad);
+                        let recording = untracked(|| self.is_recording.try_get()).unwrap_or(false);
+                        let blocked = untracked(|| self.overlay_blocks_cards.try_get()).unwrap_or(false);
+                        if !recording && !blocked {
+                            let _ = self.feed_scroll.try_with(|scroll| {
+                                if let Some(scroll) = scroll {
+                                    scroll(delta);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }));
+    }
+
+    fn keep(self, mutate: impl FnOnce(&mut KeybindingsConfig)) {
+        self.config.update(|cfg| {
+            mutate(cfg);
+            self.folder.with(|folder| {
+                if let Some(folder) = folder {
+                    cfg.write(folder);
+                }
+            });
+        });
+        self.revision.update(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    // --- Configuration getters & setters ---------------------------------------------------
+
+    pub(crate) fn preset(self) -> Preset {
+        self.config.with(|cfg| cfg.preset)
+    }
+
+    pub(crate) fn set_preset(self, preset: Preset) {
+        self.keep(|cfg| cfg.apply_preset(preset));
+    }
+
+    pub(crate) fn badge_mode(self) -> BadgeMode {
+        self.config.with(|cfg| cfg.badge_mode)
+    }
+
+    pub(crate) fn set_badge_mode(self, mode: BadgeMode) {
+        self.keep(|cfg| cfg.badge_mode = mode);
+    }
+
+    pub(crate) fn glyph_style(self) -> GlyphStyle {
+        self.config.with(|cfg| cfg.glyph_style)
+    }
+
+    pub(crate) fn set_glyph_style(self, style: GlyphStyle) {
+        self.keep(|cfg| cfg.glyph_style = style);
+    }
+
+    pub(crate) fn couch_mode(self) -> bool {
+        self.config.with(|cfg| cfg.couch_mode)
+    }
+
+    pub(crate) fn set_couch_mode(self, on: bool) {
+        self.keep(|cfg| cfg.couch_mode = on);
+    }
+
+    pub(crate) fn arrival_guard_ms(self) -> u64 {
+        self.config.with(|cfg| cfg.arrival_guard_ms)
+    }
+
+    pub(crate) fn set_arrival_guard_ms(self, ms: u64) {
+        self.keep(|cfg| cfg.arrival_guard_ms = ms.min(2000));
+    }
+
+    pub(crate) fn connected_pad(self) -> Option<GamepadInfo> {
+        self.connected_pad.get()
+    }
+
+    pub(crate) fn resolved_glyph_style(self) -> GlyphStyle {
+        let detected = self.connected_pad.with(|pad| pad.as_ref().map(|info| info.style));
+        self.glyph_style().resolve(detected)
+    }
+
+    pub(crate) fn bindings_for(self, action: ActionId) -> Vec<Binding> {
+        let current_os = current_os();
+        self.config.with(|cfg| cfg.bindings_for(action, current_os))
+    }
+
+    pub(crate) fn is_customized(self, action: ActionId) -> bool {
+        self.config.with(|cfg| cfg.is_customized(action))
+    }
+
+    pub(crate) fn has_any_overrides(self) -> bool {
+        self.config.with(|cfg| !cfg.overrides.is_empty())
+    }
+
+    pub(crate) fn conflicts(self, target: ActionId, binding: &Binding) -> Vec<ActionId> {
+        let current_os = current_os();
+        self.config.with(|cfg| cfg.conflicts(target, binding, current_os))
+    }
+
+    pub(crate) fn add_binding(self, action: ActionId, binding: Binding, replace_conflicts: bool) {
+        let current_os = current_os();
+        self.keep(|cfg| cfg.add_binding(action, binding, current_os, replace_conflicts));
+    }
+
+    pub(crate) fn remove_binding(self, action: ActionId, binding: &Binding) {
+        let current_os = current_os();
+        self.keep(|cfg| cfg.remove_binding(action, binding, current_os));
+    }
+
+    pub(crate) fn clear_action(self, action: ActionId) {
+        let current_os = current_os();
+        self.keep(|cfg| cfg.set_bindings(action, Vec::new(), current_os));
+    }
+
+    pub(crate) fn reset_action(self, action: ActionId) {
+        self.keep(|cfg| cfg.reset_action(action));
+    }
+
+    pub(crate) fn reset_all(self) {
+        self.keep(|cfg| {
+            let preset = cfg.preset;
+            cfg.apply_preset(preset);
+        });
+    }
+
+    // --- Display / badge helpers -----------------------------------------------------------
+
+    /// Whether inline keycap/controller badges should render on active card buttons right now.
+    pub(crate) fn show_card_badges(self) -> bool {
+        if !is_desktop() {
+            return false;
+        }
+        match self.badge_mode() {
+            BadgeMode::Always => true,
+            BadgeMode::Off => false,
+            BadgeMode::Auto => {
+                self.connected_pad.with(Option::is_some)
+                    || self.preset() != Preset::Default
+                    || self.has_any_overrides()
+                    || self.used_shortcut.get()
+            }
+        }
+    }
+
+    /// Best single display label for `action` (adapting between keyboard and gamepad glyphs based
+    /// on connected controller, active preset, and last-used input).
+    pub(crate) fn primary_badge(self, action: ActionId) -> Option<SharedString> {
+        let current_os = current_os();
+        let list = self.config.with(|cfg| cfg.bindings_for(action, current_os));
+        if list.is_empty() {
+            return None;
+        }
+        let pad_connected = self.connected_pad.with(Option::is_some);
+        let prefer_pad =
+            self.last_input.get() == LastInput::Gamepad || (pad_connected && self.preset() == Preset::Gamepad);
+        let chosen = if prefer_pad {
+            list.iter().find(|b| b.is_gamepad()).or_else(|| list.first())
+        } else {
+            list.iter().find(|b| b.is_key()).or_else(|| list.first())
+        }?;
+        let style = self.resolved_glyph_style();
+        Some(SharedString::from(chosen.display(current_os, style)))
+    }
+
+    /// Best keyboard-specific label for menus/palette (or gamepad label if only a gamepad is bound).
+    pub(crate) fn palette_shortcut(self, action: ActionId) -> SharedString {
+        self.primary_badge(action).unwrap_or_default()
+    }
+
+    /// Formats a tooltip title with its active shortcut suffix (e.g. `"New session · ⌘N"`).
+    pub(crate) fn tooltip_with_shortcut(self, base: SharedString, action: ActionId) -> SharedString {
+        if !is_desktop() {
+            return base;
+        }
+        match self.primary_badge(action) {
+            Some(badge) if !badge.is_empty() => SharedString::from(format!("{base} \u{00b7} {badge}")),
+            _ => base,
+        }
+    }
+
+    // --- Quick-bind & recorder coordination ------------------------------------------------
+
+    pub(crate) fn quick_bind_target(self) -> Option<ActionId> {
+        self.quick_bind.get()
+    }
+
+    pub(crate) fn open_quick_bind(self, action: ActionId) {
+        self.quick_bind.set(Some(action));
+    }
+
+    pub(crate) fn close_quick_bind(self) {
+        self.quick_bind.set(None);
+    }
+
+    pub(crate) fn set_open_shortcuts_handler(self, handler: impl Fn() + 'static) {
+        self.on_open_shortcuts.replace(Some(Rc::new(handler)));
+    }
+
+    pub(crate) fn open_shortcuts_settings(self) {
+        self.quick_bind.set(None);
+        self.on_open_shortcuts.with(|cb| {
+            if let Some(cb) = cb {
+                cb();
+            }
+        });
+    }
+
+    pub(crate) fn set_blur_empty_composer(self, handler: impl Fn() + 'static) {
+        self.on_blur_empty_composer.replace(Some(Rc::new(handler)));
+    }
+
+    pub(crate) fn set_feed_scroll(self, handler: impl Fn(f32) + 'static) {
+        let cb: Rc<dyn Fn(f32)> = Rc::new(handler);
+        self.feed_scroll.replace(Some(cb));
+        cleanup(move || {
+            let _ = self.feed_scroll.try_with(|slot| *slot = None);
+        });
+    }
+
+    pub(crate) fn scroll_feed(self, delta: f32) -> bool {
+        self.feed_scroll.with(|cb| {
+            if let Some(cb) = cb {
+                cb(delta);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Registers a temporary gamepad capture callback while recording a new binding.
+    /// Automatically cleans up when the owner drops or `stop_pad_capture` is called.
+    pub(crate) fn start_pad_capture(self, on_chord: impl Fn(PadChord) + 'static) -> u64 {
+        let id = next_id();
+        self.pad_capture.replace(Some((id, Rc::new(on_chord))));
+        self.is_recording.set(true);
+        id
+    }
+
+    pub(crate) fn stop_pad_capture(self, id: u64) {
+        let cleared = self.pad_capture.with(|slot| {
+            if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                *slot = None;
+                true
+            } else {
+                false
+            }
+        });
+        if cleared {
+            self.is_recording.set(false);
+        }
+    }
+
+    pub(crate) fn set_recording_flag(self, active: bool) {
+        self.is_recording.set(active);
+    }
+
+    pub(crate) fn set_overlay_blocks_cards(self, blocked: bool) {
+        if self.overlay_blocks_cards.get_untracked() != blocked {
+            self.overlay_blocks_cards.set(blocked);
+        }
+    }
+
+    // --- Scoped action & card registration -------------------------------------------------
+
+    /// Registers a handler for `action` tied to the current reactive `Owner` (unregistered on
+    /// `cleanup`). The newest handler returning `true` wins.
+    pub(crate) fn register_action(self, action: ActionId, handler: impl Fn() -> bool + 'static) {
+        let id = next_id();
+        let cb: ActionHandler = Rc::new(handler);
+        self.handlers.with(|map| {
+            map.entry(action).or_default().push((id, cb));
+        });
+        cleanup(move || {
+            let _ = self.handlers.try_with(|map| {
+                if let Some(list) = map.get_mut(&action) {
+                    list.retain(|(entry_id, _)| *entry_id != id);
+                    if list.is_empty() {
+                        map.remove(&action);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Registers an interactive card in the active card stack for the lifetime of the current
+    /// reactive `Owner`. Returns its unique card ID for querying [`Self::is_active_card`].
+    pub(crate) fn register_card(self, priority: CardPriority, handlers: CardHandlers) -> u64 {
+        let id = next_id();
+        let mounted_at_ms = unix_ms();
+        self.cards.with(|cards| {
+            cards.push(CardRegistration { id, priority, mounted_at_ms, handlers });
+        });
+        self.cards_version.update(|v| *v = v.wrapping_add(1));
+
+        // In Couch/Remote mode, blur an empty composer when a new blocking request/offer arrives.
+        if matches!(priority, CardPriority::Request | CardPriority::Offer | CardPriority::PlanSurface)
+            && self.config.with_untracked(|cfg| cfg.couch_mode)
+        {
+            self.on_blur_empty_composer.with(|cb| {
+                if let Some(cb) = cb {
+                    cb();
+                }
+            });
+        }
+
+        cleanup(move || {
+            let _ = self.cards.try_with(|cards| {
+                cards.retain(|c| c.id != id);
+            });
+            if untracked(|| self.selected_card.try_get()).flatten() == Some(id) {
+                let _ = self.selected_card.try_set(None);
+            }
+            if let Some(next_ver) = untracked(|| self.cards_version.try_get()).map(|v| v.wrapping_add(1)) {
+                let _ = self.cards_version.try_set(next_ver);
+            }
+        });
+        id
+    }
+
+    /// Returns the ID of the card currently targeted by `card.*` actions (reactive).
+    pub(crate) fn active_card_id(self) -> Option<u64> {
+        let _ = self.cards_version.get();
+        if self.overlay_blocks_cards.get() {
+            return None;
+        }
+        let selected = self.selected_card.get();
+        self.cards.with(|cards| resolve_active_card_id(cards, selected))
+    }
+
+    /// Whether `card_id` is currently the active target card (reactive).
+    pub(crate) fn is_active_card(self, card_id: u64) -> bool {
+        self.active_card_id() == Some(card_id)
+    }
+
+    /// Cycles the explicitly targeted card among currently mounted cards (`dir = -1` or `+1`).
+    fn step_selected_card(self, dir: isize) -> bool {
+        if self.overlay_blocks_cards.get_untracked() {
+            return false;
+        }
+        let next = self.cards.with(|cards| {
+            if cards.len() < 2 {
+                return None;
+            }
+            let current = resolve_active_card_id(cards, self.selected_card.get_untracked())?;
+            let pos = cards.iter().position(|c| c.id == current)?;
+            let len = cards.len() as isize;
+            let target = (pos as isize + dir).rem_euclid(len) as usize;
+            Some(cards[target].id)
+        });
+        if let Some(id) = next {
+            self.selected_card.set(Some(id));
+            true
+        } else {
+            false
+        }
+    }
+
+    // --- Dispatch --------------------------------------------------------------------------
+
+    /// Dispatches a single `ActionId` directly. Returns `true` if handled.
+    pub(crate) fn dispatch_action(self, action: ActionId) -> bool {
+        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+            return false;
+        }
+        match action {
+            ActionId::CardPrevCard => return self.step_selected_card(-1),
+            ActionId::CardNextCard => return self.step_selected_card(1),
+            _ => {}
+        }
+
+        if action.scope() == ActionScope::Card {
+            return self.dispatch_card_action(action);
+        }
+
+        let candidates: Vec<ActionHandler> = self
+            .handlers
+            .with(|map| map.get(&action).map(|list| list.iter().rev().map(|(_, h)| h.clone()).collect()))
+            .unwrap_or_default();
+        for handler in candidates {
+            if handler() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn dispatch_card_action(self, action: ActionId) -> bool {
+        if self.overlay_blocks_cards.get_untracked() {
+            return false;
+        }
+        let guard_ms = self.config.with_untracked(|cfg| cfg.arrival_guard_ms) as f64;
+        let now = unix_ms();
+        let selected = self.selected_card.get_untracked();
+        let target = self.cards.with(|cards| {
+            let active_id = resolve_active_card_id(cards, selected)?;
+            let card = cards.iter().find(|c| c.id == active_id)?;
+            if action.guarded_on_card_arrival() && guard_ms > 0.0 && (now - card.mounted_at_ms) < guard_ms {
+                return None;
+            }
+            Some(card.handlers.clone())
+        });
+        target.is_some_and(|handlers| handlers.invoke(action))
+    }
+
+    /// Dispatches a pressed keyboard keystroke across all actions bound to it, ordered by scope
+    /// priority (`Card > Terminal > Stage > Session > Global`).
+    pub(crate) fn dispatch_keystroke(self, raw_stroke: &str) -> bool {
+        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+            return false;
+        }
+        let current_os = current_os();
+        let Some(target) = Binding::parse(raw_stroke, current_os) else {
+            return false;
+        };
+        self.last_input.set(LastInput::Keyboard);
+        self.used_shortcut.set(true);
+        self.dispatch_trigger(&target, false)
+    }
+
+    /// Dispatches a gamepad chord (or forwards it to the active live recorder).
+    pub(crate) fn handle_gamepad_chord(self, chord: PadChord, repeat: bool) -> bool {
+        let _ = self.last_input.try_set(LastInput::Gamepad);
+        let _ = self.used_shortcut.try_set(true);
+        let capture = self.pad_capture.with(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
+        if let Some(cb) = capture {
+            if !repeat {
+                cb(chord);
+            }
+            return true;
+        }
+        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+            return false;
+        }
+        self.dispatch_trigger(&Binding::Gamepad(chord), repeat)
+    }
+
+    fn dispatch_trigger(self, trigger: &Binding, repeat: bool) -> bool {
+        let current_os = current_os();
+        let mut matched: Vec<ActionId> = self.config.with_untracked(|cfg| {
+            ActionId::ALL
+                .into_iter()
+                .filter(|&action| {
+                    (!repeat || action.repeats_on_hold())
+                        && cfg.bindings_for(action, current_os).iter().any(|b| b.same_trigger(trigger, current_os))
+                })
+                .collect()
+        });
+        matched.sort_by_key(|action| scope_rank(action.scope()));
+        for action in matched {
+            if self.dispatch_action(action) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Mounts a reactive zero-size element that keeps NSH's `on_key_with` table synchronized with
+    /// the user's current keyboard bindings.
+    pub(crate) fn keyboard_host(self) -> impl IntoElement {
+        dynamic(move || {
+            let _ = self.revision.get();
+            if !is_desktop() {
+                return view().into_element();
+            }
+            untracked(|| {
+                let current_os = current_os();
+                let apple = apple_keys();
+                // Group actions by parsed Keystroke so each physical stroke is registered once.
+                let mut grouped: Vec<(Keystroke, String, Vec<ActionId>)> = Vec::new();
+                self.config.with_untracked(|cfg| {
+                    for action in ActionId::ALL {
+                        for binding in cfg.bindings_for(action, current_os) {
+                            let Binding::Key(raw) = binding else { continue };
+                            let Ok(parsed) = Keystroke::parse_with(&raw, apple) else { continue };
+                            if parsed.reserved(current_os).is_some() {
+                                continue;
+                            }
+                            if let Some((_, _, actions)) = grouped.iter_mut().find(|(k, _, _)| *k == parsed) {
+                                if !actions.contains(&action) {
+                                    actions.push(action);
+                                }
+                            } else {
+                                grouped.push((parsed, raw, vec![action]));
+                            }
+                        }
+                    }
+                });
+
+                for (parsed, raw, actions) in grouped {
+                    let is_escape = parsed.key == nsh_core::keymap::Key::Escape
+                        && parsed.modifiers == nsh_core::keymap::Modifiers::default();
+                    let modified_or_fn = has_shortcut_modifier(parsed) && !is_standard_edit_chord(parsed);
+                    let in_text_ok = modified_or_fn && actions.iter().any(|a| a.fires_in_text_when_modified());
+                    let repeat = actions.iter().any(|a| a.repeats_on_hold());
+                    let when = if in_text_ok { When::Always } else { When::NotEditing };
+                    let over_focused = in_text_ok.into();
+                    let pass_through = is_escape;
+                    let options = KeyOptions { when, repeat, pass_through, over_focused, ..KeyOptions::default() };
+                    let stroke_text = raw.clone();
+                    on_key_with(&raw, options, move |_| {
+                        self.dispatch_keystroke(&stroke_text);
+                    });
+                }
+            });
+            view().into_element()
+        })
+    }
+}
+
+fn has_shortcut_modifier(stroke: Keystroke) -> bool {
+    let m = stroke.modifiers;
+    m.cmd || m.ctrl || m.alt || matches!(stroke.key, nsh_core::keymap::Key::F(_))
+}
+
+fn is_standard_edit_chord(stroke: Keystroke) -> bool {
+    let m = stroke.modifiers;
+    if m.alt || m.shift || !(m.cmd || m.ctrl) {
+        return false;
+    }
+    matches!(stroke.key, nsh_core::keymap::Key::Char('a' | 'c' | 'v' | 'x' | 'y' | 'z'))
+}
+
+fn scope_rank(scope: ActionScope) -> u8 {
+    match scope {
+        ActionScope::Card => 0,
+        ActionScope::Terminal => 1,
+        ActionScope::Stage => 2,
+        ActionScope::Session => 3,
+        ActionScope::Global => 4,
+    }
+}
+
+fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>) -> Option<u64> {
+    if let Some(sel) = selected
+        && cards.iter().any(|c| c.id == sel)
+    {
+        return Some(sel);
+    }
+    // Highest priority tier wins; within the same tier, most recently mounted (bottom of feed) wins.
+    cards.iter().enumerate().max_by_key(|(idx, c)| (c.priority, *idx)).map(|(_, c)| c.id)
+}
+
+fn current_os() -> Os {
+    try_os().unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            Os::MacOs
+        } else if cfg!(target_os = "windows") {
+            Os::Windows
+        } else {
+            Os::Linux
+        }
+    })
+}
+
+/// Convenience helper: fetches `Keybindings` from NSH reactive context.
+pub(crate) fn current_keybindings() -> Option<Keybindings> {
+    use_context::<Keybindings>()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::*;
+    use crate::keybindings::binding::PadButton;
+
+    #[test]
+    fn card_target_respects_priority_arrival_guard_and_overlay_suppression() {
+        static ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static OFFER_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static DISMISS_COUNT: AtomicUsize = AtomicUsize::new(0);
+        ALLOW_COUNT.store(0, Ordering::SeqCst);
+        OFFER_COUNT.store(0, Ordering::SeqCst);
+        DISMISS_COUNT.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn DispatchHarness() -> impl IntoElement {
+            let mut cfg = KeybindingsConfig::default();
+            cfg.arrival_guard_ms = 0; // disable timing flake in unit test
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            kb.register_action(ActionId::NavDismiss, || {
+                DISMISS_COUNT.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+
+            let offer_id = kb.register_card(
+                CardPriority::Offer,
+                CardHandlers {
+                    primary: Some(Rc::new(|| {
+                        OFFER_COUNT.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+            let req_id = kb.register_card(
+                CardPriority::Request,
+                CardHandlers {
+                    primary: Some(Rc::new(|| {
+                        ALLOW_COUNT.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    reject: Some(Rc::new(|| {
+                        ALLOW_COUNT.fetch_add(10, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+
+            assert_eq!(kb.active_card_id(), Some(req_id), "Request outranks Offer");
+            assert!(!kb.is_active_card(offer_id));
+
+            // Gamepad South (A) triggers CardPrimary on Request card.
+            assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::South), false));
+            assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 1);
+            assert_eq!(OFFER_COUNT.load(Ordering::SeqCst), 0);
+
+            // Overlay open suppresses Card scope, so East (B) falls through to NavDismiss instead of CardReject!
+            kb.set_overlay_blocks_cards(true);
+            assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::East), false));
+            assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 1);
+            assert_eq!(DISMISS_COUNT.load(Ordering::SeqCst), 1);
+
+            // Close overlay -> East (B) now triggers CardReject.
+            kb.set_overlay_blocks_cards(false);
+            assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::East), false));
+            assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 11);
+
+            // Cycle active card to Offer -> South now triggers Offer primary!
+            assert!(kb.dispatch_action(ActionId::CardNextCard));
+            assert_eq!(kb.active_card_id(), Some(offer_id));
+            assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::South), false));
+            assert_eq!(OFFER_COUNT.load(Ordering::SeqCst), 1);
+
+            nsh_core::element::desktop::window().id("main").open(true).content(|| view())
+        }
+
+        let mut config = EngineConfig::new(Root::of::<DispatchHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(400.0), Points(300.0));
+        let _app = Headless::start(config).unwrap();
+    }
+
+    #[test]
+    fn arrival_guard_blocks_immediate_commit_on_newly_mounted_card() {
+        let hit = Arc::new(AtomicUsize::new(0));
+        let hit_check = hit.clone();
+
+        #[component]
+        fn GuardHarness() -> impl IntoElement {
+            let mut cfg = KeybindingsConfig::default();
+            cfg.arrival_guard_ms = 5_000; // long guard window
+            let kb = Keybindings::in_memory(cfg);
+            let called = Arc::new(AtomicUsize::new(0));
+            let c1 = called.clone();
+            let c2 = called.clone();
+            kb.register_card(
+                CardPriority::Request,
+                CardHandlers {
+                    primary: Some(Rc::new(move || {
+                        c1.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    inspect: Some(Rc::new(move || {
+                        c2.fetch_add(10, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+            // Commit action blocked while within arrival guard.
+            assert!(!kb.dispatch_action(ActionId::CardPrimary));
+            // Non-commit inspect action is NOT blocked by arrival guard.
+            assert!(kb.dispatch_action(ActionId::CardInspect));
+            assert_eq!(called.load(Ordering::SeqCst), 10);
+            nsh_core::element::desktop::window().id("main").open(true).content(|| view())
+        }
+
+        let mut config = EngineConfig::new(Root::of::<GuardHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(400.0), Points(300.0));
+        let _app = Headless::start(config).unwrap();
+        assert_eq!(hit_check.load(Ordering::SeqCst), 0);
+    }
+}

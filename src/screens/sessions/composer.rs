@@ -897,8 +897,8 @@ pub(super) fn bar(
     let show_line =
         move || host().has_host() && !welcoming() && (!phone || host().shown_session().is_some() || composing.get());
     let line = when(show_line, move || {
-        let on_talk: Option<Box<dyn Fn()>> = voice::available().then(|| {
-            Box::new(move || {
+        let talk_rc: Option<Rc<dyn Fn()>> = voice::available().then(|| {
+            Rc::new(move || {
                 if listening.get_untracked() || starting.get_untracked() {
                     listening.set(false);
                     starting.set(false);
@@ -958,8 +958,15 @@ pub(super) fn bar(
                     }
                     Err(why) => host().say(why),
                 }
-            }) as Box<dyn Fn()>
+            }) as Rc<dyn Fn()>
         });
+        if let Some(talk_action) = talk_rc.clone() {
+            desk.keybindings().register_action(crate::keybindings::ActionId::ComposerTalk, move || {
+                talk_action();
+                true
+            });
+        }
+        let on_talk: Option<Box<dyn Fn()>> = talk_rc.map(|rc| Box::new(move || rc()) as Box<dyn Fn()>);
         Line {
             draft: desk.drafts().draft(),
             quotes: desk.drafts().quotes(),

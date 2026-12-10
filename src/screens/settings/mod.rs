@@ -4,6 +4,9 @@ mod general;
 mod paired;
 mod plugins;
 mod roles;
+mod shortcuts;
+#[cfg(test)]
+mod shortcuts_tests;
 mod sync;
 mod welcome;
 mod workspace;
@@ -30,6 +33,7 @@ use crate::{
 
 const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
+pub(crate) const SHORTCUTS: &str = "shortcuts";
 const AGENT: &str = "agent";
 const ROLES: &str = "roles";
 const INSTRUCTIONS: &str = "instructions";
@@ -82,6 +86,15 @@ fn parts(desk: Desk) -> Vec<Part> {
         None,
         "theme light dark system app icon look colours notifications alerts push quota strip usage",
     ));
+    if is_desktop() {
+        parts.push(part(
+            SHORTCUTS,
+            "Shortcuts",
+            Icon::Keyboard,
+            None,
+            "shortcuts keybindings hotkeys keys buttons cards gamepad controller xbox playstation dualsense switch nintendo tv remote couch",
+        ));
+    }
     let agents = Some("Sessions");
     parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
     parts.push(part(
@@ -178,6 +191,7 @@ fn host_sidebar_detail(
 fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
+        (SHORTCUTS, _) => shortcuts::shortcuts(desk).into_element(),
         (AGENT, _) => agents::agent(desk, open).into_element(),
         (ROLES, _) => roles::page(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),

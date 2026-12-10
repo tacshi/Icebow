@@ -22,6 +22,7 @@ use self::{
 use crate::{
     drafts::Drafts,
     host::{Host, Place, Shared, off_thread},
+    keybindings::Keybindings,
     prefs::{LocalHost, Prefs},
     stage::{Stage, should_park_side},
 };
@@ -150,6 +151,7 @@ pub(crate) struct Desk {
     synced_peer_reach: Stored<HashMap<HostId, Vec<String>>>,
     starting: Signal<Starting>,
     prefs: Prefs,
+    keybindings: Keybindings,
     stage: Stage,
     role_agent_override: Signal<Option<(String, String)>>,
     asked: Signal<Option<String>>,
@@ -167,6 +169,7 @@ impl Desk {
         drop(KEPT.set(home.clone()));
         let shared = Shared::new();
         let prefs = Prefs::start(home.clone());
+        let keybindings = Keybindings::start(home.clone());
         let own_now = prefs.local_host() == LocalHost::On;
         let hosts = initial_hosts(&home, own_now, shared);
         let shown = hosts[0].place().home().clone();
@@ -191,6 +194,7 @@ impl Desk {
             synced_peer_reach: stored(HashMap::new()),
             starting: signal(Starting::Idle),
             prefs,
+            keybindings,
             stage,
             role_agent_override: signal(None),
             asked: signal(None),
@@ -576,6 +580,58 @@ impl Desk {
 
     pub(crate) fn settled_open(&self) -> Signal<bool> {
         self.settled_open
+    }
+
+    pub(crate) fn keybindings(&self) -> Keybindings {
+        self.keybindings
+    }
+
+    /// Jumps to the next session across all hosts that needs the user's attention (cycling after
+    /// the currently open session if it is already waiting).
+    pub(crate) fn open_next_waiting(&self) -> bool {
+        let current = untracked(|| {
+            let host = self.current();
+            host.open_session().map(|s| (host.place().home().clone(), s.id))
+        });
+        let waiting: Vec<Listed> = untracked(|| self.sessions())
+            .into_iter()
+            .filter(|listed| {
+                listed.session.role.is_none()
+                    && !listed.session.archived
+                    && (listed.session.state == alton_proto::SessionState::Waiting || listed.session.request.is_some())
+            })
+            .collect();
+        if waiting.is_empty() {
+            return false;
+        }
+        let target = match current.as_ref().and_then(|cur| waiting.iter().position(|l| l.key() == *cur)) {
+            Some(pos) => &waiting[(pos + 1) % waiting.len()],
+            None => &waiting[0],
+        };
+        self.open_on(&target.host, &target.session.id);
+        true
+    }
+
+    /// Steps to the next (`dir = 1`) or previous (`dir = -1`) non-archived session in the inbox.
+    pub(crate) fn step_session(&self, dir: isize) -> bool {
+        let current = untracked(|| {
+            let host = self.current();
+            host.open_session().map(|s| (host.place().home().clone(), s.id))
+        });
+        let list: Vec<Listed> = untracked(|| self.sessions())
+            .into_iter()
+            .filter(|listed| listed.session.role.is_none() && !listed.session.archived)
+            .collect();
+        if list.is_empty() {
+            return false;
+        }
+        let next_idx = match current.as_ref().and_then(|cur| list.iter().position(|l| l.key() == *cur)) {
+            Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
+            None => 0,
+        };
+        let target = &list[next_idx];
+        self.open_on(&target.host, &target.session.id);
+        true
     }
 
     pub(crate) fn side(&self) -> bool {

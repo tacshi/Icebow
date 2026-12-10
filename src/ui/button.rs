@@ -12,6 +12,7 @@ use super::{
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
 };
+use crate::keybindings::{ActionId, current_keybindings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
@@ -168,6 +169,137 @@ fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: 
 
 pub fn button(variant: Variant, size: Size, content: impl IntoReactive<SharedString>) -> ButtonElement {
     dressed(variant, size).child(label_text(content, variant, size))
+}
+
+/// Compact inline keycap/controller badge rendered inside a card button when its action is bound
+/// and badges are active (adapting automatically to keyboard vs Xbox/PS/Switch glyphs).
+pub fn action_badge(
+    action: ActionId,
+    on_primary: bool,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let kb = current_keybindings();
+    let badge = move || {
+        let kb = kb?;
+        if !kb.show_card_badges() || !active() {
+            return None;
+        }
+        kb.primary_badge(action)
+    };
+    when(
+        move || badge().is_some(),
+        move || {
+            let text = move || badge().unwrap_or_default();
+            let chip = view()
+                .flex_shrink_0()
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px_1()
+                .ml_0p5()
+                .items_center()
+                .justify_center()
+                .rounded(|| tokens::corner(Corner::Small))
+                .border_1();
+            if on_primary {
+                chip.border_color(|| theme().primary_foreground.opacity(0.35))
+                    .bg(|| theme().primary_foreground.opacity(0.16))
+                    .child(mono(text, Type::Micro).text_color(|| theme().primary_foreground))
+            } else {
+                chip.border_color(|| theme().border)
+                    .bg(|| theme().background.opacity(0.85))
+                    .child(mono(text, Type::Micro).text_color(|| theme().muted_foreground))
+            }
+        },
+    )
+}
+
+/// Wraps any desktop button with a right-click context menu ("Bind key…", "Clear binding",
+/// "Reset to default", "All shortcuts…") tied to `action`.
+pub fn bindable(action: ActionId, trigger: impl IntoElement + 'static) -> AnyElement {
+    let Some(kb) = current_keybindings().filter(|_| is_desktop()) else {
+        return trigger.into_element();
+    };
+    #[derive(Clone, PartialEq, Eq)]
+    struct BindItem {
+        key: &'static str,
+        name: SharedString,
+    }
+    let items = move || {
+        let mut list = Vec::with_capacity(4);
+        let bind_label = match kb.primary_badge(action) {
+            Some(badge) if !badge.is_empty() => SharedString::from(format!("Bind key ({badge})\u{2026}")),
+            _ => SharedString::from("Bind key\u{2026}"),
+        };
+        list.push(BindItem { key: "bind", name: bind_label });
+        if !kb.bindings_for(action).is_empty() {
+            list.push(BindItem { key: "clear", name: SharedString::from("Unbind") });
+        }
+        if kb.is_customized(action) {
+            list.push(BindItem { key: "reset", name: SharedString::from("Reset to default") });
+        }
+        list.push(BindItem { key: "all", name: SharedString::from("All shortcuts\u{2026}") });
+        list
+    };
+    let on_select = move |key: &str| match key {
+        "bind" => kb.open_quick_bind(action),
+        "clear" => kb.clear_action(action),
+        "reset" => kb.reset_action(action),
+        "all" => kb.open_shortcuts_settings(),
+        _ => {}
+    };
+    let row = move |item: ReadSignal<BindItem>, _| {
+        let key = item.with_untracked(|it| it.key);
+        let name = move || item.with(|it| it.name.clone());
+        nsh_base::menu_item()
+            .on_select(move || on_select(key))
+            .px_3()
+            .py_1p5()
+            .rounded(|| tokens::corner(Corner::Small))
+            .hover(|s| s.bg(|| theme().muted))
+            .child(label(name, Type::Step))
+    };
+    nsh_base::context_menu()
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(184.0))
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+        })
+        .items(move || items().into_iter().map(|it| MenuButtonItem::new(it.key, it.name)).collect::<Vec<_>>())
+        .on_select(move |key: &SharedString| on_select(key.as_str()))
+        .trigger(trigger)
+        .child(each(items, |it: &BindItem| it.key, row))
+        .into_element()
+}
+
+/// A styled card/action button that shows an inline keycap/controller badge when `active` holds
+/// and supports right-click "Bind key…".
+pub fn action_button(
+    variant: Variant,
+    size: Size,
+    content: impl IntoReactive<SharedString>,
+    action: ActionId,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    button(variant, size, content).child(action_badge(action, variant == Variant::Primary, active))
+}
+
+/// Formats a toolbar tooltip name with the live bound shortcut for `action` (when on desktop).
+pub fn action_tooltip(
+    base: impl Fn() -> SharedString + Copy + 'static,
+    action: ActionId,
+) -> impl Fn() -> SharedString + Copy + 'static {
+    let kb = current_keybindings();
+    move || {
+        let text = base();
+        match kb {
+            Some(kb) => kb.tooltip_with_shortcut(text, action),
+            None => text,
+        }
+    }
 }
 
 /// A compact picker trigger matching [`Size::Sm`] buttons in height, surface, focus ring, and

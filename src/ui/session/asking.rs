@@ -2,15 +2,18 @@
 //! person can read whole first, and questions, answered by picking or in their own words.
 
 use alton_proto::{OptionChoice, Question, QuestionAnswer};
-use nsh_base::{ButtonElement, input, theme};
+use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    button::{focus_ring, small_icon_button},
-    icons::{Icon, icon},
-    motion,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner},
+use crate::{
+    keybindings::ActionId,
+    ui::{
+        button::{action_badge, bindable, focus_ring, small_icon_button},
+        icons::{Icon, icon},
+        motion,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner},
+    },
 };
 
 /// What a plan is called: its first line, without the marks of a heading or a leading "Plan:".
@@ -44,6 +47,16 @@ pub(crate) fn plan_opening(plan: &str) -> String {
 /// A plan the agent asks, or asked, to carry out, as a tile to press to read it whole: its name and
 /// how it begins.
 pub fn plan_tile(plan: impl Fn() -> SharedString + Copy + 'static, on_read: impl Fn() + 'static) -> impl IntoElement {
+    plan_tile_bound(plan, || false, on_read)
+}
+
+/// Like [`plan_tile`], showing an inline `CardInspect` badge while `active` holds and supporting
+/// right-click "Bind key…".
+pub fn plan_tile_bound(
+    plan: impl Fn() -> SharedString + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_read: impl Fn() + 'static,
+) -> AnyElement {
     let name = move || SharedString::from(plan_name(&plan()));
     let opening = move || SharedString::from(plan_opening(&plan()));
     let named = view()
@@ -58,8 +71,9 @@ pub fn plan_tile(plan: impl Fn() -> SharedString + Copy + 'static, on_read: impl
         .gap_1()
         .text_color(|| theme().foreground)
         .child(label("Read the whole plan", Type::Step).font_weight(STRONG))
-        .child(icon(Icon::ChevronRight, 14.0));
-    nsh_base::button()
+        .child(icon(Icon::ChevronRight, 14.0))
+        .child(action_badge(ActionId::CardInspect, false, active));
+    let tile = nsh_base::button()
         .items_stretch()
         .p_3()
         .gap_2()
@@ -80,7 +94,8 @@ pub fn plan_tile(plan: impl Fn() -> SharedString + Copy + 'static, on_read: impl
             move || !opening().is_empty(),
             move || label(opening, Type::Step).number_of_lines(3).text_pretty().text_color(|| theme().muted_foreground),
         ))
-        .child(read)
+        .child(read);
+    bindable(ActionId::CardInspect, tile)
 }
 
 /// The person's answers to the questions so far, kept as they pick and write.
@@ -174,7 +189,13 @@ fn mark(many: bool, picked: impl Fn() -> bool + Copy + 'static) -> View {
     }
 }
 
-fn option_row(question: &Question, option: &OptionChoice, answers: Answers) -> ButtonElement {
+fn option_row(
+    question: &Question,
+    option: &OptionChoice,
+    index: usize,
+    answers: Answers,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> AnyElement {
     let (asked, many) = (stored(question.id.clone()), question.many);
     let value = stored(option.value.clone());
     let picked = move || answers.picks(&asked.get(), &value.get());
@@ -190,7 +211,8 @@ fn option_row(question: &Question, option: &OptionChoice, answers: Answers) -> B
         .child(label(SharedString::from(option.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM).text_pretty())
         .child(about);
     let name = option.name.clone();
-    nsh_base::button()
+    let badge = ActionId::card_choice(index).map(|act| action_badge(act, false, active));
+    let row = nsh_base::button()
         .flex_row()
         .items_start()
         .gap_2p5()
@@ -214,6 +236,11 @@ fn option_row(question: &Question, option: &OptionChoice, answers: Answers) -> B
         .on_press(move || answers.pick(&asked.get(), many, &value.get()))
         .child(mark(many, picked))
         .child(words)
+        .child(badge);
+    match ActionId::card_choice(index) {
+        Some(act) => bindable(act, row),
+        None => row.into_element(),
+    }
 }
 
 /// How tall the field for the person's own answer starts: room for two lines, as it grows with
@@ -246,9 +273,77 @@ fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> 
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
 }
 
+/// Keyboard/controller handle for driving a mounted [`questions_form`] (toggling options on the
+/// current question, stepping pages, and skipping optional questions).
+#[derive(Clone, Copy)]
+pub struct QuestionNav {
+    questions: Stored<Vec<Question>>,
+    answers: Answers,
+    at: Signal<usize>,
+}
+
+impl QuestionNav {
+    pub fn toggle_option(self, option_index: usize) -> bool {
+        let idx = self.at.get_untracked();
+        let target = self.questions.with(|qs| {
+            let q = qs.get(idx)?;
+            let opt = q.options.get(option_index)?;
+            Some((q.id.clone(), q.many, opt.value.clone()))
+        });
+        if let Some((qid, many, value)) = target {
+            self.answers.pick(&qid, many, &value);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn prev_page(self) -> bool {
+        let cur = self.at.get_untracked();
+        if cur == 0 {
+            return false;
+        }
+        self.at.set(cur - 1);
+        true
+    }
+
+    pub fn next_page(self) -> bool {
+        let count = self.questions.with(|qs| qs.len());
+        let cur = self.at.get_untracked();
+        if cur + 1 >= count {
+            return false;
+        }
+        self.at.set(cur + 1);
+        true
+    }
+
+    pub fn skip(self) -> bool {
+        let cur = self.at.get_untracked();
+        let meta = self.questions.with(|qs| {
+            let count = qs.len();
+            let q = qs.get(cur)?;
+            Some((q.id.clone(), q.required, count))
+        });
+        let Some((qid, required, count)) = meta else {
+            return false;
+        };
+        if required || cur + 1 >= count {
+            return false;
+        }
+        self.answers.clear(&qid);
+        self.at.set((cur + 1).min(count - 1));
+        true
+    }
+}
+
 /// One question: the word or two that names it, what it asks unless the card already says it,
 /// what can be picked, and room for the person's own answer.
-fn question_block(question: Question, answers: Answers, asked_above: bool) -> View {
+fn question_block(
+    question: Question,
+    answers: Answers,
+    asked_above: bool,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let named = match (question.header.is_empty(), question.many) {
         (true, false) => None,
         (true, true) => Some("Pick any".to_owned()),
@@ -259,8 +354,12 @@ fn question_block(question: Question, answers: Answers, asked_above: bool) -> Vi
         label(SharedString::from(named), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground)
     });
     let asks = (!asked_above).then(|| label(SharedString::from(question.text.clone()), Type::Body).text_pretty());
-    let options: Vec<ButtonElement> =
-        question.options.iter().map(|option| option_row(&question, option, answers)).collect();
+    let options: Vec<AnyElement> = question
+        .options
+        .iter()
+        .enumerate()
+        .map(|(idx, option)| option_row(&question, option, idx, answers, active))
+        .collect();
     let own = (question.own || question.options.is_empty()).then(|| own_words(&question, answers));
     let error =
         computed(move || answers.0.with(|all| question.answer_error(all.iter().find(|a| a.question == question.id))));
@@ -274,42 +373,59 @@ fn question_block(question: Question, answers: Answers, asked_above: bool) -> Vi
 /// The questions an agent asks. With a single question, the card's title asks it, so it is not
 /// said again; with several, they come one at a time, with a way to step between them and to
 /// skip one.
-pub fn questions_form(questions: &[Question], answers: Answers, title: &str) -> View {
+pub fn questions_form(
+    questions: &[Question],
+    answers: Answers,
+    title: &str,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> (View, QuestionNav) {
     let alone = questions.len() == 1;
     let at = signal(0usize);
+    let nav = QuestionNav { questions: stored(questions.to_vec()), answers, at };
     let blocks: Vec<View> = questions
         .iter()
         .enumerate()
         .map(|(n, question)| {
-            let block = question_block(question.clone(), answers, alone && question.text == title);
+            let block = question_block(question.clone(), answers, alone && question.text == title, active);
             if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
         })
         .collect();
-    let pager = (!alone).then(|| pager(questions, answers, at));
-    view().gap_3().test_id("questions").child(pager).children(blocks)
+    let pager = (!alone).then(|| pager(questions, answers, at, active));
+    (view().gap_3().test_id("questions").child(pager).children(blocks), nav)
 }
 
 /// Where the person is among several questions, `‹ m/n ›`, and Skip, which leaves the question
 /// unanswered and goes on to the next; a question that must be answered has none, nor the last.
-fn pager(questions: &[Question], answers: Answers, at: Signal<usize>) -> View {
+fn pager(
+    questions: &[Question],
+    answers: Answers,
+    at: Signal<usize>,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let count = questions.len();
     let asked = stored(questions.iter().map(|q| (q.id.clone(), q.required)).collect::<Vec<_>>());
     let last = move || at.get() + 1 == count;
-    let step = |glyph: Icon, name: &'static str, ends: fn(usize, usize) -> bool, by: fn(usize) -> usize| {
-        let stuck = move || ends(at.get(), count);
-        small_icon_button(glyph, move || name.into())
-            .disabled(stuck)
-            .style_when(stuck, |s| s.opacity(0.35))
-            .on_press(move || at.update(|n| *n = by(*n).min(count - 1)))
-    };
-    let back = step(Icon::ChevronLeft, "Previous question", |n, _| n == 0, |n| n.saturating_sub(1));
-    let next = step(Icon::ChevronRight, "Next question", |n, count| n + 1 == count, |n| n + 1);
+    let step =
+        |glyph: Icon, name: &'static str, action: ActionId, ends: fn(usize, usize) -> bool, by: fn(usize) -> usize| {
+            let stuck = move || ends(at.get(), count);
+            let btn = small_icon_button(glyph, move || name.into())
+                .disabled(stuck)
+                .style_when(stuck, |s| s.opacity(0.35))
+                .on_press(move || at.update(|n| *n = by(*n).min(count - 1)));
+            bindable(action, btn)
+        };
+    let back =
+        step(Icon::ChevronLeft, "Previous question", ActionId::CardPrevPage, |n, _| n == 0, |n| n.saturating_sub(1));
+    let next = step(Icon::ChevronRight, "Next question", ActionId::CardNextPage, |n, count| n + 1 == count, |n| n + 1);
     let place = label(move || SharedString::from(format!("{}/{count}", at.get() + 1)), Type::Meta)
         .font_weight(FontWeight::MEDIUM)
         .text_color(|| theme().muted_foreground);
     let skippable = move || !last() && !asked.get()[at.get()].1;
     let skip = move || {
-        nsh_base::button()
+        let btn = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1()
             .px_2()
             .py_1()
             .rounded(|| tokens::corner(Corner::Small))
@@ -326,6 +442,8 @@ fn pager(questions: &[Question], answers: Answers, at: Signal<usize>) -> View {
                 at.set((n + 1).min(count - 1));
             })
             .child(label("Skip", Type::Step).font_weight(FontWeight::MEDIUM))
+            .child(action_badge(ActionId::CardSkip, false, active));
+        bindable(ActionId::CardSkip, btn)
     };
     view()
         .flex_row()

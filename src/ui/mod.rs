@@ -14,10 +14,11 @@ mod tokens;
 mod widgets;
 
 pub(crate) use button::{
-    BarAction, BarButton, Size, TILE, Updates, Updating, Variant, away_glyph, button, capsule, capsule_button,
-    corner_icon_button_of, foot_icon_button, glyph_tile, icon_button, icon_text_button, key_bar_divider, key_bar_frame,
-    key_button, key_icon_button, key_toggle_button, picked_tile_row, picker_button, pressable, small_icon_button,
-    small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
+    BarAction, BarButton, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip, away_glyph, bindable,
+    button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile, icon_button,
+    icon_text_button, key_bar_divider, key_bar_frame, key_button, key_icon_button, key_toggle_button, picked_tile_row,
+    picker_button, pressable, small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button,
+    update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
@@ -50,7 +51,7 @@ pub(crate) use motion::{
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
     SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering, picture,
-    plan_name, plan_tile, questions_form, request_card, steps_aside, unfolded, waiting_list,
+    plan_name, plan_tile_bound, questions_form, request_card, steps_aside, unfolded, waiting_list,
 };
 pub(crate) use session::{
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
@@ -59,9 +60,9 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     Allowance, FolderBrowser, HostStatus, Kept, Listing, MaskedFieldCopy, Part, Pick, PickStyle, Projects,
-    SegmentedStyle, Way, allowances, group_of, grouped_page, habits, kept_field, kept_words, listed,
-    masked_secret_field, note, pick, row_button, rule, scope_pick, segmented, setting, settings_frame, settings_list,
-    spaced, status_note, swatches, toggle, ways, workings,
+    SegmentedStyle, Way, allowances, binding_chips, group_of, grouped_page, habits, kept_field, kept_words,
+    key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay, row_button, rule, scope_pick,
+    segmented, setting, settings_frame, settings_list, spaced, status_note, swatches, toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};

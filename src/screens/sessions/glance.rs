@@ -12,7 +12,8 @@ use nsh_core::prelude::*;
 use super::inbox::{acted_on, at_work, face, gone, needs_you};
 use crate::{
     desk::{Desk, begun},
-    ui::{Glanced, Icon, Spot, glance, glanced, glides, small_icon_button},
+    keybindings::ActionId,
+    ui::{Glanced, Icon, Spot, action_tooltip, bindable, glance, glanced, glides, small_icon_button},
 };
 
 type Key = (PathBuf, SessionId);
@@ -22,11 +23,16 @@ pub(super) fn button(desk: Desk) -> impl IntoElement {
     when(
         move || desk.has_sessions(),
         move || {
-            let name =
-                move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
-            small_icon_button(Icon::Glance, name)
-                .style_when(move || desk.glancing(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .on_press(move || desk.set_glancing(!untracked(|| desk.glancing())))
+            let name = action_tooltip(
+                move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" }),
+                ActionId::NavGlance,
+            );
+            bindable(
+                ActionId::NavGlance,
+                small_icon_button(Icon::Glance, name)
+                    .style_when(move || desk.glancing(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                    .on_press(move || desk.set_glancing(!untracked(|| desk.glancing()))),
+            )
         },
     )
 }

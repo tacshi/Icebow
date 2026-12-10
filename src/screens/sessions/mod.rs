@@ -39,11 +39,13 @@ use super::{
 use crate::{
     desk::{Desk, DeskRequest},
     host::Host,
+    keybindings::ActionId,
     stage::SurfaceId,
     ui::{
-        BarTitle, HostGlowInput, Icon, LineField, OpenLink, PaneSwipes, QuoteCover, Top, away_mark, bar, border_glow,
-        for_form, frame, frame_with_swipes, leave_room_underneath, list_head, panes, resolve_glow, side_list,
-        side_search, small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        BarTitle, HostGlowInput, Icon, LineField, OpenLink, PaneSwipes, QuoteCover, Top, action_tooltip, away_mark,
+        bar, bindable, border_glow, for_form, frame, frame_with_swipes, leave_room_underneath, list_head, panes,
+        quick_bind_overlay, resolve_glow, side_list, side_search, small_icon_button, stack, stacked, steps_aside,
+        toast, way_button,
     },
 };
 
@@ -233,23 +235,29 @@ fn top(
         None => BarTitle::plain("Alton"),
     };
     let toggle = panes().then(|| {
-        let name = move || {
-            SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
-        };
-        let side = small_icon_button(Icon::Sidebar, name)
-            .test_id("toggle-sessions")
-            .on_press(move || glance::toggle_side(desk));
+        let name = action_tooltip(
+            move || {
+                SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
+            },
+            ActionId::NavSidebar,
+        );
+        let side = bindable(
+            ActionId::NavSidebar,
+            small_icon_button(Icon::Sidebar, name)
+                .test_id("toggle-sessions")
+                .on_press(move || glance::toggle_side(desk)),
+        );
         view().flex_row().items_center().gap_0p5().mr_1().child(side).child(glance::button(desk)).child(new_button(
             desk,
             field,
             ways.composing,
         ))
     });
-    let way = move |go: Go, glyph: Icon, name: &'static str, key: &str| {
-        way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go))
+    let way = move |go: Go, glyph: Icon, name: &'static str, key: &str, action: ActionId| {
+        bindable(action, way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go)))
     };
-    let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back");
-    let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward");
+    let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back", ActionId::NavBack);
+    let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward", ActionId::NavForward);
     let arrows = view().flex_row().items_center().mr_1().child(back).child(forward);
     // New session and Search top the list beside the open session, and are hidden with it; only a
     // window with no room for that list has them in its bar.
@@ -257,10 +265,13 @@ fn top(
         let search = when(
             move || desk.has_sessions(),
             move || {
-                let named = || "Search sessions".into();
-                small_icon_button(Icon::Search, named)
-                    .test_id("search-sessions")
-                    .on_press(move || open_search(desk, finder))
+                let named = action_tooltip(|| "Search sessions".into(), ActionId::SessionSearch);
+                bindable(
+                    ActionId::SessionSearch,
+                    small_icon_button(Icon::Search, named)
+                        .test_id("search-sessions")
+                        .on_press(move || open_search(desk, finder)),
+                )
             },
         );
         view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field, ways.composing)).child(search)
@@ -271,17 +282,21 @@ fn top(
             .flex_row()
             .items_center()
             .gap_0p5()
-            .child(
-                small_icon_button(Icon::Settings, || "Settings".into())
+            .child(bindable(
+                ActionId::NavSettings,
+                small_icon_button(Icon::Settings, action_tooltip(|| "Settings".into(), ActionId::NavSettings))
                     .test_id("open-settings")
                     .on_press(move || open.set(Some(settings::first(desk)))),
-            )
+            ))
             .child(when(
                 move || desk.current().github_shown(),
                 move || {
-                    small_icon_button(Icon::PullRequest, || "GitHub".into())
-                        .test_id("open-github")
-                        .on_press(move || github::open_default(desk.current(), ways.gh))
+                    bindable(
+                        ActionId::NavGitHub,
+                        small_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
+                            .test_id("open-github")
+                            .on_press(move || github::open_default(desk.current(), ways.gh)),
+                    )
                 },
             ))
     });
@@ -327,9 +342,12 @@ fn new_button(desk: Desk, field: LineField, composing: Signal<bool>) -> impl Int
     when(
         move || desk.current().has_host(),
         move || {
-            small_icon_button(Icon::Compose, || "New session".into())
-                .test_id("new-session")
-                .on_press(move || new_session(desk, field, composing))
+            bindable(
+                ActionId::SessionNew,
+                small_icon_button(Icon::Compose, action_tooltip(|| "New session".into(), ActionId::SessionNew))
+                    .test_id("new-session")
+                    .on_press(move || new_session(desk, field, composing)),
+            )
         },
     )
 }
@@ -484,7 +502,21 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(palette::screen(
             ways.palette,
             palette::Actions { desk, field, settings: open, gh: ways.gh, composing, terminal_host },
-        ));
+        ))
+        .child(quick_bind_overlay(desk.keybindings()));
+    let kb = desk.keybindings();
+    kb.set_open_shortcuts_handler(move || {
+        open.set(Some(settings::SHORTCUTS));
+    });
+    kb.set_blur_empty_composer(move || {
+        if desk.drafts().draft().with_untracked(|text| text.trim().is_empty()) {
+            dismiss_keyboard();
+        }
+    });
+    effect(move || {
+        let blocked = ways.covered() || kb.quick_bind_target().is_some();
+        kb.set_overlay_blocks_cards(blocked);
+    });
     terminal::toggle_keys(
         right_stage,
         move || active_terminal.get().shells(),
@@ -495,8 +527,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         field,
     );
     if is_desktop() {
-        let escape = KeyOptions { when: When::NotEditing, pass_through: true, ..KeyOptions::default() };
-        on_key_with("escape", escape, move |_| ways.escape());
+        kb.register_action(ActionId::NavDismiss, move || {
+            ways.escape();
+            true
+        });
         let covered_open = computed(move || ways.covered());
         effect(move || {
             if covered_open.get() {
@@ -523,26 +557,142 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 dismiss_keyboard();
             }
         });
-        let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
-        on_key_with("mod+f", first, move |_| {
-            if desk.has_sessions() || beside(desk) {
+        kb.register_action(ActionId::SessionSearch, move || {
+            if untracked(|| desk.has_sessions() || beside(desk)) {
                 open_search(desk, finder);
+                true
+            } else {
+                false
             }
         });
-        on_key_with("mod+n", first, move |_| {
+        kb.register_action(ActionId::SessionNew, move || {
             if untracked(|| desk.current().has_host() && !ways.over()) {
                 new_session(desk, field, composing);
+                true
+            } else {
+                false
             }
         });
-        on_key_with("mod+shift+p", first, move |_| {
+        kb.register_action(ActionId::NavPaletteCommands, move || {
             ways.palette.set(Some(palette::Mode::Commands));
+            true
         });
-        on_key_with("mod+k", first, move |_| {
+        kb.register_action(ActionId::NavPaletteSessions, move || {
             ways.palette.set(Some(palette::Mode::Sessions));
+            true
         });
-        if panes() {
-            on_key_with("mod+shift+\\", first, move |_| desk.set_glancing(!untracked(|| desk.glancing())));
-        }
+        kb.register_action(ActionId::NavGlance, move || {
+            if panes() {
+                desk.set_glancing(!untracked(|| desk.glancing()));
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::NavSidebar, move || {
+            if panes() {
+                glance::toggle_side(desk);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::NavGitHub, move || {
+            let host = untracked(|| desk.current());
+            if untracked(|| host.github_shown()) {
+                github::open_default(host, ways.gh);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting());
+        kb.register_action(ActionId::SessionNext, move || desk.step_session(1));
+        kb.register_action(ActionId::SessionPrev, move || desk.step_session(-1));
+        kb.register_action(ActionId::SessionSettle, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session()) {
+                host.command(alton_proto::Call::Settle { session: session.id });
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionPin, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session())
+                && !session.archived
+            {
+                host.command(alton_proto::Call::Pin { session: session.id, pinned: !session.pinned });
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionMute, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session()) {
+                desk.toggle_mute(&host, &session.id);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionChanges, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session()) {
+                host.open_changes(&session.id);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionFiles, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session()) {
+                host.open_files(&session.id, false);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionPr, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session())
+                && let Some(link) = session.links.iter().rev().find(|l| l.kind == alton_proto::GitHubKind::PullRequest)
+            {
+                github::open_link(host, ways.gh, link, &session.projects);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::FeedScrollUp, move || kb.scroll_feed(-240.0));
+        kb.register_action(ActionId::FeedScrollDown, move || kb.scroll_feed(240.0));
+        kb.register_action(ActionId::ComposerFocus, move || {
+            field.focus();
+            true
+        });
+        kb.register_action(ActionId::ComposerStop, move || {
+            let host = untracked(|| desk.current());
+            if let Some(session) = untracked(|| host.open_session())
+                && matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
+            {
+                host.stop(&session.id);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::ComposerSend, move || {
+            let text = desk.drafts().draft().get_untracked().trim().to_owned();
+            if text.is_empty() {
+                return false;
+            }
+            desk.drafts().draft().set(String::new());
+            desk.send(text);
+            true
+        });
         let was = std::cell::Cell::new(false);
         effect(move || {
             let covered = ways.covered() || right_stage.is_full();
@@ -617,6 +767,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let gh = github::Open::new(desk);
+    let kb = desk.keybindings();
+    provide_context(kb);
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
         let host = desk.current();
         let session = host.open_session().map(|session| session.id);
@@ -639,15 +791,18 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         None => {}
     });
     if is_desktop() {
-        let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
-        on_key_with("mod+,", first, move |_| open.set(Some(settings::first(desk))));
-        let mut keys = vec![("mod+[", Go::Back), ("mod+]", Go::Forward)];
-        if os() != nsh_core::platform::Os::MacOs {
-            keys.extend([("alt+left", Go::Back), ("alt+right", Go::Forward)]);
-        }
-        for (key, go) in keys {
-            on_key_with(key, first, move |_| ways.go(go));
-        }
+        kb.register_action(ActionId::NavSettings, move || {
+            open.set(Some(settings::first(desk)));
+            true
+        });
+        kb.register_action(ActionId::NavBack, move || {
+            ways.go(Go::Back);
+            true
+        });
+        kb.register_action(ActionId::NavForward, move || {
+            ways.go(Go::Forward);
+            true
+        });
     } else {
         on_back_press(move || ways.takes_back());
         let prev_overlays = std::cell::Cell::new(0_u16);
@@ -684,7 +839,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         },
         move |home, id| desk.open(&home, &id),
     );
-    whole.child(for_form(move || screen(desk, open, ways))).child(glow)
+    whole.child(kb.keyboard_host()).child(for_form(move || screen(desk, open, ways))).child(glow)
 }
 
 #[cfg(test)]

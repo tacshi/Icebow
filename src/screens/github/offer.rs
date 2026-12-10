@@ -1,6 +1,8 @@
 //! PR Watch session offer banner and offer-action handlers (Fix CI, Resolve conflicts, Address
 //! review comments, Checks awaiting approval, Ready to merge, and offered `@role` diagnostics).
 
+use std::rc::Rc;
+
 use alton_proto::{
     Call, GitHubKind, GitHubLink, InvokeRole, PrOffer, RoleHookEvent, RoleHookMode, RoleOffer, SessionId,
     SessionSummary,
@@ -9,7 +11,8 @@ use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
-    ui::{Size, Variant, button, is_safe_http_url, offer_card},
+    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
+    ui::{Size, Variant, action_button, bindable, is_safe_http_url, offer_card},
 };
 
 use super::state::{Open, open_link};
@@ -168,40 +171,74 @@ pub(in crate::screens) fn offer_banner(
                     ),
                     PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return view().into_element(),
                 };
+                let active_sig = signal(false);
+                let active = move || active_sig.get();
                 let act_offer = offer.clone();
-                let mut buttons: Vec<AnyElement> = vec![
-                    button(Variant::Primary, Size::Sm, primary_label)
-                        .on_press(move || {
-                            let session = untracked(of);
-                            act_on_offer(host, gh, &session, &act_offer);
-                        })
-                        .into_element(),
-                ];
+                let do_primary = Rc::new(move || {
+                    let session = untracked(of);
+                    act_on_offer(host, gh, &session, &act_offer);
+                    true
+                });
+                let mut handlers = CardHandlers {
+                    primary: Some(do_primary.clone()),
+                    choices: vec![do_primary.clone()],
+                    ..CardHandlers::default()
+                };
+                let mut buttons: Vec<AnyElement> = vec![bindable(
+                    ActionId::CardPrimary,
+                    action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active).on_press(
+                        move || {
+                            let _ = do_primary();
+                        },
+                    ),
+                )];
                 if let PrOffer::FixCi { failed, url } = &offer {
-                    for role in ci_roles {
+                    for (idx, role) in ci_roles.into_iter().enumerate() {
                         let label = ci_role_button_label(&role.handle);
                         let test_id = format!("pr-watch-offer-role-{}", role.handle);
                         let handle = role.handle.clone();
                         let prompt = ci_role_prompt(&role, pr_num, failed, url);
-                        buttons.push(
-                            button(Variant::Default, Size::Sm, label)
-                                .test_id(&test_id)
-                                .on_press(move || {
-                                    let session = untracked(of);
-                                    host.command(Call::InvokeRole(InvokeRole {
-                                        session: Some(session.id),
-                                        role: handle.clone(),
-                                        text: prompt.clone(),
-                                        ..InvokeRole::default()
-                                    }));
-                                })
-                                .into_element(),
-                        );
+                        let slot = if idx == 0 {
+                            ActionId::CardSecondary
+                        } else {
+                            ActionId::card_choice(idx + 1).unwrap_or(ActionId::CardSecondary)
+                        };
+                        let do_role = Rc::new(move || {
+                            let session = untracked(of);
+                            host.command(Call::InvokeRole(InvokeRole {
+                                session: Some(session.id),
+                                role: handle.clone(),
+                                text: prompt.clone(),
+                                ..InvokeRole::default()
+                            }));
+                            true
+                        });
+                        handlers.choices.push(do_role.clone());
+                        if idx == 0 {
+                            handlers.secondary = Some(do_role.clone());
+                        }
+                        buttons.push(bindable(
+                            slot,
+                            action_button(Variant::Default, Size::Sm, label, slot, active).test_id(&test_id).on_press(
+                                move || {
+                                    let _ = do_role();
+                                },
+                            ),
+                        ));
                     }
                 }
-                offer_card(title, detail, what, buttons, move || {
+                let do_dismiss = Rc::new(move || {
                     let session = untracked(of);
                     dismiss_offer(host, &session.id);
+                    true
+                });
+                handlers.reject = Some(do_dismiss.clone());
+                if let Some(kb) = current_keybindings() {
+                    let card_id = kb.register_card(CardPriority::Offer, handlers);
+                    effect(move || active_sig.set(kb.is_active_card(card_id)));
+                }
+                offer_card(title, detail, what, buttons, move || {
+                    let _ = do_dismiss();
                 })
                 .test_id("pr-watch-offer")
                 .into_element()
