@@ -20,10 +20,8 @@ mod inbox;
 
 mod composer;
 mod files;
-mod preview;
 use bars::Bars;
 use inbox::{gone, inbox, shown_state, when_line};
-pub(in crate::screens) use preview::open_host_localhost_url;
 
 use super::{
     activity, canvas, github, looking, palette,
@@ -64,8 +62,6 @@ use composer::{
     role_route_pill, scope, take_offered, ways_to_add,
 };
 use files::looked_at;
-#[cfg(test)]
-use preview::parse_localhost_url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Showing {
@@ -2048,7 +2044,7 @@ fn open_session_link(
         }
         return false;
     }
-    preview::handle_localhost_link(desk, host, session, url, message)
+    super::preview::handle_localhost_link(desk, host, session, url, message)
 }
 
 #[cfg(test)]

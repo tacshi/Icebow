@@ -19,20 +19,20 @@ use crate::{
 const FALLBACK_NAMES: &[&str] = &["your host", "another computer"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MentionTier {
+enum MentionTier {
     Message,
     Session,
     Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct HostIdentity {
+struct HostIdentity {
     pub elsewhere: bool,
     pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CandidateCheck {
+struct CandidateCheck {
     pub host_idx: usize,
     pub tier: MentionTier,
     pub allow_tunnels: bool,
@@ -41,7 +41,7 @@ pub(super) struct CandidateCheck {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PreviewDecision {
+enum PreviewDecision {
     OpenLocal,
     OpenExistingLocal(u16),
     ForwardRemote(usize),
@@ -50,7 +50,7 @@ pub(super) enum PreviewDecision {
 
 /// Parses an unprivileged loopback HTTP URL (`localhost`, `127.0.0.1`, `[::1]`, or `0.0.0.0` on
 /// port 1024+) into `(port, path_query_fragment)`.
-pub(super) fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
+fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
     let trimmed = url.trim();
     if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("http://") {
         return None;
@@ -141,7 +141,7 @@ fn find_host_mentions(text: &str, hosts: &[HostIdentity]) -> Vec<(usize, usize, 
 
 /// Ranks remote hosts mentioned in `message` by proximity to `url` (preferring mentions just before
 /// `url` on exact ties), and reports whether any local host name was also mentioned in `message`.
-pub(super) fn rank_message_mentions(message: &str, url: &str, hosts: &[HostIdentity]) -> (Vec<usize>, bool) {
+fn rank_message_mentions(message: &str, url: &str, hosts: &[HostIdentity]) -> (Vec<usize>, bool) {
     let hits = find_host_mentions(message, hosts);
     if hits.is_empty() {
         return (Vec::new(), false);
@@ -253,11 +253,7 @@ fn session_remote_mentions(blocks: &[Block], hosts: &[HostIdentity]) -> Vec<usiz
 }
 
 /// Pure policy deciding how to open a `localhost:<port>` link clicked inside a local session.
-pub(super) fn decide_local_click(
-    local_probe: PortProbe,
-    mentions_local: bool,
-    candidates: &[CandidateCheck],
-) -> PreviewDecision {
+fn decide_local_click(local_probe: PortProbe, mentions_local: bool, candidates: &[CandidateCheck]) -> PreviewDecision {
     if local_probe == PortProbe::Open {
         if !mentions_local {
             for candidate in candidates.iter().filter(|c| c.tier == MentionTier::Message) {
@@ -377,7 +373,7 @@ pub(in crate::screens) fn open_host_localhost_url(
 
 /// Handles a clicked `http://localhost:<port>` link for a session owned by `feed_host`.
 /// Returns `true` when Alton took over opening the URL (synchronously or asynchronously).
-pub(super) fn handle_localhost_link(
+pub(in crate::screens) fn handle_localhost_link(
     desk: Desk,
     feed_host: Host,
     feed_session: Option<SessionId>,
@@ -539,6 +535,19 @@ pub(super) fn handle_localhost_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localhost_urls_extract_port_and_path_for_remote_tunneling() {
+        assert_eq!(parse_localhost_url("http://localhost:3000"), Some((3000, String::new())));
+        assert_eq!(
+            parse_localhost_url("http://127.0.0.1:5173/app?tab=1#top"),
+            Some((5173, "/app?tab=1#top".to_owned()))
+        );
+        assert_eq!(parse_localhost_url("http://[::1]:8080/api"), Some((8080, "/api".to_owned())));
+        assert_eq!(parse_localhost_url("https://localhost:3000"), None);
+        assert_eq!(parse_localhost_url("http://localhost:80"), None);
+        assert_eq!(parse_localhost_url("http://example.com:3000"), None);
+    }
 
     fn hosts() -> Vec<HostIdentity> {
         vec![

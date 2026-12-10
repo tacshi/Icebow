@@ -21,6 +21,10 @@ use crate::{
     ui::{Corner, INSTANT, Icon, Size, Type, Variant, button, corner, icon_of, label, small_icon_button},
 };
 
+mod localhost;
+
+pub(in crate::screens) use localhost::{handle_localhost_link, open_host_localhost_url};
+
 const EVAL_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Pre-content inspector shim injected into loopback dev preview documents.

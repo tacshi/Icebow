@@ -69,16 +69,6 @@ fn the_projects_shown_keep_their_places_and_new_ones_come_in_by_how_recent_they_
 }
 
 #[test]
-fn localhost_urls_extract_port_and_path_for_remote_tunneling() {
-    assert_eq!(parse_localhost_url("http://localhost:3000"), Some((3000, String::new())));
-    assert_eq!(parse_localhost_url("http://127.0.0.1:5173/app?tab=1#top"), Some((5173, "/app?tab=1#top".to_owned())));
-    assert_eq!(parse_localhost_url("http://[::1]:8080/api"), Some((8080, "/api".to_owned())));
-    assert_eq!(parse_localhost_url("https://localhost:3000"), None);
-    assert_eq!(parse_localhost_url("http://localhost:80"), None);
-    assert_eq!(parse_localhost_url("http://example.com:3000"), None);
-}
-
-#[test]
 fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
     let with_pct = |pct: u8, spent: bool| alton_proto::AgentQuota {
         spent,
