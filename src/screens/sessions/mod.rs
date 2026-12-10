@@ -538,7 +538,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             ways.palette.set(Some(palette::Mode::Commands));
         });
         on_key_with("mod+k", first, move |_| {
-            ways.palette.set(Some(palette::Mode::Sessions));
+            ways.palette.set(Some(palette::Mode::All));
         });
         if panes() {
             on_key_with("mod+shift+\\", first, move |_| desk.set_glancing(!untracked(|| desk.glancing())));
