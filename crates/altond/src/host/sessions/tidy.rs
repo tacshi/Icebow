@@ -1,12 +1,77 @@
+//! Worktrees, branches, tidying and archiving: making a session's own branch and folder, sweeping
+//! settled sessions' worktrees and merged branches, and archiving or pinning sessions.
+
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use alton_proto::{Branches, ProjectId, SessionId};
-use anyhow::{Context, Result};
+use alton_proto::{Base, Branches, Branching, ProjectId, SessionId, SessionState};
+use anyhow::{Context, Result, bail};
 
 use super::Sessions;
-use crate::{files, host::shared::Change};
+use crate::{
+    files::{self, Worktree},
+    host::shared::Change,
+};
 
 impl Sessions {
+    pub(in crate::host) fn busy_paths(&self) -> Vec<PathBuf> {
+        self.store().active_folders().unwrap_or_default()
+    }
+
+    /// Puts a new session in a folder of its own: in each repository it works in, on a new branch
+    /// that starts from the trunk or from what the folder has checked out; or, in the first one, on
+    /// a branch the person chose, the others staying as they are.
+    pub(super) fn work_apart(&self, session: &SessionId, branching: &Branching) -> Result<()> {
+        let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let places = self.store().places(session)?;
+        let mut moment = None;
+        for (at, place) in places.into_iter().filter(|place| files::is_repository(&place.path)).enumerate() {
+            let home = self.shared.home();
+            let (worktree, named) = match branching {
+                Branching::New { from } => {
+                    if !files::has_commits(&place.path) {
+                        continue;
+                    }
+                    let wt = Worktree::of(home, &session.0, &place.name, place.path);
+                    let named = wt.make_from(*from);
+                    (wt, named)
+                }
+                Branching::Existing { branch } if at == 0 => {
+                    let wt = Worktree::on(home, &session.0, &place.name, place.path, branch.clone());
+                    let named = wt.make_from(Base::Current);
+                    (wt, named)
+                }
+                Branching::PullRequest { number, branch, fork } if at == 0 => {
+                    let wt =
+                        Worktree::for_pr(home, &session.0, &place.name, place.path, *number, branch.clone(), *fork);
+                    let named = wt.make_for_pr(*number, *fork).map(|()| None);
+                    (wt, named)
+                }
+                Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here => continue,
+            };
+            let named = match named {
+                Ok(named) => named,
+                Err(why) => {
+                    let detail = format!("{why:#}");
+                    self.asking.end(session, SessionState::Stopped, &detail)?;
+                    bail!("{detail}");
+                }
+            };
+            let apart = self.store().work_apart(session, place.position, &worktree)?;
+            self.tell(Change::Shell(apart));
+            let branch = &worktree.branch;
+            moment = Some(if worktree.made {
+                let from = named.map(|named| format!(" from {named}")).unwrap_or_default();
+                format!("Works on a new branch{from}, {branch}, in a folder of its own")
+            } else {
+                format!("Works on {branch} in a folder of its own")
+            });
+        }
+        if let Some(moment) = moment {
+            self.moment(session, &moment);
+        }
+        Ok(())
+    }
+
     /// What a project's repository says about its branches, its trunk fetched and fast-forwarded
     /// first when it can be.
     pub(in crate::host) async fn branches(&self, project: &ProjectId) -> Result<Branches> {

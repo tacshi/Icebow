@@ -1,3 +1,8 @@
+mod share;
+mod stage;
+
+pub(in crate::host) use stage::Stage;
+
 use std::{path::PathBuf, sync::Arc};
 
 use alton_proto::{Found, Item, ProjectId, Saying, SessionId};
@@ -240,7 +245,7 @@ impl Sessions {
             .stage
             .get(&scope, producer, id)?
             .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
-        let shared = super::canvas_share::publish_canvas(&canvas, theme.as_ref()).await?;
+        let shared = share::publish_canvas(&canvas, theme.as_ref()).await?;
         Ok(serde_json::to_value(shared)?)
     }
 }
