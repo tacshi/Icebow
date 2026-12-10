@@ -195,7 +195,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             current.close_session();
             desk.show(&current);
         });
-        desk.draft().set(prompt.to_owned());
+        desk.drafts().draft().set(prompt.to_owned());
         open.set(None);
     };
 

@@ -460,7 +460,7 @@ fn build_entries(
 /// open session closes, and the Line takes the keys.
 fn fresh_line(desk: Desk, composing: Signal<bool>, field: LineField, there: Option<(Host, &ProjectId)>) {
     batch(|| {
-        desk.end_glance();
+        desk.set_glancing(false);
         if !crate::ui::panes() && !is_desktop() {
             composing.set(true);
         }
@@ -487,7 +487,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         }
         EntryKind::CreateSession(prompt) => {
             batch(|| {
-                desk.end_glance();
+                desk.set_glancing(false);
                 desk.current().close_session();
             });
             desk.send(prompt.clone());
@@ -511,9 +511,9 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                             .find(|s| s.ended.is_none())
                             .and_then(|s| s.dev_server.and_then(|d| d.preview_url()))
                     })
-                    .or_else(|| desk.opened_preview().map(|p| p.logical_url))
+                    .or_else(|| desk.stage().opened_preview().map(|p| p.logical_url))
                     .unwrap_or_else(|| "http://localhost:3000".to_owned());
-                if let Err(why) = desk.open_preview_in_stage(host, session, &url, true, None) {
+                if let Err(why) = desk.stage().open_preview_in_stage(host, session, &url, true, None) {
                     host.say(why);
                 }
             }
@@ -529,7 +529,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                 let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
                 host.shells().toggle_zoom_focused();
             }
-            CommandId::ToggleGlance => desk.glance(),
+            CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
             CommandId::OpenGitHub => github::open_default(desk.current(), gh),
             CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
             CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),

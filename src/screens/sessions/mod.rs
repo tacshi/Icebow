@@ -38,7 +38,7 @@ use super::{
     simulator, stage, terminal, tray,
 };
 use crate::{
-    desk::Desk,
+    desk::{Desk, DeskRequest},
     host::Host,
     stage::SurfaceId,
     ui::{
@@ -151,7 +151,7 @@ impl Ways {
             return;
         }
         if !untracked(|| self.over()) {
-            return self.desk.end_glance();
+            return self.desk.set_glancing(false);
         }
         batch(|| {
             host.close_tray();
@@ -210,7 +210,7 @@ impl Ways {
         if covered || stage_sheet || (panes() && open) {
             self.leave();
         } else if searching && !open && !composing {
-            self.desk.end_search();
+            self.desk.set_search(None);
         } else {
             return false;
         }
@@ -339,7 +339,7 @@ fn new_button(desk: Desk, field: LineField, composing: Signal<bool>) -> impl Int
 /// (New session sits in the top bar beside Glance so it stays reachable when the list hides.)
 fn side_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
-    let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+    let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
     list_head(search, None::<View>)
 }
 
@@ -403,7 +403,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         desk.open(host.place().home(), session);
     };
     let quote_from_terminal = move |quote: Quote| {
-        desk.quote(quote);
+        desk.drafts().quote(quote);
         if is_desktop() {
             field.focus();
         }
@@ -446,7 +446,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
     let line = composer::bar(desk, field, ways.gh, composing, phone, phone.then(|| bars.dock()));
     if !(is_desktop() && panes()) {
-        desk.end_glance();
+        desk.set_glancing(false);
     }
     let over_result = QuoteCover::new(move || ways.over_result());
     let over = move |part: fn(Host) -> AnyElement| {
@@ -542,7 +542,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             ways.palette.set(Some(palette::Mode::Sessions));
         });
         if panes() {
-            on_key_with("mod+shift+\\", first, move |_| desk.glance());
+            on_key_with("mod+shift+\\", first, move |_| desk.set_glancing(!untracked(|| desk.glancing())));
         }
         let was = std::cell::Cell::new(false);
         effect(move || {
@@ -564,12 +564,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let swipes = PaneSwipes {
             on_hide_side: Some(Rc::new(move || {
                 if untracked(|| beside(desk)) {
-                    desk.toggle_side();
+                    desk.set_side(None);
                 }
             })),
             on_show_side: Some(Rc::new(move || {
                 if !untracked(|| beside(desk)) {
-                    desk.toggle_side();
+                    desk.set_side(None);
                 }
             })),
             on_open_stage: Some(Rc::new(move || {
@@ -633,13 +633,12 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         palette: signal(None),
     };
     effect(move || {
-        if let Some(section) = desk.take_settings_request() {
-            open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
-        }
-    });
-    effect(move || {
-        if desk.take_quota_request() {
-            ways.quota.set(true);
+        match desk.take_request() {
+            Some(DeskRequest::Settings(section)) => {
+                open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
+            }
+            Some(DeskRequest::Quota) => ways.quota.set(true),
+            None => {}
         }
     });
     if is_desktop() {

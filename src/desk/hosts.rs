@@ -12,10 +12,7 @@ use alton_proto::{Call, Computer, HostId, SessionId};
 use nsh_core::prelude::*;
 
 use super::Desk;
-use crate::{
-    host::{Host, Place, device_name, off_thread},
-    prefs::RemoteEditor,
-};
+use crate::host::{Host, Place, device_name, off_thread};
 
 pub(super) fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
@@ -442,7 +439,7 @@ impl Desk {
         self.owner.run(|| drop(spawn(meets)));
     }
 
-    pub(crate) fn remove(&self, host: &Host) {
+    fn remove(&self, host: &Host) {
         let folder = host.place().home().clone();
         if *self.first().place().home() == folder {
             return;
@@ -535,20 +532,6 @@ impl Desk {
         }
     }
 
-    /// Tooltip/label describing how a file on `host` will open on this desktop.
-    pub(crate) fn remote_open_label(&self, host: Host) -> SharedString {
-        if !host.elsewhere() || !is_desktop() {
-            return "Open in editor".into();
-        }
-        let editor = self.prefs.remote_editor();
-        let has_ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0)).is_some();
-        let can_ssh = has_ssh && (editor != RemoteEditor::Custom || !self.prefs.custom_editor_uri().trim().is_empty());
-        match (editor, can_ssh) {
-            (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
-            (_, true) => format!("Open in {} (SSH)", self.prefs.remote_editor_name()).into(),
-        }
-    }
-
     /// Opens a file on a paired remote `host` using the desktop's configured local IDE over SSH,
     /// falling back to a temporary local copy (when `fallback_text` is provided) or Alton's
     /// in-app file viewer.
@@ -589,7 +572,7 @@ impl Desk {
             });
             return;
         }
-        self.open_file_in_stage(host, session, raw_path);
+        self.stage.open_file_in_stage(host, session, raw_path);
     }
 }
 

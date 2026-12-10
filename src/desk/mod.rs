@@ -2,25 +2,22 @@
 mod ios;
 mod composer;
 mod hosts;
-mod stage;
-mod sync;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use alton_client::Link;
-use alton_proto::{Call, HostId, Project, ProjectId, ProxySettings, Quote, SessionId, SessionSummary, SharedConfig};
+use alton_proto::{Call, HostId, Project, ProjectId, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
 
-pub(crate) use self::{
-    composer::{Along, Offered},
-    stage::{OpenedGitHubItem, OpenedPreview},
-};
+pub(crate) use self::composer::{Along, AttachKind, Offered};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) use self::hosts::home_of;
 use self::{
     composer::{PASTED, clear_pasted},
     hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
-    sync::load_shared_config,
 };
 use crate::{
     drafts::Drafts,
@@ -31,6 +28,45 @@ use crate::{
 
 /// The link the quota widgets open (packaging/ios/widgets): Alton shows the Quota sheet.
 const QUOTA_LINK: &str = "alton1://quota";
+const SHARED_CONFIG_FILE: &str = "shared_config.json";
+
+fn load_shared_config(home: &Path) -> SharedConfig {
+    std::fs::read_to_string(home.join(SHARED_CONFIG_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<SharedConfig>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_shared_config(home: &Path, config: &SharedConfig) {
+    let _ = std::fs::create_dir_all(home);
+    if let Ok(body) = serde_json::to_string_pretty(config) {
+        let tmp = home.join(format!("{SHARED_CONFIG_FILE}.tmp"));
+        if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
+            let _ = std::fs::rename(&tmp, home.join(SHARED_CONFIG_FILE));
+        }
+    }
+}
+
+fn initial_hosts(home: &Path, own_now: bool, shared: Shared) -> Vec<Host> {
+    if own_now {
+        return vec![Host::start(Place::Here(home.to_path_buf()), shared)];
+    }
+    let mut paired = Vec::new();
+    if alton_link::paired(home) {
+        paired.push(Host::start(Place::Elsewhere { home: home.to_path_buf(), code: None }, shared));
+    }
+    paired.extend(
+        alton_link::others(home)
+            .into_iter()
+            .filter(|folder| alton_link::paired(folder))
+            .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared)),
+    );
+    if paired.is_empty() {
+        vec![Host::start(Place::Elsewhere { home: home.to_path_buf(), code: None }, shared)]
+    } else {
+        paired
+    }
+}
 
 fn search_words(typed: &str) -> Vec<String> {
     typed.split_whitespace().map(str::to_lowercase).collect()
@@ -66,10 +102,11 @@ fn most_recent_first<T>(mut all: Vec<(T, Project, u64)>) -> Vec<(T, Project, u64
     all
 }
 
-#[derive(Clone, PartialEq)]
-
-pub(crate) enum Folds {
-    Settled,
+/// One-shot navigation request queued for the top-level sessions shell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeskRequest {
+    Settings(Option<&'static str>),
+    Quota,
 }
 
 #[derive(Clone, PartialEq)]
@@ -81,10 +118,6 @@ pub(crate) struct Listed {
 impl Listed {
     pub(crate) fn key(&self) -> (PathBuf, SessionId) {
         (self.host.place().home().clone(), self.session.id.clone())
-    }
-
-    pub(crate) fn begun(&self) -> u64 {
-        begun(&self.session)
     }
 }
 
@@ -106,7 +139,7 @@ pub(crate) struct Desk {
     pinned_offline: Stored<Option<PathBuf>>,
     shared: Shared,
     drafts: Drafts,
-    unfolded: Signal<Vec<Folds>>,
+    settled_open: Signal<bool>,
     side: Signal<bool>,
     glancing: Signal<bool>,
     searched: Signal<Option<String>>,
@@ -119,19 +152,10 @@ pub(crate) struct Desk {
     starting: Signal<Starting>,
     prefs: Prefs,
     stage: Stage,
-    beside: Signal<Option<(Host, SessionId)>>,
-    file_host: Signal<Option<Host>>,
-    github_item: Signal<Option<OpenedGitHubItem>>,
-    plan_host: Signal<Option<Host>>,
-    changes_host: Signal<Option<Host>>,
-    handed_host: Signal<Option<Host>>,
-    opened_preview: Signal<Option<OpenedPreview>>,
-    preview_nonce: Stored<u64>,
     role_agent_override: Signal<Option<(String, String)>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
-    open_settings: Signal<Option<Option<&'static str>>>,
-    open_quota: Signal<bool>,
+    pending_request: Signal<Option<DeskRequest>>,
     shared_config: Signal<SharedConfig>,
     last_pushed_config: Stored<HashMap<PathBuf, SharedConfig>>,
     owner: Owner,
@@ -145,37 +169,20 @@ impl Desk {
         let shared = Shared::new();
         let prefs = Prefs::start(home.clone());
         let own_now = prefs.local_host() == LocalHost::On;
-        let initial_hosts = if own_now {
-            vec![Host::start(Place::Here(home.clone()), shared)]
-        } else {
-            let mut paired = Vec::new();
-            if alton_link::paired(&home) {
-                paired.push(Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared));
-            }
-            paired.extend(
-                alton_link::others(&home)
-                    .into_iter()
-                    .filter(|folder| alton_link::paired(folder))
-                    .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared)),
-            );
-            if paired.is_empty() {
-                vec![Host::start(Place::Elsewhere { home: home.clone(), code: None }, shared)]
-            } else {
-                paired
-            }
-        };
-        let shown = initial_hosts[0].place().home().clone();
-        let stage = Stage::new(prefs);
+        let hosts = initial_hosts(&home, own_now, shared);
+        let shown = hosts[0].place().home().clone();
+        let glancing = signal(false);
+        let stage = Stage::new(prefs, glancing);
         let initial_shared_config = load_shared_config(&home);
         let desk = Self {
-            hosts: signal(initial_hosts),
+            hosts: signal(hosts),
             shown: signal(shown),
             pinned_offline: stored(None),
             shared,
             drafts: shared.drafts(),
-            unfolded: signal(Vec::new()),
+            settled_open: signal(false),
             side: signal(true),
-            glancing: signal(false),
+            glancing,
             searched: signal(None),
             home: stored(home.clone()),
             own: signal(own_now),
@@ -186,19 +193,10 @@ impl Desk {
             starting: signal(Starting::Idle),
             prefs,
             stage,
-            beside: signal(None),
-            file_host: signal(None),
-            github_item: signal(None),
-            plan_host: signal(None),
-            changes_host: signal(None),
-            handed_host: signal(None),
-            opened_preview: signal(None),
-            preview_nonce: stored(0),
             role_agent_override: signal(None),
             asked: signal(None),
             offered: signal(0),
-            open_settings: signal(None),
-            open_quota: signal(false),
+            pending_request: signal(None),
             shared_config: signal(initial_shared_config),
             last_pushed_config: stored(HashMap::new()),
             owner: Owner::current(),
@@ -214,9 +212,18 @@ impl Desk {
                 untracked(|| desk.current().find(&asked));
             }
         });
+        desk.watch_role_invocations();
+        desk.watch_shared_config();
+        desk.watch_hosts();
+        desk.look();
+        desk.spawn_background_loops(home);
+        desk
+    }
+
+    fn watch_role_invocations(self) {
         let seen_roles = stored(HashMap::<PathBuf, u64>::new());
         effect(move || {
-            let hosts = desk.hosts();
+            let hosts = self.hosts();
             let updates: Vec<_> = hosts.into_iter().map(|h| (h, h.place().home().clone(), h.role_invoked())).collect();
             untracked(|| {
                 for (host, home, invoked) in updates {
@@ -232,27 +239,22 @@ impl Desk {
                     });
                     if fresh {
                         if !host.is_open(&parent) {
-                            desk.open_on(&host, &parent);
+                            self.open_on(&host, &parent);
                         }
-                        desk.open_beside(&host, &child);
+                        self.stage.open_beside(self.current(), &host, &child);
                     }
                 }
             });
         });
-        let pasted = home.join(PASTED);
-        drop(spawn(async move {
-            let _ = off_thread(move || {
-                clear_pasted(&pasted);
-                let _ = crate::prefs::detected_remote_editors();
-            })
-            .await;
-        }));
-        // Cross-device LWW reconciliation for portable user config (roles + instructions).
+    }
+
+    /// Cross-device LWW reconciliation for portable user config (roles + instructions).
+    fn watch_shared_config(self) {
         effect(move || {
-            let hosts = desk.hosts();
+            let hosts = self.hosts();
             let snapshots: Vec<(Host, PathBuf, bool, Option<SharedConfig>)> =
                 hosts.into_iter().map(|h| (h, h.place().home().clone(), h.connected(), h.shared_config())).collect();
-            let local_now = desk.shared_config.get();
+            let local_now = self.shared_config.get();
             untracked(|| {
                 let mut merged = local_now.clone();
                 let mut changed = false;
@@ -265,19 +267,19 @@ impl Desk {
                     }
                 }
                 if changed {
-                    desk.shared_config.set(merged.clone());
-                    desk.persist_shared_config(merged.clone());
+                    self.shared_config.set(merged.clone());
+                    self.persist_shared_config(merged.clone());
                 }
                 for (host, home, connected, cfg) in snapshots {
                     if !connected {
-                        desk.last_pushed_config.with(|map| {
+                        self.last_pushed_config.with(|map| {
                             map.remove(&home);
                         });
                         continue;
                     }
                     let Some(mut host_cfg) = cfg else { continue };
                     if host_cfg.merge(&merged) {
-                        let should_push = desk.last_pushed_config.with(|map| {
+                        let should_push = self.last_pushed_config.with(|map| {
                             if map.get(&home) == Some(&merged) {
                                 false
                             } else {
@@ -289,27 +291,30 @@ impl Desk {
                             host.ask(Call::SyncConfig { config: merged.clone() });
                         }
                     } else {
-                        desk.last_pushed_config.with(|map| {
+                        self.last_pushed_config.with(|map| {
                             map.remove(&home);
                         });
                     }
                 }
             });
         });
+    }
+
+    fn watch_hosts(self) {
         effect(move || {
-            let Some(own) = desk.own() else { return };
+            let Some(own) = self.own() else { return };
             match own.link() {
-                Link::NoHost if desk.starting.get_untracked() == Starting::Idle => desk.start_host(),
-                Link::Connected if desk.starting.get_untracked() != Starting::Idle => desk.starting.set(Starting::Idle),
+                Link::NoHost if self.starting.get_untracked() == Starting::Idle => self.start_host(),
+                Link::Connected if self.starting.get_untracked() != Starting::Idle => self.starting.set(Starting::Idle),
                 _ => {}
             }
         });
         effect(move || {
-            let Some(own) = desk.own() else { return };
+            let Some(own) = self.own() else { return };
             let Some(settings) = own.settings() else { return };
             untracked(|| {
-                if desk.prefs.set_proxy(settings.proxy) {
-                    for host in desk.hosts.get_untracked() {
+                if self.prefs.set_proxy(settings.proxy) {
+                    for host in self.hosts.get_untracked() {
                         if host.elsewhere() {
                             host.reconnect();
                         }
@@ -318,83 +323,92 @@ impl Desk {
             });
         });
         effect(move || {
-            let own = desk.own.get();
-            let hosts = desk.hosts();
-            let shown = desk.shown.get();
+            let own = self.own.get();
+            let hosts = self.hosts();
+            let shown = self.shown.get();
             let connected: Vec<bool> = hosts.iter().map(Host::connected).collect();
             let current_idx = hosts.iter().position(|h| *h.place().home() == shown).unwrap_or(0);
             let current_open = hosts.get(current_idx).is_some_and(|h| h.shown_session().is_some());
             if connected.get(current_idx).copied().unwrap_or(false) {
-                desk.pinned_offline.replace(None);
+                self.pinned_offline.replace(None);
                 return;
             }
             let pinned_idx =
-                desk.pinned_offline.get().and_then(|pinned| hosts.iter().position(|h| *h.place().home() == pinned));
+                self.pinned_offline.get().and_then(|pinned| hosts.iter().position(|h| *h.place().home() == pinned));
             if let Some(next_idx) = pick_failover_host_index(own, current_idx, current_open, pinned_idx, &connected)
                 && let Some(online) = hosts.get(next_idx).copied()
             {
-                untracked(|| desk.show(&online));
+                untracked(|| self.show(&online));
             }
         });
         effect(move || {
             // Only a computer this one is paired with makes it one that looks in: the place held
             // for pairing says it has a host while it first tries to reach one.
             let paired = |host: &Host| host.elsewhere() && host.has_host() && alton_link::paired(host.place().home());
-            if desk.prefs.local_host() == LocalHost::Ask && desk.hosts.with(|all| all.iter().any(paired)) {
-                untracked(|| desk.prefs.set_local_host(false));
+            if self.prefs.local_host() == LocalHost::Ask && self.hosts.with(|all| all.iter().any(paired)) {
+                untracked(|| self.prefs.set_local_host(false));
             }
         });
-        desk.look();
+    }
+
+    fn spawn_background_loops(self, home: PathBuf) {
+        let pasted = home.join(PASTED);
+        drop(spawn(async move {
+            let _ = off_thread(move || {
+                clear_pasted(&pasted);
+                let _ = crate::prefs::detected_remote_editors();
+            })
+            .await;
+        }));
         spawn(async move {
             loop {
                 timer(LOOKS).await;
-                desk.retry_host_if_due();
-                desk.look_async().await;
-                desk.meet();
+                self.retry_host_if_due();
+                self.look_async().await;
+                self.meet();
             }
         });
         spawn(async move {
             loop {
                 let link = next_url_scheme_open().await;
                 if is_quota_link(&link) {
-                    desk.request_quota();
+                    self.request_quota();
                 } else {
-                    desk.first().opened(link);
+                    self.first().opened(link);
                 }
             }
         });
-        desk
     }
 
+    fn persist_shared_config(&self, config: SharedConfig) {
+        let home = self.home.with(|home| home.clone());
+        self.owner.run(|| drop(spawn(async move { off_thread(move || save_shared_config(&home, &config)).await })));
+    }
+
+    pub(crate) fn shared_config(&self) -> SharedConfig {
+        self.shared_config.get()
+    }
+
+    pub(crate) fn update_shared_config(&self, edit: impl FnOnce(&mut SharedConfig)) {
+        let mut next = self.shared_config.get_untracked();
+        edit(&mut next);
+        self.shared_config.set(next.clone());
+        self.persist_shared_config(next);
+    }
+
+    pub(crate) fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub(crate) fn drafts(&self) -> Drafts {
+        self.drafts
+    }
 
     pub(crate) fn prefs(&self) -> Prefs {
         self.prefs
     }
 
-    pub(crate) fn proxy(&self) -> ProxySettings {
-        self.own().and_then(|own| own.settings()).map(|settings| settings.proxy).unwrap_or_else(|| self.prefs.proxy())
-    }
-
-    pub(crate) fn set_proxy(&self, settings: ProxySettings) -> Result<(), String> {
-        let clean = settings.normalized()?;
-        let changed = self.prefs.set_proxy(clean.clone());
-        if let Some(own) = self.own()
-            && let Ok(encoded) = serde_json::to_string(&clean)
-        {
-            own.set("proxy", &encoded);
-        }
-        if changed {
-            for host in self.hosts.get_untracked() {
-                if host.elsewhere() {
-                    host.reconnect();
-                }
-            }
-        }
-        Ok(())
-    }
-
-
-    pub(crate) fn first(&self) -> Host {
+    pub(super) fn first(&self) -> Host {
         self.hosts.with_untracked(|all| all[0])
     }
 
@@ -404,12 +418,6 @@ impl Desk {
             .then(|| self.hosts.with_untracked(|all| all.iter().copied().find(|host| !host.elsewhere())))
             .flatten()
     }
-
-    /// True on a fresh desktop install before the user chooses client-only vs local host.
-    pub(crate) fn asking_mode(&self) -> bool {
-        self.prefs.local_host() == LocalHost::Ask && !self.hosts.with(|all| all.iter().any(Host::has_host))
-    }
-
 
     pub(crate) fn devices(&self) -> Vec<alton_proto::Device> {
         let Some(own) = self.own() else { return Vec::new() };
@@ -422,12 +430,12 @@ impl Desk {
     }
 
     /// Every name words call the computers here by.
-    pub(crate) fn computers(&self) -> Vec<SharedString> {
+    pub(super) fn computers(&self) -> Vec<SharedString> {
         self.hosts.get().iter().flat_map(|host| [host.computer_name(), host.called()]).collect()
     }
 
     /// The computer words call `name`.
-    pub(crate) fn host_called(&self, name: &str) -> Option<Host> {
+    pub(super) fn host_called(&self, name: &str) -> Option<Host> {
         self.hosts.get().into_iter().find(|host| host.answers_to(name))
     }
 
@@ -501,11 +509,6 @@ impl Desk {
         self.hosts.get().iter().any(Host::has_sessions)
     }
 
-    /// The names of the projects on every computer, and of those their sessions work in.
-    pub(crate) fn project_names(&self) -> Vec<String> {
-        self.hosts.get().iter().flat_map(Host::project_names).collect()
-    }
-
     pub(crate) fn open(&self, home: &std::path::Path, session: &SessionId) {
         if let Some(host) = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home) {
             self.open_on(&host, session);
@@ -535,8 +538,8 @@ impl Desk {
                     other.close_session();
                 }
             }
-            if self.beside.with_untracked(|b| b.as_ref().is_some_and(|(h, id)| h == host && id == session)) {
-                self.close_beside();
+            if untracked(|| self.stage.beside()).is_some_and(|(h, id)| h == *host && id == *session) {
+                self.stage.close_beside();
             }
             self.show(host);
             host.open(session);
@@ -555,94 +558,69 @@ impl Desk {
     }
 
     pub(crate) fn request_settings(&self, section: Option<&'static str>) {
-        self.open_settings.set(Some(section));
-    }
-
-    pub(crate) fn take_settings_request(&self) -> Option<Option<&'static str>> {
-        let requested = self.open_settings.get();
-        if requested.is_some() {
-            self.open_settings.set(None);
-        }
-        requested
+        self.pending_request.set(Some(DeskRequest::Settings(section)));
     }
 
     fn request_quota(&self) {
-        self.open_quota.set(true);
+        self.pending_request.set(Some(DeskRequest::Quota));
     }
 
-    pub(crate) fn take_quota_request(&self) -> bool {
-        if self.open_quota.get() {
-            self.open_quota.set(false);
-            true
-        } else {
-            false
+    pub(crate) fn take_request(&self) -> Option<DeskRequest> {
+        let requested = self.pending_request.get();
+        if requested.is_some() {
+            self.pending_request.set(None);
         }
-    }
-
-    pub(crate) fn draft(&self) -> Signal<String> {
-        self.drafts.draft()
-    }
-
-    pub(crate) fn quotes(&self) -> Signal<Vec<Quote>> {
-        self.drafts.quotes()
-    }
-
-    pub(crate) fn quote(&self, quote: Quote) {
-        self.drafts.quote(quote);
-    }
-
-    pub(crate) fn editing(&self) -> Signal<Option<u64>> {
-        self.drafts.editing()
+        requested
     }
 
     pub(crate) fn trouble(&self) -> Option<SharedString> {
         self.shared.trouble()
     }
 
-    pub(crate) fn unfolded(&self, group: Folds) -> bool {
-        self.unfolded.with(|unfolded| unfolded.contains(&group))
-    }
-
-    pub(crate) fn fold(&self, group: Folds) {
-        self.unfolded.update(|unfolded| match unfolded.iter().position(|open| *open == group) {
-            Some(at) => drop(unfolded.remove(at)),
-            None => unfolded.push(group),
-        });
+    pub(crate) fn settled_open(&self) -> Signal<bool> {
+        self.settled_open
     }
 
     pub(crate) fn side(&self) -> bool {
         self.side.get()
     }
 
-    pub(crate) fn park_side(&self) {
-        batch(|| {
-            if self.side.get_untracked() {
-                self.side.set(false);
-                self.stage.set_parked_side(true);
+    /// Shows (`Some(true)`), parks (`Some(false)`), or toggles (`None`) the left session sidebar.
+    ///
+    /// `Some(false)` auto-parks the sidebar when the Right Stage needs the width; `Some(true)`
+    /// restores it only if it had been auto-parked; `None` is an explicit user toggle that clears
+    /// any auto-parked state and closes a docked Right Stage when narrow.
+    pub(crate) fn set_side(&self, shown: Option<bool>) {
+        match shown {
+            Some(false) => batch(|| {
+                if self.side.get_untracked() {
+                    self.side.set(false);
+                    self.stage.set_parked_side(true);
+                }
+            }),
+            Some(true) => batch(|| {
+                if self.stage.parked_side() {
+                    self.stage.set_parked_side(false);
+                    self.side.set(true);
+                }
+            }),
+            None => {
+                let opening = !self.side.get_untracked();
+                batch(|| {
+                    self.stage.set_parked_side(false);
+                    if opening
+                        && should_park_side(
+                            crate::ui::across_width(),
+                            crate::ui::panes(),
+                            untracked(|| self.stage.is_docked()),
+                        )
+                    {
+                        self.stage.close();
+                    }
+                    self.side.set(opening);
+                });
             }
-        });
-    }
-
-    pub(crate) fn unpark_side(&self) {
-        batch(|| {
-            if self.stage.parked_side() {
-                self.stage.set_parked_side(false);
-                self.side.set(true);
-            }
-        });
-    }
-
-    pub(crate) fn toggle_side(&self) {
-        let opening = !self.side.get_untracked();
-        batch(|| {
-            self.stage.set_parked_side(false);
-            if opening
-                && should_park_side(crate::ui::across_width(), crate::ui::panes(), untracked(|| self.stage.is_docked()))
-            {
-                self.stage.close();
-            }
-            self.side.set(opening);
-        });
+        }
     }
 
     /// Whether the pane shows the sessions at work as tiles (Glance).
@@ -650,14 +628,10 @@ impl Desk {
         self.glancing.get()
     }
 
-    /// Shows the sessions at work as tiles over the pane, or goes back to what it showed.
-    pub(crate) fn glance(&self) {
-        self.glancing.update(|on| *on = !*on);
-    }
-
-    pub(crate) fn end_glance(&self) {
-        if self.glancing.get_untracked() {
-            self.glancing.set(false);
+    /// Shows or hides Glance (sessions at work as tiles over the pane).
+    pub(crate) fn set_glancing(&self, on: bool) {
+        if self.glancing.get_untracked() != on {
+            self.glancing.set(on);
         }
     }
 
@@ -665,25 +639,27 @@ impl Desk {
         self.searched.get()
     }
 
-    pub(crate) fn search(&self) {
-        batch(|| {
-            self.stage.set_parked_side(false);
-            if should_park_side(crate::ui::across_width(), crate::ui::panes(), untracked(|| self.stage.is_docked())) {
-                self.stage.close();
-            }
-            self.side.set(true);
-            if self.searched.with_untracked(Option::is_none) {
-                self.searched.set(Some(String::new()));
-            }
-        });
-    }
-
-    pub(crate) fn search_for(&self, typed: String) {
-        self.searched.set(Some(typed));
-    }
-
-    pub(crate) fn end_search(&self) {
-        self.searched.set(None);
+    /// Opens or updates session search (`Some(query)`), or closes it (`None`). When opening
+    /// search while the sidebar is hidden or search was inactive, reveals the sidebar (closing a
+    /// docked Right Stage if the window is narrow).
+    pub(crate) fn set_search(&self, query: Option<String>) {
+        match query {
+            Some(typed) => batch(|| {
+                if !self.side.get_untracked() || self.searched.with_untracked(Option::is_none) {
+                    self.stage.set_parked_side(false);
+                    if should_park_side(
+                        crate::ui::across_width(),
+                        crate::ui::panes(),
+                        untracked(|| self.stage.is_docked()),
+                    ) {
+                        self.stage.close();
+                    }
+                    self.side.set(true);
+                }
+                self.searched.set(Some(typed));
+            }),
+            None => self.searched.set(None),
+        }
     }
 
     pub(crate) fn found(&self) -> Option<Vec<Listed>> {

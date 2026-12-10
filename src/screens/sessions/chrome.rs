@@ -140,13 +140,14 @@ pub(super) fn open_search(desk: Desk, finder: ElementRef) {
     if !panes() {
         desk.current().close_session();
     }
-    desk.search();
+    let current = untracked(|| desk.searching()).unwrap_or_default();
+    desk.set_search(Some(current));
     finder.focus();
 }
 
 pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>) {
     batch(|| {
-        desk.end_glance();
+        desk.set_glancing(false);
         if !desk.current().connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {

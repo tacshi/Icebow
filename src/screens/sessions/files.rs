@@ -37,19 +37,19 @@ impl HandedFilesSurface {
 
 impl Surface for HandedFilesSurface {
     fn spec(&self) -> SurfaceSpec {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         SurfaceSpec {
             id: SurfaceId::files(),
             scope: SurfaceScope::Host,
             title: computed(move || {
-                if desk.opened_handed_files().is_some_and(|(_, open)| open.attached) {
+                if stage.opened_handed_files().is_some_and(|(_, open)| open.attached) {
                     SharedString::from("Attached")
                 } else {
                     SharedString::from("Files")
                 }
             }),
             close_label: computed(move || {
-                if desk.opened_handed_files().is_some_and(|(_, open)| open.attached) {
+                if stage.opened_handed_files().is_some_and(|(_, open)| open.attached) {
                     SharedString::from("Close attached files")
                 } else {
                     SharedString::from("Close files")
@@ -60,9 +60,9 @@ impl Surface for HandedFilesSurface {
             min_width: 360.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || desk.opened_handed_files().is_some()),
+            available: computed(move || stage.opened_handed_files().is_some()),
             badge: computed(move || {
-                let (_, open) = desk.opened_handed_files()?;
+                let (_, open) = stage.opened_handed_files()?;
                 let count = open.files.len();
                 (count > 0).then_some(SurfaceBadge::Count(count))
             }),
@@ -70,8 +70,8 @@ impl Surface for HandedFilesSurface {
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
-        let open = move || desk.opened_handed_files();
+        let stage = self.desk.stage();
+        let open = move || stage.opened_handed_files();
         let attached = move || open().is_some_and(|(_, open)| open.attached);
         let glyph = move || if attached() { Icon::Attach } else { Icon::File };
         let called = move || if attached() { SharedString::from("Attached") } else { SharedString::from("Files") };
@@ -102,9 +102,10 @@ impl Surface for HandedFilesSurface {
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let to_save = move || {
-            desk.opened_handed_files()
+            stage
+                .opened_handed_files()
                 .map(|(_, open)| open.files.into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>())
                 .unwrap_or_default()
         };
@@ -114,7 +115,7 @@ impl Surface for HandedFilesSurface {
                 move || {
                     crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all").on_press(
                         move || {
-                            let Some((host, _)) = untracked(|| desk.opened_handed_files()) else { return };
+                            let Some((host, _)) = untracked(|| stage.opened_handed_files()) else { return };
                             for file in untracked(to_save) {
                                 let key = alton_client::asked_by(&file);
                                 if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
@@ -130,10 +131,10 @@ impl Surface for HandedFilesSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
         let current = computed(move || {
-            let (host, open) = desk.opened_handed_files()?;
+            let (host, open) = stage.opened_handed_files()?;
             Some((host.place().home().clone(), open.session, open.attached, host))
         });
         let identity = computed(move || current.get().map(|(home, session, attached, _)| (home, session, attached)));

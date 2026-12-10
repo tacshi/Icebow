@@ -19,6 +19,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::{Host, ShownPage, this_device},
+    prefs::LocalHost,
     scanner::scans,
     timeline,
     ui::{
@@ -42,13 +43,19 @@ fn stop_composing(composing: Signal<bool>) {
     composing.set(false);
 }
 
+/// True on a fresh desktop install before the user chooses client-only vs local host.
+fn asking_mode(desk: Desk) -> bool {
+    desk.prefs().local_host() == LocalHost::Ask && !desk.hosts().iter().any(Host::has_host)
+}
+
 /// Above the sessions in one column on a computer: the field, while they are searched.
 fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     when(
         move || desk.searching().is_some(),
         move || {
             let typed = move || desk.searching().unwrap_or_default();
-            let field = search_field(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+            let field =
+                search_field(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
             view().mt_1().mb_1p5().child(field)
         },
     )
@@ -57,7 +64,7 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
 /// Above the sessions on a phone or a tablet: the quiet search field, always at the top.
 pub(super) fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
-    let search = side_search(finder, typed, move |typed| desk.search_for(typed), move || desk.end_search());
+    let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
     view().mt_1().mb_1p5().child(search)
 }
 
@@ -80,7 +87,7 @@ fn nothing(
         Showing::Nothing => {
             let offer = move |says: &'static str| {
                 suggestion(says).self_center().on_press(move || {
-                    desk.draft().set(says.to_owned());
+                    desk.drafts().draft().set(says.to_owned());
                     if !panes() && !is_desktop() {
                         composing.set(true);
                     }
@@ -107,9 +114,9 @@ fn nothing(
             None::<View>,
         )
         .into_element(),
-        Showing::Unpaired if desk.asking_mode() => settings::role(desk).into_element(),
+        Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
         Showing::Unpaired => {
-            let asking = desk.asking_mode();
+            let asking = asking_mode(desk);
             let title = if asking { "How will you use Alton here?" } else { "Pair with your computer" };
             let about = if asking {
                 "Connect to a computer that already runs Alton, or start a local host on this one. You can change \

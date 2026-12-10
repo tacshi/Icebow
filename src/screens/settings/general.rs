@@ -65,8 +65,30 @@ pub(super) fn proxy_status(
     }
 }
 
+fn proxy_settings(desk: Desk) -> ProxySettings {
+    desk.own().and_then(|own| own.settings()).map(|settings| settings.proxy).unwrap_or_else(|| desk.prefs().proxy())
+}
+
+fn save_proxy_settings(desk: Desk, settings: ProxySettings) -> Result<(), String> {
+    let clean = settings.normalized()?;
+    let changed = desk.prefs().set_proxy(clean.clone());
+    if let Some(own) = desk.own()
+        && let Ok(encoded) = serde_json::to_string(&clean)
+    {
+        own.set("proxy", &encoded);
+    }
+    if changed {
+        for host in untracked(|| desk.hosts()) {
+            if host.elsewhere() {
+                host.reconnect();
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
-    let initial = desk.proxy();
+    let initial = proxy_settings(desk);
     let editing_custom = signal(false);
     let draft_url = signal(initial.url.clone());
     let draft_no_proxy = signal(initial.no_proxy.clone());
@@ -75,7 +97,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
 
     let last_saved = stored(initial);
     effect(move || {
-        let current = desk.proxy();
+        let current = proxy_settings(desk);
         untracked(|| {
             if last_saved.with(|prev| *prev != current) {
                 if !editing_custom.get_untracked() || current.mode == ProxyMode::Custom {
@@ -91,13 +113,13 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     });
 
     let shown_mode = move || {
-        if editing_custom.get() { ProxyMode::Custom } else { desk.proxy().mode }
+        if editing_custom.get() { ProxyMode::Custom } else { proxy_settings(desk).mode }
     };
 
     let choose_mode = move |key: &'static str| {
         save_error.set(None);
         let Some(mode) = ProxyMode::parse(key) else { return };
-        let current = desk.proxy();
+        let current = proxy_settings(desk);
         match mode {
             ProxyMode::System | ProxyMode::None => {
                 editing_custom.set(false);
@@ -106,7 +128,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
                     system_proxy.set(alton_link::detect_system_proxy());
                 }
                 let next = ProxySettings { mode, ..current };
-                if let Err(err) = desk.set_proxy(next) {
+                if let Err(err) = save_proxy_settings(desk, next) {
                     save_error.set(Some(err));
                 }
             }
@@ -116,7 +138,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
                     draft_url.set(current.url.clone());
                     draft_no_proxy.set(current.no_proxy.clone());
                     let next = ProxySettings { mode: ProxyMode::Custom, ..current };
-                    if let Err(err) = desk.set_proxy(next) {
+                    if let Err(err) = save_proxy_settings(desk, next) {
                         save_error.set(Some(err));
                     }
                 } else {
@@ -132,7 +154,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             url: draft_url.get_untracked(),
             no_proxy: draft_no_proxy.get_untracked(),
         };
-        match desk.set_proxy(next) {
+        match save_proxy_settings(desk, next) {
             Ok(()) => {
                 save_error.set(None);
                 editing_custom.set(false);
@@ -146,7 +168,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
         segmented("Proxy", SegmentedStyle::Standard, modes, move || shown_mode().as_str(), choose_mode);
 
     let about = move || SharedString::from(proxy_about(shown_mode(), desk.own().is_some()));
-    let status = move || proxy_status(shown_mode(), &desk.proxy(), &system_proxy.get());
+    let status = move || proxy_status(shown_mode(), &proxy_settings(desk), &system_proxy.get());
 
     let custom_editor = when(
         move || shown_mode() == ProxyMode::Custom,
@@ -157,7 +179,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             };
             let can_save = move || {
                 let Ok(Some(valid_url)) = validation() else { return false };
-                let current = desk.proxy();
+                let current = proxy_settings(desk);
                 let next_no_proxy = ProxySettings::normalize_no_proxy(&draft_no_proxy.get());
                 current.mode != ProxyMode::Custom || current.url != valid_url || current.no_proxy != next_no_proxy
             };
@@ -226,10 +248,10 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             });
 
             let cancel_btn = when(
-                move || editing_custom.get() && desk.proxy().mode != ProxyMode::Custom,
+                move || editing_custom.get() && proxy_settings(desk).mode != ProxyMode::Custom,
                 move || {
                     row_button("Cancel", false).on_press(move || {
-                        let current = desk.proxy();
+                        let current = proxy_settings(desk);
                         draft_url.set(current.url);
                         draft_no_proxy.set(current.no_proxy);
                         save_error.set(None);

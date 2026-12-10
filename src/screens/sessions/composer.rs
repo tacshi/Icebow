@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
-use alton_proto::{AgentCommand, Base, Branching, Call, HandedFile, ProjectId, RoleAccess, SessionId, SessionState};
+use alton_proto::{
+    AgentCommand, Base, Branching, Call, HandedFile, ProjectId, RoleAccess, RoleOffer, SessionId, SessionState,
+};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -15,9 +17,9 @@ use super::{
     inbox::when_line,
 };
 use crate::{
-    desk::{self, Desk, Offered},
+    desk::{self, AttachKind, Desk, Offered},
     host::Host,
-    timeline::{self, is_picture, is_video},
+    timeline::{self, is_picture, is_video, naming},
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, Corner, FolderBrowser, Given, Icon, Line, LineField, Listing, Offer, Pick,
@@ -372,9 +374,9 @@ pub(super) fn ways_on(desktop: bool, elsewhere: bool) -> Vec<Adding> {
 
 fn add(desk: Desk, way: Adding) {
     match way {
-        Adding::Photos => desk.choose_photos(),
-        Adding::Files => desk.choose_files(),
-        Adding::Folder => desk.choose_folder(),
+        Adding::Photos => desk.choose_attachment(AttachKind::Photos),
+        Adding::Files => desk.choose_attachment(AttachKind::Files),
+        Adding::Folder => desk.choose_attachment(AttachKind::Folder),
     }
 }
 
@@ -396,13 +398,13 @@ fn along(thing: desk::Along) -> Along {
 }
 
 fn editing(desk: Desk) -> impl IntoElement {
-    let editing = desk.editing();
+    let editing = desk.drafts().editing();
     when(
         move || editing.with(Option::is_some),
         move || {
             let keep = small_icon_button(Icon::Close, || "Keep what you said".into()).on_press(move || {
                 editing.set(None);
-                desk.draft().set(String::new());
+                desk.drafts().draft().set(String::new());
             });
             view()
                 .flex_row()
@@ -522,7 +524,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         };
         desk.commands().into_iter().map(command).collect::<Vec<_>>()
     };
-    let using = move |name: &SharedString| desk.use_command(name);
+    let using = move |name: &SharedString| desk.drafts().draft().set(format!("/{name} "));
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
@@ -721,7 +723,8 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
         Offered::SourceTrigger(src) => field.insert_source_prefix(&src.prefix),
         Offered::SourceItem(item) => field.insert_source(&item.prefix, &item.id),
         Offered::Session(listed) => {
-            let on = desk.session_on(listed);
+            let elsewhere = listed.host.place().home() != desk.current().place().home();
+            let on = elsewhere.then(|| untracked(|| listed.host.called()));
             field.insert_session(&listed.session.id.0, on.as_deref())
         }
         Offered::File(file) => field.insert_file(&file.name, &file.path),
@@ -731,12 +734,21 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     }
 }
 
+/// Leading `@role` currently typed in the draft (used to display the inline role switcher).
+fn leading_role_in_draft(desk: Desk) -> Option<RoleOffer> {
+    let draft = desk.drafts().draft().get();
+    let roles = desk.current().roles();
+    let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
+    let handle = naming::leading_role(&draft, &handles)?.0.to_owned();
+    roles.into_iter().find(|r| r.handle == handle)
+}
+
 /// Quiet inline routing bar shown above the Line when the draft begins with `@role`, showing which
 /// agent will run the right-side role (auto-picking another installed agent when none is pinned)
 /// and letting the person switch it right there before sending.
 fn role_route_pill(desk: Desk) -> impl IntoElement {
     let route = computed(move || {
-        let role = desk.leading_role_in_draft()?;
+        let role = leading_role_in_draft(desk)?;
         let resolved = desk.resolved_role_agent(&role).map(|(agent, is_auto)| (agent.id, agent.name, is_auto));
         Some((role.handle, resolved))
     });
@@ -892,12 +904,12 @@ pub(super) fn bar(
                     voice::stop();
                     return;
                 }
-                let prefix = desk.draft().get_untracked();
+                let prefix = desk.drafts().draft().get_untracked();
                 match voice::start() {
                     Ok(mut events) => {
                         starting.set(true);
                         voice_level.set(0.0);
-                        let draft = desk.draft();
+                        let draft = desk.drafts().draft();
                         spawn(async move {
                             while let Some(event) = events.recv().await {
                                 match event {
@@ -947,14 +959,14 @@ pub(super) fn bar(
             }) as Box<dyn Fn()>
         });
         Line {
-            draft: desk.draft(),
-            quotes: desk.quotes(),
+            draft: desk.drafts().draft(),
+            quotes: desk.drafts().quotes(),
             predicts: move || host().prediction(),
             asks: move || {
                 let open = host().shown_session();
                 let planned =
                     open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
-                placeholder(desk.quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
+                placeholder(desk.drafts().quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
             },
             field,
             ready: move || host().can_send(),
@@ -988,12 +1000,12 @@ pub(super) fn bar(
                     .child(goes_along(desk, field))
                     .into_element(),
             ),
-            has_files: Some(Box::new(move || desk.has_along())),
+            has_files: Some(Box::new(move || desk.drafts().has_attached())),
             on_files: Some(Box::new(move |given: Given| {
-                desk.attach(given.found);
+                desk.drafts().attach(given.found);
                 desk.paste(given.made, given.too_large);
             })),
-            on_choose_files: Some(Box::new(move || desk.choose_files())),
+            on_choose_files: Some(Box::new(move || desk.choose_attachment(AttachKind::Files))),
             takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
             naming: Some(Rc::new(Known::for_composer(desk))),
             spell_check: Some(Rc::new(move || desk.prefs().spell_check())),

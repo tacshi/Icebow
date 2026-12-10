@@ -88,10 +88,10 @@ pub(crate) fn controller(desk: Desk) {
         untracked(|| {
             if park {
                 if desk.side() {
-                    desk.park_side();
+                    desk.set_side(Some(false));
                 }
             } else if stage.parked_side() {
-                desk.unpark_side();
+                desk.set_side(Some(true));
             }
         });
     });
@@ -106,7 +106,7 @@ pub(crate) fn controller(desk: Desk) {
         untracked(|| stage.prune_unavailable(active_session.as_ref()));
     });
 
-    // Clear Desk's companion session target when the user closes the Session surface via Stage's
+    // Clear Stage's companion session target when the user closes the Session surface via Stage's
     // close button (or closes Stage altogether), and close it if the session disappears.
     let session_surface_id = SurfaceId::session();
     let was_session_open = Cell::new(false);
@@ -114,15 +114,15 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&session_surface_id);
         let prev = was_session_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_beside());
+            untracked(|| stage.clear_beside());
         }
     });
     effect(move || {
-        if let Some((host, id)) = desk.beside()
+        if let Some((host, id)) = stage.beside()
             && host.has_sessions()
             && host.session(&id).is_none()
         {
-            untracked(|| desk.close_beside());
+            untracked(|| stage.close_beside());
         }
     });
 
@@ -134,7 +134,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&file_surface_id);
         let prev = was_file_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_opened_file());
+            untracked(|| stage.clear_opened_file());
         }
     });
 
@@ -146,7 +146,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&github_surface_id);
         let prev = was_github_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_opened_github_item());
+            untracked(|| stage.clear_opened_github_item());
         }
     });
 
@@ -158,7 +158,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&plan_surface_id);
         let prev = was_plan_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_opened_plan());
+            untracked(|| stage.clear_opened_plan());
         }
     });
 
@@ -177,7 +177,7 @@ pub(crate) fn controller(desk: Desk) {
         if let Some((host, _, loaded)) = active {
             let freshly_requested = !loaded || prev.is_none();
             if freshly_requested || !untracked(|| stage.is_surface_open(&changes_open_id)) {
-                untracked(|| desk.sync_changes_in_stage(host));
+                untracked(|| stage.sync_changes_in_stage(host));
             }
         }
     });
@@ -186,7 +186,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&changes_surface_id);
         let prev = was_changes_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_opened_changes());
+            untracked(|| stage.clear_opened_changes());
         }
     });
 
@@ -207,7 +207,7 @@ pub(crate) fn controller(desk: Desk) {
             let switched_kind = prev.as_ref().is_some_and(|(_, ps, pa, _)| *ps != session || *pa != attached);
             let freshly_requested = !loaded || prev.is_none() || switched_kind;
             if freshly_requested || !untracked(|| stage.is_surface_open(&files_open_id)) {
-                untracked(|| desk.sync_handed_files_in_stage(host));
+                untracked(|| stage.sync_handed_files_in_stage(host));
             }
         }
     });
@@ -216,7 +216,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&files_surface_id);
         let prev = was_files_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_opened_handed_files());
+            untracked(|| stage.clear_opened_handed_files());
         }
     });
 
@@ -228,7 +228,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&preview_surface_id);
         let prev = was_preview_open.replace(open);
         if prev && !open {
-            untracked(|| desk.clear_opened_preview());
+            untracked(|| stage.clear_opened_preview());
         }
     });
 

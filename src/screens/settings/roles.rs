@@ -6,7 +6,10 @@ use alton_proto::{
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::workspace::{Open, offline_sync_note};
+use super::{
+    sync,
+    workspace::{Open, offline_sync_note},
+};
 use crate::{
     desk::Desk,
     ui::{
@@ -19,7 +22,7 @@ fn save_role_with(desk: Desk, role: ReadSignal<RoleOffer>, mutate: impl FnOnce(&
     let current = role.get_untracked();
     let mut spec = current.to_spec();
     mutate(&mut spec);
-    desk.save_synced_role(&current.handle, Some(spec));
+    sync::save_synced_role(desk, &current.handle, Some(spec));
 }
 
 fn matched_agent_offer<'a>(
@@ -81,8 +84,8 @@ fn canonical_option_key(option: Option<&AgentOption>, saved: Option<&str>) -> Sh
 /// Settings → Roles: unified `@role` sidecars synced across paired computers, with their
 /// preferred provider, access, context, hooks, and templates to add or restore.
 pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
-    desk.look_all_settings();
-    let roles = move || desk.synced_roles();
+    sync::look_all_settings(desk);
+    let roles = move || sync::synced_roles(desk);
     let expanded: Signal<Option<String>> = signal(None);
     let new_handle = signal(String::new());
     let new_label = signal(String::new());
@@ -115,7 +118,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
         };
         let title = move || role.with(|r| SharedString::from(format!("@{} \u{00b7} {}", r.handle, r.label)));
         let summary = move || {
-            let (agents, total_hosts) = desk.synced_agents();
+            let (agents, total_hosts) = sync::synced_agents(desk);
             role.with(|r| {
                 let matched = matched_agent_offer(&agents, r.agent.as_deref());
                 let agent = match r.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
@@ -177,7 +180,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     name: "Auto (another agent)".into(),
                     about: "Picks a different installed agent than the main session.".into(),
                 }];
-                let (list, total_hosts) = desk.synced_agents();
+                let (list, total_hosts) = sync::synced_agents(desk);
                 let current_id = role.with(|r| r.agent.clone());
                 let mut has_current = current_id.is_none();
                 for (offer, where_at) in list {
@@ -231,7 +234,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             );
 
             let pinned_model_option = move || {
-                let (agents, _) = desk.synced_agents();
+                let (agents, _) = sync::synced_agents(desk);
                 role.with(|r| {
                     matched_agent_offer(&agents, r.agent.as_deref())
                         .and_then(|(offer, _)| {
@@ -241,7 +244,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 })
             };
             let pinned_effort_option = move || {
-                let (agents, _) = desk.synced_agents();
+                let (agents, _) = sync::synced_agents(desk);
                 role.with(|r| {
                     matched_agent_offer(&agents, r.agent.as_deref())
                         .and_then(|(offer, _)| {
@@ -328,7 +331,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
 
             let unprobed_note = when(
                 move || {
-                    let (agents, _) = desk.synced_agents();
+                    let (agents, _) = sync::synced_agents(desk);
                     role.with(|r| {
                         r.agent.as_deref().is_some_and(|a| !a.trim().is_empty())
                             && r.model.is_none()
@@ -445,7 +448,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             let delete_btn = row_button("Delete role", true).on_press(move || {
                 let h = handle_key.get();
                 expanded.set(None);
-                desk.save_synced_role(&h, None);
+                sync::save_synced_role(desk, &h, None);
             });
 
             view()
@@ -505,7 +508,8 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             }
             let lbl = new_label.get_untracked().trim().to_owned();
             new_error.set(None);
-            desk.save_synced_role(
+            sync::save_synced_role(
+                desk,
                 &raw,
                 Some(RoleSpec {
                     label: lbl,
@@ -575,7 +579,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .pt_1()
-                    .child(row_button("Restore defaults", false).on_press(move || desk.restore_default_synced_roles())),
+                    .child(
+                        row_button("Restore defaults", false).on_press(move || sync::restore_default_synced_roles(desk)),
+                    ),
             )
     };
 

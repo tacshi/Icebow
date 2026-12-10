@@ -4,6 +4,7 @@ mod general;
 mod paired;
 mod plugins;
 mod roles;
+mod sync;
 mod welcome;
 mod workspace;
 

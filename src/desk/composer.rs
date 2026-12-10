@@ -334,6 +334,14 @@ pub(super) fn auto_pick_role_agent(available: &[alton_proto::AgentOffer], main_a
     ranked.into_iter().next().cloned()
 }
 
+/// Kind of attachment picker to open for the composer Line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachKind {
+    Files,
+    Folder,
+    Photos,
+}
+
 /// A file attached to go along with what is sent next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Along(pub PathBuf);
@@ -424,21 +432,8 @@ impl Desk {
         auto_pick_role_agent(&available, &main_agent).map(|agent| (agent, true))
     }
 
-    /// Leading `@role` currently typed in the draft (used to display the inline role switcher).
-    pub(crate) fn leading_role_in_draft(&self) -> Option<RoleOffer> {
-        let draft = self.draft().get();
-        let roles = self.current().roles();
-        let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
-        let handle = naming::leading_role(&draft, &handles)?.0.to_owned();
-        roles.into_iter().find(|r| r.handle == handle)
-    }
-
     pub(crate) fn along(&self) -> Vec<Along> {
         self.drafts.attached().into_iter().map(Along).collect()
-    }
-
-    pub(crate) fn has_along(&self) -> bool {
-        self.drafts.has_attached()
     }
 
     pub(crate) fn take_off(&self, key: &str) {
@@ -446,10 +441,6 @@ impl Desk {
             self.drafts.detach(&file);
             self.forget_pasted(&file);
         }
-    }
-
-    pub(crate) fn attach(&self, files: Vec<PathBuf>) {
-        self.drafts.attach(files);
     }
 
     fn forget_pasted(&self, file: &Path) {
@@ -486,7 +477,7 @@ impl Desk {
         let (desk, folder) = (*self, self.home.with(|home| home.join(PASTED)));
         let keeps = async move {
             match off_thread(move || keep_pasted(&folder, named)).await {
-                Some(Ok(files)) => desk.attach(files),
+                Some(Ok(files)) => desk.drafts.attach(files),
                 Some(Err(why)) => desk.current().say(why),
                 None => desk.current().say("What was added could not be kept to attach it."),
             }
@@ -498,7 +489,7 @@ impl Desk {
         let desk = *self;
         let chooses = async move {
             match pick_paths(asks.multiple(true).button_label("Attach")).await {
-                Ok(Some(files)) => desk.attach(files),
+                Ok(Some(files)) => desk.drafts.attach(files),
                 Ok(None) => {}
                 Err(why) => desk.current().say(format!("The file chooser could not open: {why}")),
             }
@@ -506,27 +497,25 @@ impl Desk {
         self.owner.run(|| drop(spawn(chooses)));
     }
 
-    pub(crate) fn choose_files(&self) {
-        self.choose(OpenDialog::files().title("Attach files"));
-    }
-
-    pub(crate) fn choose_folder(&self) {
-        self.choose(OpenDialog::folders().title("Attach folders"));
-    }
-
-    pub(crate) fn choose_photos(&self) {
-        let desk = *self;
-        let folder = self.home.with(|home| home.join(PASTED));
-        let taken = self.names_taken();
-        let look = self.prefs.look();
-        let chooses = async move {
-            match choose_gallery(folder, taken, look).await {
-                Ok(Some(files)) => desk.attach(files),
-                Ok(None) => {}
-                Err(why) => desk.current().say(why),
+    pub(crate) fn choose_attachment(&self, kind: AttachKind) {
+        match kind {
+            AttachKind::Files => self.choose(OpenDialog::files().title("Attach files")),
+            AttachKind::Folder => self.choose(OpenDialog::folders().title("Attach folders")),
+            AttachKind::Photos => {
+                let desk = *self;
+                let folder = self.home.with(|home| home.join(PASTED));
+                let taken = self.names_taken();
+                let look = self.prefs.look();
+                let chooses = async move {
+                    match choose_gallery(folder, taken, look).await {
+                        Ok(Some(files)) => desk.drafts.attach(files),
+                        Ok(None) => {}
+                        Err(why) => desk.current().say(why),
+                    }
+                };
+                self.owner.run(|| drop(spawn(chooses)));
             }
-        };
-        self.owner.run(|| drop(spawn(chooses)));
+        }
     }
 
     pub(crate) fn set_asked(&self, asked: Option<String>) {
@@ -547,7 +536,7 @@ impl Desk {
         {
             return items.into_iter().take(OFFERED).map(Offered::SourceItem).collect();
         }
-        let draft = self.draft().get();
+        let draft = self.drafts.draft().get();
         let asked = typed.to_lowercase();
         let roles = self
             .current()
@@ -582,7 +571,7 @@ impl Desk {
         sessions.sort_by_key(|listed| {
             let tier = session_offer_tier(&listed.session);
             let elsewhere = !asked.is_empty() && listed.host.place().home() != &current_home;
-            (tier, elsewhere, std::cmp::Reverse(listed.begun()))
+            (tier, elsewhere, std::cmp::Reverse(super::begun(&listed.session)))
         });
         let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
         let files = self.current().found(&typed).into_iter();
@@ -618,7 +607,7 @@ impl Desk {
 
     /// The computer name to qualify `offered` with when it runs on a different computer than the
     /// Line speaks to.
-    pub(crate) fn session_on(&self, offered: &Listed) -> Option<SharedString> {
+    fn session_on(&self, offered: &Listed) -> Option<SharedString> {
         let elsewhere = offered.host.place().home() != self.current().place().home();
         elsewhere.then(|| untracked(|| offered.host.called()))
     }
@@ -632,12 +621,12 @@ impl Desk {
 
     /// The draft with `named` written where its `@` asks for something, or at its end.
     fn write_in(&self, named: &str) {
-        let draft = self.draft().get_untracked();
-        self.draft().set(written_in(&draft, named));
+        let draft = self.drafts.draft().get_untracked();
+        self.drafts.draft().set(written_in(&draft, named));
     }
 
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
-        let draft = self.draft().get();
+        let draft = self.drafts.draft().get();
         let Some(asked) = command_asked(&draft).map(str::to_lowercase) else { return Vec::new() };
         let mut found: Vec<(u8, AgentCommand)> = self
             .current()
@@ -649,8 +638,8 @@ impl Desk {
         found.into_iter().map(|(_, command)| command).take(OFFERED).collect()
     }
 
-    pub(crate) fn use_command(&self, name: &str) {
-        self.draft().set(format!("/{name} "));
+    fn use_command(&self, name: &str) {
+        self.drafts.draft().set(format!("/{name} "));
     }
 
     pub(crate) fn offered(&self) -> usize {

@@ -76,9 +76,9 @@ impl Surface for ChangesSurface {
             min_width: 400.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || desk.opened_changes().is_some()),
+            available: computed(move || desk.stage().opened_changes().is_some()),
             badge: computed(move || {
-                let (host, shown) = desk.opened_changes()?;
+                let (host, shown) = desk.stage().opened_changes()?;
                 let count = host.session(&shown.session)?.changes?.files as usize;
                 (count > 0).then_some(SurfaceBadge::Count(count))
             }),
@@ -86,9 +86,9 @@ impl Surface for ChangesSurface {
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let files = move || -> SharedString {
-            let Some((host, shown)) = desk.opened_changes() else { return SharedString::default() };
+            let Some((host, shown)) = stage.opened_changes() else { return SharedString::default() };
             host.session(&shown.session)
                 .and_then(|session| session.changes)
                 .map(|changes| tray::files_in(&changes))
@@ -125,18 +125,18 @@ impl Surface for ChangesSurface {
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let places = move || {
-            let openers = desk.opened_changes().map(|(_, shown)| shown.openers).unwrap_or_default();
+            let openers = stage.opened_changes().map(|(_, shown)| shown.openers).unwrap_or_default();
             openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
         };
-        let chosen = move || desk.opened_changes().and_then(|(_, shown)| shown.opener).map(SharedString::from);
+        let chosen = move || stage.opened_changes().and_then(|(_, shown)| shown.opener).map(SharedString::from);
         Some(
             when(
                 move || !places().is_empty(),
                 move || {
                     open_in(places, chosen, move |opener: &SharedString| {
-                        if let Some((host, _)) = untracked(|| desk.opened_changes()) {
+                        if let Some((host, _)) = untracked(|| stage.opened_changes()) {
                             host.open_in(opener);
                         }
                     })
@@ -147,9 +147,9 @@ impl Surface for ChangesSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let current = computed(move || {
-            let (host, shown) = desk.opened_changes()?;
+            let (host, shown) = stage.opened_changes()?;
             Some((host.place().home().clone(), shown.session, host))
         });
         let identity = computed(move || current.get().map(|(home, session, _)| (home, session)));

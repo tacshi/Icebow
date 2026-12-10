@@ -26,7 +26,7 @@ pub(super) fn button(desk: Desk) -> impl IntoElement {
                 move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
             small_icon_button(Icon::Glance, name)
                 .style_when(move || desk.glancing(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .on_press(move || desk.glance())
+                .on_press(move || desk.set_glancing(!untracked(|| desk.glancing())))
         },
     )
 }
@@ -36,7 +36,7 @@ pub(super) fn toggle_side(desk: Desk) {
     if untracked(|| desk.glancing()) {
         glides();
     }
-    desk.toggle_side();
+    desk.set_side(None);
 }
 
 /// What the window's bar says while Glance shows: how many sessions work and need the person.
@@ -67,7 +67,7 @@ pub(super) fn over(desk: Desk, pane: impl IntoElement) -> View {
     let opened = computed(open);
     effect(move || {
         drop(opened.get());
-        untracked(|| desk.end_glance());
+        untracked(|| desk.set_glancing(false));
     });
     let none = ("Nothing at work", "Sessions that work or need you show here as tiles.");
     glance(move || desk.glancing(), pane, move || tiles.get(), open, move |key, spot| tile(desk, key, spot), none)

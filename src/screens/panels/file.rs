@@ -15,7 +15,8 @@ use nsh_core::{
 
 use crate::{
     desk::Desk,
-    host::OpenedFile,
+    host::{Host, OpenedFile},
+    prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Corner, Icon, Ink, STRONG, Type, corner, icon_of, ink, is_shell_language, label, note, reading_document,
@@ -148,14 +149,28 @@ fn after_quote(ctx: SurfaceContext) {
     }
 }
 
+/// Tooltip/label describing how a file on `host` will open on this desktop.
+fn remote_open_label(prefs: Prefs, host: Host) -> SharedString {
+    if !host.elsewhere() || !is_desktop() {
+        return "Open in editor".into();
+    }
+    let editor = prefs.remote_editor();
+    let has_ssh = host.host_id().and_then(|id| prefs.ssh_host(&id.0)).is_some();
+    let can_ssh = has_ssh && (editor != RemoteEditor::Custom || !prefs.custom_editor_uri().trim().is_empty());
+    match (editor, can_ssh) {
+        (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
+        (_, true) => format!("Open in {} (SSH)", prefs.remote_editor_name()).into(),
+    }
+}
+
 impl Surface for FileSurface {
     fn spec(&self) -> SurfaceSpec {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         SurfaceSpec {
             id: SurfaceId::file(),
             scope: SurfaceScope::Host,
             title: computed(move || {
-                desk.opened_file().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"))
+                stage.opened_file().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"))
             }),
             close_label: computed(|| SharedString::from("Close file")),
             icon: Icon::File,
@@ -163,14 +178,14 @@ impl Surface for FileSurface {
             min_width: 380.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || desk.opened_file().is_some()),
+            available: computed(move || stage.opened_file().is_some()),
             badge: computed(|| None),
         }
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
-        let open = move || desk.opened_file();
+        let stage = self.desk.stage();
+        let open = move || stage.opened_file();
         let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"));
         let subtitle = move || -> SharedString {
             let Some((host, open)) = open() else { return SharedString::default() };
@@ -209,7 +224,8 @@ impl Surface for FileSurface {
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
-        let open = move || desk.opened_file();
+        let stage = desk.stage();
+        let open = move || stage.opened_file();
         let copied = signal(false);
         let last_key = stored(String::new());
         effect(move || {
@@ -262,7 +278,9 @@ impl Surface for FileSurface {
             },
             move || {
                 small_icon_button(Icon::External, move || {
-                    open().map(|(host, _)| desk.remote_open_label(host)).unwrap_or_else(|| "Open in editor".into())
+                    open()
+                        .map(|(host, _)| remote_open_label(desk.prefs(), host))
+                        .unwrap_or_else(|| "Open in editor".into())
                 })
                 .on_press(move || {
                     if let Some((host, open)) = untracked(open) {
@@ -290,8 +308,8 @@ impl Surface for FileSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let desk = self.desk;
-        let open = move || desk.opened_file();
+        let stage = self.desk.stage();
+        let open = move || stage.opened_file();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
         let waits = when(move || open().is_some_and(|(_, open)| open.loaded.is_none()), || waiting("Opening\u{2026}"));
         let content = when(

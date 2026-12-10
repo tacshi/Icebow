@@ -46,17 +46,18 @@ impl GitHubSurface {
 
 impl Surface for GitHubSurface {
     fn spec(&self) -> SurfaceSpec {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         SurfaceSpec {
             id: SurfaceId::github(),
             scope: SurfaceScope::Host,
             title: computed(move || {
-                desk.opened_github_item()
+                stage
+                    .opened_github_item()
                     .map(|item| stage_surface_title(item.kind, item.number))
                     .unwrap_or_else(|| SharedString::from("Pull request"))
             }),
             close_label: computed(move || {
-                if desk.opened_github_item().is_some_and(|item| item.kind == GitHubKind::Issue) {
+                if stage.opened_github_item().is_some_and(|item| item.kind == GitHubKind::Issue) {
                     SharedString::from("Close issue")
                 } else {
                     SharedString::from("Close pull request")
@@ -67,15 +68,15 @@ impl Surface for GitHubSurface {
             min_width: 400.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || desk.opened_github_item().is_some()),
+            available: computed(move || stage.opened_github_item().is_some()),
             badge: computed(|| None),
         }
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let current = computed(move || {
-            let item = desk.opened_github_item()?;
+            let item = stage.opened_github_item()?;
             let repo = project_repo_slug(item.host, &item.project);
             let proj = project_name(item.host, &item.project);
             let (detail, loading) =
@@ -135,10 +136,10 @@ impl Surface for GitHubSurface {
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let open = self.open;
         let url = computed(move || {
-            let item = desk.opened_github_item()?;
+            let item = stage.opened_github_item()?;
             let repo = project_repo_slug(item.host, &item.project);
             if let Some(detail) = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number)) {
                 let url = match detail {
@@ -156,7 +157,7 @@ impl Surface for GitHubSurface {
             None
         });
         let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || {
-            if let Some(item) = untracked(|| desk.opened_github_item()) {
+            if let Some(item) = untracked(|| stage.opened_github_item()) {
                 fetch_detail(item.host, item.project, item.kind, item.number);
             }
         });
@@ -173,8 +174,8 @@ impl Surface for GitHubSurface {
             },
         );
         let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into()).on_press(move || {
-            if let Some(item) = untracked(|| desk.opened_github_item()) {
-                desk.close_opened_github_item();
+            if let Some(item) = untracked(|| stage.opened_github_item()) {
+                stage.close_opened_github_item();
                 open.open_item(item.host, item.project, item.kind, item.number);
             }
         });
@@ -191,8 +192,8 @@ impl Surface for GitHubSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let desk = self.desk;
-        let item = computed(move || desk.opened_github_item());
+        let stage = self.desk.stage();
+        let item = computed(move || stage.opened_github_item());
         let detail = computed(move || {
             let item = item.get()?;
             let repo = project_repo_slug(item.host, &item.project);

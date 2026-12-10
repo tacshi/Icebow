@@ -7,6 +7,7 @@ use alton_proto::{Call, Permissions, Project, ProjectId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use super::sync;
 use crate::{
     desk::Desk,
     host::Host,
@@ -52,10 +53,10 @@ pub(super) fn per_computer(desk: Desk, open: Open, part: fn(Host, Open) -> AnyEl
 
 pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
     when(
-        move || !desk.offline_computers().is_empty(),
+        move || !sync::offline_computers(desk).is_empty(),
         move || {
             let text = move || {
-                let names = desk.offline_computers();
+                let names = sync::offline_computers(desk);
                 let joined = match names.as_slice() {
                     [] => return SharedString::default(),
                     [one] => format!("Changes will sync to {one} when it reconnects."),
@@ -76,15 +77,15 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
 /// off or reword from any device; their own words, synced everywhere and followed by each
 /// computer's AGENTS.md; and how Alton works, which stays in Alton's words.
 pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
-    desk.look_all_settings();
-    let pieces = move || desk.synced_instructions();
+    sync::look_all_settings(desk);
+    let pieces = move || sync::synced_instructions(desk);
     let kind =
         move |changeable: bool| move || pieces().into_iter().filter(|piece| piece.changeable == changeable).collect();
-    let own = move || SharedString::from(desk.synced_own_words());
-    let keep = move |id: &str, words: String| desk.set_synced_instruction_words(id, words);
-    let switch = move |id: &str, off: bool| desk.set_synced_instruction_off(id, off);
-    let delete = move |id: &str| desk.set_synced_instruction_deleted(id, true);
-    let restore = move |id: &str| desk.set_synced_instruction_deleted(id, false);
+    let own = move || SharedString::from(sync::synced_own_words(desk));
+    let keep = move |id: &str, words: String| sync::set_synced_instruction_words(desk, id, words);
+    let switch = move |id: &str, off: bool| sync::set_synced_instruction_off(desk, id, off);
+    let delete = move |id: &str| sync::set_synced_instruction_deleted(desk, id, true);
+    let restore = move |id: &str| sync::set_synced_instruction_deleted(desk, id, false);
     let says = move || {
         let words: usize = pieces()
             .iter()
@@ -129,7 +130,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
             own,
             SharedString::default,
             "Anything every agent here should know, such as \u{201c}Answer in French.\u{201d}",
-            move |words| desk.set_synced_own_words(words),
+            move |words| sync::set_synced_own_words(desk, words),
         );
         view()
             .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))

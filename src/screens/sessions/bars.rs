@@ -282,7 +282,7 @@ impl Bars {
             SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
         };
         let toggle =
-            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.toggle_side());
+            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
         let title = move || match away(desk) {
             away if !away.is_empty() => BarTitle::plain(away),
             _ => desk.current().shown_session().as_ref().map(bar_title).unwrap_or_default(),

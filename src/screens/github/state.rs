@@ -204,7 +204,7 @@ impl Open {
     }
 
     fn open_in_stage(self, host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
-        self.desk.open_github_item_in_stage(host, project, kind, number);
+        self.desk.stage().open_github_item_in_stage(host, project, kind, number);
     }
 }
 

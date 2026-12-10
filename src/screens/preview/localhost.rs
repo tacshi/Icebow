@@ -316,7 +316,7 @@ fn warn_allow_tunnels(host: Host) {
 
 fn open_in_stage_or_browser(desk: Option<Desk>, host: Host, session: Option<SessionId>, url: &str) {
     if let Some(desk) = desk {
-        match desk.open_preview_in_stage(host, session, url, true, None) {
+        match desk.stage().open_preview_in_stage(host, session, url, true, None) {
             Ok(_) => return,
             Err(why) => {
                 if host.elsewhere() && !host.settings().is_some_and(|s| s.allow_tunnels) {

@@ -89,10 +89,10 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
     let revise = when(saying, move || {
         button(Variant::Primary, Size::Sm, "Revise the plan").on_press(move || {
             host.revise();
-            desk.close_opened_plan();
+            desk.stage().close_opened_plan();
         })
     });
-    let choices = requests::plan_buttons(host, session, request, saying, move || desk.close_opened_plan());
+    let choices = requests::plan_buttons(host, session, request, saying, move || desk.stage().close_opened_plan());
     let row = view().flex_row().flex_wrap().gap_2().child(revise).children(choices);
     let foot = view()
         .w_full()
@@ -111,12 +111,13 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
 
 impl Surface for PlanSurface {
     fn spec(&self) -> SurfaceSpec {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         SurfaceSpec {
             id: SurfaceId::plan(),
             scope: SurfaceScope::Host,
             title: computed(move || {
-                desk.opened_plan()
+                stage
+                    .opened_plan()
                     .map(|(_, reviewed)| SharedString::from(plan_name(&reviewed.plan)))
                     .unwrap_or_else(|| SharedString::from("Plan"))
             }),
@@ -126,9 +127,10 @@ impl Surface for PlanSurface {
             min_width: 380.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || desk.opened_plan().is_some()),
+            available: computed(move || stage.opened_plan().is_some()),
             badge: computed(move || {
-                desk.opened_plan()
+                stage
+                    .opened_plan()
                     .is_some_and(|(_, reviewed)| reviewed.asks.is_some())
                     .then_some(SurfaceBadge::Attention)
             }),
@@ -136,8 +138,8 @@ impl Surface for PlanSurface {
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
-        let open = move || desk.opened_plan();
+        let stage = self.desk.stage();
+        let open = move || stage.opened_plan();
         let awaiting = move || open().is_some_and(|(_, reviewed)| reviewed.asks.is_some());
         let name = move || -> SharedString {
             open()
@@ -178,8 +180,8 @@ impl Surface for PlanSurface {
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
-        let open = move || desk.opened_plan();
+        let stage = self.desk.stage();
+        let open = move || stage.opened_plan();
         let copied = signal(false);
         let last_plan = stored(SharedString::default());
         effect(move || {
@@ -211,9 +213,10 @@ impl Surface for PlanSurface {
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
         let desk = self.desk;
+        let stage = desk.stage();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
         let current = computed(move || {
-            let (host, reviewed) = desk.opened_plan()?;
+            let (host, reviewed) = stage.opened_plan()?;
             let key = (
                 host.place().home().clone(),
                 reviewed.session.clone(),

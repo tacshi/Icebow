@@ -79,7 +79,7 @@ pub(in crate::screens) fn plan_buttons(
 fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let plan = stored(SharedString::from(request.plan.clone().unwrap_or_default()));
     let open = stored(session.clone());
-    let tile = plan_tile(move || plan.get(), move || desk.open_plan_in_stage(host, &open.get()));
+    let tile = plan_tile(move || plan.get(), move || desk.stage().open_plan_in_stage(host, &open.get()));
     let choices = plan_buttons(host, &session, &request, || false, || {});
     let means = vec!["Or say below what to change in it, and it plans again.".into()];
     asking_card(SharedString::from(request.title), tile, place, choices, means)

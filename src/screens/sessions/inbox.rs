@@ -8,7 +8,7 @@ use alton_proto::{Call, CiState, PrOffer, SessionId, SessionState, SessionSummar
 use nsh_core::prelude::*;
 
 use crate::{
-    desk::{Desk, Folds, Listed},
+    desk::{Desk, Listed, begun as session_begun},
     host::Host,
     timeline::{self, brief},
     ui::{
@@ -43,7 +43,7 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let begun = move |holds: Holds| {
         move || {
             let mut all = held(holds)();
-            all.sort_by_key(|listed| std::cmp::Reverse(listed.begun()));
+            all.sort_by_key(|listed| std::cmp::Reverse(session_begun(&listed.session)));
             all
         }
     };
@@ -54,7 +54,7 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let done: Holds = |_, listed| in_done(&listed.session);
     let settled: Holds = |_, listed| in_settled(&listed.session);
     let settled_shown: Holds = |desk, listed| {
-        let open = desk.unfolded(Folds::Settled) || listed.host.is_open(&listed.session.id);
+        let open = desk.settled_open().get() || listed.host.is_open(&listed.session.id);
         in_settled(&listed.session) && open
     };
     let show_all_done = signal(false);
@@ -113,12 +113,12 @@ pub(super) fn inbox(desk: Desk) -> (impl IntoElement, impl IntoElement) {
     let folds = view().gap_3().child(when(
         move || count(settled)() > 0,
         move || {
-            let open = move || desk.unfolded(Folds::Settled);
+            let open = move || desk.settled_open().get();
             fold(
                 "Settled",
                 count(settled),
                 open,
-                move || desk.fold(Folds::Settled),
+                move || desk.settled_open().update(|open| *open = !*open),
                 capped_rows(settled_shown, show_all_settled),
             )
         },
@@ -210,7 +210,7 @@ fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>
             let muted = desk.is_muted(&host, &session.id);
             let can_beside = crate::ui::panes()
                 && !(desk.current() == host && host.is_open(&session.id))
-                && !desk.is_beside(&host, &session.id);
+                && !desk.stage().is_beside(&host, &session.id);
             let mut items = Vec::new();
             if can_beside {
                 items.push(SwipeAct {
@@ -218,7 +218,7 @@ fn listed(desk: Desk, host: Host, id: SessionId, open_row: Signal<Option<String>
                     label: "Beside",
                     glyph: Icon::SideBySide,
                     tone: SwipeTone::Neutral,
-                    on_press: Rc::new(move || desk.open_beside(&host, &id())),
+                    on_press: Rc::new(move || desk.stage().open_beside(untracked(|| desk.current()), &host, &id())),
                 });
             }
             items.push(SwipeAct {
@@ -261,7 +261,7 @@ pub(super) fn acted_on(
     let act = move |key: &'static str| {
         let session = id();
         match key {
-            BESIDE => desk.open_beside(&host, &session),
+            BESIDE => desk.stage().open_beside(untracked(|| desk.current()), &host, &session),
             PIN => host.command(Call::Pin { session, pinned: true }),
             UNPIN => host.command(Call::Pin { session, pinned: false }),
             SETTLE => host.command(Call::Settle { session }),
@@ -280,7 +280,7 @@ pub(super) fn acted_on(
             let muted = desk.is_muted(&host, &session.id);
             let can_beside = crate::ui::panes()
                 && !(desk.current() == host && host.is_open(&session.id))
-                && !desk.is_beside(&host, &session.id);
+                && !desk.stage().is_beside(&host, &session.id);
             acts(&session, muted, can_beside)
         },
         act,
@@ -390,7 +390,7 @@ pub(super) fn face(
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
             muted,
             pinned: session.pinned,
-            beside: desk.is_beside(&host, &session.id),
+            beside: desk.stage().is_beside(&host, &session.id),
         }
     }
 }

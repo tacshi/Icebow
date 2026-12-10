@@ -123,7 +123,7 @@ impl Known {
     /// The computer called `on`, or the words' own.
     fn on(&self, on: Option<&str>) -> Option<Host> {
         match (on, &self.said_in) {
-            (Some(on), _) => self.desk.host_called(on),
+            (Some(on), _) => self.desk.hosts().into_iter().find(|host| host.answers_to(on)),
             (None, Some((host, _))) => Some(*host),
             (None, None) => Some(self.desk.current()),
         }
@@ -132,7 +132,7 @@ impl Known {
 
 impl Mentions for Known {
     fn computers(&self) -> Vec<SharedString> {
-        self.desk.computers()
+        self.desk.hosts().iter().flat_map(|host| [host.computer_name(), host.called()]).collect()
     }
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
@@ -148,7 +148,7 @@ impl Mentions for Known {
         if let Some(host) = self.on(on) {
             let target = SessionId(id.to_owned());
             if panes() && untracked(|| self.desk.current().open_session().is_some()) {
-                self.desk.open_beside(&host, &target);
+                self.desk.stage().open_beside(untracked(|| self.desk.current()), &host, &target);
             } else {
                 self.desk.open(host.place().home(), &target);
             }
@@ -353,11 +353,11 @@ fn opened_feed_live(
             Some(RoleCardStatus {
                 state: shown_state(&summary),
                 says: SharedString::from(summary.says),
-                viewing: desk.is_beside(&host, child),
+                viewing: desk.stage().is_beside(&host, child),
                 read_only: summary.role.as_ref().is_none_or(|role| role.access == alton_proto::RoleAccess::ReadOnly),
             })
         }),
-        open: Rc::new(move |child: &SessionId| desk.open_beside(&host, child)),
+        open: Rc::new(move |child: &SessionId| desk.stage().open_beside(untracked(|| desk.current()), &host, child)),
         ran_since: Rc::new(move |handle: &str, at: u64| {
             let parent = id();
             let ran = |summary: &SessionSummary| {
@@ -424,7 +424,7 @@ fn opened_feed_live(
             move |all, first| host.show_pictures(all, first, Some(id())),
             move |going: Going| {
                 if let Going::File(path) = going {
-                    desk.open_file_in_stage(host, &id(), path.as_ref());
+                    desk.stage().open_file_in_stage(host, &id(), path.as_ref());
                     return;
                 }
                 if let Going::Canvas { producer, id: canvas_id } = going {
@@ -448,7 +448,7 @@ fn opened_feed_live(
                 }
             },
             move |command| host.run(&id(), command),
-            move |plan| desk.read_plan_in_stage(host, &id(), plan),
+            move |plan| desk.stage().read_plan_in_stage(host, &id(), plan),
         ))
         .child(stopped)
         .child(failover_offer)
@@ -457,7 +457,8 @@ fn opened_feed_live(
         .child(pr_offer)
         .child(pr_watch_offer)
         .child(queued(host, id, live));
-    let hide_latest = move || quoting.active() || (!in_stage && desk.quotes().with(|quotes| !quotes.is_empty()));
+    let hide_latest =
+        move || quoting.active() || (!in_stage && desk.drafts().quotes().with(|quotes| !quotes.is_empty()));
     if in_stage {
         following_in_stage(unfolded(detail), sent, live, hide_latest).into_element()
     } else {
@@ -523,7 +524,7 @@ pub(super) fn open_session_link(
             } else if browser && host.elsewhere() && is_desktop() {
                 desk.open_remote_path(host, &session, url, None, None);
             } else {
-                desk.open_file_in_stage(host, &session, url);
+                desk.stage().open_file_in_stage(host, &session, url);
             }
             return true;
         }

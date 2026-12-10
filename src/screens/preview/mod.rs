@@ -899,14 +899,15 @@ impl PreviewSurface {
 
 impl Surface for PreviewSurface {
     fn spec(&self) -> SurfaceSpec {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let page_title = self.page_title;
         let title = computed(move || {
             let t = page_title.get();
             if !t.trim().is_empty() {
                 return SharedString::from(t);
             }
-            desk.opened_preview()
+            stage
+                .opened_preview()
                 .map(|p| SharedString::from(display_url_for_bar(&p.logical_url)))
                 .unwrap_or_else(|| SharedString::from("Preview"))
         });
@@ -921,13 +922,13 @@ impl Surface for PreviewSurface {
             min_width: 360.0,
             can_split_bottom: false,
             keep_alive: true,
-            available: computed(move || desk.opened_preview().is_some()),
+            available: computed(move || stage.opened_preview().is_some()),
             badge: computed(|| None),
         }
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let web_ref = self.web_ref;
         let can_go_back = self.can_go_back;
         let can_go_forward = self.can_go_forward;
@@ -937,12 +938,12 @@ impl Surface for PreviewSurface {
         let error_msg = self.error_msg;
 
         let submit_bar = move || {
-            let Some(open) = desk.opened_preview() else { return };
+            let Some(open) = stage.opened_preview() else { return };
             let typed = bar_text.get_untracked();
             match resolve_bar_input(&typed, &open.logical_url) {
                 Some(next_url) => {
                     error_msg.set(None);
-                    if let Err(why) = desk.open_preview_in_stage(open.host, open.session, &next_url, true, None) {
+                    if let Err(why) = stage.open_preview_in_stage(open.host, open.session, &next_url, true, None) {
                         error_msg.set(Some(why));
                     }
                 }
@@ -995,7 +996,7 @@ impl Surface for PreviewSurface {
             .on_change(move |text: &str| bar_text.set(text.to_owned()))
             .on_key_press(move |key: &str| {
                 if key == "Escape" {
-                    if let Some(open) = desk.opened_preview() {
+                    if let Some(open) = stage.opened_preview() {
                         bar_text.set(display_url_for_bar(&open.logical_url));
                     }
                     bar_ref.blur();
@@ -1004,7 +1005,7 @@ impl Surface for PreviewSurface {
             .on_focus(move || bar_focused.set(true))
             .on_blur(move || {
                 bar_focused.set(false);
-                if let Some(open) = desk.opened_preview() {
+                if let Some(open) = stage.opened_preview() {
                     bar_text.set(display_url_for_bar(&open.logical_url));
                 }
             })
@@ -1026,7 +1027,7 @@ impl Surface for PreviewSurface {
     }
 
     fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let web_ref = self.web_ref;
         let picking = self.picking;
         let error_count = self.error_count;
@@ -1087,7 +1088,7 @@ impl Surface for PreviewSurface {
                     })
                     .test_id("preview-errors-badge")
                     .on_press(move || {
-                        let Some(open) = desk.opened_preview() else { return };
+                        let Some(open) = stage.opened_preview() else { return };
                         let Some(session) = open.session.clone().or_else(|| open.host.open_session().map(|s| s.id))
                         else {
                             return;
@@ -1127,7 +1128,7 @@ impl Surface for PreviewSurface {
         let external_btn = small_icon_button(Icon::External, || SharedString::from("Open in system browser"))
             .test_id("preview-open-external")
             .on_press(move || {
-                if let Some(open) = desk.opened_preview()
+                if let Some(open) = stage.opened_preview()
                     && logical_from_nav(&open.load_url, open.remote_port, open.local_port).is_some()
                 {
                     drop(open_url(open.load_url));
@@ -1147,7 +1148,7 @@ impl Surface for PreviewSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let desk = self.desk;
+        let stage = self.desk.stage();
         let web_ref = self.web_ref;
         let target_url = self.target_url;
         let bar_text = self.bar_text;
@@ -1161,11 +1162,11 @@ impl Surface for PreviewSurface {
         let error_msg = self.error_msg;
         let pending_reload_reply = self.pending_reload_reply;
 
-        // Track nonce changes from Desk so opening a new URL updates `target_url` (or reloads
+        // Track nonce changes from Stage so opening a new URL updates `target_url` (or reloads
         // when the exact same URL is requested again) without fighting in-page navigation.
         let last_nonce = stored(RefCell::new(0u64));
         effect(move || {
-            let Some(open) = desk.opened_preview() else {
+            let Some(open) = stage.opened_preview() else {
                 last_nonce.with(|n| *n.borrow_mut() = 0);
                 picking.set(false);
                 error_count.set(0);
@@ -1203,7 +1204,7 @@ impl Surface for PreviewSurface {
         // including after reconnects.
         let reported = stored(RefCell::new(Option::<(Host, String)>::None));
         effect(move || {
-            let open = desk.opened_preview();
+            let open = stage.opened_preview();
             let connected = open.as_ref().is_some_and(|o| o.host.connected());
             untracked(|| {
                 let next = open.filter(|_| connected).map(|o| (o.host, o.logical_url));
@@ -1227,7 +1228,7 @@ impl Surface for PreviewSurface {
         // Handle host-initiated DOM inspection, console read, and action commands on the mounted WebView.
         let seen_seq = stored(RefCell::new(HashMap::<PathBuf, u64>::new()));
         effect(move || {
-            let Some(open) = desk.opened_preview() else {
+            let Some(open) = stage.opened_preview() else {
                 return;
             };
             let host = open.host;
@@ -1299,7 +1300,7 @@ impl Surface for PreviewSurface {
             }
         });
 
-        let has_preview = computed(move || desk.opened_preview().is_some());
+        let has_preview = computed(move || stage.opened_preview().is_some());
 
         view()
             .flex_1()
@@ -1348,13 +1349,13 @@ impl Surface for PreviewSurface {
                             error_count.set(0);
                             if !nav.url.is_empty()
                                 && nav.url != "about:blank"
-                                && let Some(open) = desk.opened_preview()
+                                && let Some(open) = stage.opened_preview()
                                 && logical_from_nav(&nav.url, open.remote_port, open.local_port).is_none()
                             {
                                 web_ref.stop_loading();
                                 loading.set(false);
                                 error_msg.set(Some("Blocked navigation outside the allowed preview origin.".to_owned()));
-                                desk.update_preview_navigation(open.logical_url, "about:blank".to_owned());
+                                stage.update_preview_navigation(open.logical_url, "about:blank".to_owned());
                                 target_url.set("about:blank".to_owned());
                             }
                         })
@@ -1367,21 +1368,21 @@ impl Surface for PreviewSurface {
                             }
                             if !nav.url.is_empty()
                                 && nav.url != "about:blank"
-                                && let Some(open) = desk.opened_preview()
+                                && let Some(open) = stage.opened_preview()
                             {
                                 if let Some(logical) = logical_from_nav(&nav.url, open.remote_port, open.local_port) {
                                     if !bar_focused.get_untracked() {
                                         bar_text.set(display_url_for_bar(&logical));
                                     }
                                     if logical != open.logical_url || nav.url != open.load_url {
-                                        desk.update_preview_navigation(logical, nav.url.clone());
+                                        stage.update_preview_navigation(logical, nav.url.clone());
                                     }
                                 } else {
                                     web_ref.stop_loading();
                                     loading.set(false);
                                     error_msg
                                         .set(Some("Blocked navigation outside the allowed preview origin.".to_owned()));
-                                    desk.update_preview_navigation(open.logical_url, "about:blank".to_owned());
+                                    stage.update_preview_navigation(open.logical_url, "about:blank".to_owned());
                                     target_url.set("about:blank".to_owned());
                                 }
                             }
@@ -1395,12 +1396,12 @@ impl Surface for PreviewSurface {
                                 page_title.set(nav.title.clone());
                             }
                             untracked(|| {
-                                let open_req = desk.take_pending_preview_open_request();
+                                let open_req = stage.take_pending_preview_open_request();
                                 let reload_req = pending_reload_reply.with(|cell| cell.borrow_mut().take());
                                 if open_req.is_none() && reload_req.is_none() {
                                     return;
                                 }
-                                let Some(open) = desk.opened_preview() else { return };
+                                let Some(open) = stage.opened_preview() else { return };
                                 let host = open.host;
                                 let remote_port = open.remote_port;
                                 let local_port = open.local_port;
@@ -1439,8 +1440,8 @@ impl Surface for PreviewSurface {
                             let text = msg.to_owned();
                             error_msg.set(Some(text.clone()));
                             untracked(|| {
-                                if let Some(req_id) = desk.take_pending_preview_open_request()
-                                    && let Some(open) = desk.opened_preview()
+                                if let Some(req_id) = stage.take_pending_preview_open_request()
+                                    && let Some(open) = stage.opened_preview()
                                 {
                                     open.host.reply_preview(req_id, false, json!(text.clone()));
                                 }
@@ -1456,8 +1457,8 @@ impl Surface for PreviewSurface {
                             let text = format!("WebView unavailable: {msg}");
                             error_msg.set(Some(text.clone()));
                             untracked(|| {
-                                if let Some(req_id) = desk.take_pending_preview_open_request()
-                                    && let Some(open) = desk.opened_preview()
+                                if let Some(req_id) = stage.take_pending_preview_open_request()
+                                    && let Some(open) = stage.opened_preview()
                                 {
                                     open.host.reply_preview(req_id, false, json!(text));
                                 }
@@ -1479,7 +1480,7 @@ impl Surface for PreviewSurface {
                                 }
                                 Some("picked") => {
                                     picking.set(false);
-                                    if let Some(open) = desk.opened_preview()
+                                    if let Some(open) = stage.opened_preview()
                                         && let Some(session) =
                                             open.session.clone().or_else(|| open.host.open_session().map(|s| s.id))
                                     {
@@ -1524,7 +1525,7 @@ pub(crate) fn sync_preview(desk: Desk) {
                     if should_handle {
                         untracked(|| {
                             let open_stage = focus == PreviewFocus::Auto;
-                            if let Err(why) = desk.open_preview_in_stage(
+                            if let Err(why) = desk.stage().open_preview_in_stage(
                                 host,
                                 Some(entry.session),
                                 &url,
