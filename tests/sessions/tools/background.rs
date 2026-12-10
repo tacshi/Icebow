@@ -1,7 +1,7 @@
 //! What an agent leaves running in the background: the chip under the Line while it runs, its
 //! details and Stop, what is said once it ends, and the to-dos left meanwhile.
 
-use super::*;
+use crate::*;
 
 /// How long what runs has run, beside its name in the chip.
 const HOW_LONG: &str = "id:in-background >> text:/^· \\d/";

@@ -1,4 +1,4 @@
-use super::*;
+use crate::*;
 
 #[test]
 fn preview_surface_opens_from_command_palette_and_closes_cleanly() -> Result<(), String> {

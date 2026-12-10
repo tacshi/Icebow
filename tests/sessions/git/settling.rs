@@ -1,4 +1,4 @@
-use super::*;
+use crate::*;
 
 const TIDY: &str = "id:inbox >> text:/^Tidy the notes$/";
 

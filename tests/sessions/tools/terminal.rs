@@ -1,4 +1,4 @@
-use super::*;
+use crate::*;
 
 #[test]
 fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal_away() -> Result<(), String> {
@@ -198,7 +198,7 @@ fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_termina
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    super::github::on_github(&bench, "overlay-repo", false);
+    crate::git::github::on_github(&bench, "overlay-repo", false);
     app.wait_for("id:open-github")?;
     app.type_text(LINE, "draft")?;
     app.wait_for("text:/^draft$/")?;
@@ -433,7 +433,7 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
 fn on_a_phone_the_terminal_keeps_the_latest_line_above_the_keyboard_and_scrolls_to_it_on_input() -> Result<(), String> {
     let bench = Bench::new("phone-terminal-keyboard");
     let _host = bench.host(5);
-    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../../nsh.json")));
     config.viewport = Size::new(Points(393.0), Points(852.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;

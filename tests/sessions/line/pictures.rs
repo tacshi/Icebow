@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::*;
+use crate::*;
 
 #[test]
 fn pictures_and_files_pasted_into_the_line_go_with_what_is_said() -> Result<(), String> {

@@ -1,7 +1,7 @@
 //! What follows a push a turn made: the offer to watch its CI, or to open a pull request for its
 //! branch, and the checks followed after.
 
-use super::*;
+use crate::*;
 
 const NEEDS_YOU: &str = "id:inbox >> text:/^Needs you$/";
 

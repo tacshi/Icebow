@@ -1,4 +1,4 @@
-use super::*;
+use crate::*;
 
 #[test]
 fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), String> {

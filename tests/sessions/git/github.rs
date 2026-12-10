@@ -5,14 +5,14 @@ use std::sync::{Arc, Mutex};
 
 use nsh_core::{MountItem, animation::AnimationProp};
 
-use super::*;
+use crate::*;
 
 /// The GitHub view, over the sessions.
 const VIEW: &str = "id:result";
 
 /// Adds `code/<name>`, a repository whose `origin` is on GitHub, as a project; `fake_gh` lists an
 /// open pull request for it when `pulls`.
-pub(super) fn on_github(bench: &Bench, name: &str, pulls: bool) {
+pub(crate) fn on_github(bench: &Bench, name: &str, pulls: bool) {
     let folder = bench.home.join("code").join(name);
     std::fs::create_dir_all(&folder).unwrap();
     git(&folder, &["init", "--quiet"]);
