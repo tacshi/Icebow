@@ -286,17 +286,55 @@ fn write_peer_loopback_atomically(home: &Path, kept: &Loopback) -> Result<()> {
     carrier::write_private(&file, &bytes)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PeerBridgeReq {
+    Control { peer: HostId },
+    Tcp { peer: HostId, port: u16 },
+    Probe { peer: HostId, port: u16 },
+}
+
+impl PeerBridgeReq {
+    fn parse(raw: &str) -> Self {
+        if let Some(rest) = raw.strip_prefix("tcp:")
+            && let Some((p, host)) = rest.split_once(':')
+            && let Ok(port) = p.parse::<u16>()
+            && !host.is_empty()
+        {
+            return Self::Tcp { peer: HostId(host.to_owned()), port };
+        }
+        if let Some(rest) = raw.strip_prefix("probe:")
+            && let Some((p, host)) = rest.split_once(':')
+            && let Ok(port) = p.parse::<u16>()
+            && !host.is_empty()
+        {
+            return Self::Probe { peer: HostId(host.to_owned()), port };
+        }
+        Self::Control { peer: HostId(raw.to_owned()) }
+    }
+}
+
+pub(crate) enum PeerBridgeOpened {
+    Stream(iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+    Probe(u8),
+}
+
 /// Spawns an authenticated local-only peer bridge in `home` so a local UI client dialing
 /// `<home>/hosts/<peer>` can multiplex over an already-established reverse/peer QUIC connection
 /// held by the local `altond` daemon when `peer`'s inbound relay or firewall is unreachable.
-pub(crate) fn spawn_peer_bridge<F, Fut>(home: &Path, mut stop_rx: tokio::sync::watch::Receiver<bool>, open_peer: F)
-where
-    F: Fn(HostId) -> Fut + Send + Sync + 'static,
-    Fut:
-        std::future::Future<Output = Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>> + Send + 'static,
+pub(crate) fn spawn_peer_bridge<A, F, Fut>(
+    home: &Path,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+    allows_pid: A,
+    open_peer: F,
+) where
+    A: Fn(u32) -> bool + Send + Sync + 'static,
+    F: Fn(PeerBridgeReq) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<PeerBridgeOpened>> + Send + 'static,
 {
     let home = home.to_path_buf();
+    let allows_pid = std::sync::Arc::new(allows_pid);
     let open_peer = std::sync::Arc::new(open_peer);
+    let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
     #[cfg(unix)]
     if Local::of_this_machine() == Local::Socket {
         use std::os::unix::fs::PermissionsExt;
@@ -325,8 +363,16 @@ where
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             continue;
                         };
+                        let peer_pid = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|p| u32::try_from(p).ok());
+                        if peer_pid.is_some_and(|pid| !allows_pid(pid)) {
+                            continue;
+                        }
+                        let Ok(permit) = limit.clone().try_acquire_owned() else {
+                            continue;
+                        };
                         let open_peer = open_peer.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             let (mut r, mut w) = stream.into_split();
                             handle_peer_bridge_client(&mut r, &mut w, open_peer).await;
                         });
@@ -366,8 +412,12 @@ where
                         tokio::time::sleep(Duration::from_millis(50)).await;
                         continue;
                     };
+                    let Ok(permit) = limit.clone().try_acquire_owned() else {
+                        continue;
+                    };
                     let (open_peer, secret) = (open_peer.clone(), secret.clone());
                     tokio::spawn(async move {
+                        let _permit = permit;
                         let mut said = vec![0; secret.len()];
                         let heard = tokio::time::timeout(SAYS_SECRET, stream.read_exact(&mut said)).await;
                         if !matches!(heard, Ok(Ok(_))) || !same(&said, secret.as_bytes()) {
@@ -390,42 +440,117 @@ async fn handle_peer_bridge_client<R, W, F, Fut>(read: &mut R, write: &mut W, op
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
-    F: Fn(HostId) -> Fut + Send + Sync + 'static,
-    Fut:
-        std::future::Future<Output = Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>> + Send + 'static,
+    F: Fn(PeerBridgeReq) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<PeerBridgeOpened>> + Send + 'static,
 {
     let Ok(Ok(len)) = tokio::time::timeout(SAYS_SECRET, read.read_u16()).await else { return };
-    if len == 0 || len > 256 {
+    if len == 0 || len > 320 {
         return;
     }
     let mut raw = vec![0u8; len as usize];
     if !matches!(tokio::time::timeout(SAYS_SECRET, read.read_exact(&mut raw)).await, Ok(Ok(_))) {
         return;
     }
-    let Ok(host_str) = String::from_utf8(raw) else { return };
-    let Some((mut quic_send, mut quic_recv)) = open_peer(HostId(host_str)).await else {
-        let _ = write.write_all(&[0]).await;
-        return;
-    };
-    if write.write_all(&[1]).await.is_err() {
-        return;
+    let Ok(req_str) = String::from_utf8(raw) else { return };
+    match open_peer(PeerBridgeReq::parse(&req_str)).await {
+        Some(PeerBridgeOpened::Stream(mut quic_send, mut quic_recv)) => {
+            if write.write_all(&[1]).await.is_err() {
+                return;
+            }
+            let mut local_io = tokio::io::join(read, write);
+            let mut quic_io = tokio::io::join(&mut quic_recv, &mut quic_send);
+            let _ = tokio::io::copy_bidirectional(&mut local_io, &mut quic_io).await;
+            let _ = quic_send.finish();
+        }
+        Some(PeerBridgeOpened::Probe(code)) => {
+            let _ = write.write_all(&[1, code]).await;
+            let _ = write.flush().await;
+        }
+        None => {
+            let _ = write.write_all(&[0]).await;
+        }
     }
-    let mut local_io = tokio::io::join(read, write);
-    let mut quic_io = tokio::io::join(&mut quic_recv, &mut quic_send);
-    let _ = tokio::io::copy_bidirectional(&mut local_io, &mut quic_io).await;
-    let _ = quic_send.finish();
+}
+
+fn root_home_of_peer_home(peer_home: &Path) -> Option<&Path> {
+    let hosts_dir = peer_home.parent()?;
+    if hosts_dir.file_name().and_then(|n| n.to_str()) != Some("hosts") {
+        return None;
+    }
+    hosts_dir.parent()
+}
+
+async fn connect_peer_bridge_async(root_home: &Path, header: &str) -> Option<(Hears, Says)> {
+    let header_bytes = header.as_bytes();
+    let len = u16::try_from(header_bytes.len()).ok()?;
+
+    #[cfg(unix)]
+    if let Ok(mut stream) = tokio::net::UnixStream::connect(peer_bridge_socket(root_home)).await {
+        tokio::time::timeout(SAYS_SECRET, stream.write_all(&len.to_be_bytes())).await.ok()?.ok()?;
+        tokio::time::timeout(SAYS_SECRET, stream.write_all(header_bytes)).await.ok()?.ok()?;
+        let mut status = [0u8; 1];
+        tokio::time::timeout(SAYS_SECRET, stream.read_exact(&mut status)).await.ok()?.ok()?;
+        if status[0] != 1 {
+            return None;
+        }
+        let (r, w) = stream.into_split();
+        return Some((Box::new(r), Box::new(w)));
+    }
+
+    let kept: Loopback = serde_json::from_slice(&std::fs::read(peer_bridge_loopback(root_home)).ok()?).ok()?;
+    let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, kept.port));
+    let mut stream = tokio::time::timeout(LOCAL_CONNECT_WAIT, tokio::net::TcpStream::connect(addr)).await.ok()?.ok()?;
+    tokio::time::timeout(SAYS_SECRET, stream.write_all(kept.secret.as_bytes())).await.ok()?.ok()?;
+    let mut taken = [0u8; 1];
+    tokio::time::timeout(SAYS_SECRET, stream.read_exact(&mut taken)).await.ok()?.ok()?;
+    if taken[0] != 1 {
+        return None;
+    }
+    tokio::time::timeout(SAYS_SECRET, stream.write_all(&len.to_be_bytes())).await.ok()?.ok()?;
+    tokio::time::timeout(SAYS_SECRET, stream.write_all(header_bytes)).await.ok()?.ok()?;
+    let mut status = [0u8; 1];
+    tokio::time::timeout(SAYS_SECRET, stream.read_exact(&mut status)).await.ok()?.ok()?;
+    if status[0] != 1 {
+        return None;
+    }
+    let (r, w) = stream.into_split();
+    Some((Box::new(r), Box::new(w)))
+}
+
+pub(crate) async fn open_bridged_tcp(peer_home: &Path, target: &HostId, port: u16) -> Option<(Hears, Says)> {
+    let root_home = root_home_of_peer_home(peer_home)?;
+    let header = format!("tcp:{port}:{}", target.0);
+    connect_peer_bridge_async(root_home, &header).await
+}
+
+pub(crate) async fn probe_bridged_port(peer_home: &Path, target: &HostId, port: u16) -> crate::doors::PortProbe {
+    use crate::doors::PortProbe;
+    let Some(root_home) = root_home_of_peer_home(peer_home) else {
+        return PortProbe::Unavailable;
+    };
+    let header = format!("probe:{port}:{}", target.0);
+    let Some((mut read, _write)) = connect_peer_bridge_async(root_home, &header).await else {
+        return PortProbe::Unavailable;
+    };
+    let mut code = [0u8; 1];
+    match tokio::time::timeout(SAYS_SECRET, read.read_exact(&mut code)).await {
+        Ok(Ok(_)) => match code[0] {
+            carrier::PROBE_OPEN => PortProbe::Open,
+            carrier::PROBE_CLOSED => PortProbe::Closed,
+            carrier::PROBE_DENIED => PortProbe::Denied,
+            _ => PortProbe::Unavailable,
+        },
+        _ => PortProbe::Unavailable,
+    }
 }
 
 /// Attempts to open a control [`Line`] to `target` via the local machine's running `altond`
 /// bidirectional peer connection when `peer_home` is `<alton_home>/hosts/<peer>`.
 pub(crate) fn reach_peer_via_local_daemon(peer_home: &Path, target: &HostId) -> Option<Line> {
-    let hosts_dir = peer_home.parent()?;
-    if hosts_dir.file_name().and_then(|n| n.to_str()) != Some("hosts") {
-        return None;
-    }
-    let root_home = hosts_dir.parent()?;
+    let root_home = root_home_of_peer_home(peer_home)?;
     let host_bytes = target.0.as_bytes();
     let len = u16::try_from(host_bytes.len()).ok()?;
+    let way = Some(crate::doors::Way::bridged(peer_home.to_path_buf(), target.clone()));
 
     #[cfg(unix)]
     if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(peer_bridge_socket(root_home)) {
@@ -445,7 +570,7 @@ pub(crate) fn reach_peer_via_local_daemon(peer_home: &Path, target: &HostId) -> 
             read: Box::new(stream),
             write: Box::new(write),
             hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
-            way: None,
+            way,
         });
     }
 
@@ -474,7 +599,7 @@ pub(crate) fn reach_peer_via_local_daemon(peer_home: &Path, target: &HostId) -> 
         read: Box::new(stream),
         write: Box::new(write),
         hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
-        way: None,
+        way,
     })
 }
 

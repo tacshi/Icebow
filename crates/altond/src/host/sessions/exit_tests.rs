@@ -229,11 +229,7 @@ async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
         what: None,
         details: Vec::new(),
         plan: None,
-        choices: vec![alton_proto::Choice {
-            id: "yes".into(),
-            name: "Yes".into(),
-            kind: ChoiceKind::AllowOnce,
-        }],
+        choices: vec![alton_proto::Choice { id: "yes".into(), name: "Yes".into(), kind: ChoiceKind::AllowOnce }],
         questions: Vec::new(),
         errand: None,
     };

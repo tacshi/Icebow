@@ -1,14 +1,21 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
-use alton_proto::{Cells, Ran, Saying, SessionId, Shell};
+use alton_proto::{Cells, Choice, ChoiceKind, Ran, Request, Saying, SessionId, Shell};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::{Sessions, first_repository};
 use crate::{host::shared::Screen, machine::terminals::run};
+
+static DEV_SERVER_APPROVALS: AtomicU64 = AtomicU64::new(1);
+const DEV_SERVER_APPROVAL_WAIT: u64 = 60;
 
 impl Sessions {
     pub(in crate::host) async fn run(
@@ -67,7 +74,7 @@ impl Sessions {
 
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host) async fn start_dev_server(
-        &self,
+        self: &Arc<Self>,
         session: &SessionId,
         command: String,
         name: Option<String>,
@@ -77,6 +84,55 @@ impl Sessions {
         wait: u64,
     ) -> Result<Value> {
         let dir = self.dev_server_folder(session, folder.as_deref())?;
+        let roots = self.folders(session)?;
+        let planning = self.is_session_planning(session);
+        let safe_under_guardian =
+            !planning && self.setup.guardian() && crate::agent::is_safe_dev_server_command(&command, &roots);
+        if !safe_under_guardian {
+            let req_id = format!("dev-{}", DEV_SERVER_APPROVALS.fetch_add(1, Ordering::Relaxed));
+            let label = name.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("dev server");
+            let request = Request {
+                id: req_id.clone(),
+                title: format!("Start {label}?"),
+                what: Some(format!("{}\n\nFolder: {}", command.trim(), dir.display())),
+                choices: vec![
+                    Choice { id: "allow".into(), name: "Start server".into(), kind: ChoiceKind::AllowOnce },
+                    Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
+                ],
+                plan: None,
+                questions: Vec::new(),
+                details: Vec::new(),
+                errand: None,
+            };
+            struct OnDrop<F: FnOnce()>(Option<F>);
+            impl<F: FnOnce()> Drop for OnDrop<F> {
+                fn drop(&mut self) {
+                    if let Some(f) = self.0.take() {
+                        f();
+                    }
+                }
+            }
+            let expire_id = req_id.clone();
+            let pending = OnDrop(Some(|| {
+                let _ = self.expire_approval(session, &expire_id);
+            }));
+            let mut answered = self.raise(session, request)?;
+            let choice = match tokio::time::timeout(Duration::from_secs(DEV_SERVER_APPROVAL_WAIT), &mut answered).await
+            {
+                Ok(Ok(choice)) => choice,
+                Ok(Err(_)) => bail!("Dev server approval was cancelled."),
+                Err(_) => {
+                    if self.expire_approval(session, &req_id)? {
+                        bail!("Dev server approval expired after {DEV_SERVER_APPROVAL_WAIT}s.");
+                    }
+                    answered.await.context("Dev server approval was cancelled.")?
+                }
+            };
+            drop(pending);
+            if choice != "allow" {
+                bail!("The person declined starting `{}`.", command.trim());
+            }
+        }
         let started =
             self.terminals.start_dev_server(session.clone(), dir, command, name, port, ready_pattern, wait).await?;
         let status = if started.shell.ended.is_some() {

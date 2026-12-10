@@ -1,20 +1,87 @@
 import readline from 'node:readline';
 
+function sendFrame(frame) {
+  process.stdout.write(`${JSON.stringify(frame)}\n`);
+}
+
+if (process.argv.includes('--acp')) {
+  let acpSeq = 1;
+  const acpRl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  acpRl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let frame;
+    try {
+      frame = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (!frame.method || frame.id === undefined) return;
+    if (frame.method === 'initialize') {
+      sendFrame({
+        jsonrpc: '2.0',
+        id: frame.id,
+        result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'Ops Runner', version: '0.1.0' },
+          agentCapabilities: { promptCapabilities: { image: false } },
+          authMethods: [],
+        },
+      });
+    } else if (frame.method === 'session/new' || frame.method === 'session/load' || frame.method === 'session/resume') {
+      const sessionId = frame.params?.sessionId || `ops-${acpSeq++}`;
+      sendFrame({ jsonrpc: '2.0', id: frame.id, result: { sessionId } });
+    } else if (frame.method === 'session/prompt') {
+      const sessionId = frame.params?.sessionId || 'ops-1';
+      const textParts = Array.isArray(frame.params?.prompt)
+        ? frame.params.prompt.filter((p) => p?.type === 'text').map((p) => p.text || '')
+        : [];
+      const summary = textParts.join('\n').trim().slice(0, 240) || 'heartbeat check';
+      sendFrame({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `Ops Runner acknowledged: ${summary}` },
+          },
+        },
+      });
+      sendFrame({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } });
+    } else if (frame.method === 'session/set_config_option' || frame.method === 'session/set_mode' || frame.method === 'session/set_model') {
+      sendFrame({ jsonrpc: '2.0', id: frame.id, result: {} });
+    } else {
+      sendFrame({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: { code: -32601, message: `Method not supported: ${frame.method}` },
+      });
+    }
+  });
+} else {
+  runPluginServer();
+}
+
+function runPluginServer() {
 let nextRpcId = 1;
 const pending = new Map();
+let storageChain = Promise.resolve();
 let currentConfig = {
   target_agent: 'ops-runner',
   wake_on_degraded: false,
 };
 
+function withStorageLock(fn) {
+  const next = storageChain.then(fn, fn);
+  storageChain = next.catch(() => {});
+  return next;
+}
+
 const rl = readline.createInterface({
   input: process.stdin,
   crlfDelay: Infinity,
 });
-
-function sendFrame(frame) {
-  process.stdout.write(`${JSON.stringify(frame)}\n`);
-}
 
 function hostCall(method, params = {}) {
   return new Promise((resolve, reject) => {
@@ -69,7 +136,11 @@ async function reportQuotaSnapshot(remainingPct) {
   return { agent, pct };
 }
 
-async function recordEntry({ status, summary, remaining_pct, session, post_card, wake_session }) {
+function recordEntry(opts) {
+  return withStorageLock(() => recordEntryLocked(opts));
+}
+
+async function recordEntryLocked({ status, summary, remaining_pct, session, post_card, wake_session }) {
   const history = await loadHistory();
   const pct = typeof remaining_pct === 'number'
     ? Math.max(0, Math.min(100, Math.round(remaining_pct)))
@@ -195,9 +266,11 @@ async function handleRequest(method, params = {}) {
         return { budget_pct: snap.pct, agent: snap.agent, state };
       }
       if (sub === 'clear_history') {
-        await hostCall('storage.set', { key: 'history', value: [] });
-        await syncCanvas({ history: [] });
-        return { cleared: true };
+        return withStorageLock(async () => {
+          await hostCall('storage.set', { key: 'history', value: [] });
+          await syncCanvas({ history: [] });
+          return { cleared: true };
+        });
       }
       throw new Error(`Unknown RPC method \`${sub}\`.`);
     }
@@ -242,3 +315,4 @@ rl.on('line', async (line) => {
     }
   }
 });
+}

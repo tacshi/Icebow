@@ -352,14 +352,17 @@ fn most_arguments() -> usize {
 }
 
 fn udid(arguments: &[u8]) -> Option<String> {
-    let count = i32::from_ne_bytes(arguments.get(..4)?.try_into().ok()?);
+    let count = usize::try_from(i32::from_ne_bytes(arguments.get(..4)?.try_into().ok()?)).ok()?;
     if count < 2 {
         return None;
     }
-    let mut words = arguments[4..].split(|byte| *byte == 0).filter(|word| !word.is_empty());
-    let bootstrap = std::str::from_utf8(words.nth(2)?).ok()?;
-    let (_, inside) = bootstrap.split_once(DEVICES)?;
-    inside.split('/').next().filter(|udid| !udid.is_empty()).map(str::to_owned)
+    // KERN_PROCARGS2 stores `[argc: i32, exec_path\0, padding\0*, argv[0]\0, ..., argv[argc-1]\0, envp...]`.
+    // Bounding to `1 + count` non-empty NUL-delimited strings guarantees we inspect only `argv` and never `envp`.
+    arguments[4..].split(|byte| *byte == 0).filter(|word| !word.is_empty()).take(1 + count).skip(2).find_map(|word| {
+        let arg = std::str::from_utf8(word).ok()?;
+        let (_, inside) = arg.split_once(DEVICES)?;
+        inside.split('/').next().filter(|udid| !udid.is_empty()).map(str::to_owned)
+    })
 }
 
 fn bitmap(raw: &[u8]) -> Result<Rgb> {

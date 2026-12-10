@@ -359,6 +359,9 @@ pub(in crate::screens) fn open_host_localhost_url(
         drop(open_url(url));
         return true;
     }
+    if use_context::<crate::prefs::Prefs>().is_some_and(|prefs| !prefs.preview_tunnels()) {
+        return false;
+    }
     let Some((remote_port, rest)) = parse_localhost_url(url) else {
         return false;
     };

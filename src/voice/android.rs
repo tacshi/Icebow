@@ -170,7 +170,10 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
             &[JValue::Object(&context)],
         )
         .and_then(|v| v.z())
-        .unwrap_or(false);
+        .unwrap_or_else(|_| {
+            let _ = env.exception_clear();
+            false
+        });
     if !available {
         return Err("Speech recognition is not available on this device.".to_owned());
     }
@@ -220,6 +223,7 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
     {
         let _ = put_string_extra(env, &intent, EXTRA_CALLING_PACKAGE, pkg_str.to_str().unwrap_or_default());
     }
+    let _ = env.exception_clear();
 
     if let Ok(mut slot) = ACTIVE.lock() {
         *slot = Some(Active { generation, recognizer: recognizer.clone(), _listener: listener, tx });
@@ -320,6 +324,12 @@ fn handle_listener(
 }
 
 fn first_result(env: &mut JNIEnv<'_>, args: &JObjectArray<'_>) -> Option<String> {
+    let out = first_result_inner(env, args);
+    let _ = env.exception_clear();
+    out
+}
+
+fn first_result_inner(env: &mut JNIEnv<'_>, args: &JObjectArray<'_>) -> Option<String> {
     let bundle = env.get_object_array_element(args, 0).ok()?;
     if bundle.is_null() {
         return None;
@@ -335,10 +345,9 @@ fn first_result(env: &mut JNIEnv<'_>, args: &JObjectArray<'_>) -> Option<String>
         .and_then(|v| v.l())
         .ok()?;
     if list.is_null() {
-        let _ = env.exception_clear();
         return None;
     }
-    let size = env.call_method(&list, "size", "()I", &[]).and_then(|v| v.i()).unwrap_or(0);
+    let size = env.call_method(&list, "size", "()I", &[]).and_then(|v| v.i()).ok()?;
     if size <= 0 {
         return None;
     }
@@ -346,9 +355,7 @@ fn first_result(env: &mut JNIEnv<'_>, args: &JObjectArray<'_>) -> Option<String>
     if first.is_null() {
         return None;
     }
-    let text = env.get_string(&JString::from(first)).ok().map(String::from);
-    let _ = env.exception_clear();
-    text
+    env.get_string(&JString::from(first)).ok().map(String::from)
 }
 
 fn put_string_extra(env: &mut JNIEnv<'_>, intent: &JObject<'_>, key: &str, value: &str) -> JniResult<()> {

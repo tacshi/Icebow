@@ -106,7 +106,7 @@ pub struct CanvasShareResult {
 pub const CANVAS_OFFLINE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
     style-src 'unsafe-inline'; img-src data: blob:; \
     font-src data:; media-src data: blob:; \
-    connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
+    connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
 
 /// Base reset CSS shared by live Canvases and exported standalone HTML snapshots.
 pub const CANVAS_BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(--alton-bg);color:var(--alton-fg);\
@@ -304,8 +304,9 @@ pub fn build_standalone_canvas_html(raw_html: &str, title: &str, state: &Value, 
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
     const out = (base && typeof base === 'object' && !Array.isArray(base)) ? Object.assign({{}}, base) : {{}};
     for (const k of Object.keys(patch)) {{
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (patch[k] === null) delete out[k];
-      else out[k] = merge(out[k], patch[k]);
+      else out[k] = merge(Object.prototype.hasOwnProperty.call(out, k) ? out[k] : undefined, patch[k]);
     }}
     return out;
   }}
@@ -349,11 +350,18 @@ pub fn valid_canvas_slug(slug: &str) -> bool {
         && slug.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
 }
 
+fn is_poisoned_json_key(key: &str) -> bool {
+    matches!(key, "__proto__" | "constructor" | "prototype")
+}
+
 /// Applies JSON merge-patch semantics (RFC 7396) to merge `patch` into `target`.
 pub fn merge_json_state(target: &mut Value, patch: Value) {
     match (target, patch) {
         (Value::Object(base), Value::Object(updates)) => {
             for (key, value) in updates {
+                if is_poisoned_json_key(&key) {
+                    continue;
+                }
                 if value.is_null() {
                     base.remove(&key);
                 } else {
@@ -361,7 +369,12 @@ pub fn merge_json_state(target: &mut Value, patch: Value) {
                 }
             }
         }
-        (slot, replacement) => *slot = replacement,
+        (slot, mut replacement) => {
+            if let Value::Object(ref mut map) = replacement {
+                map.retain(|k, _| !is_poisoned_json_key(k));
+            }
+            *slot = replacement;
+        }
     }
 }
 
@@ -383,10 +396,19 @@ mod tests {
     }
 
     #[test]
-    fn json_state_merge_patch_updates_and_removes_keys() {
+    fn json_state_merge_patch_updates_removes_and_filters_poisoned_keys() {
         let mut state = json!({ "a": 1, "b": { "x": 10, "y": 20 }, "c": "keep" });
-        merge_json_state(&mut state, json!({ "b": { "y": null, "z": 30 }, "d": true }));
+        merge_json_state(
+            &mut state,
+            json!({
+                "b": { "y": null, "z": 30, "__proto__": { "polluted": true } },
+                "d": true,
+                "constructor": "bad",
+                "prototype": "bad"
+            }),
+        );
         assert_eq!(state, json!({ "a": 1, "b": { "x": 10, "z": 30 }, "c": "keep", "d": true }));
+        assert!(CANVAS_OFFLINE_CSP.contains("form-action 'none';"));
     }
 
     #[test]

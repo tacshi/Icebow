@@ -47,7 +47,7 @@ fn heard(least: Duration, longest: Duration, quiet: Duration) -> Vec<super::Said
         }
         match heard.recv_timeout(left) {
             Ok(ServiceEvent::ServiceResolved(service)) => {
-                let said = ["id", "at"].into_iter().filter_map(|key| {
+                let said = ["id", "at", "pair"].into_iter().filter_map(|key| {
                     service.get_property_val_str(key).map(|value| (key.to_owned(), value.to_owned()))
                 });
                 found.push(said.collect());

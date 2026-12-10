@@ -293,7 +293,11 @@ impl ContextUsage {
     pub fn format_tokens(tokens: u64) -> String {
         if tokens >= 1_000_000 {
             let tenths = (tokens + 50_000) / 100_000;
-            if tenths % 10 == 0 { format!("{}M", tenths / 10) } else { format!("{}.{}M", tenths / 10, tenths % 10) }
+            if tenths.is_multiple_of(10) {
+                format!("{}M", tenths / 10)
+            } else {
+                format!("{}.{}M", tenths / 10, tenths % 10)
+            }
         } else if tokens >= 1_000 {
             let rounded = (tokens + 500) / 1_000;
             format!("{rounded}k")

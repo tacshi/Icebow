@@ -4,7 +4,7 @@ use std::{
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -44,11 +44,16 @@ fn named(before: &str) -> String {
     format!("{before}.{}.local", super::SERVICE)
 }
 
+const REG_PENDING: u8 = 0;
+const REG_OK: u8 = 1;
+const REG_ERR: u8 = 2;
+const REG_ABANDONED: u8 = 3;
+
 struct RegisterOp {
     record: *mut DNS_SERVICE_INSTANCE,
     request: UnsafeCell<DNS_SERVICE_REGISTER_REQUEST>,
     cancel: UnsafeCell<DNS_SERVICE_CANCEL>,
-    abandoned: AtomicBool,
+    state: AtomicU8,
     done: mpsc::Sender<u32>,
 }
 
@@ -69,15 +74,19 @@ unsafe extern "system" fn registered(status: u32, context: *const c_void, _recor
         return;
     }
     let op = unsafe { Arc::from_raw(context as *const RegisterOp) };
-    if op.abandoned.load(Ordering::Acquire) {
-        if status == 0 {
-            deregister_and_free(op.record, false);
-        } else {
-            unsafe { DnsServiceFreeInstance(op.record) };
+    let next = if status == 0 { REG_OK } else { REG_ERR };
+    match op.state.compare_exchange(REG_PENDING, next, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            let _ = op.done.send(status);
         }
-        return;
+        Err(_) => {
+            if status == 0 {
+                deregister_and_free(op.record, false);
+            } else {
+                unsafe { DnsServiceFreeInstance(op.record) };
+            }
+        }
     }
-    let _ = op.done.send(status);
 }
 
 unsafe extern "system" fn deregistered(_status: u32, context: *const c_void, _record: *const DNS_SERVICE_INSTANCE) {
@@ -180,7 +189,7 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
             unicastEnabled: 0,
         }),
         cancel: UnsafeCell::new(DNS_SERVICE_CANCEL::default()),
-        abandoned: AtomicBool::new(false),
+        state: AtomicU8::new(REG_PENDING),
         done: done_tx,
     });
     let raw = Arc::into_raw(op.clone()) as *mut c_void;
@@ -202,8 +211,17 @@ pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option
             None
         }
         Err(_) => {
-            op.abandoned.store(true, Ordering::Release);
-            let _ = unsafe { DnsServiceRegisterCancel(op.cancel.get()) };
+            match op.state.compare_exchange(REG_PENDING, REG_ABANDONED, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    let _ = unsafe { DnsServiceRegisterCancel(op.cancel.get()) };
+                }
+                Err(REG_OK) => {
+                    deregister_and_free(record, false);
+                }
+                Err(_) => {
+                    unsafe { DnsServiceFreeInstance(record) };
+                }
+            }
             None
         }
     }

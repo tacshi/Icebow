@@ -25,7 +25,7 @@ use super::{
     sandbox::{self, SandboxPaths},
     subprocess::{
         HostContext, MAX_STDERR_LINE_BYTES, MAX_STDOUT_LINE_BYTES, PgidRegistry, RpcCallError,
-        configure_clean_child_env, read_bounded_line, register_pgid, unregister_pgid,
+        configure_clean_child_env, read_bounded_line, register_pgid, scrub_secret_values, unregister_pgid,
     },
 };
 use crate::machine::terminals::job::Tree;
@@ -34,6 +34,19 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_INIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcCallError>>>>;
+
+struct PendingMcpGuard<'a> {
+    pending: &'a PendingMap,
+    id: Option<u64>,
+}
+
+impl Drop for PendingMcpGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        }
+    }
+}
 
 /// Supervises a standard stdio MCP server (`initialize` -> `tools/list` -> `tools/call`).
 pub(super) struct McpBridgeProcess {
@@ -113,6 +126,7 @@ impl McpBridgeProcess {
 
         let err_plugin = ctx.plugin_id.clone();
         let err_scope = ctx.scope.clone();
+        let err_secrets = ctx.secrets.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
             let mut buf = Vec::with_capacity(512);
@@ -123,8 +137,9 @@ impl McpBridgeProcess {
                 let text = String::from_utf8_lossy(&buf);
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    crate::host_log!("mcp-plugin {err_plugin}: {trimmed}");
-                    err_scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(trimmed.to_owned());
+                    let scrubbed = scrub_secret_values(trimmed, &err_secrets, &err_plugin);
+                    crate::host_log!("mcp-plugin {err_plugin}: {scrubbed}");
+                    err_scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(scrubbed);
                 }
             }
         });
@@ -308,6 +323,7 @@ impl McpBridgeProcess {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(id, tx);
+        let mut req_guard = PendingMcpGuard { pending: &self.pending, id: Some(id) };
 
         let payload = json!({
             "jsonrpc": "2.0",
@@ -316,25 +332,30 @@ impl McpBridgeProcess {
             "params": params,
         });
         if self.stdin_tx.send(format!("{payload}\n")).is_err() {
-            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
             return Err(RpcCallError::Transport(format!("Could not write to MCP plugin `{}` stdin.", self.plugin_id)));
         }
 
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok(val))) => Ok(val),
-            Ok(Ok(Err(rpc_err))) => Err(rpc_err),
-            Ok(Err(_)) => Err(RpcCallError::Transport(format!(
-                "MCP plugin `{}` closed connection while answering `{method}`.",
-                self.plugin_id
-            ))),
-            Err(_) => {
-                self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            Ok(Ok(Ok(val))) => {
+                req_guard.id = None;
+                Ok(val)
+            }
+            Ok(Ok(Err(rpc_err))) => {
+                req_guard.id = None;
+                Err(rpc_err)
+            }
+            Ok(Err(_)) => {
+                req_guard.id = None;
                 Err(RpcCallError::Transport(format!(
-                    "MCP plugin `{}` timed out after {}ms on `{method}`.",
-                    self.plugin_id,
-                    timeout.as_millis()
+                    "MCP plugin `{}` closed connection while answering `{method}`.",
+                    self.plugin_id
                 )))
             }
+            Err(_) => Err(RpcCallError::Transport(format!(
+                "MCP plugin `{}` timed out after {}ms on `{method}`.",
+                self.plugin_id,
+                timeout.as_millis()
+            ))),
         }
     }
 

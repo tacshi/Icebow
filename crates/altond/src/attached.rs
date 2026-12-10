@@ -163,9 +163,24 @@ pub(crate) fn keep_shown(
     let stem = stem.map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| plain(stem));
     let stem = stem.unwrap_or_else(|| "Picture".to_owned());
     let named = |n: usize| if n == 1 { format!("{stem}.{ending}") } else { format!("{stem} {n}.{ending}") };
-    let name = (1..).map(named).find(|name| !folder.join(name).exists()).unwrap_or_default();
-    std::fs::write(folder.join(&name), bytes)?;
-    Ok(Some(HandedFile { name, bytes: bytes.len() as u64, at: SHOWN.to_owned(), place: String::new() }))
+    for n in 1..=10_000 {
+        let candidate = named(n);
+        let dest = folder.join(&candidate);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                return Ok(Some(HandedFile {
+                    name: candidate,
+                    bytes: bytes.len() as u64,
+                    at: SHOWN.to_owned(),
+                    place: String::new(),
+                }));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    bail!("Too many shown images named `{stem}.{ending}` in {}", folder.display())
 }
 
 const MOST_SHOWN: u64 = 16 * 1024 * 1024;

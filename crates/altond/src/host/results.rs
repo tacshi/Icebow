@@ -67,18 +67,55 @@ fn parse_line_fragment(frag: &str) -> Option<(u32, u32)> {
 /// Directories outside a session's project folders that agents legitimately write user-facing
 /// artifacts into (such as Antigravity's `brain/` walkthroughs and plans, Claude's plans, and
 /// this session's handed/received folders).
+#[cfg(test)]
 pub(super) fn extra_readable_roots(alton_home: &Path, user_home: Option<&Path>, session: &SessionId) -> Vec<PathBuf> {
+    extra_readable_roots_scoped(alton_home, user_home, session, None)
+}
+
+pub(super) fn extra_readable_roots_scoped(
+    alton_home: &Path,
+    user_home: Option<&Path>,
+    session: &SessionId,
+    agent_session: Option<&str>,
+) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    let safe_conv = agent_session.map(str::trim).filter(|id| {
+        !id.is_empty()
+            && *id != "."
+            && *id != ".."
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    });
     if let Some(home) = user_home {
-        roots.push(home.join(".gemini").join("antigravity-cli").join("brain"));
-        roots.push(home.join(".gemini").join("antigravity").join("brain"));
+        for brain in [
+            home.join(".gemini").join("antigravity-cli").join("brain"),
+            home.join(".gemini").join("antigravity").join("brain"),
+        ] {
+            match safe_conv {
+                Some(conv) => {
+                    let scoped = brain.join(conv);
+                    if scoped.is_dir() {
+                        roots.push(scoped);
+                    }
+                }
+                None => roots.push(brain),
+            }
+        }
         roots.push(home.join(".claude").join("plans"));
     }
     if attached::valid_session(session) {
         roots.push(alton_home.join("handed").join(&session.0));
         roots.push(alton_home.join("received").join(&session.0));
+        roots.push(alton_home.join("shown").join(&session.0));
     }
     roots
+}
+
+pub(super) fn session_attached_roots(alton_home: &Path, attached_files: &[HandedFile]) -> Vec<PathBuf> {
+    attached_files
+        .iter()
+        .filter(|file| file.at.len() == 16 && file.at.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|file| alton_home.join("attached").join(&file.at))
+        .collect()
 }
 
 struct ReadableFile {
@@ -533,9 +570,13 @@ impl Results {
             bail!("A file opens on the computer its session runs on.")
         }
         let editor = self.editor(screen).context("This computer has no editor Alton opens files in.")?;
-        let folders = self.store().folders(session)?;
+        let (folders, agent_session) = {
+            let store = self.store();
+            (store.folders(session)?, store.agent_session(session).ok().flatten())
+        };
         let user_home = crate::projects::home_dir();
-        let extra = extra_readable_roots(self.shared.home(), user_home.as_deref(), session);
+        let extra =
+            extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
         let ReadableFile { folder, file, lines } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
             .context("That file cannot be opened from this session.")?;
         editor.open(&folder, &[(file, lines.map(|(start, _)| start))])
@@ -547,9 +588,17 @@ impl Results {
         if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
             bail!("That session is no longer on this host.")
         }
-        let folders = self.store().folders(session)?;
+        let (folders, agent_session, attached_files) = {
+            let store = self.store();
+            (
+                store.folders(session)?,
+                store.agent_session(session).ok().flatten(),
+                store.attached(session).unwrap_or_default(),
+            )
+        };
         let user_home = crate::projects::home_dir();
-        let extra = extra_readable_roots(self.shared.home(), user_home.as_deref(), session);
+        let extra =
+            extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
         let ReadableFile { file, lines, .. } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
             .context("That file is not available to display from this session.")?;
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
@@ -583,8 +632,7 @@ impl Results {
         let text = if markdown {
             let mut roots = folders;
             roots.extend(extra);
-            roots.push(self.shared.home().join("attached"));
-            roots.push(std::env::temp_dir());
+            roots.extend(session_attached_roots(self.shared.home(), &attached_files));
             attached::keep_pictures_in(self.shared.home(), session, file.parent(), &roots, &text)
         } else {
             text

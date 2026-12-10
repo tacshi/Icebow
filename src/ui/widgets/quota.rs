@@ -1546,7 +1546,7 @@ mod tests {
             .size
             .height
             .0;
-        assert!(before_h >= 30.0 && before_h <= 36.0, "expected sleek desktop ticket stub height, got {before_h}");
+        assert!((30.0..=36.0).contains(&before_h), "expected sleek desktop ticket stub height, got {before_h}");
 
         app.press("Use").unwrap();
         assert!(used.lock().unwrap().is_empty(), "first tap should only reveal confirmation");

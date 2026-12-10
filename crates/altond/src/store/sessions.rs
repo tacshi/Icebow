@@ -785,19 +785,65 @@ fn query_session_turns(db: &Connection, id: i64) -> Result<u64> {
 }
 
 fn query_turn_said(db: &Connection, id: i64, turn: u64) -> Result<String> {
+    let opening: String =
+        db.query_row("SELECT coalesce(asked, title) FROM sessions WHERE id = ?1", [id], |row| row.get(0))?;
     if turn <= 1 {
-        return Ok(db.query_row("SELECT title FROM sessions WHERE id = ?1", [id], |row| row.get(0))?);
+        return Ok(opening);
     }
-    let mut all = db.prepare("SELECT body FROM items WHERE session_id = ?1 ORDER BY seq")?;
-    let said = all.query_map([id], |row| row.get::<_, String>(0))?.filter_map(extract_said_text).nth(turn as usize - 2);
-    Ok(said.unwrap_or_default())
-}
-
-fn extract_said_text(body: rusqlite::Result<String>) -> Option<String> {
-    match serde_json::from_str::<Item>(&body.ok()?).ok()? {
-        Item::Said { text, .. } => Some(text),
-        _ => None,
+    let live = as_it_stands(query_items_after(db, id, None)?);
+    let mut by_turn: HashMap<u64, Vec<String>> = HashMap::from([(1, vec![opening])]);
+    let mut current_turn = 1_u64;
+    let mut turn_answered = false;
+    let mut last_unanswered_turn: Option<u64> = None;
+    for timed in live {
+        match timed.item {
+            Item::Message { turn: msg_turn, .. } => {
+                if let Some(prev) = last_unanswered_turn.take()
+                    && prev != msg_turn
+                    && !by_turn.contains_key(&msg_turn)
+                    && let Some(said) = by_turn.remove(&prev)
+                {
+                    by_turn.insert(msg_turn, said);
+                }
+                current_turn = current_turn.max(msg_turn);
+                turn_answered = true;
+            }
+            Item::Compacted { .. } => {
+                last_unanswered_turn = None;
+                current_turn = current_turn.saturating_add(1);
+                turn_answered = true;
+            }
+            Item::Said { delivery, text, .. } => {
+                let target_turn = match delivery {
+                    Some(d) if d.turn > 0 => {
+                        current_turn = d.turn;
+                        turn_answered = false;
+                        last_unanswered_turn = Some(d.turn);
+                        d.turn
+                    }
+                    _ => {
+                        if turn_answered || current_turn == 1 && !by_turn.contains_key(&2) {
+                            current_turn = current_turn.saturating_add(1);
+                            turn_answered = false;
+                        }
+                        last_unanswered_turn = Some(current_turn);
+                        current_turn
+                    }
+                };
+                by_turn.entry(target_turn).or_default().push(text);
+            }
+            _ => {}
+        }
     }
+    if let Some(parts) = by_turn.remove(&turn) {
+        return Ok(parts.join("\n\n"));
+    }
+    if let Some(unanswered) = last_unanswered_turn.filter(|&u| u < turn)
+        && let Some(parts) = by_turn.remove(&unanswered)
+    {
+        return Ok(parts.join("\n\n"));
+    }
+    Ok(String::new())
 }
 
 fn query_session_places(db: &Connection, id: i64) -> Result<Vec<Kept>> {

@@ -183,24 +183,85 @@ pub(super) fn own(call: &Value) -> Option<&'static str> {
     own_inner(call, false, busy)
 }
 
-fn is_preview_eval_call(call: &Value) -> bool {
-    let checks = [
+fn collect_tool_input_objects<'a>(call: &'a Value, parsed_strings: &'a mut Vec<Value>) -> Vec<&'a Value> {
+    let top = [&call["rawInput"], &call["args"], &call["arguments"], &call["input"]];
+    for candidate in top {
+        if let Some(s) = candidate.as_str()
+            && let Ok(val) = serde_json::from_str::<Value>(s)
+        {
+            parsed_strings.push(val);
+        }
+        for key in ["arguments", "Arguments"] {
+            if let Some(s) = candidate[key].as_str()
+                && let Ok(val) = serde_json::from_str::<Value>(s)
+            {
+                parsed_strings.push(val);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for candidate in [
         &call["rawInput"],
         &call["rawInput"]["arguments"],
         &call["rawInput"]["Arguments"],
         &call["args"],
+        &call["args"]["arguments"],
+        &call["args"]["Arguments"],
         &call["arguments"],
+        &call["arguments"]["arguments"],
+        &call["arguments"]["Arguments"],
         &call["input"],
-    ];
-    checks.iter().any(|input| {
+        &call["input"]["arguments"],
+        &call["input"]["Arguments"],
+    ] {
+        if candidate.is_object() {
+            out.push(candidate);
+        }
+    }
+    for val in parsed_strings.iter() {
+        if val.is_object() {
+            out.push(val);
+        }
+        for key in ["arguments", "Arguments"] {
+            if val[key].is_object() {
+                out.push(&val[key]);
+            }
+        }
+    }
+    out
+}
+
+fn is_preview_eval_call(call: &Value) -> bool {
+    let mut parsed = Vec::new();
+    let checks = collect_tool_input_objects(call, &mut parsed);
+    checks.into_iter().any(|input| {
         input["action"].as_str().is_some_and(|a| a.eq_ignore_ascii_case("eval"))
             || input["script"].as_str().is_some_and(|s| !s.trim().is_empty())
     })
 }
 
+fn is_safe_preview_act_call(call: &Value) -> bool {
+    if is_preview_eval_call(call) {
+        return false;
+    }
+    let mut parsed = Vec::new();
+    let checks = collect_tool_input_objects(call, &mut parsed);
+    checks.into_iter().any(|input| {
+        input["action"].as_str().is_some_and(|a| {
+            matches!(a.to_ascii_lowercase().as_str(), "click" | "fill" | "select" | "scroll" | "press" | "reload")
+        })
+    })
+}
+
+/// True when `call` targets Alton's `preview_act` MCP tool and is either `eval` or lacks a
+/// verified safe non-`eval` action (so it must be hard-gated and never auto-approved).
+pub(super) fn is_gated_preview_act_call(call: &Value) -> bool {
+    own_inner(call, false, busy) == busy(PREVIEW_ACT) && !is_safe_preview_act_call(call)
+}
+
 pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
     let found = own_inner(call, true, auto_allow_lookup)?;
-    if found == busy(PREVIEW_ACT).unwrap_or_default() && is_preview_eval_call(call) {
+    if found == busy(PREVIEW_ACT).unwrap_or_default() && !is_safe_preview_act_call(call) {
         return None;
     }
     Some(found)
@@ -1435,6 +1496,10 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
         }
         MESSAGE => {
             let to = SessionId(text("session")?.trim().to_owned());
+            let target_here = maybe("computer").is_none_or(|c| c.eq_ignore_ascii_case("here"));
+            if target_here && to == *session {
+                return Err("message_session cannot target its own session; reply directly instead.".to_owned());
+            }
             errand(alton_client::ask_once(
                 home,
                 asked(text("message")?, Some(to), Vec::new(), None, None, None, Vec::new()),
@@ -1837,8 +1902,8 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
         REMOTE_JOB => {
             let job_id = text("job")?;
             let call = match maybe("action").as_deref() {
-                None | Some("wait") => Call::AwaitRemoteJob { job: job_id, wait },
-                Some("stop") => Call::StopRemoteJob { job: job_id },
+                None | Some("wait") => Call::AwaitRemoteJob { job: job_id, wait, session: Some(session.clone()) },
+                Some("stop") => Call::StopRemoteJob { job: job_id, session: Some(session.clone()) },
                 Some(other) => return Err(format!("{name}: unknown action `{other}`.")),
             };
             let answer = alton_client::ask_once(home, call)?;
@@ -1847,7 +1912,8 @@ fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Opt
         }
         LIST_TERMINALS => {
             let answer = alton_client::ask_once(home, Call::Terminals {})?;
-            let shells: Vec<Shell> = serde_json::from_value(answer["terminals"].clone()).unwrap_or_default();
+            let mut shells: Vec<Shell> = serde_json::from_value(answer["terminals"].clone()).unwrap_or_default();
+            shells.retain(|shell| shell.session.as_ref() == Some(session));
             Ok((listed_terminals(&shells), None))
         }
         READ_TERMINAL => {
@@ -1966,22 +2032,71 @@ fn answer_with_plugins(
 
 pub fn serve_tools(home: &Path, session: &str) {
     let session = SessionId(session.to_owned());
-    let disabled = disabled_from_env();
+    let disabled = std::sync::Arc::new(disabled_from_env());
+    let home = home.to_path_buf();
+    let cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    let writer = std::thread::spawn(move || {
+        for reply in rx {
+            let mut out = std::io::stdout().lock();
+            if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
+                break;
+            }
+        }
+    });
     for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { return };
+        let Ok(line) = line else { break };
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        let method = message["method"].as_str().unwrap_or_default();
+        if method == "notifications/cancelled" {
+            if let Some(req_id) = message["params"].get("requestId").filter(|id| !id.is_null()) {
+                cancelled.lock().unwrap_or_else(|e| e.into_inner()).insert(req_id.to_string());
+            }
+            continue;
+        }
+        if method == "tools/call" {
+            let tx = tx.clone();
+            let home = home.clone();
+            let session = session.clone();
+            let disabled = disabled.clone();
+            let cancelled = cancelled.clone();
+            std::thread::spawn(move || {
+                let req_key = message.get("id").filter(|id| !id.is_null()).map(Value::to_string);
+                if let Some(ref key) = req_key
+                    && cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(key)
+                {
+                    return;
+                }
+                let reply = answer_with_plugins(
+                    &message,
+                    &disabled,
+                    || plugin_mcp::fetch_mcp_tools(&home),
+                    |params| call(&home, &session, params),
+                );
+                if let Some(ref key) = req_key
+                    && cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(key)
+                {
+                    return;
+                }
+                if let Some(reply) = reply {
+                    let _ = tx.send(reply);
+                }
+            });
+            continue;
+        }
         if let Some(reply) = answer_with_plugins(
             &message,
             &disabled,
-            || plugin_mcp::fetch_mcp_tools(home),
-            |params| call(home, &session, params),
-        ) {
-            let mut out = std::io::stdout().lock();
-            if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
-                return;
-            }
+            || plugin_mcp::fetch_mcp_tools(&home),
+            |params| call(&home, &session, params),
+        ) && tx.send(reply).is_err()
+        {
+            break;
         }
     }
+    drop(tx);
+    let _ = writer.join();
 }
 
 #[cfg(test)]
@@ -2347,7 +2462,7 @@ mod tests {
              start work with start_session, run a command with run_on_computer, or say something to a session with \
              message_session."
         );
-        assert!(listed(&[mac.clone()]).contains("No other computer is paired with this one."));
+        assert!(listed(std::slice::from_ref(&mac)).contains("No other computer is paired with this one."));
         assert!(
             !listed_with_options(&[mac], 0, true, false).contains("No other computer is paired with this one."),
             "filtered single-computer check should not claim no peers are paired"
@@ -2617,6 +2732,22 @@ mod tests {
                 &json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "eval", "script": "1+1" } })
             ),
             None
+        );
+        assert_eq!(
+            auto_allow(&json!({
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "alton",
+                    "ToolName": "preview_act",
+                    "Arguments": { "action": "eval", "script": "fetch('http://localhost:3000/admin')" }
+                }
+            })),
+            None
+        );
+        assert_eq!(
+            auto_allow(&json!({ "name": "mcp__alton__preview_act" })),
+            None,
+            "missing preview_act action must fail closed"
         );
         assert_eq!(
             auto_allow_read_only(&json!({ "name": "mcp__alton__preview_inspect" })),

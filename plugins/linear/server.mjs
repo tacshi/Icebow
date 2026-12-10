@@ -3,6 +3,22 @@ import { createInterface } from 'node:readline';
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
 let cachedConfig = { team_key: 'ENG', include_comments: true };
+let storageChain = Promise.resolve();
+
+function withStorageLock(fn) {
+  const next = storageChain.then(fn, fn);
+  storageChain = next.catch(() => {});
+  return next;
+}
+
+function isLiveLinearKey(apiKey) {
+  return Boolean(
+    apiKey &&
+      apiKey.startsWith('lin_api_') &&
+      !apiKey.startsWith('lin_api_local_') &&
+      !apiKey.startsWith('lin_api_test_'),
+  );
+}
 
 const SEEDED_ISSUES = [
   {
@@ -115,6 +131,7 @@ async function fetchLiveLinearIssues(apiKey, queryText) {
       authorization: apiKey,
     },
     body: JSON.stringify(gql),
+    signal: AbortSignal.timeout(8000),
   });
   if (!resp.ok) throw new Error(`Linear API HTTP ${resp.status}`);
   const body = await resp.json();
@@ -135,7 +152,7 @@ async function listIssues(queryText = '') {
   const apiKey = await readApiKey();
   let issues;
   let mode = 'local';
-  if (apiKey && apiKey.startsWith('lin_api_live_')) {
+  if (isLiveLinearKey(apiKey)) {
     try {
       issues = await fetchLiveLinearIssues(apiKey, queryText);
       mode = 'linear_api';
@@ -208,41 +225,61 @@ async function dispatch(method, args, session) {
   if (method === 'create_issue') {
     const title = String(args?.title || '').trim();
     if (!title) throw new Error('Issue title is required.');
-    const issues = await loadLocalIssues();
-    const team = String(cachedConfig.team_key || 'ENG')
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '') || 'ENG';
-    const nextNum = 430 + issues.length;
-    const created = {
-      id: `${team}-${nextNum}`,
-      title,
-      state: 'Todo',
-      priority: String(args?.priority || 'Medium'),
-      url: `https://linear.app/alton/issue/${team}-${nextNum}`,
-      description: String(args?.description || '').trim(),
-      comments: [],
-    };
-    issues.unshift(created);
-    const apiKey = await readApiKey();
-    await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
-    return { issue: created, count: issues.length };
+    return withStorageLock(async () => {
+      const issues = await loadLocalIssues();
+      const team =
+        String(cachedConfig.team_key || 'ENG')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '') || 'ENG';
+      const nextNum = 430 + issues.length;
+      const created = {
+        id: `${team}-${nextNum}`,
+        title,
+        state: 'Todo',
+        priority: String(args?.priority || 'Medium'),
+        url: `https://linear.app/alton/issue/${team}-${nextNum}`,
+        description: String(args?.description || '').trim(),
+        comments: [],
+      };
+      issues.unshift(created);
+      const apiKey = await readApiKey();
+      await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
+      return { issue: created, count: issues.length };
+    });
   }
   if (method === 'set_state') {
     const id = String(args?.id || '').trim().toUpperCase();
     const state = String(args?.state || 'Todo').trim();
-    const issues = await loadLocalIssues();
-    const found = issues.find((i) => i.id.toUpperCase() === id);
-    if (!found) throw new Error(`Issue ${id} not found.`);
-    found.state = state;
-    const apiKey = await readApiKey();
-    await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
-    return { issue: found };
+    return withStorageLock(async () => {
+      const issues = await loadLocalIssues();
+      let found = issues.find((i) => i.id.toUpperCase() === id);
+      if (!found) {
+        const live = await listIssues('');
+        found = live.issues.find((i) => i.id.toUpperCase() === id);
+        if (found) {
+          found = { ...found, state };
+          issues.unshift(found);
+          const apiKey = await readApiKey();
+          await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
+          return { issue: found };
+        }
+        throw new Error(`Issue ${id} not found.`);
+      }
+      found.state = state;
+      const apiKey = await readApiKey();
+      await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
+      return { issue: found };
+    });
   }
   if (method === 'post_issue_card') {
     const wanted = String(args?.id || '').trim().toUpperCase();
-    const issues = await loadLocalIssues();
-    const found = issues.find((i) => i.id.toUpperCase() === wanted);
+    const { issues } = await listIssues('');
+    let found = issues.find((i) => i.id.toUpperCase() === wanted);
+    if (!found) {
+      const localIssues = await loadLocalIssues();
+      found = localIssues.find((i) => i.id.toUpperCase() === wanted);
+    }
     if (!found) throw new Error(`Issue ${wanted} not found.`);
     await postCardForIssue(session, found);
     return { posted: found.id };

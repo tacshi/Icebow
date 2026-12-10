@@ -13,13 +13,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, bail};
 
 const BACKEND_ENV: &str = "ALTON_PLUGIN_SECRETS_BACKEND";
 const INDEX_FILE: &str = "index.json";
+static VAULT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn valid_secret_key(key: &str) -> bool {
     let bytes = key.trim().as_bytes();
@@ -72,12 +76,30 @@ impl SecretVault {
         self.configured.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).is_some_and(|keys| keys.contains(key))
     }
 
+    pub(super) fn has_any_for_plugin(&self, plugin_id: &str) -> bool {
+        self.configured.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).is_some_and(|keys| !keys.is_empty())
+    }
+
+    pub(super) fn configured_values_for_scrubbing(&self, plugin_id: &str) -> Vec<String> {
+        let keys: Vec<String> = self
+            .configured
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(plugin_id)
+            .cloned()
+            .into_iter()
+            .flatten()
+            .collect();
+        keys.into_iter().filter_map(|k| self.get(plugin_id, &k).ok().flatten()).filter(|v| v.len() >= 6).collect()
+    }
+
     pub(super) fn set(&self, plugin_id: &str, key: &str, value: Option<&str>) -> Result<()> {
         let key = key.trim();
         if !valid_secret_key(key) {
             bail!("Invalid plugin secret key `{key}`.");
         }
         let cleaned = value.map(str::trim).filter(|s| !s.is_empty());
+        let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
         match cleaned {
             Some(secret) => {
                 if use_file_backend_only(&self.root) || !os_keychain_set(plugin_id, key, secret) {
@@ -85,7 +107,6 @@ impl SecretVault {
                 } else {
                     let _ = self.write_file_secret(plugin_id, key, None);
                 }
-                let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
                 guard.entry(plugin_id.to_owned()).or_default().insert(key.to_owned());
                 self.save_index(&guard)?;
             }
@@ -94,7 +115,6 @@ impl SecretVault {
                     let _ = os_keychain_delete(plugin_id, key);
                 }
                 let _ = self.write_file_secret(plugin_id, key, None);
-                let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(set) = guard.get_mut(plugin_id) {
                     set.remove(key);
                     if set.is_empty() {
@@ -112,6 +132,7 @@ impl SecretVault {
         if !valid_secret_key(key) {
             return Ok(None);
         }
+        let _guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
         if !use_file_backend_only(&self.root)
             && let Some(val) = os_keychain_get(plugin_id, key)
         {
@@ -121,15 +142,14 @@ impl SecretVault {
     }
 
     pub(super) fn forget_plugin(&self, plugin_id: &str) {
-        let keys: Vec<String> =
-            self.configured.lock().unwrap_or_else(|p| p.into_inner()).remove(plugin_id).into_iter().flatten().collect();
+        let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
+        let keys: Vec<String> = guard.remove(plugin_id).into_iter().flatten().collect();
         if !use_file_backend_only(&self.root) {
             for key in &keys {
                 let _ = os_keychain_delete(plugin_id, key);
             }
         }
         let _ = std::fs::remove_file(self.plugin_vault_path(plugin_id));
-        let guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
         let _ = self.save_index(&guard);
     }
 
@@ -141,7 +161,14 @@ impl SecretVault {
         let path = self.plugin_vault_path(plugin_id);
         let Ok(raw) = std::fs::read_to_string(&path) else { return Ok(None) };
         let map: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap_or_default();
-        Ok(map.get(key).cloned().filter(|v| !v.is_empty()))
+        let Some(stored) = map.get(key).filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        #[cfg(target_os = "windows")]
+        if let Some(hex_cipher) = stored.strip_prefix("dpapi:") {
+            return Ok(windows_dpapi::decrypt(&service_name(plugin_id), key, hex_cipher));
+        }
+        Ok(Some(stored.clone()))
     }
 
     fn write_file_secret(&self, plugin_id: &str, key: &str, value: Option<&str>) -> Result<()> {
@@ -151,7 +178,13 @@ impl SecretVault {
             std::fs::read_to_string(&dst).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         match value {
             Some(v) => {
-                map.insert(key.to_owned(), v.to_owned());
+                #[cfg(target_os = "windows")]
+                let encoded = windows_dpapi::encrypt(&service_name(plugin_id), key, v)
+                    .map(|hex_cipher| format!("dpapi:{hex_cipher}"))
+                    .unwrap_or_else(|| v.to_owned());
+                #[cfg(not(target_os = "windows"))]
+                let encoded = v.to_owned();
+                map.insert(key.to_owned(), encoded);
             }
             None => {
                 map.remove(key);
@@ -161,7 +194,8 @@ impl SecretVault {
             let _ = std::fs::remove_file(&dst);
             return Ok(());
         }
-        let tmp = self.root.join(format!("{plugin_id}.vault.tmp.{}", std::process::id()));
+        let seq = VAULT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.root.join(format!("{plugin_id}.vault.tmp.{}.{seq}", std::process::id()));
         let text = serde_json::to_string(&map)?;
         write_private_file(&tmp, format!("{text}\n").as_bytes())?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
@@ -170,7 +204,8 @@ impl SecretVault {
     fn save_index(&self, map: &BTreeMap<String, BTreeSet<String>>) -> Result<()> {
         ensure_private_dir(&self.root)?;
         let dst = self.root.join(INDEX_FILE);
-        let tmp = self.root.join(format!("index.json.tmp.{}", std::process::id()));
+        let seq = VAULT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.root.join(format!("index.json.tmp.{}.{seq}", std::process::id()));
         let text = serde_json::to_string_pretty(map)?;
         write_private_file(&tmp, format!("{text}\n").as_bytes())?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
@@ -433,6 +468,112 @@ fn os_keychain_delete(plugin_id: &str, key: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(target_os = "windows")]
+mod windows_dpapi {
+    use std::{ffi::c_void, fmt::Write as _, ptr};
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            data_descr: *const u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *const c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            data_in: *const DataBlob,
+            data_descr: *mut *mut u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *const c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    pub(super) fn encrypt(service: &str, account: &str, secret: &str) -> Option<String> {
+        let mut input = secret.as_bytes().to_vec();
+        let mut entropy = format!("{service}:{account}").into_bytes();
+        let in_blob = DataBlob { cb_data: u32::try_from(input.len()).ok()?, pb_data: input.as_mut_ptr() };
+        let ent_blob = DataBlob { cb_data: u32::try_from(entropy.len()).ok()?, pb_data: entropy.as_mut_ptr() };
+        let mut out_blob = DataBlob { cb_data: 0, pb_data: ptr::null_mut() };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                ptr::null(),
+                &ent_blob,
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
+        let mut hex = String::with_capacity(slice.len() * 2);
+        for b in slice {
+            let _ = write!(hex, "{b:02x}");
+        }
+        unsafe {
+            let _ = LocalFree(out_blob.pb_data.cast());
+        }
+        Some(hex)
+    }
+
+    pub(super) fn decrypt(service: &str, account: &str, hex_cipher: &str) -> Option<String> {
+        if hex_cipher.is_empty() || !hex_cipher.len().is_multiple_of(2) {
+            return None;
+        }
+        let mut cipher = Vec::with_capacity(hex_cipher.len() / 2);
+        for i in (0..hex_cipher.len()).step_by(2) {
+            cipher.push(u8::from_str_radix(hex_cipher.get(i..i + 2)?, 16).ok()?);
+        }
+        let mut entropy = format!("{service}:{account}").into_bytes();
+        let in_blob = DataBlob { cb_data: u32::try_from(cipher.len()).ok()?, pb_data: cipher.as_mut_ptr() };
+        let ent_blob = DataBlob { cb_data: u32::try_from(entropy.len()).ok()?, pb_data: entropy.as_mut_ptr() };
+        let mut out_blob = DataBlob { cb_data: 0, pb_data: ptr::null_mut() };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                ptr::null_mut(),
+                &ent_blob,
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
+        let plain = String::from_utf8(slice.to_vec()).ok();
+        unsafe {
+            let _ = LocalFree(out_blob.pb_data.cast());
+        }
+        plain.filter(|s| !s.is_empty())
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

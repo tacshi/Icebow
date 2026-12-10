@@ -218,6 +218,7 @@ pub(crate) fn line_from_quic_streams(
     mut send: iroh::endpoint::SendStream,
     mut recv: iroh::endpoint::RecvStream,
     dedicated_connection: Option<iroh::endpoint::Connection>,
+    way_connection: Option<iroh::endpoint::Connection>,
     ephemeral_ep_to_close: Option<iroh::Endpoint>,
 ) -> Line {
     let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
@@ -268,7 +269,7 @@ pub(crate) fn line_from_quic_streams(
         }
         let _ = send.finish();
     });
-    let way = dedicated_connection.as_ref().cloned().map(Way);
+    let way = way_connection.or_else(|| dedicated_connection.clone()).map(Way::quic);
     let for_hangup = dedicated_connection.clone();
     let hang_up = move || {
         let _ = stop_tx.send(true);
@@ -540,6 +541,17 @@ where
             }
 
             let fallback_started = Instant::now();
+            let loopback_only: Vec<String> = reach
+                .iter()
+                .filter(|p| p.parse::<SocketAddr>().is_ok_and(|sock| sock.ip().is_loopback()))
+                .cloned()
+                .collect();
+            if !loopback_only.is_empty()
+                && to.ip_addrs().all(|sock| !sock.ip().is_loopback())
+                && let Ok(loop_addr) = address(&host, &loopback_only)
+            {
+                race.spawn(connect_candidate(primary_ep.clone(), 0, loop_addr, Vec::new()));
+            }
             let lan_ep = primary_ep.clone();
             let lan_host = host.clone();
             let lan_host_lookup = host.clone();
@@ -653,7 +665,7 @@ where
         if awaiting_vouch || joining_until_ms.is_some() || healed != reach_for_clear {
             let _ = keep(&home_owned, &host_for_clear, &healed);
         }
-        Ok(line_from_quic_streams(send, recv, Some(connection), active_ep))
+        Ok(line_from_quic_streams(send, recv, Some(connection.clone()), Some(connection), active_ep))
     })
 }
 

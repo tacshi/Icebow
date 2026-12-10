@@ -165,27 +165,61 @@ fn introduce_with(
         return Err("This device already sees that computer.".to_owned());
     }
     let existed = folder.exists();
-    let device = alton_link::device_of(&folder).map_err(|why| format!("This device could not keep its key: {why}."))?;
-    let res = ask(Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() })?;
+    let cleanup_if_new = || {
+        if !existed {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+    };
+    let device = alton_link::device_of(&folder).map_err(|why| {
+        cleanup_if_new();
+        format!("This device could not keep its key: {why}.")
+    })?;
+    let res = match ask(Call::Introduce { host: computer.id.clone(), device, name: name.to_owned() }) {
+        Ok(res) => res,
+        Err(why) => {
+            cleanup_if_new();
+            return Err(why);
+        }
+    };
     let reach: Vec<String> = serde_json::from_value(res["reach"].clone())
         .ok()
         .filter(|fresh: &Vec<String>| !fresh.is_empty())
         .unwrap_or_else(|| computer.reach.clone());
     if !hosts {
         if res["queued"] == true {
-            alton_link::keep_pending_vouch(&folder, &computer.id, &reach, &computer.name)
-                .map_err(|why| format!("This device could not keep that computer: {why}."))?;
+            alton_link::keep_pending_vouch(&folder, &computer.id, &reach, &computer.name).map_err(|why| {
+                cleanup_if_new();
+                format!("This device could not keep that computer: {why}.")
+            })?;
             return Ok(Joined { folder, name: Some(computer.name.clone()), pending: true });
         }
-        alton_link::pair_with(&folder, &computer.id, &reach, &computer.name)
-            .map_err(|why| format!("This device could not keep that computer: {why}."))?;
+        alton_link::pair_with(&folder, &computer.id, &reach, &computer.name).map_err(|why| {
+            cleanup_if_new();
+            format!("This device could not keep that computer: {why}.")
+        })?;
         return Ok(Joined { folder, name: Some(computer.name.clone()), pending: false });
     }
-    alton_link::pair_with(&folder, &computer.id, &reach, &computer.name)
-        .map_err(|why| format!("This device could not keep that computer: {why}."))?;
-    let (other, updates, called) = reached(&folder, name, !existed)?;
-    if let Some(own) = own {
-        bring(own, &folder, &other, &updates, called.clone(), name)?;
+    if res["queued"] == true {
+        cleanup_if_new();
+        return Err(format!("{} is offline right now. Wake or connect it first to link two computers.", computer.name));
+    }
+    alton_link::pair_with(&folder, &computer.id, &reach, &computer.name).map_err(|why| {
+        cleanup_if_new();
+        format!("This device could not keep that computer: {why}.")
+    })?;
+    let (other, updates, called) = match reached(&folder, name, !existed) {
+        Ok(ok) => ok,
+        Err(why) => {
+            cleanup_if_new();
+            return Err(why);
+        }
+    };
+    if let Some(own) = own
+        && let Err(why) = bring(own, &folder, &other, &updates, called.clone(), name)
+    {
+        drop(other);
+        cleanup_if_new();
+        return Err(why);
     }
     Ok(Joined { folder, name: called.or_else(|| Some(computer.name.clone())), pending: false })
 }

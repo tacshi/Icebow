@@ -190,8 +190,12 @@ for folder in folders:
         groups = rights.get("com.apple.security.application-groups") or []
         if required_group and required_group not in groups:
             continue
-        if profile.get("ExpirationDate") and profile["ExpirationDate"] < datetime.datetime.now():
-            continue
+        exp = profile.get("ExpirationDate")
+        if exp:
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=datetime.timezone.utc)
+            if exp_utc < now_utc:
+                continue
         has_group = f"group.{app}" in groups
         found.append((covered == app, has_group, profile.get("CreationDate"), path, team))
 if found:

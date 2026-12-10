@@ -70,6 +70,23 @@ pub fn push_host_key(master_hex: &str, host: &HostId) -> Option<String> {
     Some(encode_hex(&mac.finalize().into_bytes()))
 }
 
+fn update_push_action_mac(
+    mac: &mut Hmac<Sha256>,
+    host: &HostId,
+    session: &alton_proto::SessionId,
+    request: &str,
+    allow: &str,
+    deny: &str,
+) {
+    mac.update(b"alton-push-verified-v2");
+    for field in [host.0.as_str(), session.0.as_str(), request, allow, deny] {
+        mac.update(b":");
+        mac.update(field.len().to_string().as_bytes());
+        mac.update(b":");
+        mac.update(field.as_bytes());
+    }
+}
+
 /// Computes the local verification tag that `NotificationService` attaches to decrypted interactive
 /// push actions so `apple.rs` rejects unsealed or tampered APNs `userInfo` action payloads.
 pub fn push_action_tag(
@@ -82,7 +99,7 @@ pub fn push_action_tag(
 ) -> Option<String> {
     let master = decode_hex_32(master_hex)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(&master).ok()?;
-    mac.update(format!("alton-push-verified:{}:{}:{request}:{allow}:{deny}", host.0, session.0).as_bytes());
+    update_push_action_mac(&mut mac, host, session, request, allow, deny);
     Some(encode_hex(&mac.finalize().into_bytes()))
 }
 
@@ -100,7 +117,7 @@ pub fn verify_push_action(
         return false;
     };
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&master) else { return false };
-    mac.update(format!("alton-push-verified:{}:{}:{request}:{allow}:{deny}", host.0, session.0).as_bytes());
+    update_push_action_mac(&mut mac, host, session, request, allow, deny);
     mac.verify_slice(&given).is_ok()
 }
 
@@ -302,8 +319,8 @@ pub enum PairError {
 impl PairError {
     fn telling(&self) -> u8 {
         match self {
-            PairError::PassedOver(_) => 6,
-            PairError::Wrong { .. } => 5,
+            PairError::Wrong { .. } => 6,
+            PairError::PassedOver(_) => 5,
             PairError::NothingOffered => 4,
             PairError::NotFromHere => 3,
             PairError::Device(_) => 2,
@@ -311,6 +328,71 @@ impl PairError {
             PairError::NoneNearby | PairError::NotAllowed => 0,
         }
     }
+}
+
+async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Connection> {
+    let loopback_port = {
+        let mut has_loopback = false;
+        let mut first_port = None;
+        for addr in &to.addrs {
+            if let TransportAddr::Ip(sock) = addr {
+                if sock.ip().is_loopback() {
+                    has_loopback = true;
+                } else if first_port.is_none() {
+                    first_port = Some(sock.port());
+                }
+            }
+        }
+        if has_loopback { None } else { first_port }
+    };
+    let Some(port) = loopback_port else {
+        return tokio::time::timeout(ANSWER, endpoint.connect(to, ALPN)).await.ok()?.ok();
+    };
+    let loopback_to = EndpointAddr::from_parts(
+        to.id,
+        [TransportAddr::Ip(std::net::SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port))],
+    );
+    let raced = async {
+        let primary = endpoint.connect(to, ALPN);
+        tokio::pin!(primary);
+        let delay = tokio::time::sleep(Duration::from_millis(350));
+        tokio::pin!(delay);
+        tokio::select! {
+            res = &mut primary => match res {
+                Ok(conn) => Some(conn),
+                Err(_) => endpoint.connect(loopback_to, ALPN).await.ok(),
+            },
+            () = &mut delay => {
+                let fallback = endpoint.connect(loopback_to, ALPN);
+                tokio::pin!(fallback);
+                let mut primary_done = false;
+                let mut fallback_done = false;
+                loop {
+                    tokio::select! {
+                        res = &mut primary, if !primary_done => match res {
+                            Ok(conn) => return Some(conn),
+                            Err(_) => {
+                                primary_done = true;
+                                if fallback_done {
+                                    return None;
+                                }
+                            }
+                        },
+                        res = &mut fallback, if !fallback_done => match res {
+                            Ok(conn) => return Some(conn),
+                            Err(_) => {
+                                fallback_done = true;
+                                if primary_done {
+                                    return None;
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    };
+    tokio::time::timeout(ANSWER, raced).await.ok().flatten()
 }
 
 async fn ask(
@@ -321,8 +403,7 @@ async fn ask(
     open: &Open,
 ) -> Result<Vec<String>, PairError> {
     let gone = |_| PairError::Unreachable;
-    let connecting = tokio::time::timeout(ANSWER, endpoint.connect(to, ALPN));
-    let connection = connecting.await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
+    let connection = connect_for_pair(endpoint, to).await.ok_or(PairError::Unreachable)?;
     let (mut send, mut recv) = connection.open_bi().await.map_err(|_| PairError::Unreachable)?;
     send_open(&mut send, open).await.map_err(gone)?;
     let (spake, ours) = Spake2::<Ed25519Group>::start_a(password, &sides.0, &sides.1);
@@ -534,5 +615,18 @@ mod tests {
             assert_eq!(offers.tried(&s3, false), 0);
             assert!(offers.try_one(false, true).is_ok());
         });
+    }
+
+    #[test]
+    fn push_action_tag_uses_length_prefixed_domain_separation() {
+        let master = "11".repeat(32);
+        let host = HostId("h1".into());
+        let session = alton_proto::SessionId("w1".into());
+        let tag = push_action_tag(&master, &host, &session, "r1:yes", "no", "deny").unwrap();
+        assert!(verify_push_action(&master, &host, &session, "r1:yes", "no", "deny", &tag));
+        assert!(
+            !verify_push_action(&master, &host, &session, "r1", "yes:no", "deny", &tag),
+            "colon boundary shift must not collide"
+        );
     }
 }

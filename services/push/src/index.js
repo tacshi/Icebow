@@ -13,13 +13,16 @@ const LARGEST = 4096;
 const MAX_BODY = 8192;
 /** APNs takes a signed token for an hour; each isolate reuses its signed token for 40 minutes. */
 const WINDOW_MS = 40 * 60 * 1000;
-/** Per-isolate burst cap per device token within a 60s window. */
+/** Per-isolate burst cap per device token and per client IP within a 60s window. */
 const TOKEN_BURST_LIMIT = 30;
+const IP_BURST_LIMIT = 120;
 const TOKEN_BURST_WINDOW_MS = 60_000;
+const MAX_RATE_WINDOWS = 4096;
 /** What APNs says of a token it will never deliver to again; 410 says it too. */
 const GONE = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered", "ExpiredToken"]);
 
 const tokenWindows = new Map();
+const ipWindows = new Map();
 
 export default {
   async fetch(request, env) {
@@ -46,12 +49,15 @@ export default {
     if (wrong) {
       return Response.json({ error: wrong }, { status: 400 });
     }
+    const ip = request.headers.get("cf-connecting-ip") ?? "local";
     if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === "function") {
-      const ip = request.headers.get("cf-connecting-ip") ?? "local";
       const { success } = await env.RATE_LIMITER.limit({ key: `${ip}:${notice.token.slice(0, 16)}` });
       if (!success) {
         return Response.json({ error: "too many push requests" }, { status: 429 });
       }
+    }
+    if (!allowWindowBurst(ipWindows, ip, IP_BURST_LIMIT)) {
+      return Response.json({ error: "too many push requests" }, { status: 429 });
     }
     if (!allowTokenBurst(notice.token)) {
       return Response.json({ error: "too many push requests for this token" }, { status: 429 });
@@ -91,22 +97,27 @@ async function readBoundedBody(request, maxBytes) {
   return new TextDecoder().decode(merged);
 }
 
-function allowTokenBurst(token) {
+function allowWindowBurst(windows, rawKey, limit) {
   const now = Date.now();
-  if (tokenWindows.size > 4096) {
-    for (const [k, entry] of tokenWindows) {
-      if (now - entry.since >= TOKEN_BURST_WINDOW_MS) tokenWindows.delete(k);
-    }
-  }
-  const key = token.toLowerCase();
-  const cur = tokenWindows.get(key);
+  const key = String(rawKey).toLowerCase();
+  const cur = windows.get(key);
   if (!cur || now - cur.since >= TOKEN_BURST_WINDOW_MS) {
-    tokenWindows.set(key, { since: now, count: 1 });
+    if (cur) {
+      windows.delete(key);
+    } else if (windows.size >= MAX_RATE_WINDOWS) {
+      const oldest = windows.keys().next().value;
+      if (oldest !== undefined) windows.delete(oldest);
+    }
+    windows.set(key, { since: now, count: 1 });
     return true;
   }
-  if (cur.count >= TOKEN_BURST_LIMIT) return false;
+  if (cur.count >= limit) return false;
   cur.count += 1;
   return true;
+}
+
+function allowTokenBurst(token) {
+  return allowWindowBurst(tokenWindows, token, TOKEN_BURST_LIMIT);
 }
 
 function authorized(request, expected) {
@@ -147,7 +158,36 @@ function fault(notice) {
   return null;
 }
 
+function sanitizeOutgoingPayload(payload) {
+  const threadId =
+    typeof payload.aps["thread-id"] === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.aps["thread-id"])
+      ? payload.aps["thread-id"]
+      : undefined;
+  const hasSealed = typeof payload.sealed === "string" && payload.sealed.length > 0;
+  const aps = {
+    alert: { title: "Alton", body: "A session has news." },
+    sound: "default",
+    ...(threadId ? { "thread-id": threadId } : {}),
+    ...(hasSealed ? { "mutable-content": 1 } : {}),
+  };
+  const out = { aps };
+  if (typeof payload.opens === "string" && (payload.opens === "session" || payload.opens === "screen")) {
+    out.opens = payload.opens;
+  }
+  if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
+    out.host = payload.host;
+  }
+  if (typeof payload.session === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.session)) {
+    out.session = payload.session;
+  }
+  if (hasSealed) {
+    out.sealed = payload.sealed;
+  }
+  return out;
+}
+
 async function deliver(env, { token, sandbox, payload, collapse }) {
+  const outgoing = sanitizeOutgoingPayload(payload);
   const headers = {
     authorization: `bearer ${await bearer(env)}`,
     "apns-topic": TOPIC,
@@ -159,9 +199,12 @@ async function deliver(env, { token, sandbox, payload, collapse }) {
   const sent = await fetch(`${server}/3/device/${token}`, {
     method: "POST",
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(outgoing),
     signal: AbortSignal.timeout(10_000),
   });
+  if (sent.status === 403) {
+    signed = { untilMs: 0, cacheKey: "", token: "", inflight: null };
+  }
   const reason = sent.ok ? undefined : (await sent.json().catch(() => ({}))).reason;
   if (!sent.ok) console.log(`APNs answered ${sent.status} ${reason ?? ""}`);
   return { status: sent.status, reason, gone: sent.status === 410 || GONE.has(reason) };
@@ -180,7 +223,7 @@ async function signingKey(pem) {
 
 async function bearer(env) {
   const nowMs = Date.now();
-  const cacheKey = `${env.APNS_KEY_ID}:${env.APNS_TEAM_ID}:${(env.APNS_KEY ?? "").slice(-24)}`;
+  const cacheKey = `${env.APNS_KEY_ID}:${env.APNS_TEAM_ID}:${env.APNS_KEY ?? ""}`;
   if (signed.token && signed.cacheKey === cacheKey && nowMs < signed.untilMs) {
     return signed.token;
   }
@@ -196,7 +239,7 @@ async function bearer(env) {
     signed = { untilMs: Date.now() + WINDOW_MS, cacheKey, token, inflight: null };
     return token;
   })();
-  signed = { ...signed, cacheKey, inflight: minting };
+  signed = { untilMs: 0, cacheKey, token: "", inflight: minting };
   try {
     return await minting;
   } catch (err) {

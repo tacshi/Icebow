@@ -28,13 +28,36 @@ fn shared_folder() -> Option<PathBuf> {
     }
 }
 
+fn set_accessible_until_first_unlock(path: &std::path::Path) {
+    let Some(manager_cls) = AnyClass::get(c"NSFileManager") else { return };
+    let Some(dict_cls) = AnyClass::get(c"NSDictionary") else { return };
+    let path_str = NSString::from_str(&path.to_string_lossy());
+    let prot_key = NSString::from_str("NSFileProtectionKey");
+    let prot_val = NSString::from_str("NSFileProtectionCompleteUntilFirstUserAuthentication");
+    unsafe {
+        let manager: Retained<AnyObject> = msg_send![manager_cls, defaultManager];
+        let attrs: Retained<AnyObject> = msg_send![dict_cls, dictionaryWithObject: &*prot_val, forKey: &*prot_key];
+        let mut err: *mut AnyObject = std::ptr::null_mut();
+        let _: objc2::runtime::Bool =
+            msg_send![&*manager, setAttributes: &*attrs, ofItemAtPath: &*path_str, error: &mut err];
+    }
+}
+
 pub(super) fn write_snapshot(snapshot: &QuotaSnapshot) {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let Some(folder) = shared_folder() else { return };
     let Ok(bytes) = serde_json::to_vec(snapshot) else { return };
-    let tmp = folder.join("quota.json.tmp");
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = folder.join(format!("quota.json.{}.{seq}.tmp", std::process::id()));
     let dest = folder.join(FILE);
-    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &dest).is_ok() {
-        reload_widgets();
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        set_accessible_until_first_unlock(&tmp);
+        if std::fs::rename(&tmp, &dest).is_ok() {
+            set_accessible_until_first_unlock(&dest);
+            reload_widgets();
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 

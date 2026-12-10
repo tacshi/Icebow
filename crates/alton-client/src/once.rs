@@ -1,18 +1,56 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use alton_link::DialError;
-use alton_proto::{Answer, Bytes, Call, Frame, Hello, HostId, Reader, SessionId, agree, encode, try_encode};
+use alton_proto::{Answer, Bytes, Call, Frame, Hello, HostId, Reader, SessionId, agree, try_encode};
 use serde_json::Value;
 
 use crate::client::{Host, VERSIONS, next};
 
 const PART: usize = 256 * 1024;
+const ONCE_HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const ONCE_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct ReadDeadlineGuard {
+    done: Arc<AtomicBool>,
+}
+
+impl ReadDeadlineGuard {
+    fn arm(hang_up: Arc<dyn Fn() + Send + Sync>, timeout: Duration) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_bg = done.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if done_bg.load(Ordering::Acquire) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if !done_bg.load(Ordering::Acquire) {
+                hang_up();
+            }
+        });
+        Self { done }
+    }
+}
+
+impl Drop for ReadDeadlineGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+    }
+}
 
 struct Asking {
     line: alton_link::Line,
+    hang_up: Arc<dyn Fn() + Send + Sync>,
     reader: Reader,
     asked: u64,
     linked_home: Option<(PathBuf, HostId)>,
@@ -20,14 +58,14 @@ struct Asking {
 
 impl Drop for Asking {
     fn drop(&mut self) {
-        (self.line.hang_up)();
+        (self.hang_up)();
     }
 }
 
 impl Asking {
     fn open(host: &Host) -> Result<Self, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
-        let (line, linked_home) = match host {
+        let (mut line, linked_home) = match host {
             Host::Here(home) => (
                 alton_link::reach_locally(home)
                     .map_err(|_| "Alton\u{2019}s host is not running on this computer.".to_owned())?,
@@ -46,10 +84,14 @@ impl Asking {
                 (line, target)
             }
         };
-        let mut asking = Self { line, reader: Reader::default(), asked: 0, linked_home };
+        let raw_hang_up = std::mem::replace(&mut line.hang_up, Box::new(|| {}));
+        let hang_up: Arc<dyn Fn() + Send + Sync> = raw_hang_up.into();
+        let mut asking = Self { line, hang_up: hang_up.clone(), reader: Reader::default(), asked: 0, linked_home };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
-        asking.line.write.write_all(&encode(&hello)).map_err(gone)?;
+        let hello_bytes = try_encode(&hello).map_err(|why| why.to_string())?;
+        asking.line.write.write_all(&hello_bytes).map_err(gone)?;
+        let _guard = ReadDeadlineGuard::arm(hang_up, ONCE_HELLO_TIMEOUT);
         match next(&mut *asking.line.read, &mut asking.reader)? {
             Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => Ok(asking),
             Frame::Bye { reason } => Err(reason),
@@ -77,6 +119,7 @@ impl Asking {
         if self.line.write.write_all(&bytes).is_err() {
             return Delivered::Unreached("The connection to the host was lost.".to_owned());
         }
+        let _guard = ReadDeadlineGuard::arm(self.hang_up.clone(), ONCE_CALL_TIMEOUT);
         loop {
             match next(&mut *self.line.read, &mut self.reader) {
                 Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),

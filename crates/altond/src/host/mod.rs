@@ -622,12 +622,22 @@ impl Host {
             }
             Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
             Call::CanvasShare { session, producer, id, theme } => {
+                own_screen(screen, "Canvases are shared")?;
+                if let Some(ref s) = session {
+                    self.reject_if_read_only_role(s, "canvas_share")?;
+                }
                 sessions.canvas_share(session.as_ref(), &producer, &id, theme).await
             }
             Call::PreviewCommand { session, command } => {
                 if matches!(command, alton_proto::PreviewCommand::Open { .. } | alton_proto::PreviewCommand::Act { .. })
                 {
                     self.reject_if_read_only_role(&session, "preview")?;
+                }
+                if let alton_proto::PreviewCommand::Act {
+                    kind: alton_proto::PreviewActKind::Eval, ref script, ..
+                } = command
+                {
+                    sessions.ensure_preview_eval_approved(&session, script.as_deref().unwrap_or_default()).await?;
                 }
                 self.preview.execute(&self.shared, session, command).await
             }
@@ -693,7 +703,9 @@ impl Host {
                 Ok(json!({ "result": result }))
             }
             Call::PluginCall { plugin, session, canvas, method, params, .. } => {
-                own_screen(screen, "Plugin canvas actions run")?;
+                if let Some(ref s) = session {
+                    self.reject_if_read_only_role(s, "plugin_call")?;
+                }
                 let result =
                     self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
                 Ok(json!({ "result": result }))
@@ -917,7 +929,7 @@ impl Host {
             }
             Call::Settings {} => {
                 setup.look_for_agents();
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::CheckAgents {} => {
                 setup.check_agents();
@@ -932,30 +944,30 @@ impl Host {
                 } else if let Some(id) = key.strip_prefix("agent-source:").or_else(|| key.strip_prefix("agent-path:")) {
                     setup.refresh_agent(id);
                 }
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::InstallAgent { agent } => {
                 own_screen(screen, "Agents are installed")?;
                 setup.install_agent(&agent)?;
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::UninstallAgent { agent } => {
                 own_screen(screen, "Agents are uninstalled")?;
                 setup.uninstall_agent(&agent).await?;
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::SignOutAgent { agent } => {
                 setup.sign_out_agent(&agent).await?;
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::UseResetTicket { agent, ticket_id } => {
                 setup.use_reset_ticket(&agent, ticket_id.as_deref()).await?;
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::UpdateAgents {} => {
                 own_screen(screen, "Agents are updated")?;
                 setup.update_agents();
-                Ok(json!({ "settings": self.settings() }))
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::SetRelays { relays } => {
                 own_screen(screen, "A host's settings are changed")?;
@@ -997,7 +1009,17 @@ impl Host {
                 own_screen(screen, "Where a host is reached is asked")?;
                 pairing.reach().await
             }
-            Call::Computers {} => Ok(json!({ "computers": pairing.computers() })),
+            Call::Computers {} => {
+                let mut computers = pairing.computers();
+                if screen == Screen::Elsewhere {
+                    for comp in &mut computers {
+                        for place in &mut comp.reach {
+                            *place = alton_proto::ProxySettings::redact_url(place);
+                        }
+                    }
+                }
+                Ok(json!({ "computers": computers }))
+            }
             Call::Unasked { host, unasked } => {
                 own_screen(screen, "Which computers a host\u{2019}s agents may ask is chosen")?;
                 pairing.set_unasked(&host, unasked)?;
@@ -1190,6 +1212,15 @@ impl Host {
         let mut s = self.setup.settings();
         s.supports_plugins = true;
         s.plugins = self.plugins.list();
+        s
+    }
+
+    pub(crate) fn settings_for(&self, screen: Screen) -> HostSettings {
+        let mut s = self.settings();
+        if screen == Screen::Elsewhere {
+            s.proxy.url = alton_proto::ProxySettings::redact_url(&s.proxy.url);
+            s.relays = alton_proto::ProxySettings::redact_url(&s.relays);
+        }
         s
     }
 

@@ -69,17 +69,17 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
     app.wait_for("Nothing here yet")?;
     on_github(&bench, "tide-tables", true);
     on_github(&bench, "harbour-lights", false);
-    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for("label:Work in harbour-lights")?;
     let faded = fades(&mut app);
     app.press("id:open-github")?;
-    app.wait_for(&format!("{VIEW} >> label:Project: tide-tables"))?;
+    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.wait_for(&format!("{VIEW} >> text:Pick a pull request to see it here."))?;
     let view = app.screen().id(VIEW)?;
     assert!(faded.lock().unwrap().contains(&view), "the GitHub view fades in as it opens");
     faded.lock().unwrap().clear();
     let opened = Opened { view, faded };
-    app.press(&format!("{VIEW} >> label:Project: tide-tables"))?;
+    app.press(&format!("{VIEW} >> label:Project: All projects"))?;
     app.press("label:Project: harbour-lights")?;
     opened.shows(&mut app, "text:No matching pull requests.")?;
     app.press(&format!("{VIEW} >> label:Project: harbour-lights"))?;
@@ -205,8 +205,11 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
     let long_repo = "very-long-repository-name-that-truncates";
     on_github(&bench, long_repo, true);
     on_github(&bench, "harbour-lights", false);
-    app.wait_for(&format!("label:Where: {long_repo}"))?;
+    app.wait_for("label:Work in harbour-lights")?;
     app.press("id:open-github")?;
+    app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.press(&format!("{VIEW} >> label:Project: All projects"))?;
+    app.press(&format!("label:Project: {long_repo}"))?;
     app.wait_for(&format!("{VIEW} >> label:Project: {long_repo}"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
 

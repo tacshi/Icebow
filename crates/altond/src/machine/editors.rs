@@ -62,14 +62,20 @@ impl Editor {
     }
 
     fn asked(&self, folder: &Path, files: &[(PathBuf, Option<u32>)]) -> Vec<String> {
+        let safe_arg = |raw: String| {
+            if raw.starts_with('-') { format!("./{raw}") } else { raw }
+        };
         let mut asked = self.command.clone();
-        asked.push(folder.to_string_lossy().into_owned());
+        asked.push(safe_arg(folder.to_string_lossy().into_owned()));
         if !files.is_empty() {
             asked.extend(self.at_line.clone());
         }
-        asked.extend(files.iter().map(|(file, line)| match line {
-            Some(line) => format!("{}:{line}", file.display()),
-            None => file.to_string_lossy().into_owned(),
+        asked.extend(files.iter().map(|(file, line)| {
+            let arg = match line {
+                Some(line) => format!("{}:{line}", file.display()),
+                None => file.to_string_lossy().into_owned(),
+            };
+            safe_arg(arg)
         }));
         asked
     }
@@ -127,6 +133,11 @@ mod tests {
         assert_eq!(
             editor(Some("--goto")).asked(Path::new("/code/tides"), &[]),
             ["/usr/bin/e", "--reuse", "/code/tides"]
+        );
+        assert_eq!(
+            editor(Some("--goto"))
+                .asked(Path::new("--evil-dir"), &[(PathBuf::from("--inspect-extensions=9999"), Some(1))]),
+            ["/usr/bin/e", "--reuse", "./--evil-dir", "--goto", "./--inspect-extensions=9999:1"]
         );
     }
 }

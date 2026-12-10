@@ -212,6 +212,7 @@ fn evaluate_link_health(
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum InitialLink {
     Pending,
     Tried(Option<alton_link::Listening>),
@@ -272,14 +273,17 @@ fn supervise_link(
                             current = Some(listening);
                             retry_delay = None;
                             unrelayed_checks = 0;
-                            host_log!("link listening with {}", wanted.name());
+                            host_log!(
+                                "link listening with {}",
+                                alton_proto::ProxySettings::redact_url(wanted.name())
+                            );
                         }
                         Err(why) => {
                             let next_delay = next_link_retry_delay(retry_delay.filter(|d| !d.is_zero()));
                             retry_delay = Some(next_delay);
                             host_log!(
                                 "link could not listen with {} (retrying in {}s): {why:#}",
-                                wanted.name(),
+                                alton_proto::ProxySettings::redact_url(wanted.name()),
                                 next_delay.as_secs()
                             );
                         }
@@ -319,11 +323,17 @@ fn supervise_link(
                                 Ok(listening) => {
                                     current = Some(listening);
                                     retry_delay = None;
-                                    host_log!("link re-listening with {} after relay loss", wanted.name());
+                                    host_log!(
+                                        "link re-listening with {} after relay loss",
+                                        alton_proto::ProxySettings::redact_url(wanted.name())
+                                    );
                                 }
                                 Err(why) => {
                                     retry_delay = Some(LINK_RETRY_INITIAL);
-                                    host_log!("link could not re-listen with {}: {why:#}", wanted.name());
+                                    host_log!(
+                                        "link could not re-listen with {}: {why:#}",
+                                        alton_proto::ProxySettings::redact_url(wanted.name())
+                                    );
                                 }
                             }
                         }
@@ -347,11 +357,18 @@ fn supervise_link(
                         Ok(listening) => {
                             current = Some(listening);
                             retry_delay = None;
-                            host_log!("link re-listening with {} (proxy: {})", next.name(), next_proxy.mode.as_str());
+                            host_log!(
+                                "link re-listening with {} (proxy: {})",
+                                alton_proto::ProxySettings::redact_url(next.name()),
+                                next_proxy.mode.as_str()
+                            );
                         }
                         Err(why) => {
                             retry_delay = Some(LINK_RETRY_INITIAL);
-                            host_log!("link could not re-listen with {}: {why:#}", next.name());
+                            host_log!(
+                                "link could not re-listen with {}: {why:#}",
+                                alton_proto::ProxySettings::redact_url(next.name())
+                            );
                         }
                     }
                 }

@@ -106,10 +106,16 @@ async fn deploy_with_runners(
         match attempt {
             Ok((url, claim_url)) => return Ok((url, claim_url, runner.name)),
             Err(err) => {
-                let is_old_global_wrangler = runner.name == "wrangler"
-                    && idx + 1 < runners.len()
-                    && looks_like_unsupported_temporary_flag(&err.to_string());
-                if is_old_global_wrangler {
+                let has_next = idx + 1 < runners.len();
+                let is_old_global_wrangler =
+                    runner.name == "wrangler" && has_next && looks_like_unsupported_temporary_flag(&err.to_string());
+                let is_missing_runner = has_next
+                    && err.chain().any(|cause| {
+                        cause.downcast_ref::<std::io::Error>().is_some_and(|io_err| {
+                            matches!(io_err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
+                        })
+                    });
+                if is_old_global_wrangler || is_missing_runner {
                     last_err = Some(err);
                     continue;
                 }
@@ -148,9 +154,16 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 fn create_staging_dir(worker_name: &str, html: &str) -> Result<TempDirGuard> {
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("alton-canvas-share-{}-{}-{}", std::process::id(), now_ms(), seq));
-    let public = dir.join("public");
-    std::fs::create_dir_all(&public).context("Could not prepare temporary folder for canvas publish")?;
+    std::fs::create_dir_all(&dir).context("Could not prepare temporary folder for canvas publish")?;
     let guard = TempDirGuard(dir.clone());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .context("Could not restrict permissions on temporary canvas publish folder")?;
+    }
+    let public = dir.join("public");
+    std::fs::create_dir_all(&public).context("Could not prepare temporary public folder for canvas publish")?;
     std::fs::create_dir_all(dir.join("xdg-config")).context("Could not prepare isolated Wrangler config folder")?;
     std::fs::create_dir_all(dir.join("home")).context("Could not prepare isolated home folder")?;
     #[cfg(windows)]
@@ -565,5 +578,31 @@ mod tests {
         assert_eq!(url, "https://alton-legacy.temp-xyz.workers.dev");
         let calls = std::fs::read_to_string(&calls_file).unwrap();
         assert_eq!(calls.lines().count(), 1);
+        let mode = std::fs::metadata(&staging.0).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "staging dir must be mode 0700");
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_next_runner_when_first_runner_binary_disappears() {
+        let staging = create_staging_dir("alton-missing", "<h1>hi</h1>").expect("staging dir");
+        let missing = Runner {
+            name: "wrangler",
+            program: staging.0.join("does-not-exist-wrangler"),
+            args: &["deploy", "--temporary"],
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fallback_script = staging.0.join("ok-npx.sh");
+            std::fs::write(&fallback_script, "#!/bin/sh\necho 'https://alton-missing.temp-ok.workers.dev'\n").unwrap();
+            let mut perms = std::fs::metadata(&fallback_script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&fallback_script, perms).unwrap();
+            let fallback =
+                Runner { name: "npx", program: fallback_script, args: &["--yes", "wrangler@latest", "deploy"] };
+            let (url, _, used) = deploy_with_runners(&[missing, fallback], &staging.0, None).await.unwrap();
+            assert_eq!(used, "npx");
+            assert_eq!(url, "https://alton-missing.temp-ok.workers.dev");
+        }
     }
 }

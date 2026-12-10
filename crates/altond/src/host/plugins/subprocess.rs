@@ -113,6 +113,29 @@ pub(super) fn is_plugin_peer(reg: &PgidRegistry, peer_pid: u32) -> bool {
     false
 }
 
+pub(super) fn scrub_secret_values(raw: &str, secrets: &SecretVault, plugin_id: &str) -> String {
+    let mut out = raw.to_owned();
+    for val in secrets.configured_values_for_scrubbing(plugin_id) {
+        if out.contains(&val) {
+            out = out.replace(&val, "[REDACTED]");
+        }
+    }
+    out
+}
+
+struct PendingRpcGuard<'a> {
+    pending: &'a PendingMap,
+    id: Option<u64>,
+}
+
+impl Drop for PendingRpcGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        }
+    }
+}
+
 /// Clears `altond`'s own environment and passes only minimal OS runtime paths plus declared vars.
 pub(super) fn configure_clean_child_env(
     cmd: &mut Command,
@@ -432,6 +455,7 @@ impl PluginProcess {
 
         let err_plugin = ctx.plugin_id.clone();
         let err_scope = ctx.scope.clone();
+        let err_secrets = ctx.secrets.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
             let mut buf = Vec::with_capacity(512);
@@ -442,8 +466,9 @@ impl PluginProcess {
                 let text = String::from_utf8_lossy(&buf);
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    crate::host_log!("plugin {err_plugin}: {trimmed}");
-                    err_scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(trimmed.to_owned());
+                    let scrubbed = scrub_secret_values(trimmed, &err_secrets, &err_plugin);
+                    crate::host_log!("plugin {err_plugin}: {scrubbed}");
+                    err_scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(scrubbed);
                 }
             }
         });
@@ -570,6 +595,7 @@ impl PluginProcess {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(id, tx);
+        let mut req_guard = PendingRpcGuard { pending: &self.pending, id: Some(id) };
 
         let payload = json!({
             "jsonrpc": "2.0",
@@ -578,25 +604,30 @@ impl PluginProcess {
             "params": params,
         });
         if self.stdin_tx.send(format!("{payload}\n")).is_err() {
-            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
             return Err(RpcCallError::Transport(format!("Could not write to plugin `{}` stdin.", self.plugin_id)));
         }
 
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok(val))) => Ok(val),
-            Ok(Ok(Err(rpc_err))) => Err(rpc_err),
-            Ok(Err(_)) => Err(RpcCallError::Transport(format!(
-                "Plugin `{}` closed connection while answering `{method}`.",
-                self.plugin_id
-            ))),
-            Err(_) => {
-                self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            Ok(Ok(Ok(val))) => {
+                req_guard.id = None;
+                Ok(val)
+            }
+            Ok(Ok(Err(rpc_err))) => {
+                req_guard.id = None;
+                Err(rpc_err)
+            }
+            Ok(Err(_)) => {
+                req_guard.id = None;
                 Err(RpcCallError::Transport(format!(
-                    "Plugin `{}` timed out after {}ms on `{method}`.",
-                    self.plugin_id,
-                    timeout.as_millis()
+                    "Plugin `{}` closed connection while answering `{method}`.",
+                    self.plugin_id
                 )))
             }
+            Err(_) => Err(RpcCallError::Transport(format!(
+                "Plugin `{}` timed out after {}ms on `{method}`.",
+                self.plugin_id,
+                timeout.as_millis()
+            ))),
         }
     }
 

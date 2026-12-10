@@ -33,7 +33,7 @@
       "name": "remember",
       "description": "Records a repository pitfall, convention, or note so future turns automatically recall it.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {
@@ -78,7 +78,7 @@
       "name": "forget",
       "description": "Deletes a stored repository memory entry by ID.",
       "read_only": false,
-      "auto_allow": true,
+      "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {

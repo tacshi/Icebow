@@ -5,6 +5,29 @@ let nextRpcId = 1;
 const pendingHostCalls = new Map();
 const MAX_ENTRIES = 100;
 const VALID_KINDS = new Set(['pitfall', 'convention', 'note', 'ci_failure', 'turn_summary']);
+let storageChain = Promise.resolve();
+
+function withStorageLock(fn) {
+  const next = storageChain.then(fn, fn);
+  storageChain = next.catch(() => {});
+  return next;
+}
+
+function repoScopeFromFolders(folders) {
+  if (!Array.isArray(folders) || folders.length === 0) return 'default';
+  const raw = String(folders[0] || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!raw) return 'default';
+  const wtMatch = raw.match(/\/worktrees\/[^/]+\/([^/]+)$/i);
+  if (wtMatch && wtMatch[1]) return wtMatch[1].toLowerCase();
+  const base = raw.split('/').filter(Boolean).pop();
+  return base ? base.toLowerCase() : 'default';
+}
+
+function entryMatchesScope(entry, scope) {
+  const entryScope = entry.repo || 'default';
+  if (scope === 'default') return entryScope === 'default';
+  return entryScope === scope;
+}
 
 function hostCall(method, params) {
   return new Promise((resolve, reject) => {
@@ -77,9 +100,11 @@ function matchEntries(entries, rawQuery, limit = 10) {
   return scored.slice(0, cap).map((s) => s.entry);
 }
 
-async function dispatch(method, args, session) {
+async function dispatch(method, args, session, folders = []) {
+  const scope = repoScopeFromFolders(folders);
   if (method === 'list' || method === 'recall') {
-    const entries = await loadEntries();
+    const allEntries = await loadEntries();
+    const entries = folders.length > 0 ? allEntries.filter((e) => entryMatchesScope(e, scope)) : allEntries;
     const matched = matchEntries(entries, args?.query, args?.limit ?? 20);
     return { entries: matched, count: matched.length, total: entries.length };
   }
@@ -91,35 +116,42 @@ async function dispatch(method, args, session) {
     const tags = Array.isArray(args?.tags)
       ? args.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
       : [];
-    const entries = await loadEntries();
-    const entry = {
-      id: `mem_${randomUUID().slice(0, 8)}`,
-      kind,
-      text,
-      tags,
-      session: session || null,
-      turn: null,
-      seq: null,
-      auto: false,
-      at_ms: Date.now(),
-    };
-    entries.push(entry);
-    const saved = await saveEntries(entries);
-    return { entry, count: saved.length };
+    return withStorageLock(async () => {
+      const entries = await loadEntries();
+      const entry = {
+        id: `mem_${randomUUID().slice(0, 8)}`,
+        kind,
+        text,
+        tags,
+        repo: scope,
+        session: session || null,
+        turn: null,
+        seq: null,
+        auto: false,
+        at_ms: Date.now(),
+      };
+      entries.push(entry);
+      const saved = await saveEntries(entries);
+      return { entry, count: saved.length };
+    });
   }
   if (method === 'forget' || method === 'delete') {
     const targetId = String(args?.id || '').trim();
     if (!targetId) throw new Error('Entry id is required.');
-    const entries = await loadEntries();
-    const filtered = entries.filter((e) => e.id !== targetId);
-    const removed = filtered.length !== entries.length;
-    const saved = await saveEntries(filtered);
-    return { removed, count: saved.length };
+    return withStorageLock(async () => {
+      const entries = await loadEntries();
+      const filtered = entries.filter((e) => e.id !== targetId);
+      const removed = filtered.length !== entries.length;
+      const saved = await saveEntries(filtered);
+      return { removed, count: saved.length };
+    });
   }
   if (method === 'clear_auto') {
-    const entries = await loadEntries();
-    const saved = await saveEntries(entries.filter((e) => !e.auto));
-    return { count: saved.length };
+    return withStorageLock(async () => {
+      const entries = await loadEntries();
+      const saved = await saveEntries(entries.filter((e) => !e.auto));
+      return { count: saved.length };
+    });
   }
   throw new Error(`Unknown repo-memory method: ${method}`);
 }
@@ -130,6 +162,7 @@ async function handleHook(params) {
   const session = params?.session || payload?.session || null;
   const seq = Number(params?.seq || 0);
   const atMs = Number(params?.at_ms || Date.now());
+  const scope = repoScopeFromFolders(payload?.folders || []);
 
   if (event === 'ci.failed') {
     const checks = Array.isArray(payload.failed_checks) ? payload.failed_checks : [];
@@ -137,20 +170,23 @@ async function handleHook(params) {
     const sha = String(payload.head_sha || '').slice(0, 7);
     const shaSuffix = sha ? ` (${sha})` : '';
     const checkSummary = checks.length > 0 ? checks.join(', ') : 'unknown check';
-    const entries = await loadEntries();
-    entries.push({
-      id: `ci_${seq || randomUUID().slice(0, 8)}`,
-      kind: 'ci_failure',
-      text: compactText(`PR #${pr}${shaSuffix} failed CI checks: ${checkSummary}`, 240),
-      tags: checks.slice(0, 6),
-      session,
-      turn: payload.turn != null ? Number(payload.turn) : null,
-      seq,
-      auto: true,
-      at_ms: atMs,
+    return withStorageLock(async () => {
+      const entries = await loadEntries();
+      entries.push({
+        id: `ci_${seq || randomUUID().slice(0, 8)}`,
+        kind: 'ci_failure',
+        text: compactText(`PR #${pr}${shaSuffix} failed CI checks: ${checkSummary}`, 240),
+        tags: checks.slice(0, 6),
+        repo: scope,
+        session,
+        turn: payload.turn != null ? Number(payload.turn) : null,
+        seq,
+        auto: true,
+        at_ms: atMs,
+      });
+      const saved = await saveEntries(entries);
+      return { recorded: true, count: saved.length };
     });
-    const saved = await saveEntries(entries);
-    return { recorded: true, count: saved.length };
   }
 
   if (event === 'session.turn.after') {
@@ -160,36 +196,41 @@ async function handleHook(params) {
       return { recorded: false };
     }
     const turn = Number(payload.turn || 0);
-    const entries = await loadEntries();
-    entries.push({
-      id: `turn_${session || 'host'}_${turn}_${seq || randomUUID().slice(0, 6)}`,
-      kind: 'turn_summary',
-      text: `${says} (${filesChanged} file${filesChanged === 1 ? '' : 's'} touched)`,
-      tags: [`turn-${turn}`],
-      session,
-      turn,
-      seq,
-      auto: true,
-      at_ms: atMs,
+    return withStorageLock(async () => {
+      const entries = await loadEntries();
+      entries.push({
+        id: `turn_${session || 'host'}_${turn}_${seq || randomUUID().slice(0, 6)}`,
+        kind: 'turn_summary',
+        text: `${says} (${filesChanged} file${filesChanged === 1 ? '' : 's'} touched)`,
+        tags: [`turn-${turn}`],
+        repo: scope,
+        session,
+        turn,
+        seq,
+        auto: true,
+        at_ms: atMs,
+      });
+      const saved = await saveEntries(entries);
+      return { recorded: true, count: saved.length };
     });
-    const saved = await saveEntries(entries);
-    return { recorded: true, count: saved.length };
   }
 
   if (event === 'session.rewound') {
     if (!session) return { pruned: 0 };
     const remainingTurns = payload.remaining_turns != null ? Number(payload.remaining_turns) : 0;
-    const entries = await loadEntries();
-    const kept = entries.filter((entry) => {
-      if (!entry.auto || entry.session !== session) return true;
-      if (entry.turn != null) return entry.turn <= remainingTurns;
-      return remainingTurns > 0;
+    return withStorageLock(async () => {
+      const entries = await loadEntries();
+      const kept = entries.filter((entry) => {
+        if (!entry.auto || entry.session !== session) return true;
+        if (entry.turn != null) return entry.turn <= remainingTurns;
+        return remainingTurns > 0;
+      });
+      const pruned = entries.length - kept.length;
+      if (pruned > 0) {
+        await saveEntries(kept);
+      }
+      return { pruned };
     });
-    const pruned = entries.length - kept.length;
-    if (pruned > 0) {
-      await saveEntries(kept);
-    }
-    return { pruned };
   }
 
   return { ok: true };
@@ -199,7 +240,9 @@ async function handleIntercept(params) {
   if (params?.interceptor !== 'session.turn.before') {
     return {};
   }
-  const entries = await loadEntries();
+  const allEntries = await loadEntries();
+  const scope = repoScopeFromFolders(params?.payload?.folders || []);
+  const entries = allEntries.filter((e) => entryMatchesScope(e, scope));
   if (entries.length === 0) {
     return {};
   }
@@ -265,9 +308,9 @@ rl.on('line', async (line) => {
     if (frame.method === 'plugin.initialize') {
       reply({ protocol: 'alton-plugin/1' });
     } else if (frame.method === 'plugin.call') {
-      reply(await dispatch(frame.params?.method, frame.params?.params, frame.params?.session));
+      reply(await dispatch(frame.params?.method, frame.params?.params, frame.params?.session, frame.params?.folders || []));
     } else if (frame.method === 'plugin.tool_call') {
-      reply(await dispatch(frame.params?.tool, frame.params?.arguments, frame.params?.session));
+      reply(await dispatch(frame.params?.tool, frame.params?.arguments, frame.params?.session, frame.params?.folders || []));
     } else if (frame.method === 'plugin.hook') {
       reply(await handleHook(frame.params));
     } else if (frame.method === 'plugin.intercept') {

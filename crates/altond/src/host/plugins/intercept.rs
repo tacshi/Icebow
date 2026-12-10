@@ -144,10 +144,28 @@ impl TurnInterceptPatch {
         }
         let mut prefix = String::new();
         for (plugin, body) in &self.blocks {
-            prefix.push_str(&format!("<plugin_context plugin=\"{plugin}\">\n{body}\n</plugin_context>\n\n"));
+            let escaped = escape_closing_plugin_context(body);
+            prefix.push_str(&format!("<plugin_context plugin=\"{plugin}\">\n{escaped}\n</plugin_context>\n\n"));
         }
         format!("{prefix}{prompt}")
     }
+}
+
+fn escape_closing_plugin_context(body: &str) -> String {
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains("</plugin_context") {
+        return body.to_owned();
+    }
+    let mut out = String::with_capacity(body.len() + 8);
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find("</plugin_context") {
+        let pos = cursor + rel;
+        out.push_str(&body[cursor..pos]);
+        out.push_str("<\\/plugin_context");
+        cursor = pos + "</plugin_context".len();
+    }
+    out.push_str(&body[cursor..]);
+    out
 }
 
 /// Accumulated focus notes / preserve instructions from `session.compact.before` interceptors.

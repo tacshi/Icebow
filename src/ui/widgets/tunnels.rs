@@ -51,11 +51,12 @@ impl TunnelRow {
     /// Spoken label for the primary open-in-browser row action.
     pub fn open_spoken(&self) -> SharedString {
         match &self.service {
-            Some(name) if !name.is_empty() => SharedString::from(format!(
-                "Open {name} on {} at localhost port {} in browser",
-                self.host, self.local
-            )),
-            _ => SharedString::from(format!("Open tunnel to {} at localhost port {} in browser", self.host, self.local)),
+            Some(name) if !name.is_empty() => {
+                SharedString::from(format!("Open {name} on {} at localhost port {} in browser", self.host, self.local))
+            }
+            _ => {
+                SharedString::from(format!("Open tunnel to {} at localhost port {} in browser", self.host, self.local))
+            }
         }
     }
 
@@ -127,11 +128,7 @@ pub fn tunnels_card(
                         .gap_1p5()
                         .child(breathing_dot(Ink::Success))
                         .child(label("Tunnels", Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
-                        .child(
-                            label(count, Type::Micro)
-                                .tabular_nums()
-                                .text_color(|| theme().muted_foreground),
-                        ),
+                        .child(label(count, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)),
                 )
                 .child(stop_all);
 
@@ -181,19 +178,15 @@ pub fn tunnels_card(
                         .accessibility_label(open_spoken)
                         .on_press(move || entry.with_untracked(|row| on_open(row)))
                         .child(port_badge)
-                        .child(
-                            label(target, Type::Meta)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .number_of_lines(1)
-                                .style_with(move |s| {
-                                    if has_service() {
-                                        s.text_color(|| theme().foreground)
-                                    } else {
-                                        s.text_color(|| theme().muted_foreground)
-                                    }
-                                }),
-                        )
+                        .child(label(target, Type::Meta).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
+                            move |s| {
+                                if has_service() {
+                                    s.text_color(|| theme().foreground)
+                                } else {
+                                    s.text_color(|| theme().muted_foreground)
+                                }
+                            },
+                        ))
                         .child(
                             view()
                                 .flex_shrink_0()
@@ -245,7 +238,8 @@ mod tests {
 
     #[test]
     fn tunnel_row_formats_plain_remapped_and_named_dev_server_labels() {
-        let plain = TunnelRow { key: "h:8765".into(), local: 8765, remote: 8765, host: "ROCKYPC".into(), service: None };
+        let plain =
+            TunnelRow { key: "h:8765".into(), local: 8765, remote: 8765, host: "ROCKYPC".into(), service: None };
         assert_eq!(plain.port_label().as_str(), ":8765");
         assert_eq!(plain.target_label().as_str(), "\u{2192} ROCKYPC");
 

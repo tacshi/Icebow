@@ -31,7 +31,9 @@ pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_l
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
 pub(crate) use dialect::Dialect;
-pub(crate) use guardian::{AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict};
+pub(crate) use guardian::{
+    AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict, is_safe_dev_server_command,
+};
 pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
 pub(crate) use tasks::{Listed, live, printed};
@@ -247,6 +249,8 @@ pub(crate) enum Did {
     /// The person let the agent run more without asking, for the rest of the session: all it may
     /// run so now, by the words each such command starts with.
     Allowed(Vec<Vec<String>>),
+    /// The person approved a `preview_act` `eval` request at the ACP permission prompt.
+    ApprovedPreviewEval,
     Next(Option<String>),
     Saying(String),
     Busy(Option<String>),

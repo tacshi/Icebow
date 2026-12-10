@@ -29,6 +29,10 @@ impl Gate for OnLink {
     fn peer_present(&self, device: &DeviceId, came: bool) {
         self.0.present(device, came);
     }
+
+    fn allows_local_peer_pid(&self, pid: u32) -> bool {
+        !self.0.is_plugin_peer_pid(pid)
+    }
 }
 
 pub(crate) async fn listen(host: Arc<Host>, terminals: Arc<Terminals>, relays: &Relays) -> Result<Listening> {

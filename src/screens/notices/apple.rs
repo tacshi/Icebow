@@ -23,7 +23,44 @@ const ALLOWS: &str = "app.capyvibe.alton.allow";
 const DENIES: &str = "app.capyvibe.alton.deny";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
-const KEYS: [&str; 5] = ["home", "session", "request", "allow", "deny"];
+const KEYS: [&str; 6] = ["home", "session", "request", "allow", "deny", "alton_local"];
+
+fn local_notice_token() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    TOKEN.get_or_init(|| {
+        unsafe extern "C" {
+            fn arc4random_buf(buf: *mut std::ffi::c_void, nbytes: usize);
+        }
+        let mut raw = [0u8; 32];
+        unsafe {
+            arc4random_buf(raw.as_mut_ptr().cast(), raw.len());
+        }
+        raw.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+fn constant_time_eq_hex(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_verified_local_notice(notification: &ForeignNotification) -> bool {
+    if notification.user_info.get("aps").is_some() {
+        return false;
+    }
+    let Some(given) = notification.user_info.get("alton_local").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    constant_time_eq_hex(given, local_notice_token())
+}
 
 /// Where what the person does with a notice goes: to the sessions screen once it is made, and
 /// kept for it until then.
@@ -76,6 +113,9 @@ pub(super) fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
 struct Hears;
 
 fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
+    if !is_verified_local_notice(notification) {
+        return None;
+    }
     let field = |key: &str| notification.user_info[key].as_str().map(str::to_owned);
     Some(Answers {
         home: field("home")?.into(),
@@ -89,7 +129,9 @@ fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
 impl ForeignNotificationHandler for Hears {
     /// A notice a host pushed shows nothing while Alton is in front, where its news shows already.
     fn presentation(&self, notification: &ForeignNotification) -> Presentation {
-        let shown = Opens::read(&notification.user_info).is_none();
+        let is_remote_push =
+            notification.user_info.get("aps").is_some() || Opens::read(&notification.user_info).is_some();
+        let shown = !is_remote_push;
         Presentation::default().banner(shown).list(shown).sound(shown).badge(shown)
     }
 
@@ -185,7 +227,8 @@ fn text(words: &str) -> Retained<NSString> {
 
 pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
     let home = answers.home.to_string_lossy();
-    let values = [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny];
+    let values =
+        [home.as_ref(), &answers.session.0, &answers.request, &answers.allow, &answers.deny, local_notice_token()];
     let (keys, values): (Vec<Retained<NSString>>, Vec<Retained<NSString>>) =
         KEYS.iter().zip(values).map(|(key, value)| (text(key), text(value))).unzip();
     let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();

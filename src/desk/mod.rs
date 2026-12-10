@@ -293,7 +293,7 @@ fn pick_empty_offers<T>(extras: Vec<T>, files: Vec<T>, sessions: Vec<T>, limit: 
     let mut take = [0usize; 3];
     let mut left = limit;
     let active = counts.iter().filter(|&&n| n > 0).count();
-    let fair = if active == 0 { 0 } else { (limit / active).max(1) };
+    let fair = limit.checked_div(active).map_or(0, |q| q.max(1));
     for i in 0..3 {
         let give = counts[i].min(fair).min(left);
         take[i] = give;
@@ -353,6 +353,31 @@ fn asked_for(draft: &str) -> Option<&str> {
     let (before, after) = (&draft[..at], &draft[at + 1..]);
     let begins = before.chars().next_back().is_none_or(char::is_whitespace);
     (begins && !after.contains(char::is_whitespace)).then_some(after)
+}
+
+/// Strips whitespace-bounded `@<typed>` autocomplete tokens from `draft` so an in-progress `@w1`
+/// query does not mark session `w1` as already taken before the person picks from the `@` menu.
+fn without_active_at_query(draft: &str, typed: &str) -> String {
+    if typed.is_empty() {
+        return draft.to_owned();
+    }
+    let token = format!("@{typed}");
+    let mut out = String::with_capacity(draft.len());
+    let mut rest = draft;
+    while let Some(pos) = rest.find(&token) {
+        let before_ok = rest[..pos].chars().next_back().is_none_or(char::is_whitespace);
+        let after = &rest[pos + token.len()..];
+        let after_ok = after.chars().next().is_none_or(char::is_whitespace);
+        if before_ok && after_ok {
+            out.push_str(&rest[..pos]);
+            rest = after;
+        } else {
+            out.push_str(&rest[..pos + token.len()]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Projects as their computers list them, put in the order they were added, the first first. Those
@@ -1094,6 +1119,11 @@ impl Desk {
         };
         let logical_url = format!("http://localhost:{remote_port}{rest}");
         let (load_url, tunneled_remote, tunneled_local) = if host.elsewhere() {
+            if !self.prefs.preview_tunnels() {
+                return Err("Turn on \u{201c}Tunnel localhost previews\u{201d} in Settings \u{2192} General to \
+                     preview remote servers here."
+                    .to_owned());
+            }
             if !host.settings().is_some_and(|settings| settings.allow_tunnels) {
                 let name = host.computer_name();
                 return Err(format!(
@@ -1108,10 +1138,7 @@ impl Desk {
         } else {
             (logical_url.clone(), None, None)
         };
-        let nonce = self.preview_nonce.with(|n| {
-            let next = *n + 1;
-            next
-        });
+        let nonce = self.preview_nonce.with(|n| *n + 1);
         self.preview_nonce.replace(nonce);
         let opened = OpenedPreview {
             host,
@@ -1965,7 +1992,8 @@ impl Desk {
             .filter_map(|src| Some((named_offer_rank(&src.prefix, &src.label, &asked)?, Offered::SourceTrigger(src))));
         let extras: Vec<(u8, Offered)> = roles.chain(source_triggers).collect();
         let current_home = self.current().place().home().clone();
-        let pointed = self.pointed_in(&draft, self.current());
+        let committed_draft = without_active_at_query(&draft, &typed);
+        let pointed = self.pointed_in(&committed_draft, self.current());
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);

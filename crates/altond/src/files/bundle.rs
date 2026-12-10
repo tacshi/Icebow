@@ -133,13 +133,8 @@ fn unpack_fresh_clone(home: &Path, job_id: &str, bundle: &Path, head: &str) -> R
     if let Some(parent) = work.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("could not make {}", parent.display()))?;
     }
-    let mut clone = std::process::Command::new("git");
-    clone
-        .args(["clone", "--quiet"])
-        .arg(bundle)
-        .arg(&work)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null());
+    let mut clone = super::git_bare();
+    clone.args(["clone", "--quiet", "--"]).arg(bundle).arg(&work);
     out(&mut clone).context("Could not clone git bundle.")?;
     let head = head.trim();
     if !head.is_empty() {

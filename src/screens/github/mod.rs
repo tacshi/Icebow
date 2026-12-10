@@ -90,11 +90,16 @@ impl Open {
     fn with<R>(&self, f: impl FnOnce(&Option<GitHubPage>) -> R) -> R {
         self.page.with(f)
     }
+
+    fn open_in_stage(self, host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
+        self.desk.open_github_item_in_stage(host, project, kind, number);
+    }
 }
 
 /// Where a PR or issue detail view is hosted, governing header chrome, width padding, and what
 /// happens after launching or jumping to a session.
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum DetailMode {
     Browser(Open),
     Stage(SurfaceContext),
@@ -356,7 +361,9 @@ impl Surface for GitHubSurface {
             move || url.with(Option::is_some),
             move || {
                 small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || {
-                    if let Some(u) = url.get_untracked() {
+                    if let Some(u) = url.get_untracked()
+                        && crate::ui::is_safe_http_url(&u)
+                    {
                         drop(open_url(u));
                     }
                 })
@@ -507,8 +514,8 @@ pub(super) fn open_link(host: Host, open: Open, link: &GitHubLink, session_proje
     let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
     if let Some(project) = resolve_link_project(&projects, link, session_projects) {
         fetch_detail(host, project.clone(), link.kind, link.number);
-        open.desk.open_github_item_in_stage(host, project, link.kind, link.number);
-    } else if !link.url.is_empty() {
+        open.open_in_stage(host, project, link.kind, link.number);
+    } else if crate::ui::is_safe_http_url(&link.url) {
         drop(open_url(link.url.clone()));
     }
 }
@@ -713,7 +720,7 @@ pub(super) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, off
                         .map(|l| l.url.as_str())
                 });
             let target = if !url.is_empty() { Some(url.as_str()) } else { fallback_url };
-            if let Some(target) = target {
+            if let Some(target) = target.filter(|u| crate::ui::is_safe_http_url(u)) {
                 drop(open_url(target.to_owned()));
             } else {
                 host.say("Could not find a GitHub URL for those checks.");
@@ -871,9 +878,295 @@ fn display_body(body: &str) -> String {
     if trimmed.is_empty() { "(No description provided.)".to_owned() } else { trimmed.to_owned() }
 }
 
+pub(super) fn is_safe_markdown_link_url(url: &str) -> bool {
+    if crate::ui::is_safe_http_url(url) {
+        return true;
+    }
+    let trimmed = url.trim();
+    if trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:")) && trimmed.len() > 7
+}
+
+fn extract_img_tag_src(tag: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let mut i = 4; // skip `<img`
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let attr_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_') {
+            i += 1;
+        }
+        let attr_name = &tag[attr_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            let s = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            let v = &tag[s..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            v
+        } else {
+            let s = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            &tag[s..i]
+        };
+        if attr_name.eq_ignore_ascii_case("src") {
+            return Some(val.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn sanitize_markdown_line_outside_code(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+
+    // Neutralize reference definitions `[label]: /local/or/unsafe` at start of line (<= 3 spaces).
+    let leading_spaces = bytes.iter().take(4).take_while(|&&b| b == b' ').count();
+    if leading_spaces <= 3
+        && bytes.get(leading_spaces) == Some(&b'[')
+        && let Some(rel_close) = line[leading_spaces + 1..].find("]:")
+    {
+        let after_colon = line[leading_spaces + 1 + rel_close + 2..].trim_start();
+        let target = if let Some(inner) = after_colon.strip_prefix('<') {
+            inner.split('>').next().unwrap_or("")
+        } else {
+            after_colon.split_whitespace().next().unwrap_or("")
+        };
+        if !target.is_empty() && !target.starts_with('#') && !is_safe_markdown_link_url(target) {
+            out.push_str(&line[..leading_spaces]);
+            out.push('\\');
+            out.push_str(&line[leading_spaces..]);
+            return out;
+        }
+    }
+
+    while i < bytes.len() {
+        // Skip inline code spans (matching backtick run length).
+        if bytes[i] == b'`' {
+            let tick_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let tick_len = i - tick_start;
+            let mut closed = None;
+            let mut j = i;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let s = j;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        j += 1;
+                    }
+                    if j - s == tick_len {
+                        closed = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            let end = closed.unwrap_or(i);
+            out.push_str(&line[tick_start..end]);
+            i = end;
+            continue;
+        }
+
+        // Inline Markdown image `![alt](target)`
+        if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
+            let mut j = i + 2;
+            let mut depth = 1usize;
+            while j < bytes.len() && depth > 0 {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'[' {
+                    depth += 1;
+                } else if bytes[j] == b']' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 && bytes.get(j) == Some(&b'(') {
+                let alt = &line[i + 2..j - 1];
+                let mut k = j + 1;
+                let mut paren_depth = 1usize;
+                while k < bytes.len() && paren_depth > 0 {
+                    if bytes[k] == b'\\' && k + 1 < bytes.len() {
+                        k += 2;
+                        continue;
+                    }
+                    if bytes[k] == b'(' {
+                        paren_depth += 1;
+                    } else if bytes[k] == b')' {
+                        paren_depth -= 1;
+                    }
+                    k += 1;
+                }
+                if paren_depth == 0 {
+                    let raw_target = line[j + 1..k - 1].trim();
+                    let dest = if let Some(inner) = raw_target.strip_prefix('<') {
+                        inner.split('>').next().unwrap_or("")
+                    } else {
+                        raw_target.split_whitespace().next().unwrap_or("")
+                    };
+                    if !crate::ui::is_safe_http_url(dest) {
+                        let trimmed_alt = alt.trim();
+                        if trimmed_alt.is_empty() {
+                            out.push_str("[Image]");
+                        } else {
+                            out.push_str("[Image: ");
+                            out.push_str(trimmed_alt);
+                            out.push(']');
+                        }
+                        i = k;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Raw HTML `<img ...>` tag
+        if bytes[i] == b'<'
+            && bytes.get(i + 1..i + 4).is_some_and(|t| t.eq_ignore_ascii_case(b"img"))
+            && bytes.get(i + 4).is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+        {
+            let mut k = i + 4;
+            let mut quote: Option<u8> = None;
+            while k < bytes.len() {
+                let b = bytes[k];
+                match quote {
+                    Some(q) if b == q => quote = None,
+                    Some(_) => {}
+                    None if b == b'"' || b == b'\'' => quote = Some(b),
+                    None if b == b'>' => {
+                        k += 1;
+                        break;
+                    }
+                    None => {}
+                }
+                k += 1;
+            }
+            let tag = &line[i..k];
+            let safe_src = extract_img_tag_src(tag).is_some_and(|src| crate::ui::is_safe_http_url(&src));
+            if !safe_src {
+                out.push_str("[Image]");
+                i = k;
+                continue;
+            }
+        }
+
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strips or neutralizes local/non-HTTP(S) image embeds (`file://`, `/abs/path`, relative paths)
+/// from untrusted GitHub PR/Issue Markdown outside fenced code blocks and inline code spans.
+pub(super) fn sanitize_github_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<(u8, usize)> = None;
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        let leading = line.len() - trimmed.len();
+        if leading <= 3 {
+            let f_byte = trimmed.as_bytes().first().copied();
+            if matches!(f_byte, Some(b'`' | b'~')) {
+                let ch = f_byte.unwrap();
+                let count = trimmed.bytes().take_while(|&b| b == ch).count();
+                if count >= 3 {
+                    match fence {
+                        None => {
+                            if ch != b'`' || !trimmed[count..].contains('`') {
+                                fence = Some((ch, count));
+                                out.push_str(line);
+                                continue;
+                            }
+                        }
+                        Some((open_ch, open_count))
+                            if open_ch == ch && count >= open_count && trimmed[count..].trim().is_empty() =>
+                        {
+                            fence = None;
+                            out.push_str(line);
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        if fence.is_some() {
+            out.push_str(line);
+        } else {
+            out.push_str(&sanitize_markdown_line_outside_code(line));
+        }
+    }
+    out
+}
+
 fn gh_markdown(host: Host, text: String) -> View {
-    let words = stored(SharedString::from(text));
-    reading_document(move || words.get(), |_| {}, |_| {}, move |all, first| host.show_pictures(all, first, None))
+    let sanitized = SharedString::from(sanitize_github_markdown(&text));
+    view().child(dynamic(move || {
+        provide_context(crate::ui::OpenLink(std::rc::Rc::new(|url, _, _| {
+            if is_safe_markdown_link_url(url) {
+                drop(open_url(url.to_owned()));
+            }
+            true
+        })));
+        let words = sanitized.clone();
+        reading_document(
+            move || words.clone(),
+            |_| {},
+            |_| {},
+            move |all, first| {
+                let mut adjusted_first = 0usize;
+                let mut filtered = Vec::new();
+                for (idx, (name, src)) in all.into_iter().enumerate() {
+                    if crate::ui::is_safe_http_url(&src) {
+                        if idx == first {
+                            adjusted_first = filtered.len();
+                        }
+                        filtered.push((name, src));
+                    }
+                }
+                if !filtered.is_empty() {
+                    host.show_pictures(filtered, adjusted_first, None);
+                }
+            },
+        )
+    }))
 }
 
 fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64) -> View {

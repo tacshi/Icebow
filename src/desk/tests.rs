@@ -5,7 +5,7 @@ use alton_proto::{AgentCommand, Project, ProjectId};
 use super::{
     about, asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
     named_offer_rank, pasted_name, pick_empty_offers, picked_name, search_words, session_mention_rank,
-    session_offer_tier, written_in,
+    session_offer_tier, without_active_at_query, written_in,
 };
 
 fn project(name: &str, added_ms: u64) -> Project {
@@ -341,6 +341,9 @@ fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
     assert_eq!(written_in("@", "[@moon.rs](src/moon.rs)"), "[@moon.rs](src/moon.rs) ");
     assert_eq!(written_in("Check", "w7 on The studio PC"), "Check w7 on The studio PC ");
     assert_eq!(written_in("mail ada@example.com ", "w4"), "mail ada@example.com w4 ");
+    assert_eq!(without_active_at_query("Do the same for Staithes @w1", "w1"), "Do the same for Staithes ");
+    assert_eq!(without_active_at_query("Check w1 and @w2 next", "w2"), "Check w1 and  next");
+    assert_eq!(without_active_at_query("mail user@w1", "w1"), "mail user@w1");
 }
 
 #[test]

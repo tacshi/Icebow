@@ -9,6 +9,7 @@ use tokio::{
 const HEAD: usize = 16 * 1024;
 const SLOW: Duration = Duration::from_secs(10);
 const SERVING: Duration = Duration::from_secs(60);
+const MAX_CONNECTIONS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Told {
@@ -75,12 +76,18 @@ pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     let listener = TcpListener::from_std(listener)?;
     let served = Arc::new(Served { port, key: secret()?, pass: secret()?, token: secret()?, page, answers });
     let key = served.key.clone();
+    let gate = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let task = tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    let Ok(permit) = gate.clone().try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
                     let served = served.clone();
                     tokio::spawn(async move {
+                        let _permit = permit;
                         let _ = serve(stream, &served).await;
                     });
                 }
@@ -106,12 +113,40 @@ impl Reply {
     }
 
     async fn file(path: PathBuf) -> Self {
-        let opened = async {
-            let about = tokio::fs::symlink_metadata(&path).await.ok().filter(std::fs::Metadata::is_file)?;
-            let file = tokio::fs::File::open(&path).await.ok()?;
-            Some((file, about.len()))
-        };
-        let Some(file) = opened.await else { return Self::plain("404 Not Found") };
+        let open_path = path.clone();
+        let opened = tokio::task::spawn_blocking(move || -> Option<(tokio::fs::File, u64)> {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd"
+            ))]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(0x0100); // O_NOFOLLOW on BSD / Darwin
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+                opts.custom_flags(0o100000); // O_NOFOLLOW on ARM / AArch64 Linux
+                #[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64"))]
+                opts.custom_flags(0o400000); // O_NOFOLLOW on x86 / RISC-V Linux
+            }
+            if !std::fs::symlink_metadata(&open_path).ok().is_some_and(|m| m.is_file()) {
+                return None;
+            }
+            let std_file = opts.open(&open_path).ok()?;
+            let meta = std_file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((tokio::fs::File::from_std(std_file), meta.len()))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(file) = opened else { return Self::plain("404 Not Found") };
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let name: String = name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
         let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();

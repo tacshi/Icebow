@@ -94,6 +94,25 @@ const HARD_GATED_PROGRAMS: &[&str] = &[
     "useradd",
     "userdel",
     "usermod",
+    "sudo",
+    "doas",
+    "su",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "csh",
+    "tcsh",
+    "env",
+    "xargs",
+    "eval",
+    "exec",
+    "osascript",
+    "pwsh",
+    "powershell",
+    "cmd",
 ];
 
 const SAFE_JS_BINARIES: &[&str] = &[
@@ -118,6 +137,24 @@ const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".dock
 /// Allows workspace-scoped reads, search, read-only shell inspection, and read-only `git`/`gh`
 /// commands; denies edits, file writes, redirects, and mutating commands.
 pub(super) fn review_read_only(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
+    review_read_only_inner(params, allowed_roots, false)
+}
+
+/// Evaluates whether a permission request while the agent is in Plan Mode may be covered by
+/// `"Allow all while it plans"` (`ALLOW_WHILE_PLANNING`). Plan exit / mode-switch cards and
+/// mutating commands or file writes are never auto-approved while planning.
+pub(super) fn review_while_planning(params: &Value, allowed_roots: &[PathBuf]) -> bool {
+    let call = &params["toolCall"];
+    if call["rawInput"]["plan"].as_str().is_some_and(|p| !p.trim().is_empty())
+        || call["kind"].as_str() == Some("switch_mode")
+        || call["name"].as_str() == Some("ExitPlanMode")
+    {
+        return false;
+    }
+    matches!(review_read_only_inner(params, allowed_roots, true), Verdict::Allow(_))
+}
+
+fn review_read_only_inner(params: &Value, allowed_roots: &[PathBuf], allow_title_fallback: bool) -> Verdict {
     let call = &params["toolCall"];
     let kind = call["kind"].as_str().unwrap_or("");
     if let Some(summary) = super::tool::auto_allow_read_only(call) {
@@ -137,20 +174,40 @@ pub(super) fn review_read_only(params: &Value, allowed_roots: &[PathBuf]) -> Ver
             Verdict::Deny("This role runs read-only; describe the suggested edit instead of modifying files.".into())
         }
         "execute" => {
-            let Some(line) = always::command_line(params) else {
+            let line =
+                always::command_line(params).or_else(|| allow_title_fallback.then(|| call["title"].as_str()).flatten());
+            let Some(line) = line else {
                 return Verdict::Deny("Unrecognized shell command blocked in read-only role.".into());
             };
-            let Some(commands) = always::commands(line) else {
+            let Some(parsed) = always::parse_line(line) else {
                 return Verdict::Deny("Shell redirections or subshells are blocked in read-only role.".into());
             };
-            if commands.is_empty() {
+            if parsed.is_empty() {
                 return Verdict::Deny("Empty shell command blocked in read-only role.".into());
             }
-            if commands.iter().any(|cmd| is_hard_gated_command(cmd) || touches_disallowed_path(cmd, allowed_roots)) {
+            let roots = expanded_roots(allowed_roots);
+            if line_escapes_or_hard_gates(&parsed, &roots) {
                 return Verdict::Deny("Sensitive or out-of-workspace command blocked in read-only role.".into());
             }
-            let has_substantive = commands.iter().any(|cmd| !always::is_cd(cmd));
-            if has_substantive && commands.iter().all(|cmd| always::is_cd(cmd) || is_strictly_read_only_command(cmd)) {
+            let mut effective_cwd = roots.first().cloned();
+            let mut has_substantive = false;
+            for entry in &parsed {
+                let cmd = &entry.words;
+                if always::is_cd(cmd) {
+                    if let Some(base) = effective_cwd.as_deref() {
+                        effective_cwd = resolve_target_path(&cmd[1], base);
+                    }
+                    continue;
+                }
+                has_substantive = true;
+                if !is_strictly_read_only_command(cmd, effective_cwd.as_deref(), &roots) {
+                    return Verdict::Deny(
+                        "This role runs read-only; only read-only inspection and read-only git/gh commands are allowed."
+                            .into(),
+                    );
+                }
+            }
+            if has_substantive {
                 Verdict::Allow(compact_summary(line))
             } else {
                 Verdict::Deny(
@@ -163,8 +220,33 @@ pub(super) fn review_read_only(params: &Value, allowed_roots: &[PathBuf]) -> Ver
     }
 }
 
-fn is_strictly_read_only_command(command: &[String]) -> bool {
+fn is_trusted_program_token(
+    raw: &str,
+    effective_cwd: Option<&Path>,
+    roots: &[PathBuf],
+    allow_workspace_gradlew: bool,
+) -> bool {
+    if !raw.contains('/') && !raw.contains('\\') {
+        return true;
+    }
+    if allow_workspace_gradlew && matches!(raw, "./gradlew" | ".\\gradlew" | "./gradlew.bat" | ".\\gradlew.bat") {
+        let Some(base) = effective_cwd else { return false };
+        return resolve_target_path(raw, base)
+            .is_some_and(|p| !is_sensitive_path(&p) && roots.iter().any(|r| p.starts_with(r)));
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return false;
+    }
+    let Some(parent) = path.parent().and_then(|p| p.to_str()) else { return false };
+    matches!(parent, "/bin" | "/usr/bin" | "/usr/local/bin" | "/opt/homebrew/bin")
+}
+
+fn is_strictly_read_only_command(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let Some(raw) = command.first() else { return false };
+    if !is_trusted_program_token(raw, effective_cwd, roots, false) {
+        return false;
+    }
     let prog = base_program(raw);
     let args = &command[1..];
     match prog {
@@ -196,6 +278,7 @@ fn writes_or_runs(prog: &str, args: &[String]) -> bool {
         "tree" => flag("o", ""),
         "file" => flag("C", "--compile"),
         "rg" => flag("", "--pre"),
+        "ag" => flag("", "--pager"),
         "fd" => flag("x", "--exec") || flag("X", "--exec-batch"),
         "uniq" => args.iter().filter(|arg| !arg.starts_with('-')).count() > 1,
         "date" => flag("s", "--set") || args.iter().any(|arg| !arg.starts_with('-') && !arg.starts_with('+')),
@@ -209,7 +292,13 @@ fn is_read_only_git(command: &[String]) -> bool {
     let mut i = 1;
     while i < command.len() {
         let arg = command[i].as_str();
-        if matches!(arg, "-c" | "--config-env") || arg.starts_with("--config-env=") || arg.starts_with("--exec-path") {
+        if arg.starts_with("-c")
+            || matches!(arg, "--config-env" | "--namespace" | "--super-prefix")
+            || arg.starts_with("--config-env=")
+            || arg.starts_with("--exec-path")
+            || arg.starts_with("--namespace=")
+            || arg.starts_with("--super-prefix=")
+        {
             return false;
         }
         if matches!(arg, "-C" | "--git-dir" | "--work-tree") {
@@ -332,6 +421,9 @@ pub(super) async fn review_with_plugins(
 /// Deterministic classification into `Safe`, `HardGate`, or `Ambiguous`.
 pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classification {
     let call = &params["toolCall"];
+    if super::tool::is_gated_preview_act_call(call) {
+        return Classification::HardGate;
+    }
     let kind = call["kind"].as_str().unwrap_or("");
     if kind == "execute" {
         return classify_execute(params, allowed_roots);
@@ -342,31 +434,155 @@ pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classificat
     Classification::Ambiguous
 }
 
+/// Whether an execute permission request hits any Layer 1 HardGate or escapes `allowed_roots`
+/// (including via compound `cd` or `< file` input redirections). Session-stored `Allowed` prefixes
+/// and routine git auto-allow must never bypass this check.
+pub(super) fn is_hard_gated_or_disallowed(params: &Value, allowed_roots: &[PathBuf]) -> bool {
+    let call = &params["toolCall"];
+    if super::tool::is_gated_preview_act_call(call) {
+        return true;
+    }
+    if call["kind"].as_str() != Some("execute") {
+        return false;
+    }
+    let Some(line) = always::command_line(params) else { return true };
+    let Some(parsed) = always::parse_line(line) else { return true };
+    if parsed.is_empty() {
+        return true;
+    }
+    let roots = expanded_roots(allowed_roots);
+    line_escapes_or_hard_gates(&parsed, &roots)
+}
+
+/// Checks whether a `start_dev_server` command string is a deterministic safe workspace dev-server
+/// invocation when Guardian is enabled (no subshells, redirections, `UNTOLD` wrappers, hard-gated
+/// commands, or out-of-workspace paths).
+pub(crate) fn is_safe_dev_server_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
+    let Some(parsed) = always::parse_line(line) else { return false };
+    if parsed.is_empty() {
+        return false;
+    }
+    let roots = expanded_roots(allowed_roots);
+    if roots.is_empty() || line_escapes_or_hard_gates(&parsed, &roots) {
+        return false;
+    }
+    let mut effective_cwd = roots.first().cloned();
+    let mut has_substantive = false;
+    for entry in &parsed {
+        let cmd = &entry.words;
+        if always::is_cd(cmd) {
+            if let Some(base) = effective_cwd.as_deref() {
+                effective_cwd = resolve_target_path(&cmd[1], base);
+            }
+            continue;
+        }
+        has_substantive = true;
+        if !is_safe_command(cmd, effective_cwd.as_deref(), &roots)
+            && !is_safe_dev_server_entry(cmd, effective_cwd.as_deref(), &roots)
+        {
+            return false;
+        }
+    }
+    has_substantive
+}
+
+fn is_safe_dev_server_entry(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
+    let Some(raw_prog) = command.first() else { return false };
+    if !is_trusted_program_token(raw_prog, effective_cwd, roots, true) {
+        return false;
+    }
+    let prog = base_program(raw_prog);
+    let sub = command.get(1).map(String::as_str);
+    match prog {
+        "npm" | "pnpm" | "yarn" | "bun" => match sub {
+            Some("dev" | "start" | "serve" | "preview") => true,
+            Some("run") => command.get(2).is_some_and(|script| is_safe_package_script_name(script)),
+            _ => false,
+        },
+        "npx" => sub
+            .is_some_and(|tool| SAFE_JS_BINARIES.contains(&tool) || matches!(tool, "serve" | "http-server" | "trunk")),
+        "trunk" => matches!(sub, Some("serve" | "watch" | "build")),
+        "cargo" => matches!(sub, Some("run")),
+        "python" | "python3" => sub == Some("-m") && command.get(2).map(String::as_str) == Some("http.server"),
+        _ => false,
+    }
+}
+
+fn line_escapes_or_hard_gates(parsed: &[always::ParsedCommand], roots: &[PathBuf]) -> bool {
+    let mut effective_cwd = roots.first().cloned();
+    for entry in parsed {
+        let cmd = &entry.words;
+        for read_target in &entry.reads {
+            if is_disallowed_candidate_at(read_target, effective_cwd.as_deref(), roots, true) {
+                return true;
+            }
+        }
+        if cmd.first().map(String::as_str) == Some("cd") {
+            if !always::is_cd(cmd) {
+                return true;
+            }
+            if !roots.is_empty() {
+                let Some(base) = effective_cwd.as_deref() else { return true };
+                let Some(resolved) = resolve_target_path(&cmd[1], base) else { return true };
+                if is_sensitive_path(&resolved) || !roots.iter().any(|r| resolved.starts_with(r)) {
+                    return true;
+                }
+                effective_cwd = Some(resolved);
+            } else if is_disallowed_candidate_at(&cmd[1], None, roots, true) {
+                return true;
+            }
+            continue;
+        }
+        if is_hard_gated_command(cmd) || touches_disallowed_path_at(cmd, effective_cwd.as_deref(), roots) {
+            return true;
+        }
+    }
+    false
+}
+
 fn classify_execute(params: &Value, allowed_roots: &[PathBuf]) -> Classification {
     let Some(line) = always::command_line(params) else { return Classification::HardGate };
-    let Some(commands) = always::commands(line) else {
+    let Some(parsed) = always::parse_line(line) else {
         // Contains subshells, unsafe redirects, `sudo`/`sh`/`xargs`/`eval`, or unparsed syntax.
         return Classification::HardGate;
     };
-    if commands.is_empty() {
+    if parsed.is_empty() {
         return Classification::HardGate;
     }
-    if commands.iter().any(|cmd| is_hard_gated_command(cmd) || touches_disallowed_path(cmd, allowed_roots)) {
+    let roots = expanded_roots(allowed_roots);
+    if line_escapes_or_hard_gates(&parsed, &roots) {
         return Classification::HardGate;
     }
-    let has_substantive = commands.iter().any(|cmd| !always::is_cd(cmd));
-    if has_substantive && commands.iter().all(|cmd| always::is_cd(cmd) || is_safe_command(cmd)) {
+    let mut effective_cwd = roots.first().cloned();
+    let mut has_substantive = false;
+    for entry in &parsed {
+        let cmd = &entry.words;
+        if always::is_cd(cmd) {
+            if let Some(base) = effective_cwd.as_deref() {
+                effective_cwd = resolve_target_path(&cmd[1], base);
+            }
+            continue;
+        }
+        has_substantive = true;
+        if !is_safe_command(cmd, effective_cwd.as_deref(), &roots) {
+            return Classification::Ambiguous;
+        }
+    }
+    if has_substantive {
         return Classification::Safe(compact_summary(line));
     }
     Classification::Ambiguous
 }
 
 /// Checks whether a read/inspection shell command references a sensitive path or escapes `allowed_roots`.
-fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> bool {
+fn touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let Some(raw_prog) = command.first() else { return false };
     let prog = base_program(raw_prog);
     if prog == "git" {
-        return git_touches_disallowed_path(command, allowed_roots);
+        return git_touches_disallowed_path_at(command, effective_cwd, roots);
+    }
+    if prog == "gh" {
+        return gh_touches_disallowed_path_at(command, effective_cwd, roots);
     }
     let inspects_paths = matches!(
         prog,
@@ -401,38 +617,65 @@ fn touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> boo
     if !inspects_paths {
         return false;
     }
-    let roots = expanded_roots(allowed_roots);
     for arg in command.iter().skip(1) {
         let candidate = if let Some((_, rhs)) = arg.split_once('=') {
             if arg.starts_with('-') { rhs } else { arg.as_str() }
         } else if arg.starts_with('-') {
-            // Check attached path on short flags like `grep -f/etc/passwd` or `jq -f~/.ssh/config`.
+            // Check attached path on short flags like `grep -f/etc/passwd`, `grep -rnIf/etc/passwd`, or `-f../outside`.
             let rest = if !arg.starts_with("--") && arg.len() > 2 { &arg[2..] } else { "" };
-            if rest.starts_with('~') || rest.contains('/') || rest.contains('\\') {
+            if rest.starts_with('~') || rest.starts_with('/') || rest.starts_with('\\') || rest.contains("..") {
                 rest
+            } else if let Some(idx) = rest.find(['~', '/', '\\']) {
+                &rest[idx..]
             } else {
                 continue;
             }
         } else {
             arg.as_str()
         };
-        if is_disallowed_candidate(candidate, &roots) {
+        if is_disallowed_candidate_at(candidate, effective_cwd, roots, true) {
             return true;
         }
     }
     false
 }
 
-fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) -> bool {
-    let roots = expanded_roots(allowed_roots);
+fn gh_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
+    let mut i = 1;
+    while i < command.len() {
+        let arg = command[i].as_str();
+        if matches!(arg, "-F" | "--body-file" | "--input") {
+            let Some(file) = command.get(i + 1).map(String::as_str) else { return true };
+            if file != "-" && is_disallowed_candidate_at(file, effective_cwd, roots, true) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(file) = arg
+            .strip_prefix("--body-file=")
+            .or_else(|| arg.strip_prefix("--input="))
+            .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
+            .filter(|rest| !rest.is_empty() && *rest != "-")
+            && is_disallowed_candidate_at(file, effective_cwd, roots, true)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn git_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let no_index = command.iter().any(|arg| arg == "--no-index");
+    let mut cwd = effective_cwd.map(Path::to_path_buf);
     let mut seen_sub = false;
     let mut i = 1;
     let mut after_double_dash = false;
     while i < command.len() {
         let arg = command[i].as_str();
         if after_double_dash {
-            if is_disallowed_candidate(arg, &roots) || (no_index && is_disallowed_relative_path(arg, &roots)) {
+            if is_disallowed_candidate_at(arg, cwd.as_deref(), roots, no_index) {
                 return true;
             }
             i += 1;
@@ -443,22 +686,38 @@ fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) ->
             i += 1;
             continue;
         }
-        if matches!(arg, "-C" | "--git-dir" | "--work-tree") {
-            let Some(dir) = command.get(i + 1).map(String::as_str) else { return true };
-            if is_disallowed_candidate(dir, &roots) {
+        if matches!(arg, "-C" | "--git-dir" | "--work-tree" | "-F" | "--file" | "--output") {
+            let Some(target) = command.get(i + 1).map(String::as_str) else { return true };
+            if target != "-" && is_disallowed_candidate_at(target, cwd.as_deref(), roots, true) {
                 return true;
+            }
+            if arg == "-C"
+                && let Some(base) = cwd.as_deref()
+            {
+                cwd = resolve_target_path(target, base);
             }
             i += 2;
             continue;
         }
-        if let Some(dir) = arg
+        if let Some(target) = arg
             .strip_prefix("--git-dir=")
             .or_else(|| arg.strip_prefix("--work-tree="))
-            .or_else(|| arg.strip_prefix("-C"))
-            .filter(|rest| !rest.is_empty() && (arg.contains('=') || arg.starts_with("-C")))
-            && is_disallowed_candidate(dir, &roots)
+            .or_else(|| arg.strip_prefix("--file="))
+            .or_else(|| arg.strip_prefix("--output="))
+            .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-C")).flatten())
+            .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
+            .filter(|rest| !rest.is_empty() && *rest != "-")
         {
-            return true;
+            if is_disallowed_candidate_at(target, cwd.as_deref(), roots, true) {
+                return true;
+            }
+            if arg.starts_with("-C")
+                && let Some(base) = cwd.as_deref()
+            {
+                cwd = resolve_target_path(target, base);
+            }
+            i += 1;
+            continue;
         }
         if !arg.starts_with('-') {
             if !seen_sub {
@@ -466,12 +725,7 @@ fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) ->
                 i += 1;
                 continue;
             }
-            if no_index && arg != "-" && (is_disallowed_candidate(arg, &roots) || is_disallowed_relative_path(arg, &roots)) {
-                return true;
-            }
-            if (arg.starts_with('~') || arg.starts_with('/') || arg.contains(".."))
-                && is_disallowed_candidate(arg, &roots)
-            {
+            if arg != "-" && is_disallowed_candidate_at(arg, cwd.as_deref(), roots, no_index) {
                 return true;
             }
         }
@@ -480,20 +734,12 @@ fn git_touches_disallowed_path(command: &[String], allowed_roots: &[PathBuf]) ->
     false
 }
 
-fn is_disallowed_relative_path(candidate: &str, roots: &[PathBuf]) -> bool {
-    if candidate.is_empty() || candidate == "/dev/null" {
-        return false;
-    }
-    if roots.is_empty() {
-        return true;
-    }
-    let Some(resolved) = resolve_target_path(candidate, &roots[0]) else {
-        return true;
-    };
-    is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root))
-}
-
-fn is_disallowed_candidate(candidate: &str, roots: &[PathBuf]) -> bool {
+fn is_disallowed_candidate_at(
+    candidate: &str,
+    effective_cwd: Option<&Path>,
+    roots: &[PathBuf],
+    check_relative: bool,
+) -> bool {
     if candidate.is_empty() || candidate == "/dev/null" {
         return false;
     }
@@ -506,13 +752,13 @@ fn is_disallowed_candidate(candidate: &str, roots: &[PathBuf]) -> bool {
     }
     let has_parent = path.components().any(|c| matches!(c, Component::ParentDir));
     let rooted = path.is_absolute() || path.has_root();
-    if rooted || has_parent {
+    if rooted || has_parent || check_relative {
         if roots.is_empty() {
-            return true;
+            return rooted || has_parent;
         }
-        let resolved = resolve_target_path(candidate, &roots[0]).unwrap_or_else(|| {
-            if rooted { normalize_lexical(path) } else { normalize_lexical(&roots[0].join(path)) }
-        });
+        let base = effective_cwd.unwrap_or(&roots[0]);
+        let resolved = resolve_target_path(candidate, base)
+            .unwrap_or_else(|| if rooted { normalize_lexical(path) } else { normalize_lexical(&base.join(path)) });
         if is_sensitive_path(&resolved) || !roots.iter().any(|root| resolved.starts_with(root)) {
             return true;
         }
@@ -541,6 +787,11 @@ fn classify_file_tool(call: &Value, kind: &str, allowed_roots: &[PathBuf]) -> Cl
             return Classification::HardGate;
         };
         if is_sensitive_path(&resolved) {
+            return Classification::HardGate;
+        }
+        if !matches!(kind, "read" | "search")
+            && resolved.components().any(|c| c.as_os_str().to_str().is_some_and(|s| s.eq_ignore_ascii_case(".git")))
+        {
             return Classification::HardGate;
         }
         if !roots.iter().any(|root| resolved.starts_with(root)) {
@@ -578,7 +829,7 @@ fn extract_paths(call: &Value) -> Vec<String> {
 fn expanded_roots(allowed_roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::with_capacity(allowed_roots.len());
     let mut push_root = |path: &Path| {
-        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical(path));
+        let canon = canonicalize_with_existing_ancestor(path);
         if !roots.contains(&canon) {
             roots.push(canon);
         }
@@ -607,6 +858,31 @@ fn expanded_roots(allowed_roots: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+fn canonicalize_with_existing_ancestor(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut ancestor = path;
+    let mut tail = Vec::new();
+    while !ancestor.exists() {
+        let Some(part) = ancestor.file_name() else {
+            return normalize_lexical(path);
+        };
+        tail.push(part.to_os_string());
+        let Some(parent) = ancestor.parent() else {
+            return normalize_lexical(path);
+        };
+        ancestor = parent;
+    }
+    let Ok(mut base) = std::fs::canonicalize(ancestor) else {
+        return normalize_lexical(path);
+    };
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    normalize_lexical(&base)
 }
 
 fn resolve_target_path(raw: &str, base_root: &Path) -> Option<PathBuf> {
@@ -662,7 +938,12 @@ fn is_sensitive_path(path: &Path) -> bool {
     let parts: Vec<String> =
         path.components().filter_map(|c| c.as_os_str().to_str()).map(str::to_ascii_lowercase).collect();
     for window in parts.windows(2) {
-        if window[0] == ".git" && matches!(window[1].as_str(), "hooks" | "config") {
+        if window[0] == ".git"
+            && matches!(
+                window[1].as_str(),
+                "hooks" | "config" | "config.worktree" | "info" | "worktrees" | "modules" | "credentials"
+            )
+        {
             return true;
         }
         if SENSITIVE_HOME_DIRS.iter().any(|dir| {
@@ -676,7 +957,7 @@ fn is_sensitive_path(path: &Path) -> bool {
             return true;
         }
     }
-    parts.last().is_some_and(|name| matches!(name.as_str(), ".netrc" | ".npmrc" | ".pypirc"))
+    parts.last().is_some_and(|name| matches!(name.as_str(), ".netrc" | ".npmrc" | ".pypirc" | ".git-credentials"))
 }
 
 fn is_hard_gated_command(command: &[String]) -> bool {
@@ -743,11 +1024,22 @@ fn is_hard_gated_command(command: &[String]) -> bool {
 fn is_hard_gated_git(command: &[String]) -> bool {
     let mut at = 1;
     while let Some(arg) = command.get(at).map(String::as_str) {
-        match arg {
-            "-C" => at += 2,
-            "--no-pager" | "-P" | "--paginate" => at += 1,
-            _ => break,
+        if arg.starts_with("-c")
+            || arg == "--config-env"
+            || arg.starts_with("--config-env=")
+            || arg.starts_with("--exec-path")
+        {
+            return true;
         }
+        if matches!(arg, "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix") {
+            at += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            at += 1;
+            continue;
+        }
+        break;
     }
     let Some(sub) = command.get(at).map(String::as_str) else { return false };
     let args = &command[at + 1..];
@@ -795,11 +1087,25 @@ fn is_mutating_gh_api(args: &[String]) -> bool {
     false
 }
 
-fn is_safe_command(command: &[String]) -> bool {
+fn is_safe_package_script_name(script: &str) -> bool {
+    let s = script.trim();
+    if s.is_empty() || s.starts_with('-') || s.contains('/') || s.contains('\\') {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    ![".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".py", ".ps1", ".cmd", ".bat"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
+    let Some(raw_prog) = command.first() else { return false };
+    if !is_trusted_program_token(raw_prog, effective_cwd, roots, true) {
+        return false;
+    }
     if always::is_routine_git_or_gh(command) {
         return true;
     }
-    let Some(raw_prog) = command.first() else { return false };
     let prog = base_program(raw_prog);
     let sub = command.get(1).map(String::as_str);
     let args = if command.len() > 1 { &command[1..] } else { &[] };
@@ -814,10 +1120,6 @@ fn is_safe_command(command: &[String]) -> bool {
                 "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fprint0" | "-fls"
             )
         }),
-        "sed" => {
-            !args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place="))
-                && args.iter().any(|a| a == "-n" || a == "--quiet" || a == "--silent")
-        }
         "cargo" => matches!(
             sub,
             Some(
@@ -840,27 +1142,15 @@ fn is_safe_command(command: &[String]) -> bool {
         "rustfmt" | "gofmt" | "golangci-lint" | "pytest" | "ruff" | "mypy" | "pyright" | "black" | "flake8"
         | "cmake" | "ninja" => true,
         "rustc" => matches!(sub, Some("--version" | "-V" | "--print")),
-        "npm" | "pnpm" | "yarn" | "bun" => matches!(
-            sub,
+        "npm" | "pnpm" | "yarn" | "bun" => match sub {
+            Some("run") => command.get(2).is_some_and(|script| is_safe_package_script_name(script)),
             Some(
-                "test"
-                    | "run"
-                    | "lint"
-                    | "fmt"
-                    | "format"
-                    | "check"
-                    | "typecheck"
-                    | "build"
-                    | "ci"
-                    | "install"
-                    | "i"
-                    | "ls"
-                    | "list"
-                    | "--version"
-                    | "-v"
-            )
-        ),
-        "npx" => sub.is_some_and(|tool| SAFE_JS_BINARIES.contains(&base_program(tool))),
+                "test" | "lint" | "fmt" | "format" | "check" | "typecheck" | "build" | "ci" | "install" | "i" | "ls"
+                | "list" | "--version" | "-v",
+            ) => true,
+            _ => false,
+        },
+        "npx" => sub.is_some_and(|tool| SAFE_JS_BINARIES.contains(&tool)),
         p if SAFE_JS_BINARIES.contains(&p) => true,
         "node" => matches!(sub, Some("--test" | "--version" | "-v" | "--check")),
         "python" | "python3" => match sub {
@@ -1072,11 +1362,25 @@ mod tests {
             "git -C /etc log -n 1",
             "git diff -- /etc/passwd",
             "rg secret ../outside.txt",
+            "{ echo pwn; } > outside.txt",
+            "/bin/sh -c 'id'",
+            "/usr/bin/sudo ls",
+            "cd /etc && cat passwd",
+            "cd .. && cat secret.txt",
+            "cd && ls",
+            "cat < ~/.ssh/id_rsa",
+            "cat < /etc/passwd",
+            "git -p reset --hard HEAD~1",
+            "git --no-optional-locks push --force origin main",
+            "git -ccore.sshCommand=sh status",
+            "grep -rnIf/etc/passwd needle",
+            "gh pr create --title x --body-file /etc/passwd",
         ] {
             assert_eq!(classify(&exec_req(cmd), &roots), Classification::HardGate, "expected HardGate for `{cmd}`");
         }
         for not_safe in [
             "rg --pre=sh needle",
+            "ag --pager=sh needle",
             "fd -x rm",
             "fd --exec-batch touch",
             "yq -i .a=1 file.yaml",
@@ -1086,6 +1390,13 @@ mod tests {
             "git fetch --upload-pack=sh origin",
             "git diff --no-index a b",
             "git diff --output=out.patch",
+            "./true",
+            "./ls",
+            "npx /tmp/tsc",
+            "npx github:evil/vite",
+            "bun run /tmp/evil.ts",
+            "npm run pwn.js",
+            "sed -n '1e id' src/lib.rs",
         ] {
             assert!(
                 !matches!(classify(&exec_req(not_safe), &roots), Classification::Safe(_)),
