@@ -847,6 +847,33 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
+        [sub, rest @ ..] if sub == "builtins" => {
+            let json_out = match rest {
+                [] => false,
+                [flag] if flag == "--json" => true,
+                _ => return Err("usage: altond plugin builtins [--json]".into()),
+            };
+            let ans = alton_client::ask_once(&home, Call::ListPlugins {})?;
+            if json_out {
+                return serde_json::to_string_pretty(&ans["built_in_plugins"]).map_err(|e| e.to_string());
+            }
+            let list: Vec<alton_proto::BuiltInPlugin> =
+                serde_json::from_value(ans["built_in_plugins"].clone()).unwrap_or_default();
+            if list.is_empty() {
+                return Ok("No built-in plugins available.".into());
+            }
+            Ok(list
+                .iter()
+                .map(|p| format!("{:<22} v{:<8} {}", p.id, p.version, p.name))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        [sub, id] if sub == "add-builtin" => {
+            let ans = alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: id.clone() })?;
+            let p: alton_proto::PluginSummary =
+                serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
+            Ok(format!("Installed built-in plugin `{}` ({}) v{}.", p.id, p.name, p.version))
+        }
         [sub, folder] if sub == "add" => {
             let abs = std::path::absolute(folder).map_err(|e| format!("{folder}: {e}"))?;
             let ans = alton_client::ask_once(&home, Call::AddPlugin { path: abs.to_string_lossy().into_owned() })?;
@@ -892,7 +919,7 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             }
         }
         _ => Err(
-            "usage: altond plugin <ls [--json] | add <folder> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...> | reload <id> | enable <id> | disable <id> | rm <id>>"
+            "usage: altond plugin <ls [--json] | builtins [--json] | add-builtin <id> | add <folder> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...> | reload <id> | enable <id> | disable <id> | rm <id>>"
                 .into(),
         ),
     }

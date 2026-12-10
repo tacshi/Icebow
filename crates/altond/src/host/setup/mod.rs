@@ -978,6 +978,7 @@ impl Setup {
             prefer_managed_agents: !self.prefer_global_agents(),
             supports_plugins: true,
             plugins: self.plugins.get().map(|m| m.list()).unwrap_or_default(),
+            built_in_plugins: self.plugins.get().map(|m| m.built_in_catalog()).unwrap_or_default(),
         }
     }
 

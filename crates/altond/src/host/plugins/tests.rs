@@ -783,3 +783,58 @@ rl.on('line', (line) => {
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
+    let tmp = std::env::temp_dir().join(format!("alton-plug-builtin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let shared = Shared::open(&tmp).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+
+    let catalog = mgr.built_in_catalog();
+    assert_eq!(catalog.len(), 6);
+    assert!(catalog.iter().any(|p| p.id == "release-checklist" && p.tier == PluginTier::Declarative));
+    assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
+
+    // Fresh host seeds all 6 built-in plugins disabled with zero active tools or canvases.
+    let seeded = mgr.list();
+    assert_eq!(seeded.len(), 6);
+    assert!(seeded.iter().all(|p| p.built_in && !p.enabled));
+    assert!(mgr.tools().is_empty());
+    assert!(bridge.canvases.lock().unwrap().is_empty());
+
+    // Enabling a seeded built-in activates its canvas and commands.
+    let enabled = mgr.set_enabled("release-checklist", true).await.unwrap();
+    assert_eq!(enabled.id, "release-checklist");
+    assert!(enabled.built_in);
+    assert!(enabled.enabled);
+    assert_eq!(enabled.canvases, vec!["checklist"]);
+    assert_eq!(enabled.commands.len(), 1);
+    assert!(bridge.canvases.lock().unwrap().contains_key(&(
+        CanvasScope::Host,
+        "release-checklist".into(),
+        "checklist".into()
+    )));
+
+    // Unknown built-in IDs fail with a helpful error.
+    assert!(mgr.install_built_in("does-not-exist").await.is_err());
+
+    // Deleting a built-in removes it and keeps it deleted across restarts.
+    assert!(mgr.remove("release-checklist").await.unwrap());
+    assert!(!mgr.list().iter().any(|p| p.id == "release-checklist"));
+    mgr.shutdown().await;
+
+    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared).unwrap();
+    assert_eq!(mgr2.list().len(), 5);
+    assert!(!mgr2.list().iter().any(|p| p.id == "release-checklist"), "deleted built-in must not reappear on restart");
+
+    // Restoring reinstalls and enables it cleanly.
+    let restored = mgr2.install_built_in("release-checklist").await.unwrap();
+    assert!(restored.built_in);
+    assert!(restored.enabled);
+
+    mgr2.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

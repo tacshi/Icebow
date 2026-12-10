@@ -50,6 +50,8 @@ const KNOWN_CAPABILITIES: &[&str] = &[
 pub(super) struct PluginsState {
     #[serde(default)]
     disabled: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    seeded_builtins: BTreeSet<String>,
 }
 
 impl PluginsState {
@@ -77,6 +79,14 @@ impl PluginsState {
         } else {
             self.disabled.insert(id.to_owned());
         }
+    }
+
+    pub(super) fn was_seeded(&self, id: &str) -> bool {
+        self.seeded_builtins.contains(id)
+    }
+
+    pub(super) fn mark_seeded(&mut self, id: &str) {
+        self.seeded_builtins.insert(id.to_owned());
     }
 
     pub(super) fn forget(&mut self, id: &str) {

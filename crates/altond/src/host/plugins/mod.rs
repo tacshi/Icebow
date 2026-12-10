@@ -5,6 +5,7 @@
 //! JSON-RPC 2.0, runs bounded synchronous `plugin.intercept` pre-hooks with a 5-strike circuit
 //! breaker, executes durable schedules, and drains `Seq` post-hooks from `state.sqlite`.
 
+mod builtin;
 mod extensions;
 mod intercept;
 mod manifest;
@@ -30,8 +31,9 @@ use std::{
 };
 
 use alton_proto::{
-    AgentQuota, CanvasFocus, CanvasScope, Opener, PluginProposal, PluginScheduleSummary, PluginSecretStatus,
-    PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec, SessionId, valid_plugin_id, valid_source_item_id,
+    AgentQuota, BuiltInPlugin, CanvasFocus, CanvasScope, Opener, PluginProposal, PluginScheduleSummary,
+    PluginSecretStatus, PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec, SessionId, valid_plugin_id,
+    valid_source_item_id,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -190,6 +192,7 @@ impl PluginSlot {
             version: self.manifest.version.clone(),
             description: self.manifest.description.clone(),
             tier: self.manifest.tier,
+            built_in: builtin::is_built_in(&self.manifest.id),
             enabled: self.enabled,
             running,
             sandboxed,
@@ -484,6 +487,7 @@ impl PluginManager {
             lifecycle_locks: Mutex::new(HashMap::new()),
             session_origins: Mutex::new(HashMap::new()),
         });
+        mgr.seed_built_ins();
         mgr.discover_installed();
         Ok(mgr)
     }
@@ -541,6 +545,48 @@ impl PluginManager {
         }
         self.outbox.nudge();
         self.triggers.nudge();
+    }
+
+    /// Seeds each bundled built-in plugin once (disabled by default) if it has never been seeded
+    /// on this host before. Deleted built-in plugins stay recorded in `state.json` so they do not
+    /// reappear on restart, and can be restored anytime via `install_built_in`.
+    fn seed_built_ins(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = false;
+        for id in builtin::ids() {
+            if st.was_seeded(id) {
+                continue;
+            }
+            let dst = self.plugins_root.join(id);
+            if dst.exists() {
+                st.mark_seeded(id);
+                changed = true;
+                continue;
+            }
+            if let Err(why) = std::fs::create_dir_all(&self.plugins_root) {
+                crate::host_log!("could not create plugins dir for seeding: {why}");
+                break;
+            }
+            let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+            let staging = self.plugins_root.join(format!(".seed-{id}-{}-{seq}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&staging);
+            match builtin::stage(id, &staging).and_then(|()| {
+                std::fs::rename(&staging, &dst).with_context(|| format!("could not seed plugin into {}", dst.display()))
+            }) {
+                Ok(()) => {
+                    st.set_enabled(id, false);
+                    st.mark_seeded(id);
+                    changed = true;
+                }
+                Err(why) => {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    crate::host_log!("skipping built-in seed `{id}`: {why:#}");
+                }
+            }
+        }
+        if changed && let Err(why) = st.save(&self.plugins_root) {
+            crate::host_log!("could not save plugin seed state: {why:#}");
+        }
     }
 
     fn discover_installed(&self) {
@@ -706,6 +752,10 @@ impl PluginManager {
         slots.into_iter().map(|slot| self.slot_summary(&slot)).collect()
     }
 
+    pub(crate) fn built_in_catalog(&self) -> Vec<BuiltInPlugin> {
+        builtin::catalog()
+    }
+
     pub(crate) fn summary_of(&self, id: &str) -> Option<PluginSummary> {
         let slot = self.slots.read().unwrap_or_else(|p| p.into_inner()).get(id.trim()).cloned()?;
         Some(self.slot_summary(&slot))
@@ -784,6 +834,9 @@ impl PluginManager {
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.set_enabled(&plugin_id, true);
+            if builtin::is_built_in(&plugin_id) {
+                st.mark_seeded(&plugin_id);
+            }
             st.save(&self.plugins_root)?;
         }
 
@@ -815,6 +868,24 @@ impl PluginManager {
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
         std::fs::write(staging.join(MANIFEST_FILE), manifest_text)?;
+        let res = self.add_from_dir(&staging).await;
+        let _ = std::fs::remove_dir_all(&staging);
+        res
+    }
+
+    pub(crate) async fn install_built_in(&self, id: &str) -> Result<PluginSummary> {
+        let trimmed = id.trim();
+        if !valid_plugin_id(trimmed) {
+            bail!("Invalid plugin id `{trimmed}`.");
+        }
+        std::fs::create_dir_all(&self.plugins_root)?;
+        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = self.plugins_root.join(format!(".builtin-stage-{trimmed}-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&staging);
+        if let Err(why) = builtin::stage(trimmed, &staging) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(why);
+        }
         let res = self.add_from_dir(&staging).await;
         let _ = std::fs::remove_dir_all(&staging);
         res

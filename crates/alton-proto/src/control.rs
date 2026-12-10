@@ -551,6 +551,8 @@ pub enum Call {
     ListPlugins {},
     #[serde(rename = "plugins.add")]
     AddPlugin { path: String },
+    #[serde(rename = "plugins.installBuiltIn")]
+    InstallBuiltInPlugin { plugin: String },
     #[serde(rename = "plugins.addMcp")]
     AddMcpPlugin {
         id: String,
