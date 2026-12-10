@@ -150,7 +150,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             if host.elsewhere() {
                 host.host_name().unwrap_or_else(|| "A computer".into())
             } else {
-                crate::host::this_computer().into()
+                host.computer_name()
             }
         };
         let state = move || {
@@ -199,7 +199,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         let id = stored(if own { Some(HostId(THIS_COMPUTER.to_owned())) } else { host.host_id() });
         let unasked = move || match own {
             true => host.settings().is_some_and(|settings| settings.unasked),
-            false => desk.own().zip(id.get()).is_some_and(|(host, id)| host.unasked(&id)),
+            false => desk
+                .own()
+                .zip(id.get())
+                .is_some_and(|(host, id)| host.computers().iter().any(|known| known.id == id && known.unasked)),
         };
         let asks = when(unasked, move || {
             let first = row_button("Ask me first", false)
@@ -267,7 +270,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 move || {
                     let kept = signal(false);
                     let saving = signal(false);
-                    if let Some(computer) = host.computer() {
+                    if let Some(computer) = host.host_id().map(|id| id.0) {
                         spawn(async move {
                             if off_thread(move || unlock::kept(&computer)).await == Some(true) {
                                 let _ = kept.try_set(true);
@@ -275,7 +278,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         });
                     }
                     let on_save = move |password: String| {
-                        let Some(computer) = host.computer() else { return };
+                        let Some(computer) = host.host_id().map(|id| id.0) else { return };
                         saving.set(true);
                         spawn(async move {
                             match off_thread(move || unlock::keep(&computer, &password)).await {
@@ -290,7 +293,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     };
                     let on_forget = move || {
                         kept.set(false);
-                        if let Some(computer) = host.computer() {
+                        if let Some(computer) = host.host_id().map(|id| id.0) {
                             spawn(async move {
                                 let _ = off_thread(move || unlock::forget(&computer)).await;
                             });
@@ -398,6 +401,11 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
     })
 }
 
+pub(super) fn copy_long(host: Host, long: &alton_link::Ticket) {
+    drop(set_clipboard_text(long.to_text()));
+    host.say("Copied. Paste it into Alton on the other computer. It works once, for five minutes.");
+}
+
 pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
     let devices = Devices {
         devices: move || {
@@ -413,7 +421,7 @@ pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement
         on_name: move |device: &SharedString, name: String| {
             own.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
         },
-        on_copy: move |long: &alton_link::Ticket| own.copy_long(long),
+        on_copy: move |long: &alton_link::Ticket| copy_long(own, long),
     };
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
     let tailscale = move || own.settings().map(|settings| effective_tailscale(&settings)).unwrap_or_default();

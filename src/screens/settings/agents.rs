@@ -177,7 +177,10 @@ pub(super) fn agent(desk: Desk, open: Open) -> impl IntoElement {
 
 /// Runs a way an agent signs in, in Alton's terminal, out from Settings, which stands over it.
 pub(super) fn sign_in(host: Host, open: Open, agent: &str, way: &str) {
-    host.sign_in(agent, way);
+    match host.connected() {
+        true => host.shells().sign_in(agent.to_owned(), way.to_owned()),
+        false => host.say("The host did not hear that."),
+    }
     open.set(None);
 }
 
@@ -211,7 +214,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
             Some(way) => sign_in(host, open, key, &way.id),
-            None => host.install(key),
+            None => host.command(Call::InstallAgent { agent: key.to_string() }),
         }
     };
     let guardian_choices = move || {
@@ -670,10 +673,16 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(when(is_missing, move || row_button("Install", false).on_press(move || host.install(&key.get()))))
+            .child(when(is_missing, move || {
+                row_button("Install", false)
+                    .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
+            }))
             .child(when(
                 move || has_update() && !confirming_uninstall.get(),
-                move || row_button("Update", false).on_press(move || host.install(&key.get())),
+                move || {
+                    row_button("Update", false)
+                        .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
+                },
             ))
             .child(when(
                 move || has_installed() && !confirming_uninstall.get(),

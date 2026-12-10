@@ -4,10 +4,10 @@ use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
-    CanvasShareResult, Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
-    HandedFile, HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions,
-    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState,
-    SessionSummary, SharedConfig, ShownFile,
+    Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
+    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary,
+    SharedConfig, ShownFile,
 };
 use nsh_core::{
     element::create_root,
@@ -46,7 +46,7 @@ pub(crate) fn device_name() -> String {
     alton_link::machine_name().unwrap_or_else(|| fallback_device_name().to_owned())
 }
 
-pub(crate) fn this_computer() -> &'static str {
+fn this_computer() -> &'static str {
     if cfg!(target_os = "macos") {
         "This Mac"
     } else if cfg!(windows) {
@@ -380,7 +380,7 @@ impl GitHubCache {
         key
     }
 
-    pub(crate) fn reset_on_disconnect(&mut self) {
+    fn reset_on_disconnect(&mut self) {
         if self.list_loading {
             self.list_interrupted = true;
         }
@@ -394,7 +394,7 @@ impl GitHubCache {
         self.pull_files_loading = None;
     }
 
-    pub(crate) fn take_reconnect_calls(&mut self) -> (Option<Call>, Option<Call>) {
+    fn take_reconnect_calls(&mut self) -> (Option<Call>, Option<Call>) {
         let list = if std::mem::take(&mut self.list_interrupted) {
             if let Some(call) = self.list_request.clone() {
                 self.list_loading = true;
@@ -1181,92 +1181,8 @@ impl Host {
         self.canvas_arrived.get()
     }
 
-    /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `altond`
-    /// (`wrangler deploy --temporary`), invoking `on_done` on the UI thread when finished.
-    pub(crate) fn share_canvas(
-        &self,
-        scope: CanvasScope,
-        producer: String,
-        id: String,
-        theme: serde_json::Value,
-        on_done: impl FnOnce(Result<CanvasShareResult, String>) + 'static,
-    ) {
-        let asker = self.client.with(|client| client.asker());
-        let call = Call::CanvasShare { session: scope.session_id().cloned(), producer, id, theme: Some(theme) };
-        self.task(async move {
-            let reply = off_thread(move || {
-                let raw = asker.ask(call, Duration::from_secs(95))?;
-                serde_json::from_value::<CanvasShareResult>(raw)
-                    .map_err(|why| format!("Unexpected response from host: {why}"))
-            })
-            .await;
-            let outcome = match reply {
-                Some(result) => result,
-                None => Err("Publishing the canvas did not complete.".to_owned()),
-            };
-            on_done(outcome);
-        });
-    }
-
-    /// Saves a standalone HTML snapshot of a Canvas to the local Downloads folder (or opens the
-    /// system share sheet on mobile). When `open_drop` is true, also reveals the file on desktop
-    /// and opens `https://www.cloudflare.com/drop/` so it can be dragged in directly.
-    pub(crate) fn export_canvas_html(
-        &self,
-        title: String,
-        id: String,
-        html: String,
-        open_drop: bool,
-        on_done: impl FnOnce(Result<(PathBuf, String), String>) + 'static,
-    ) {
-        let host = *self;
-        let preferred_name = if !title.trim().is_empty() { title } else { id };
-        let folder = downloads();
-        self.task(async move {
-            let saved = off_thread(move || {
-                std::fs::create_dir_all(&folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
-                let file_name = unique_file_name(&folder, &picture_file_name(&preferred_name, "html"));
-                let place = folder.join(&file_name);
-                std::fs::write(&place, html.as_bytes()).map_err(|why| format!("Could not save canvas HTML: {why}"))?;
-                Ok::<(PathBuf, String), String>((place, file_name))
-            })
-            .await;
-            let outcome = match saved {
-                Some(Ok((place, file_name))) => {
-                    if cfg!(any(target_os = "ios", target_os = "android")) {
-                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
-                        if open_drop {
-                            drop(open_url("https://www.cloudflare.com/drop/"));
-                        }
-                    } else if open_drop {
-                        drop(reveal_path(&place));
-                        drop(open_url("https://www.cloudflare.com/drop/"));
-                        host.say(format!("Saved {file_name} \u{2014} drag it onto Cloudflare Drop."));
-                    } else {
-                        host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
-                    }
-                    Ok((place, file_name))
-                }
-                Some(Err(why)) => {
-                    host.say(why.clone());
-                    Err(why)
-                }
-                None => {
-                    let msg = "Could not save canvas HTML.".to_owned();
-                    host.say(msg.clone());
-                    Err(msg)
-                }
-            };
-            on_done(outcome);
-        });
-    }
-
     pub(crate) fn plugin_answers(&self) -> Vec<PluginAnswerEntry> {
         self.plugin_answers.get()
-    }
-
-    pub(crate) fn latest_plugin_answer_seq(&self) -> u64 {
-        self.plugin_answers.with_untracked(|list| list.last().map_or(0, |item| item.seq))
     }
 
     pub(crate) fn role_invoked(&self) -> Option<(SessionId, SessionId, String, u64)> {
@@ -1339,14 +1255,6 @@ impl Host {
     pub(crate) fn run(&self, session: &SessionId, command: SharedString) {
         match self.connected() {
             true => self.shells.run(session.clone(), command.to_string()),
-            false => self.say("The host did not hear that."),
-        }
-    }
-
-    /// Runs one way an agent signs in, its own login, in a terminal tab of its own.
-    pub(crate) fn sign_in(&self, agent: &str, way: &str) {
-        match self.connected() {
-            true => self.shells.sign_in(agent.to_owned(), way.to_owned()),
             false => self.say("The host did not hear that."),
         }
     }
@@ -1465,10 +1373,6 @@ impl Host {
             self.updating.set(None);
             self.say(updated(&before, &settings.agents));
         }
-    }
-
-    pub(crate) fn install(&self, agent: &str) {
-        self.command(Call::InstallAgent { agent: agent.to_owned() });
     }
 
     pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {

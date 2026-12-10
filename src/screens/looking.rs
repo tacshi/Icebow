@@ -306,6 +306,16 @@ pub(crate) fn screen(desk: Desk) -> impl IntoElement {
     })
 }
 
+fn press_screen(host: Host, looking: impl Fn() -> Looking, x: f64, y: f64, password_field: ElementRef) {
+    let current = untracked(looking);
+    if let Some(click) = current.landing(x, y) {
+        host.send_screen_input([click]);
+    }
+    if current.locked() {
+        password_field.focus();
+    }
+}
+
 fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let looking = move || host.looking().unwrap_or_default();
     let middle = host_control(desk, host);
@@ -342,12 +352,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let picture = when(sees, move || {
         screen_picture(
             move || looking().source(),
-            move |x, y| {
-                host.press_screen(x, y);
-                if untracked(|| looking().locked()) {
-                    password_field.focus();
-                }
-            },
+            move |x, y| press_screen(host, looking, x, y, password_field),
             move |text| host.send_screen_input([Call::Type { text }]),
             move |key| host.send_screen_input([Call::Press { key }]),
             move || !full.get() && looking().size().is_some() && !looking().locked() && !typing.get(),
@@ -555,12 +560,7 @@ fn full_screen(
     };
     let picture = screen_picture(
         move || looking().source(),
-        move |x, y| {
-            host.press_screen(x, y);
-            if untracked(|| looking().locked()) {
-                password_field.focus();
-            }
-        },
+        move |x, y| press_screen(host, looking, x, y, password_field),
         move |text| host.send_screen_input([Call::Type { text }]),
         move |key| host.send_screen_input([Call::Press { key }]),
         move || looking().size().is_some() && !looking().locked() && !typing.get(),
@@ -606,7 +606,7 @@ struct FaceId {
 fn face_id(host: Host) -> FaceId {
     let kept = signal(false);
     if unlock::keeps()
-        && let Some(computer) = host.computer()
+        && let Some(computer) = host.host_id().map(|id| id.0)
     {
         spawn(async move {
             if off_thread(move || unlock::kept(&computer)).await == Some(true) {
@@ -630,7 +630,7 @@ impl FaceId {
     }
 
     fn save(&self, password: String) {
-        let Some(computer) = self.host.computer() else { return };
+        let Some(computer) = self.host.host_id().map(|id| id.0) else { return };
         self.setup.set(false);
         let face = *self;
         spawn(async move {
@@ -645,7 +645,7 @@ impl FaceId {
     }
 
     fn unlock(&self) {
-        let Some(computer) = self.host.computer() else { return };
+        let Some(computer) = self.host.host_id().map(|id| id.0) else { return };
         let face = *self;
         spawn(async move {
             match off_thread(move || unlock::recall(&computer, "Unlock your computer")).await {
@@ -662,7 +662,7 @@ impl FaceId {
 
     fn forget(&self) {
         self.kept.set(false);
-        if let Some(computer) = self.host.computer() {
+        if let Some(computer) = self.host.host_id().map(|id| id.0) {
             spawn(async move {
                 let _ = off_thread(move || unlock::forget(&computer)).await;
             });

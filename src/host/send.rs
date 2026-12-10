@@ -125,10 +125,6 @@ impl Host {
         self.computers.get()
     }
 
-    pub(crate) fn unasked(&self, computer: &HostId) -> bool {
-        self.computers.with(|all| all.iter().any(|known| known.id == *computer && known.unasked))
-    }
-
     pub(super) fn offered(&self, offered: Invitation) {
         self.invited.set(Some(offered.clone()));
         let invited = self.invited;
@@ -142,11 +138,6 @@ impl Host {
 
     pub(crate) fn invited(&self) -> Option<Invitation> {
         self.invited.get()
-    }
-
-    pub(crate) fn copy_long(&self, long: &alton_link::Ticket) {
-        drop(set_clipboard_text(long.to_text()));
-        self.say("Copied. Paste it into Alton on the other computer. It works once, for five minutes.");
     }
 
     pub(crate) fn pairing(&self) -> Signal<String> {
@@ -244,10 +235,6 @@ impl Host {
         self.look();
     }
 
-    pub(crate) fn computer(&self) -> Option<String> {
-        alton_link::host_of(self.place().home()).map(|host| host.0)
-    }
-
     pub(crate) fn stop_looking(&self) {
         self.looking.set(None);
     }
@@ -271,14 +258,6 @@ impl Host {
     pub(crate) fn see_whole_screen(&self, whole: bool) {
         self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.choose_whole(whole)));
         self.look_in(LOOK_AFTER);
-    }
-
-    pub(crate) fn press_screen(&self, x: f64, y: f64) {
-        let landing = self.looking.with_untracked(|looking| looking.as_ref()?.landing(x, y));
-        if let Some(click) = landing {
-            self.ask(click);
-            self.look_in(LOOK_AFTER);
-        }
     }
 
     pub(crate) fn send_screen_input(&self, calls: impl IntoIterator<Item = Call>) {

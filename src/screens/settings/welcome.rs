@@ -16,6 +16,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
     agents::{agent_rows, sign_in, signs_in, usual_agent},
+    paired::copy_long,
     workspace::{Open, called, permissions},
 };
 use crate::{
@@ -403,7 +404,7 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
             Some(way) => sign_in(host, open, key, &way.id),
-            None => host.install(key),
+            None => host.command(Call::InstallAgent { agent: key.to_string() }),
         }
     };
     let body = move |key: SharedString| {
@@ -435,7 +436,7 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
     let go = move || SharedString::from(if working() { "Continue" } else { "Install Claude Code and continue" });
     let go_on = move || {
         if !working() {
-            host.install("claude-agent-acp");
+            host.command(Call::InstallAgent { agent: "claude-agent-acp".to_owned() });
         }
         done();
     };
@@ -619,7 +620,7 @@ fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'st
         on_name: move |device: &SharedString, name: String| {
             host.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
         },
-        on_copy: move |long: &alton_link::Ticket| host.copy_long(long),
+        on_copy: move |long: &alton_link::Ticket| copy_long(host, long),
     };
     page(
         counted,
