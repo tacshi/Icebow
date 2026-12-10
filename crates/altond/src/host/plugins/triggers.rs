@@ -12,9 +12,12 @@ use std::{
 
 use alton_proto::{PluginScheduleSummary, valid_plugin_tool_name};
 use anyhow::{Context, Result, bail};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Notify;
+
+use crate::host::shared::Shared;
 
 const DEFAULT_MIN_INTERVAL_SECS: u64 = 30;
 const MAX_INTERVAL_SECS: u64 = 365 * 86_400;
@@ -38,11 +41,13 @@ pub(crate) struct ScheduleSpec {
     pub payload: Value,
 }
 
-/// Persisted schedule row in `state.sqlite` (`plugin_schedules`).
+/// Persisted schedule row in `state.sqlite` (`plugin_schedules`). `spec` is `None` when the
+/// kept spec no longer reads as one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredSchedule {
+pub(super) struct StoredSchedule {
     pub plugin: String,
-    pub spec: ScheduleSpec,
+    pub id: String,
+    pub spec: Option<ScheduleSpec>,
     pub declarative: bool,
     pub next_run_ms: u64,
     pub last_run_ms: u64,
@@ -50,14 +55,15 @@ pub(crate) struct StoredSchedule {
 }
 
 impl StoredSchedule {
-    pub(crate) fn summary(&self) -> PluginScheduleSummary {
-        PluginScheduleSummary {
-            id: self.spec.id.clone(),
-            cadence: self.spec.cadence_label(),
+    pub(super) fn summary(&self) -> Option<PluginScheduleSummary> {
+        let spec = self.spec.as_ref()?;
+        Some(PluginScheduleSummary {
+            id: self.id.clone(),
+            cadence: spec.cadence_label(),
             next_run_ms: self.next_run_ms,
             last_run_ms: self.last_run_ms,
             last_status: self.last_status.clone(),
-        }
+        })
     }
 }
 
@@ -122,13 +128,33 @@ impl ScheduleSpec {
     }
 }
 
-#[derive(Default)]
-pub(super) struct TriggerSignal {
+/// Every plugin's schedules in `plugin_schedules`, and the wake-up for the loop that runs them.
+pub(super) struct Schedules {
+    shared: Arc<Shared>,
     notify: Notify,
     stopped: AtomicBool,
 }
 
-impl TriggerSignal {
+const COLUMNS: &str = "SELECT plugin, schedule_id, spec, declarative, next_run_ms, last_run_ms, last_status
+     FROM plugin_schedules";
+
+/// What goes in when a schedule is set; a schedule set again keeps its next run if its spec is
+/// unchanged.
+const SET: &str = "INSERT INTO plugin_schedules (plugin, schedule_id, spec, declarative, next_run_ms)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (plugin, schedule_id) DO UPDATE SET
+        spec = excluded.spec,
+        declarative = excluded.declarative,
+        next_run_ms = CASE
+            WHEN plugin_schedules.spec = excluded.spec THEN plugin_schedules.next_run_ms
+            ELSE excluded.next_run_ms
+        END";
+
+impl Schedules {
+    pub(super) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared, notify: Notify::new(), stopped: AtomicBool::new(false) }
+    }
+
     pub(super) fn nudge(&self) {
         self.notify.notify_one();
     }
@@ -138,31 +164,126 @@ impl TriggerSignal {
         self.notify.notify_waiters();
     }
 
-    pub(super) fn is_stopped(&self) -> bool {
+    fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    pub(super) async fn wait(&self) {
+    async fn wait(&self) {
         tokio::select! {
             _ = self.notify.notified() => {}
             _ = tokio::time::sleep(TICK_POLL) => {}
         }
     }
+
+    /// Sets a schedule a running plugin asked for, first due at `next_ms`, and wakes the loop.
+    pub(super) fn set(&self, plugin: &str, spec: &ScheduleSpec, next_ms: u64) -> Result<()> {
+        let spec_json = serde_json::to_string(spec)?;
+        self.shared.store().write(|tx| tx.execute(SET, params![plugin, spec.id, spec_json, 0, sql(next_ms)]))?;
+        self.nudge();
+        Ok(())
+    }
+
+    /// Makes `plugin`'s declared schedules exactly `declared`, leaving the ones it set while
+    /// running alone.
+    pub(super) fn declare(&self, plugin: &str, declared: &[ScheduleSpec], now: u64) -> Result<()> {
+        let mut rows = Vec::with_capacity(declared.len());
+        for spec in declared {
+            if let Some(next_ms) = spec.compute_next_ms(now) {
+                rows.push((spec.id.as_str(), serde_json::to_string(spec)?, next_ms));
+            }
+        }
+        self.shared.store().write(|tx| {
+            let kept: Vec<String> = tx
+                .prepare("SELECT schedule_id FROM plugin_schedules WHERE plugin = ?1 AND declarative = 1")?
+                .query_map([plugin], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in kept.iter().filter(|id| !rows.iter().any(|(keep, _, _)| keep == id)) {
+                tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1 AND schedule_id = ?2", params![plugin, id])?;
+            }
+            for (id, spec_json, next_ms) in &rows {
+                tx.execute(SET, params![plugin, id, spec_json, 1, sql(*next_ms)])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Records a run of `due` at `ran_ms` and moves it on to `next_ms`, unless the run itself
+    /// already moved it.
+    pub(super) fn ran(&self, due: &StoredSchedule, ran_ms: u64, next_ms: u64, status: &str) {
+        let _ = self.shared.store().write(|tx| {
+            tx.execute(
+                "UPDATE plugin_schedules
+                 SET last_run_ms = ?3,
+                     next_run_ms = CASE WHEN next_run_ms = ?4 THEN ?5 ELSE next_run_ms END,
+                     last_status = ?6
+                 WHERE plugin = ?1 AND schedule_id = ?2",
+                params![due.plugin, due.id, sql(ran_ms), sql(due.next_run_ms), sql(next_ms), status],
+            )
+        });
+    }
+
+    /// Removes one schedule, saying whether there was one.
+    pub(super) fn cancel(&self, plugin: &str, id: &str) -> Result<bool> {
+        let removed = self.shared.store().write(|tx| {
+            tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1 AND schedule_id = ?2", params![plugin, id])
+        })?;
+        Ok(removed > 0)
+    }
+
+    /// Removes every schedule of a removed plugin.
+    pub(super) fn forget(&self, plugin: &str) {
+        let _ = self.shared.store().write(|tx| tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1", [plugin]));
+    }
+
+    /// `plugin`'s schedules, by id.
+    pub(super) fn of(&self, plugin: &str) -> Result<Vec<StoredSchedule>> {
+        self.shared.store().read(|db| {
+            db.prepare(&format!("{COLUMNS} WHERE plugin = ?1 ORDER BY schedule_id ASC"))?
+                .query_map([plugin], stored)?
+                .collect()
+        })
+    }
+
+    /// Up to 32 schedules due by `now`, earliest first.
+    pub(super) fn due(&self, now: u64) -> Result<Vec<StoredSchedule>> {
+        self.shared.store().read(|db| {
+            db.prepare(&format!("{COLUMNS} WHERE next_run_ms <= ?1 ORDER BY next_run_ms ASC LIMIT 32"))?
+                .query_map([sql(now)], stored)?
+                .collect()
+        })
+    }
 }
 
-pub(super) fn spawn_loop<F>(signal: Arc<TriggerSignal>, step: F)
+fn stored(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredSchedule> {
+    let spec: String = r.get(2)?;
+    Ok(StoredSchedule {
+        plugin: r.get(0)?,
+        id: r.get(1)?,
+        spec: serde_json::from_str(&spec).ok(),
+        declarative: r.get::<_, i64>(3)? != 0,
+        next_run_ms: r.get::<_, i64>(4)?.max(0) as u64,
+        last_run_ms: r.get::<_, i64>(5)?.max(0) as u64,
+        last_status: r.get(6)?,
+    })
+}
+
+fn sql(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+pub(super) fn spawn_loop<F>(schedules: Arc<Schedules>, step: F)
 where
     F: Fn() -> BoxTickFuture + Send + Sync + 'static,
 {
     tokio::spawn(async move {
         loop {
-            if signal.is_stopped() {
+            if schedules.is_stopped() {
                 return;
             }
             if !step().await {
                 return;
             }
-            signal.wait().await;
+            schedules.wait().await;
         }
     });
 }
@@ -346,5 +467,46 @@ mod tests {
             payload: json!({}),
         };
         assert!(invalid.validate(30).is_err());
+    }
+
+    fn every(id: &str, secs: u64) -> ScheduleSpec {
+        ScheduleSpec {
+            id: id.into(),
+            every_secs: Some(secs),
+            cron: None,
+            prompt: None,
+            folders: Vec::new(),
+            payload: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_run_does_not_undo_a_reschedule_made_while_it_ran() {
+        let home = std::env::temp_dir().join(format!("alton-schedules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let schedules = Schedules::new(Shared::open(&home).unwrap());
+
+        schedules.set("alpha", &every("s1", 60), 1_000).unwrap();
+        let due = schedules.due(1_000).unwrap().remove(0);
+        // The plugin sets `s1` again, differently, while the run is under way.
+        schedules.set("alpha", &every("s1", 90), 9_999).unwrap();
+        schedules.ran(&due, 1_050, 2_000, "ok");
+        let kept = schedules.of("alpha").unwrap();
+        assert_eq!(kept[0].next_run_ms, 9_999, "the reschedule must not be overwritten");
+        assert_eq!(kept[0].last_status, "ok");
+
+        // Declaring schedules replaces only the declared ones.
+        schedules.declare("alpha", &[every("d1", 60)], 0).unwrap();
+        schedules.declare("alpha", &[every("d2", 60)], 0).unwrap();
+        let ids: Vec<String> = schedules.of("alpha").unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["d2", "s1"]);
+
+        assert!(schedules.cancel("alpha", "s1").unwrap());
+        assert!(!schedules.cancel("alpha", "s1").unwrap());
+        schedules.forget("alpha");
+        assert!(schedules.of("alpha").unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

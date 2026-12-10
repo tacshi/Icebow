@@ -173,40 +173,6 @@ impl HostBridge for HostPluginBridge {
         roots
     }
 
-    fn enqueue_outbox_event(
-        &self,
-        event: &str,
-        session: Option<&SessionId>,
-        payload: &Value,
-        active_plugins: &[String],
-    ) -> Result<u64> {
-        self.shared.store().enqueue_plugin_event(event, session, payload, active_plugins)
-    }
-
-    fn ensure_outbox_cursor(&self, plugin: &str) -> Result<u64> {
-        self.shared.store().ensure_plugin_cursor(plugin)
-    }
-
-    fn reseed_outbox_cursor(&self, plugin: &str) -> Result<u64> {
-        self.shared.store().reseed_plugin_cursor_to_head(plugin)
-    }
-
-    fn pending_outbox_events(&self, plugin: &str, limit: usize) -> Result<Vec<crate::store::plugins::OutboxEvent>> {
-        self.shared.store().pending_plugin_events(plugin, limit)
-    }
-
-    fn ack_outbox_event(&self, plugin: &str, seq: u64) -> Result<()> {
-        self.shared.store().ack_plugin_event(plugin, seq)
-    }
-
-    fn record_outbox_failure(&self, plugin: &str, seq: u64) -> Result<u32> {
-        self.shared.store().record_plugin_event_failure(plugin, seq)
-    }
-
-    fn delete_outbox_cursor(&self, plugin: &str) -> Result<()> {
-        self.shared.store().delete_plugin_cursor(plugin)
-    }
-
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
         self.shared.store().set_session_plugin_origin(session, plugin)
     }
@@ -254,56 +220,6 @@ impl HostBridge for HostPluginBridge {
         sessions.plugin_wake_send(plugin, session, prompt)
     }
 
-    fn schedule_upsert(
-        &self,
-        plugin: &str,
-        schedule_id: &str,
-        spec_json: &str,
-        declarative: bool,
-        next_run_ms: u64,
-    ) -> Result<()> {
-        self.shared.store().upsert_plugin_schedule(plugin, schedule_id, spec_json, declarative, next_run_ms)
-    }
-
-    fn schedule_sync_declarative(&self, plugin: &str, entries: &[(String, String, u64)]) -> Result<()> {
-        self.shared.store().sync_declarative_schedules(plugin, entries)
-    }
-
-    fn schedule_update_run(
-        &self,
-        plugin: &str,
-        schedule_id: &str,
-        expected_scheduled_ms: u64,
-        last_run_ms: u64,
-        next_run_ms: u64,
-        status: &str,
-    ) -> Result<()> {
-        self.shared.store().update_plugin_schedule_run(
-            plugin,
-            schedule_id,
-            expected_scheduled_ms,
-            last_run_ms,
-            next_run_ms,
-            status,
-        )
-    }
-
-    fn schedule_delete(&self, plugin: &str, schedule_id: &str) -> Result<bool> {
-        self.shared.store().delete_plugin_schedule(plugin, schedule_id)
-    }
-
-    fn schedule_delete_all(&self, plugin: &str) -> Result<()> {
-        self.shared.store().delete_plugin_schedules_for_plugin(plugin)
-    }
-
-    fn schedules_list(&self, plugin: &str) -> Result<Vec<crate::store::plugins::StoredScheduleRow>> {
-        self.shared.store().list_plugin_schedules(plugin)
-    }
-
-    fn schedules_due(&self, now_ms: u64) -> Result<Vec<crate::store::plugins::StoredScheduleRow>> {
-        self.shared.store().due_plugin_schedules(now_ms)
-    }
-
     fn on_settings_changed(&self) {
         self.shared.tell(Change::Settings);
     }
@@ -322,7 +238,7 @@ fn open_plugins_with_bridge(home: &Path, shared: &Arc<Shared>) -> Result<(Arc<Pl
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
     });
-    let plugins = PluginManager::open(home, bridge.clone())?;
+    let plugins = PluginManager::open(home, bridge.clone(), shared.clone())?;
     let _ = bridge.plugins.set(Arc::downgrade(&plugins));
     Ok((plugins, bridge))
 }

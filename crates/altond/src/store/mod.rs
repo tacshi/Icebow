@@ -497,6 +497,20 @@ impl Store {
         Ok(Self { db, branches: HashMap::new() })
     }
 
+    /// Reads tables a subsystem keeps for itself, outside the session timeline.
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        Ok(f(&self.db)?)
+    }
+
+    /// Changes tables a subsystem keeps for itself in one transaction, committed only when `f`
+    /// succeeds.
+    pub(crate) fn write<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     pub(crate) fn snapshot(&self) -> Result<Event> {
         let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
         let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
