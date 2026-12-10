@@ -535,7 +535,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
         on_key_with("mod+shift+p", first, move |_| {
-            ways.palette.set(Some(palette::Mode::All));
+            ways.palette.set(Some(palette::Mode::Commands));
         });
         on_key_with("mod+k", first, move |_| {
             ways.palette.set(Some(palette::Mode::Sessions));
