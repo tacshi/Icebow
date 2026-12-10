@@ -235,7 +235,10 @@ pub enum Update {
         file: Box<alton_proto::ShownFile>,
     },
     Picture(Box<alton_proto::Picture>),
-    Asking(bool),
+    Asking {
+        asking: bool,
+        at_computer: bool,
+    },
     Activity(HostActivity),
     Printed(Printed),
     Terminals(Vec<Shell>),

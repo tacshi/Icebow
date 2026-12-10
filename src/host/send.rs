@@ -247,6 +247,10 @@ impl Host {
         self.asking.get()
     }
 
+    pub(crate) fn asking_at_computer(&self) -> bool {
+        self.asking_at_computer.get()
+    }
+
     pub(crate) fn activity(&self) -> HostActivity {
         self.activity.get()
     }

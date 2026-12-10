@@ -642,6 +642,7 @@ pub(crate) struct Host {
     permissions: Signal<Option<Permissions>>,
     looking: Signal<Option<Looking>>,
     asking: Signal<bool>,
+    asking_at_computer: Signal<bool>,
     activity: Signal<HostActivity>,
     /// Whether the host pushes its news to this device itself, from the push token it was given.
     pushes: Signal<bool>,
@@ -747,6 +748,7 @@ impl Host {
                 permissions: signal(None),
                 looking: signal(None),
                 asking: signal(false),
+                asking_at_computer: signal(false),
                 activity: signal(HostActivity::default()),
                 pushes: signal(false),
                 host_name: signal(None),
@@ -893,6 +895,7 @@ impl Host {
         self.permissions.set(None);
         self.looking.set(None);
         self.asking.set(false);
+        self.asking_at_computer.set(false);
         self.activity.set(HostActivity::default());
         self.pushes.set(false);
         self.host_name.set(None);

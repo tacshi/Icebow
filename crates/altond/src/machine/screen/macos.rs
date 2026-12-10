@@ -8,7 +8,7 @@ use std::{
 use alton_proto::{Area, Bytes, Display, Key, Picture, Prompt};
 use anyhow::{Result, bail};
 
-use super::{holds, inside};
+use super::{Asking, holds, inside};
 
 const NOT_SEEN: &str = "Alton\u{2019}s host on that computer may not see its screen yet. Allow that in \
     Alton\u{2019}s Settings, under Permissions, at the computer.";
@@ -293,6 +293,10 @@ fn locked() -> bool {
         let value = CFDictionaryGetValue(session.0, key.0);
         !value.is_null() && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0
     }
+}
+
+pub(super) fn asking() -> Asking {
+    if prompt().is_some() { Asking::Remote } else { Asking::No }
 }
 
 pub(super) fn prompt() -> Option<Prompt> {

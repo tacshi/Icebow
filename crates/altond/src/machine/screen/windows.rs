@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ffi::c_void,
     mem::{size_of, size_of_val},
     ptr::{null, null_mut},
@@ -6,26 +7,33 @@ use std::{
     time::Duration,
 };
 
-use super::{holds, inside};
+use super::{Asking, holds, inside};
 use alton_proto::{Area, Bytes, Display, Key, Picture, Prompt};
 use anyhow::{Result, anyhow, bail};
 use jpeg_encoder::{ColorType, Encoder};
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
-        Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-            DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HALFTONE, HDC, HMONITOR,
-            MONITORINFO, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+        Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT},
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+                DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HALFTONE, HDC, HMONITOR,
+                MONITORINFO, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+            },
         },
         Security::{
             GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
             TokenIntegrityLevel,
         },
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+            },
             RemoteDesktop::{
-                WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW,
-                WTSQuerySessionInformationW, WTSSessionInfoEx,
+                ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_PROCESS_INFOW,
+                WTS_SESSIONSTATE_LOCK, WTSEnumerateProcessesW, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
+                WTSSessionInfoEx,
             },
             StationsAndDesktops::{
                 CloseDesktop, DESKTOP_READOBJECTS, GetProcessWindowStation, GetThreadDesktop,
@@ -33,7 +41,7 @@ use windows_sys::{
             },
             Threading::{
                 GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
-                PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
             },
         },
         UI::{
@@ -45,8 +53,9 @@ use windows_sys::{
                 VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
             },
             WindowsAndMessaging::{
-                GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, MONITORINFOF_PRIMARY, SM_SWAPBUTTON,
-                SetCursorPos, WSF_VISIBLE, WindowFromPoint,
+                EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SM_SWAPBUTTON, SetCursorPos,
+                WSF_VISIBLE, WindowFromPoint,
             },
         },
     },
@@ -68,6 +77,16 @@ const HOLD: Duration = Duration::from_millis(60);
 const QUALITY: u8 = 70;
 const NARROWEST: u32 = 64;
 const WIDEST: u32 = 4096;
+
+/// Executables that host Windows permission, consent, credential, or SmartScreen dialogs.
+const ASKERS: [&str; 5] =
+    ["consent.exe", "credentialuibroker.exe", "creddialoghost.exe", "smartscreen.exe", "chxsmartscreen.exe"];
+/// Window classes dedicated to Windows UAC / credential / XAML consent prompts.
+const ASKER_CLASSES: [&str; 1] = ["Credential Dialog Xaml Host"];
+const APPLICATION_FRAME_HOST: &str = "applicationframehost.exe";
+const UAC_CONSENT: &str = "consent.exe";
+const MIN_PROMPT_WIDTH: i32 = 120;
+const MIN_PROMPT_HEIGHT: i32 = 60;
 
 /// A display, where it lies on the desktop that spans them all, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -237,7 +256,7 @@ pub(super) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Pic
         width,
         height,
         locked: false,
-        prompt: None,
+        prompt: found_prompt_on(&all).map(|found| found.prompt),
     })
 }
 
@@ -300,11 +319,241 @@ fn jpeg(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     Ok(jpeg)
 }
 
-/// Windows keeps its own questions for a person at the computer: it asks to allow a change on a
-/// screen apart, and for a password in a window above every program the host may act in (see
-/// `kept`). So nothing it asks is answered from a device.
-pub(super) fn prompt() -> Option<Prompt> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FoundPrompt {
+    prompt: Prompt,
+    at_computer: bool,
+}
+
+fn executable_name(path_or_name: &str) -> &str {
+    path_or_name.rsplit(['\\', '/']).next().unwrap_or(path_or_name)
+}
+
+fn is_asker_executable(path_or_name: &str) -> bool {
+    let exe = executable_name(path_or_name);
+    ASKERS.iter().any(|asker| exe.eq_ignore_ascii_case(asker))
+}
+
+fn is_asker_class(class: &str) -> bool {
+    ASKER_CLASSES.iter().any(|asker| class.eq_ignore_ascii_case(asker))
+}
+
+fn wide_slice_to_string(slice: &[u16]) -> String {
+    let len = slice.iter().position(|&unit| unit == 0).unwrap_or(slice.len());
+    String::from_utf16_lossy(&slice[..len])
+}
+
+unsafe fn wide_ptr_to_string(ptr: *const u16) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 4096 && unsafe { *ptr.add(len) } != 0 {
+        len += 1;
+    }
+    Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }))
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let hr = unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), size_of::<u32>() as u32)
+    };
+    hr == 0 && cloaked != 0
+}
+
+fn window_class(hwnd: HWND) -> Option<String> {
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    (len > 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
+}
+
+fn snapshot_processes() -> HashMap<u32, String> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return HashMap::new();
+    }
+    let mut processes = HashMap::new();
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            processes.insert(entry.th32ProcessID, wide_slice_to_string(&entry.szExeFile));
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snapshot) };
+    processes
+}
+
+fn process_name(pid: u32, fallback: &mut Option<HashMap<u32, String>>) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if !process.is_null() {
+        let mut buffer = [0u16; 1024];
+        let mut len = buffer.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(process) };
+        if ok != 0 && len > 0 {
+            return Some(String::from_utf16_lossy(&buffer[..len as usize]));
+        }
+    }
+    fallback.get_or_insert_with(snapshot_processes).get(&pid).cloned()
+}
+
+fn core_window(frame: HWND) -> Option<HWND> {
+    let class: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
+    let child = unsafe { FindWindowExW(frame, null_mut(), class.as_ptr(), null()) };
+    (!child.is_null()).then_some(child)
+}
+
+/// Whether `exe_name` is currently running in this process's WTS session (used to distinguish a
+/// Secure Desktop UAC prompt from a screensaver or Ctrl+Alt+Del when `!sees_ours()`).
+fn process_in_own_session(exe_name: &str) -> bool {
+    let mut own_session = 0u32;
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own_session) } == 0 {
+        return false;
+    }
+    let mut processes: *mut WTS_PROCESS_INFOW = null_mut();
+    let mut count = 0u32;
+    if unsafe { WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut processes, &mut count) } != 0
+        && !processes.is_null()
+    {
+        let found = unsafe { std::slice::from_raw_parts(processes, count as usize) }.iter().any(|info| {
+            info.SessionId == own_session
+                && unsafe { wide_ptr_to_string(info.pProcessName) }
+                    .is_some_and(|name| executable_name(&name).eq_ignore_ascii_case(exe_name))
+        });
+        unsafe { WTSFreeMemory(processes.cast()) };
+        return found;
+    }
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut found = false;
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            if wide_slice_to_string(&entry.szExeFile).eq_ignore_ascii_case(exe_name) {
+                let mut session = 0u32;
+                if unsafe { ProcessIdToSessionId(entry.th32ProcessID, &mut session) } != 0 && session == own_session {
+                    found = true;
+                    break;
+                }
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snapshot) };
+    found
+}
+
+fn prompt_on_monitors(rect: RECT, monitors: &[Monitor]) -> Option<Prompt> {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width < MIN_PROMPT_WIDTH || height < MIN_PROMPT_HEIGHT {
+        return None;
+    }
+    let middle = (f64::from(rect.left) + f64::from(width) / 2.0, f64::from(rect.top) + f64::from(height) / 2.0);
+    let on = monitors.iter().position(|monitor| {
+        let bounds = Area {
+            x: f64::from(monitor.left),
+            y: f64::from(monitor.top),
+            width: f64::from(monitor.width),
+            height: f64::from(monitor.height),
+        };
+        holds(&bounds, middle.0, middle.1)
+    })?;
+    let monitor = monitors[on];
+    Some(Prompt {
+        display: on,
+        area: Area {
+            x: f64::from(rect.left - monitor.left),
+            y: f64::from(rect.top - monitor.top),
+            width: f64::from(width),
+            height: f64::from(height),
+        },
+    })
+}
+
+fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> Option<bool> {
+    if window_class(hwnd).is_some_and(|class| is_asker_class(&class)) {
+        return Some(kept(hwnd));
+    }
+    let mut pid = 0u32;
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
+        return None;
+    }
+    let exe = process_name(pid, fallback)?;
+    if is_asker_executable(&exe) {
+        return Some(kept(hwnd));
+    }
+    if executable_name(&exe).eq_ignore_ascii_case(APPLICATION_FRAME_HOST) {
+        let child = core_window(hwnd)?;
+        let mut child_pid = 0u32;
+        if unsafe { GetWindowThreadProcessId(child, &mut child_pid) } == 0 || child_pid == 0 {
+            return None;
+        }
+        let child_exe = process_name(child_pid, fallback)?;
+        if is_asker_executable(&child_exe) {
+            return Some(kept(hwnd) || kept(child));
+        }
+    }
     None
+}
+
+fn found_prompt_on(monitors: &[Monitor]) -> Option<FoundPrompt> {
+    struct Search<'a> {
+        monitors: &'a [Monitor],
+        fallback: Option<HashMap<u32, String>>,
+        found: Option<FoundPrompt>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, param: LPARAM) -> BOOL {
+        if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 || is_cloaked(hwnd) {
+            return 1;
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return 1;
+        }
+        let search = unsafe { &mut *(param as *mut Search<'_>) };
+        let Some(prompt) = prompt_on_monitors(rect, search.monitors) else {
+            return 1;
+        };
+        if let Some(at_computer) = is_asker_window(hwnd, &mut search.fallback) {
+            search.found = Some(FoundPrompt { prompt, at_computer });
+            return 0;
+        }
+        1
+    }
+    if monitors.is_empty() {
+        return None;
+    }
+    let mut search = Search { monitors, fallback: None, found: None };
+    unsafe { EnumWindows(Some(each), (&raw mut search) as LPARAM) };
+    search.found
+}
+
+/// Whether Windows is currently showing a system permission, consent, credential, or SmartScreen
+/// prompt, and whether Windows keeps it for a person at the computer (Secure Desktop UAC or
+/// elevated/protected prompts).
+pub(super) fn asking() -> Asking {
+    if !shown() || locked() {
+        return Asking::No;
+    }
+    if !sees_ours() {
+        return if process_in_own_session(UAC_CONSENT) { Asking::AtComputer } else { Asking::No };
+    }
+    let _pixels = Pixels::counted();
+    let monitors = displays();
+    match found_prompt_on(&monitors) {
+        Some(found) if found.at_computer => Asking::AtComputer,
+        Some(_) => Asking::Remote,
+        None => Asking::No,
+    }
 }
 
 /// The integrity level the process `id` runs at, if Windows tells it: the higher it is, the fewer
@@ -488,5 +737,43 @@ mod tests {
     fn the_main_display_is_listed_first() {
         let all = displays();
         assert!(all.iter().skip(1).all(|monitor| !monitor.main), "{all:?}");
+    }
+
+    #[test]
+    fn windows_prompt_hosts_and_classes_are_matched_case_insensitively() {
+        assert!(is_asker_executable(r"C:\Windows\System32\consent.exe"));
+        assert!(is_asker_executable(r"C:\Windows\System32\CredentialUIBroker.exe"));
+        assert!(is_asker_executable(
+            r"C:\Windows\SystemApps\microsoft.creddialoghost_cw5n1h2txyewy\CredDialogHost.exe"
+        ));
+        assert!(is_asker_executable("SmartScreen.EXE"));
+        assert!(is_asker_executable("CHXSmartScreen.exe"));
+        assert!(!is_asker_executable(r"C:\Windows\explorer.exe"));
+        assert!(!is_asker_executable(r"C:\Windows\System32\notepad.exe"));
+        assert!(is_asker_class("Credential Dialog Xaml Host"));
+        assert!(is_asker_class("credential dialog xaml host"));
+        assert!(!is_asker_class("#32770"));
+    }
+
+    #[test]
+    fn prompt_bounds_map_to_the_monitor_containing_its_center_and_ignore_tiny_windows() {
+        let monitors = [
+            Monitor { left: 0, top: 0, width: 2560, height: 1440, main: true },
+            Monitor { left: -1920, top: 100, width: 1920, height: 1080, main: false },
+        ];
+        let on_main = RECT { left: 1000, top: 400, right: 1460, bottom: 760 };
+        assert_eq!(
+            prompt_on_monitors(on_main, &monitors),
+            Some(Prompt { display: 0, area: Area { x: 1000.0, y: 400.0, width: 460.0, height: 360.0 } })
+        );
+        let on_left = RECT { left: -1200, top: 300, right: -700, bottom: 620 };
+        assert_eq!(
+            prompt_on_monitors(on_left, &monitors),
+            Some(Prompt { display: 1, area: Area { x: 720.0, y: 200.0, width: 500.0, height: 320.0 } })
+        );
+        let tiny = RECT { left: 100, top: 100, right: 180, bottom: 140 };
+        assert_eq!(prompt_on_monitors(tiny, &monitors), None);
+        let offscreen = RECT { left: 5000, top: 5000, right: 5400, bottom: 5300 };
+        assert_eq!(prompt_on_monitors(offscreen, &monitors), None);
     }
 }

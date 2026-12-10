@@ -392,7 +392,8 @@ impl Connection {
             Present(&host, device)
         });
         if device.is_some() {
-            self.send(&Frame::Asking { asking: host.asking() }).await?;
+            let asking = host.asking();
+            self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
         }
         self.send(&Frame::Activity(host.activity())).await?;
         self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
@@ -898,7 +899,7 @@ impl Connection {
             }
             Change::Asking(asking) => {
                 if self.device.is_some() {
-                    self.send(&Frame::Asking { asking }).await?;
+                    self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
                 }
             }
             Change::Activity => {
@@ -960,7 +961,8 @@ impl Connection {
             self.send(&Frame::Event(snapshot)).await?;
         }
         if self.device.is_some() {
-            self.send(&Frame::Asking { asking: self.host.asking() }).await?;
+            let asking = self.host.asking();
+            self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
         }
         self.send(&Frame::Activity(self.host.activity())).await?;
         for (session, heard) in self.watching.clone() {
