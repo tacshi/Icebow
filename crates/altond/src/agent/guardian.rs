@@ -998,6 +998,7 @@ fn is_hard_gated_command(command: &[String]) -> bool {
         "docker" | "podman" => matches!(sub, Some("push" | "login" | "rm" | "rmi" | "system" | "volume")),
         "kubectl" => matches!(sub, Some("apply" | "delete" | "patch" | "replace" | "exec" | "scale" | "rollout")),
         "terraform" | "tofu" => matches!(sub, Some("apply" | "destroy" | "import" | "taint")),
+        "cf" | "cloudflare" => is_hard_gated_cf(command),
         "wrangler" => matches!(sub, Some("deploy" | "publish" | "secret" | "delete" | "d1" | "kv" | "r2")),
         "twine" => matches!(sub, Some("upload")),
         "curl" | "wget" => command.iter().skip(1).any(|arg| {
@@ -1026,6 +1027,59 @@ fn is_hard_gated_command(command: &[String]) -> bool {
             .any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place=")),
         _ => false,
     }
+}
+
+const CF_MUTATING_VERBS: &str = "deploy publish create delete remove update edit patch put set add \
+    bulk-edit bulk-delete bulk-write bulk purge revoke reset rollback apply execute raw query upload import \
+    enable disable cancel stop restart rotate transfer rename clear flush prune terminate";
+
+const CF_VALUE_FLAGS: &str = "-z --zone --profile -m --mode --persist-to --event-code --worker --script-name \
+    --worker-id --account-id --database-id --namespace-id --bucket-name --store-id --body --text --tag \
+    --message --secrets-file --command";
+
+fn is_hard_gated_cf(command: &[String]) -> bool {
+    let mut at = 1;
+    while let Some(arg) = command.get(at).map(String::as_str) {
+        if matches!(arg, "-z" | "--zone" | "--profile" | "-m" | "--mode" | "--persist-to" | "--event-code") {
+            at += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            at += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(sub) = command.get(at).map(String::as_str) else { return false };
+    let rest = &command[at + 1..];
+    match sub {
+        "deploy" | "previews" | "self-update" => true,
+        "cli" | "docs" | "schema" | "complete" | "build" | "dev" | "init" | "migrate" => false,
+        "auth" => cf_subcommand_tokens(rest).first().is_some_and(|action| {
+            matches!(*action, "login" | "logout" | "create" | "delete" | "activate" | "deactivate")
+        }),
+        _ => cf_subcommand_tokens(rest).into_iter().any(|word| CF_MUTATING_VERBS.split_whitespace().any(|v| v == word)),
+    }
+}
+
+fn cf_subcommand_tokens(args: &[String]) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if CF_VALUE_FLAGS.split_whitespace().any(|flag| flag == arg) {
+            i += 2;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            tokens.push(arg);
+        }
+        i += 1;
+    }
+    tokens
 }
 
 fn is_hard_gated_git(command: &[String]) -> bool {
@@ -1383,6 +1437,22 @@ mod tests {
             "cargo publish",
             "npm publish",
             "npm install -g typescript",
+            "cf deploy",
+            "cf --profile prod deploy",
+            "cloudflare deploy",
+            "cf previews deploy",
+            "cf previews delete staging",
+            "cf workers delete my-worker",
+            "cf workers secrets update APNS_KEY --worker alton-push --type secret_text",
+            "cf workers secrets delete APNS_KEY --worker alton-push",
+            "cf workers deployments create",
+            "cf d1 delete db-123",
+            "cf d1 raw db-123 --command 'DROP TABLE users'",
+            "cf kv namespaces delete ns-123",
+            "cf r2 objects delete obj --bucket-name prod",
+            "cf auth login",
+            "cf auth logout",
+            "cf self-update",
             "wrangler deploy",
             "echo hi > outside.txt",
             "find . -name '*.tmp' -delete",
@@ -1449,6 +1519,21 @@ mod tests {
             assert!(
                 !matches!(classify(&exec_req(not_safe), &roots), Classification::Safe(_)),
                 "`{not_safe}` must never classify as Safe"
+            );
+        }
+        for cf_not_hard_gated in [
+            "cf cli search 'deploy worker'",
+            "cf docs search 'd1 migrations'",
+            "cf schema workers secrets update",
+            "cf auth whoami",
+            "cf workers list",
+            "cf workers types",
+            "cf build",
+        ] {
+            assert_ne!(
+                classify(&exec_req(cf_not_hard_gated), &roots),
+                Classification::HardGate,
+                "did not expect HardGate for `{cf_not_hard_gated}`"
             );
         }
     }

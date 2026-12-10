@@ -93,13 +93,14 @@ host seals that with a key the phone gave it with its push token, and Alton's no
 What goes in the clear is "A session has news." and the host and session a press opens.
 `ALTON_PUSH=off` keeps a host from pushing, and `ALTON_PUSH=<url>` hands its notices to another
 service. A service of your own can take notices only from your hosts: give it a `PUSH_TOKEN`
-secret (`npx wrangler secret put PUSH_TOKEN`) and each host the same as `ALTON_PUSH_TOKEN`.
+secret (`npx cf workers secrets update PUSH_TOKEN --worker alton-push --type secret_text`) and each host the same as `ALTON_PUSH_TOKEN`.
 
 ```sh
 cd services/push
-node --test .                                       # its tests
-npx wrangler deploy
-npx wrangler secret put APNS_KEY < AuthKey_<id>.p8  # once: the key, from Apple's developer site
+node --test .                                                                                # its tests
+npm install                                                                                  # once: cf and @cloudflare/vite-plugin
+npx cf deploy
+npx cf workers secrets update APNS_KEY --worker alton-push --type secret_text < AuthKey_<id>.p8  # once: the key, from Apple's developer site
 ```
 
 An iPhone build receives pushes only when signed with a profile for `app.capyvibe.alton` itself

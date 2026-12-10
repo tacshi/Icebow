@@ -37,6 +37,8 @@ const MULTIPLEXED_PROGRAMS: &[&str] = &[
     "kubectl",
     "terraform",
     "tofu",
+    "cf",
+    "cloudflare",
     "wrangler",
     "uv",
     "go",
@@ -59,6 +61,36 @@ const GH_GROUPS: &[&str] = &[
     "cache",
     "codespace",
     "auth",
+];
+
+/// Top-level `cf` / `cloudflare` commands that are complete at two words (`cf deploy`, `cf build`, ...).
+/// Every other `cf` top-level token is a product/resource group whose action lives at word 3 (or 4
+/// for nested resource groups such as `cf workers secrets list`), so allowing one read command never
+/// silently grants a destructive sibling like `cf workers delete` or `cf workers secrets delete`.
+const CF_LEAF_COMMANDS: &[&str] = &["build", "complete", "deploy", "dev", "init", "migrate", "schema", "self-update"];
+
+/// Nested `cf` resource subgroups whose action is the 4th word (e.g. `cf workers secrets list`,
+/// `cf kv namespaces list`, `cf r2 objects get`, `cf d1 migrations apply`).
+const CF_NESTED_GROUPS: &[&str] = &[
+    "buckets",
+    "deployments",
+    "domains",
+    "keys",
+    "migrations",
+    "namespaces",
+    "objects",
+    "policies",
+    "previews",
+    "records",
+    "routes",
+    "rules",
+    "scripts",
+    "secrets",
+    "settings",
+    "subdomains",
+    "tokens",
+    "triggers",
+    "versions",
 ];
 
 /// Whether the agent asked about this call with only a one-time allow (no "always" of its own),
@@ -370,13 +402,21 @@ fn prefixes(line: &str) -> Option<Prefixes> {
         if MULTIPLEXED_PROGRAMS.contains(&base_prog.as_str()) && subcommand.is_none() {
             return None;
         }
-        let needs_gh_action = base_prog == "gh" && subcommand.is_some_and(|sub| GH_GROUPS.contains(&sub.as_str()));
+        let is_cf = matches!(base_prog.as_str(), "cf" | "cloudflare");
+        let needs_action = (base_prog == "gh" && subcommand.is_some_and(|sub| GH_GROUPS.contains(&sub.as_str())))
+            || (is_cf && subcommand.is_some_and(|sub| !CF_LEAF_COMMANDS.contains(&sub.as_str())));
         let action =
-            subcommand.filter(|_| needs_gh_action).and_then(|_| command.get(2)).filter(|word| is_subcommand(word));
-        if needs_gh_action && action.is_none() {
+            subcommand.filter(|_| needs_action).and_then(|_| command.get(2)).filter(|word| is_subcommand(word));
+        if needs_action && action.is_none() {
             return None;
         }
-        let prefix: Vec<String> = command.iter().take(1).chain(subcommand).chain(action).cloned().collect();
+        let needs_cf_leaf = is_cf && action.is_some_and(|act| CF_NESTED_GROUPS.contains(&act.as_str()));
+        let cf_leaf = action.filter(|_| needs_cf_leaf).and_then(|_| command.get(3)).filter(|word| is_subcommand(word));
+        if needs_cf_leaf && cf_leaf.is_none() {
+            return None;
+        }
+        let prefix: Vec<String> =
+            command.iter().take(1).chain(subcommand).chain(action).chain(cf_leaf).cloned().collect();
         if !all.contains(&prefix) {
             all.push(prefix);
         }
@@ -787,6 +827,13 @@ mod tests {
         }
         assert_eq!(starts("gh pr merge 3"), Some(vec!["gh pr merge".into()]));
         assert_eq!(starts("gh pr comment 3 --body hi"), Some(vec!["gh pr comment".into()]));
+        assert_eq!(starts("cf build"), Some(vec!["cf build".into()]));
+        assert_eq!(starts("cf workers list"), Some(vec!["cf workers list".into()]));
+        assert_eq!(starts("cf workers secrets list --worker app"), Some(vec!["cf workers secrets list".into()]));
+        assert_eq!(starts("cloudflare cli search 'd1'"), Some(vec!["cloudflare cli search".into()]));
+        assert_eq!(starts("cf --profile prod workers list"), None);
+        assert_eq!(starts("cf workers --help"), None);
+        assert_eq!(starts("cf workers secrets --help"), None);
         assert!(asks_once_only(&asks("gh pr merge 3")));
         let mut with_always = asks("gh pr create --title x");
         with_always["options"] = json!([
