@@ -11,14 +11,15 @@ use std::{
 };
 
 use alton_proto::{InvokeRole, Item, RoleHookEvent, RoleHookMode, RoleSpec, SessionId};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use rusqlite::{OptionalExtension, params};
 
 use super::Sessions;
 use crate::{
     files,
     host::{
         setup::roles,
-        shared::{Change, Screen},
+        shared::{Change, Screen, Shared},
     },
 };
 
@@ -81,8 +82,7 @@ impl Sessions {
             let pending: Vec<_> = hooked
                 .into_iter()
                 .filter(|(handle, _)| {
-                    crate::store::roles::note_hook_diff(&mut host.shared.store(), &session, &format!("{handle}:ci"), fp)
-                        .unwrap_or(false)
+                    note_hook_diff(&host.shared, &session, &format!("{handle}:ci"), fp).unwrap_or(false)
                 })
                 .collect();
             if pending.is_empty() {
@@ -115,7 +115,7 @@ impl Sessions {
 
     /// Pauses or resumes every role hook in `session`.
     pub(in crate::host) fn mute_role_hooks(&self, session: &SessionId, muted: bool) -> Result<()> {
-        let event = crate::store::roles::set_hooks_muted(&mut self.shared.store(), session, muted)?;
+        let event = self.shared.store().set_role_hooks_muted(session, muted)?;
         self.tell(Change::Shell(event));
         Ok(())
     }
@@ -144,9 +144,7 @@ impl Sessions {
                 .iter()
                 .find(|hook| hook.event == RoleHookEvent::AfterTurnWithChanges)
                 .map_or(0, |hook| hook.min_changed_lines);
-            if diff.lines < least
-                || !crate::store::roles::note_hook_diff(&mut self.shared.store(), session, &handle, diff.hash)?
-            {
+            if diff.lines < least || !note_hook_diff(&self.shared, session, &handle, diff.hash)? {
                 continue;
             }
             let asked = spec.default_ask.trim();
@@ -289,13 +287,43 @@ impl Diff {
     }
 }
 
-/// What role hooks keep in `state.sqlite` through [`Shared::store`]: the diff each role was last
-/// shown in each session, and which sessions pause them.
+/// Records the last diff hash shown to `role` in `session` in `session_role_hooks`, returning
+/// `true` only when the hash is new or changed.
+fn note_hook_diff(shared: &Shared, session: &SessionId, role: &str, hash: u64) -> Result<bool> {
+    let id: i64 = session
+        .0
+        .strip_prefix('w')
+        .and_then(|n| n.parse().ok())
+        .with_context(|| format!("no session {}", session.0))?;
+    let kept = hash.to_string();
+    shared.store().write(|tx| {
+        let was: Option<String> = tx
+            .query_row(
+                "SELECT diff FROM session_role_hooks WHERE session_id = ?1 AND role = ?2",
+                params![id, role],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if was.as_deref() == Some(kept.as_str()) {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO session_role_hooks (session_id, role, diff) VALUES (?1, ?2, ?3)
+             ON CONFLICT (session_id, role) DO UPDATE SET diff = excluded.diff",
+            params![id, role, kept],
+        )?;
+        Ok(true)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
 
-    use super::{Diff, RoleHookMode, RoleSpec, auto_ci_roles, cap_tail, format_ci_failure_prompt};
+    use super::{
+        Diff, RoleHookMode, RoleSpec, SessionId, Shared, auto_ci_roles, cap_tail, format_ci_failure_prompt,
+        note_hook_diff,
+    };
 
     #[test]
     fn ci_fail_hooks_only_auto_run_auto_mode_and_skip_offer_cards() {
@@ -348,5 +376,21 @@ mod tests {
         assert_ne!(changed.hash, clean.hash);
         assert_eq!(Diff::of(std::slice::from_ref(&repo)).hash, changed.hash);
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn note_hook_diff_deduplicates_until_hash_changes() {
+        let home = std::env::temp_dir().join(format!("alton-hook-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let session = SessionId("w5".into());
+
+        assert!(note_hook_diff(&shared, &session, "reviewer", 111).unwrap());
+        assert!(!note_hook_diff(&shared, &session, "reviewer", 111).unwrap());
+        assert!(note_hook_diff(&shared, &session, "reviewer", 222).unwrap());
+        assert!(note_hook_diff(&shared, &session, "security", 111).unwrap());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -18,13 +18,14 @@ use alton_proto::{
     resolve_option_display_name, valid_role_handle,
 };
 use anyhow::{Context, Result, bail};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{Sessions, recap};
 use crate::{
     agent::Ask,
     attached, files,
-    host::shared::{Change, Screen},
+    host::shared::{Change, Screen, Shared},
     store::Taken,
 };
 
@@ -359,7 +360,7 @@ impl Sessions {
                 bail!("a new role sidecar is a session")
             };
             let child_id = child_summary.id.clone();
-            crate::store::roles::bind(&mut self.shared.store(), &parent, &handle, &child_id)?;
+            bind_role_child(&self.shared, &parent, &handle, &child_id)?;
             let role_title = format!("{} (@{})", spec.label, handle);
             let named = self.store().name(&child_id, &role_title)?;
             self.tell(Change::Shell(named.unwrap_or(started)));
@@ -469,7 +470,7 @@ impl Sessions {
     /// or that runs another agent than the role now names, is let go (stopped, archived, unbound)
     /// so a fresh one starts in its place.
     fn bound_role(self: &Arc<Self>, parent: &SessionId, handle: &str, agent: &str) -> Result<Option<SessionId>> {
-        let Some(child) = crate::store::roles::child(&self.shared.store(), parent, handle)? else { return Ok(None) };
+        let Some(child) = role_child(&self.shared, parent, handle)? else { return Ok(None) };
         let fits = self.store().summary(&child)?.is_some_and(|summary| summary.agent == agent);
         if fits {
             return Ok(Some(child));
@@ -482,7 +483,7 @@ impl Sessions {
     /// with fresh eyes.
     pub(in crate::host) fn reset_role(self: &Arc<Self>, parent: &SessionId, handle: &str) -> Result<()> {
         let handle = handle.trim().to_ascii_lowercase();
-        let prev = crate::store::roles::unbind(&mut self.shared.store(), parent, &handle)?;
+        let prev = unbind_role_child(&self.shared, parent, &handle)?;
         if let Some(old_child) = prev {
             let _ = self.stop(&old_child);
             let _ = self.archive(&old_child, true);
@@ -492,7 +493,7 @@ impl Sessions {
 
     /// Settles every bound `@role` child session of `parent` when `parent` settles.
     pub(super) fn settle_role_children(self: &Arc<Self>, parent: &SessionId) {
-        let children = crate::store::roles::children(&self.shared.store(), parent).unwrap_or_default();
+        let children = role_children(&self.shared, parent).unwrap_or_default();
         for (_, child) in children {
             let _ = self.stop(&child);
             if let Ok(Some(event)) = self.store().settled(&child) {
@@ -512,7 +513,7 @@ impl Sessions {
                 continue;
             }
             seen.push(handle.clone());
-            let Some(child) = crate::store::roles::child(&self.shared.store(), parent, &handle)? else {
+            let Some(child) = role_child(&self.shared, parent, &handle)? else {
                 continue;
             };
             let Some(summary) = self.store().summary(&child)? else {
@@ -546,7 +547,7 @@ impl Sessions {
 
     /// Lists bound roles and their current state for `parent` (backing MCP `list_roles`).
     pub(in crate::host) fn list_roles(&self, parent: &SessionId) -> Result<Value> {
-        let listed = crate::store::roles::children(&self.shared.store(), parent)?;
+        let listed = role_children(&self.shared, parent)?;
         let mut items = Vec::new();
         for (handle, child) in listed {
             let Some(summary) = self.store().summary(&child)? else {
@@ -586,7 +587,7 @@ impl Sessions {
         include_history: bool,
     ) -> Result<Value> {
         let handle = handle.trim().to_ascii_lowercase();
-        let Some(child) = crate::store::roles::child(&self.store(), parent, &handle)? else {
+        let Some(child) = role_child(&self.shared, parent, &handle)? else {
             return Ok(json!({
                 "found": false,
                 "role": handle,
@@ -1158,17 +1159,78 @@ fn delete_role_request(handle: &str, cur: &RoleSpec, all_agents: &[AgentOffer], 
     }
 }
 
+fn session_row(session: &SessionId) -> Result<i64> {
+    session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
+}
+
+fn bind_role_child(shared: &Shared, parent: &SessionId, role: &str, child: &SessionId) -> Result<()> {
+    let (p, c) = (session_row(parent)?, session_row(child)?);
+    shared.store().write(|tx| {
+        tx.execute(
+            "INSERT INTO session_roles (parent_session_id, role, child_session_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT (parent_session_id, role) DO UPDATE SET child_session_id = excluded.child_session_id",
+            params![p, role, c],
+        )?;
+        Ok(())
+    })
+}
+
+fn role_child(shared: &Shared, parent: &SessionId, role: &str) -> Result<Option<SessionId>> {
+    let p = session_row(parent)?;
+    shared.store().read(|db| {
+        let id: Option<i64> = db
+            .query_row(
+                "SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
+                params![p, role],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id.map(|id| SessionId(format!("w{id}"))))
+    })
+}
+
+fn role_children(shared: &Shared, parent: &SessionId) -> Result<Vec<(String, SessionId)>> {
+    let p = session_row(parent)?;
+    shared.store().read(|db| {
+        let mut bound =
+            db.prepare("SELECT role, child_session_id FROM session_roles WHERE parent_session_id = ?1 ORDER BY role")?;
+        let rows = bound.query_map([p], |r| Ok((r.get::<_, String>(0)?, SessionId(format!("w{}", r.get::<_, i64>(1)?)))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+}
+
+fn unbind_role_child(shared: &Shared, parent: &SessionId, role: &str) -> Result<Option<SessionId>> {
+    let parent_row = session_row(parent)?;
+    shared.store().write(|tx| {
+        let was: Option<i64> = tx
+            .query_row(
+                "SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
+                params![parent_row, role],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if was.is_some() {
+            tx.execute(
+                "DELETE FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
+                params![parent_row, role],
+            )?;
+        }
+        Ok(was.map(|id| SessionId(format!("w{id}"))))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
 
     use alton_proto::{
         AgentOffer, AgentOption, OptionChoice, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal,
-        RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec,
+        RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec, SessionId,
     };
 
     use super::{
-        ROLE_SIDECAR_DISABLED_TOOLS, apply_role_proposal, build_diff_pack, delete_role_request, save_role_request,
+        ROLE_SIDECAR_DISABLED_TOOLS, Shared, apply_role_proposal, bind_role_child, build_diff_pack,
+        delete_role_request, role_child, role_children, save_role_request, unbind_role_child,
     };
 
     fn fake_agents() -> Vec<AgentOffer> {
@@ -1438,5 +1500,33 @@ mod tests {
         assert!(pack.contains("fn fresh() {}"), "{pack}");
         assert!(pack.contains("More new files (untracked; inspect directly):\nblob.bin"), "{pack}");
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn session_roles_binds_lists_replaces_and_unbinds() {
+        let home = std::env::temp_dir().join(format!("alton-session-roles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let parent = SessionId("w1".into());
+        let first = SessionId("w2".into());
+        let second = SessionId("w3".into());
+        let reviewer = SessionId("w4".into());
+
+        assert_eq!(role_child(&shared, &parent, "architect").unwrap(), None);
+        bind_role_child(&shared, &parent, "reviewer", &reviewer).unwrap();
+        bind_role_child(&shared, &parent, "architect", &first).unwrap();
+        bind_role_child(&shared, &parent, "architect", &second).unwrap();
+
+        assert_eq!(role_child(&shared, &parent, "architect").unwrap(), Some(second.clone()));
+        assert_eq!(
+            role_children(&shared, &parent).unwrap(),
+            vec![("architect".to_owned(), second.clone()), ("reviewer".to_owned(), reviewer.clone())]
+        );
+        assert_eq!(unbind_role_child(&shared, &parent, "architect").unwrap(), Some(second));
+        assert_eq!(unbind_role_child(&shared, &parent, "architect").unwrap(), None);
+        assert_eq!(role_children(&shared, &parent).unwrap(), vec![("reviewer".to_owned(), reviewer)]);
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

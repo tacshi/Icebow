@@ -17,7 +17,6 @@ mod ci;
 mod claims;
 mod github;
 pub(crate) mod plugins;
-pub(crate) mod roles;
 mod schema;
 mod sessions;
 #[cfg(test)]
@@ -882,6 +881,15 @@ impl Store {
 
     pub(crate) fn paused_sessions(&self, name: Option<&str>) -> Result<Vec<(SessionId, alton_proto::Paused)>> {
         query_paused_sessions(&self.db, name)
+    }
+
+    pub(crate) fn set_paused(&mut self, session: &SessionId, paused: Option<&alton_proto::Paused>) -> Result<Event> {
+        let id = row(session)?;
+        let raw = paused.map(serde_json::to_string).transpose()?;
+        self.write(|tx| {
+            tx.execute("UPDATE sessions SET paused = ?2 WHERE id = ?1", params![id, raw])?;
+            changed(tx, id)
+        })
     }
 
     pub(crate) fn switch_resting_agent(&mut self, session: &SessionId, name: &str, choice: &str) -> Result<bool> {

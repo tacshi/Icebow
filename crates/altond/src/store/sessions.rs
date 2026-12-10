@@ -432,6 +432,14 @@ impl Store {
         Ok(Some(event))
     }
 
+    pub(crate) fn set_role_hooks_muted(&mut self, session: &SessionId, muted: bool) -> Result<Event> {
+        let id = row(session)?;
+        self.write(|tx| {
+            tx.execute("UPDATE sessions SET role_hooks_muted = ?2 WHERE id = ?1", params![id, muted])?;
+            changed(tx, id)
+        })
+    }
+
     pub(crate) fn settled(&mut self, session: &SessionId) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
