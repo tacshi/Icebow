@@ -92,7 +92,7 @@ impl PreviewHub {
                 if self.ui_clients.load(Ordering::Relaxed) == 0 {
                     bail!(
                         "No Alton UI client is connected to host a live preview. \
-                         Open Alton on a device, or fall back to `agent-browser` for headless inspection."
+                         Open Alton on a device, or fall back to a headless browser for inspection."
                     );
                 }
                 OPEN_TIMEOUT
@@ -101,7 +101,7 @@ impl PreviewHub {
                 if self.ui_clients.load(Ordering::Relaxed) == 0 {
                     bail!(
                         "No Alton UI client is connected to host a live preview. \
-                         Open Alton on a device, or fall back to `agent-browser` for headless inspection."
+                         Open Alton on a device, or fall back to a headless browser for inspection."
                     );
                 }
                 if self.preview_clients.load(Ordering::Relaxed) == 0 {
@@ -137,7 +137,7 @@ impl PreviewHub {
             Ok(Err(_)) => bail!("Preview request was cancelled before a client replied."),
             Err(_) => bail!(
                 "No Alton UI client replied to the preview request within {}s. \
-                 Make sure the Right Stage Preview is open and responsive, or fall back to `agent-browser`.",
+                 Make sure the Right Stage Preview is open and responsive, or fall back to a headless browser.",
                 timeout.as_secs()
             ),
         }

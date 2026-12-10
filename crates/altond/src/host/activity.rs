@@ -1,6 +1,3 @@
-//! Tracks whether this computer's screen/input or a session's `agent-browser` is actively being
-//! driven right now, and notifies connected clients whenever that state changes.
-
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -19,7 +16,6 @@ use crate::{agent::Browser, store::Holding};
 /// rapid click/type bursts stay smooth instead of flickering.
 const SCREEN_HOLD: Duration = Duration::from_secs(5);
 
-/// How often to check for `agent-browser` namespace activity when a session or activity is live.
 const POLL_ACTIVE: Duration = Duration::from_millis(1200);
 
 /// How often to check when nothing appears active.
@@ -65,8 +61,6 @@ impl Activity {
         self.refresh(now);
     }
 
-    /// Watches claims, session changes, and `agent-browser` namespaces, broadcasting
-    /// `Change::Activity` whenever the host's live computer/browser activity changes.
     pub(super) fn watch(self: &Arc<Self>) {
         self.refresh(Instant::now());
         let mut heard = self.shared.listen();

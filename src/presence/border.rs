@@ -1,10 +1,3 @@
-//! Native OS display-edge border glow when this computer's screen/input or a local
-//! `agent-browser` session is actively being driven.
-//!
-//! Renders a click-through, non-activating, capture-excluded overlay around the computer's main
-//! display so the person sitting at the computer sees the cue even when Alton is behind another
-//! app or minimized.
-
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -17,7 +10,6 @@ use alton_proto::HostActivity;
 pub(crate) enum BorderMode {
     /// This computer's screen, mouse, or keyboard is being driven (warm amber).
     Computer,
-    /// A local session is driving an `agent-browser` instance (calm sea-teal).
     Browser,
 }
 

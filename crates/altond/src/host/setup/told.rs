@@ -21,8 +21,6 @@ enum Goes {
     Tools,
     /// Those working in a git repository.
     Git,
-    /// Those with Alton's tools, working in a GitHub repository with GitHub integration enabled.
-    ToolsInGitHub,
 }
 
 /// A dynamic suffix appended after a piece's words (session folder or host summary).
@@ -57,10 +55,8 @@ const PIECES: [Piece; 8] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
-        words: "You are working inside Alton: the person hands you work from any device, often a phone, and follows \
-                it there. Alton shows your steps, every changed file, and your final Markdown message (its first \
-                sentence summarizes the work in their list). Attached files arrive as local paths; quoted work \
-                appears as a few lines below their message.",
+        words: "You are in Alton; the person may follow from a phone. Your reply\u{2019}s first sentence summarizes \
+                the session.",
         goes: Goes::Every,
         then: None,
         changeable: false,
@@ -69,49 +65,44 @@ const PIECES: [Piece; 8] = [
     working(
         "handing",
         "Handing over files",
-        "To hand over a file (build, export, report), copy it into this folder so Alton offers it on any device:",
+        "Copy files to hand over (builds, exports, reports) into this folder for any-device access:",
         Goes::Every,
         Tail::Handed,
     ),
     working(
         "others",
         "Other sessions",
-        "Reference other sessions by id (`w7`, or `w7 on The studio PC` for another computer) so Alton links them. \
-         Files handed back by other sessions arrive in:",
+        "Reference other sessions by id (`w7`, or `w7 on The studio PC`) to link them. Files from other sessions \
+         arrive in:",
         Goes::Tools,
         Tail::Received,
     ),
     theirs(
         "pictures",
         "Showing pictures",
-        "Embed screenshots and generated images as absolute-path Markdown, `![what it shows](/path/to/it.png)`, so \
-         Alton renders them on any device.",
+        "Embed local images as `![alt](/abs/path.png)` to render them on any device.",
+        Goes::Every,
+    ),
+    theirs(
+        "parallel",
+        "Working in parallel",
+        "Run independent subtasks concurrently with subagents when available, giving each disjoint files or an \
+         isolated workspace.",
         Goes::Every,
     ),
     theirs(
         "tools",
         "Alton\u{2019}s tools",
-        "The `alton` MCP server provides multi-device sessions/commands, terminals, inline SVG (`draw`), interactive \
-         Right Stage HTML (`canvas_*`), live localhost dev previews and DOM/console inspection (`preview_*`), `@role` \
-         sidecars, shared resource claims (`claim` / `release_claim`), and OS permission prompts (`ask_to_allow`). \
-         Use `start_dev_server` / `stop_dev_server` for managed dev servers, include `http://localhost:<port>` in \
-         your reply, and prefer `preview_*` over `agent-browser` for live localhost previews with the person.",
+        "The `alton` MCP server extends this session across devices and Alton\u{2019}s UI: `canvas_*` and \
+         `preview_*` open live side-by-side panes, and `http://localhost:<port>` links open previews.",
         Goes::Tools,
     ),
     theirs(
         "tidying",
         "Tidying up after a merge",
-        "After merge, Alton removes this session's worktree. Delete its remote branch and any extra worktrees/branches \
-         you created if nothing unmerged or uncommitted remains\u{2014}never delete a branch the person chose.",
+        "Alton removes this session\u{2019}s worktree after merge; delete its remote branch and any extra \
+         branches/worktrees you created once clean, never a user-selected branch.",
         Goes::Git,
-    ),
-    theirs(
-        "github-habits",
-        "GitHub habits",
-        "Alton\u{2019}s GitHub tools can link PRs/issues (`link_github_item`), watch CI and reviews \
-         (`watch_pull_request`), read failing logs (`read_ci_logs`), and request one-tap merge/review approval \
-         (`request_github_approval`).",
-        Goes::ToolsInGitHub,
     ),
 ];
 
@@ -322,12 +313,10 @@ pub(super) fn own_file(home: &Path) -> String {
 }
 
 /// What a session has, which some pieces are told only with: Alton's own tools, a git repository
-/// among its folders, GitHub integration, and its folders for the files it hands over and those
-/// handed back to it.
+/// among its folders, and its folders for the files it hands over and those handed back to it.
 pub(in crate::host) struct Has<'a> {
     pub tools: bool,
     pub git: bool,
-    pub github: bool,
     pub handed: &'a Path,
     pub received: &'a Path,
 }
@@ -338,7 +327,6 @@ impl Goes {
             Goes::Every => true,
             Goes::Tools => has.tools,
             Goes::Git => has.git,
-            Goes::ToolsInGitHub => has.tools && has.github,
         }
     }
 
@@ -348,7 +336,6 @@ impl Goes {
             Goes::Every => "",
             Goes::Tools => "To sessions with Alton\u{2019}s tools",
             Goes::Git => "To sessions in a git repository",
-            Goes::ToolsInGitHub => "To sessions with Alton\u{2019}s tools, in a GitHub repository",
         }
     }
 }
@@ -357,8 +344,8 @@ impl Goes {
 mod tests {
     use super::*;
 
-    fn has(tools: bool, git: bool, github: bool) -> Has<'static> {
-        Has { tools, git, github, handed: Path::new("/alton/handed/w8"), received: Path::new("/alton/received/w8") }
+    fn has(tools: bool, git: bool) -> Has<'static> {
+        Has { tools, git, handed: Path::new("/alton/handed/w8"), received: Path::new("/alton/received/w8") }
     }
 
     fn words(id: &str) -> &'static str {
@@ -373,37 +360,31 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_hears_of_repository_and_github_tools_only_when_its_session_has_them() {
+    fn an_agent_hears_of_repository_and_tool_pieces_only_when_its_session_has_them() {
         let theirs = Theirs::default();
         let machine = "Studio PC (Windows 11, x86_64 \u{b7} 16 cores \u{b7} 64 GB RAM)";
-        let bare = theirs.told(&has(true, false, false), machine);
+        let bare = theirs.told(&has(true, false), machine);
         assert!(bare.contains(&format!("This computer: {machine}")), "{bare}");
+        assert!(bare.contains(words("parallel")), "{bare}");
+        assert!(bare.contains(words("tools")), "{bare}");
         assert!(!bare.contains(words("tidying")), "{bare}");
-        assert!(!bare.contains(words("github-habits")) && !bare.contains("link_github_item"), "{bare}");
-        let in_non_github_git = theirs.told(&has(true, true, false), machine);
-        assert!(
-            in_non_github_git.contains(words("tidying"))
-                && !in_non_github_git.contains(words("github-habits"))
-                && !in_non_github_git.contains("link_github_item"),
-            "{in_non_github_git}"
-        );
-        let in_github = theirs.told(&has(true, true, true), machine);
-        assert!(in_github.contains(words("tidying")) && in_github.contains(words("github-habits")), "{in_github}");
-        let without_tools = theirs.told(&has(false, true, true), machine);
-        assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("github-habits")));
-        let without_machine = theirs.told(&has(true, false, false), "");
+        let in_git = theirs.told(&has(true, true), machine);
+        assert!(in_git.contains(words("tidying")) && in_git.contains(words("tools")), "{in_git}");
+        let without_tools = theirs.told(&has(false, true), machine);
+        assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("tools")));
+        let without_machine = theirs.told(&has(true, false), "");
         assert!(!without_machine.contains("This computer:"), "{without_machine}");
     }
 
     #[test]
     fn an_agent_is_told_where_to_hand_files_and_with_altons_tools_where_they_come_back() {
         let theirs = Theirs::default();
-        let told_with = theirs.told(&has(true, false, false), "MacBook Pro (macOS 15, arm64)");
+        let told_with = theirs.told(&has(true, false), "MacBook Pro (macOS 15, arm64)");
         assert!(told_with.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_with}");
         assert!(told_with.contains(&format!("{} /alton/received/w8\n\n", words("others"))), "{told_with}");
-        let told_without = theirs.told(&has(false, false, false), "MacBook Pro (macOS 15, arm64)");
+        let told_without = theirs.told(&has(false, false), "MacBook Pro (macOS 15, arm64)");
         assert!(told_without.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_without}");
-        assert!(!told_without.contains("claim"), "{told_without}");
+        assert!(!told_without.contains("preview_*"), "{told_without}");
     }
 
     #[test]
@@ -411,16 +392,15 @@ mod tests {
         let theirs = Theirs::from_kept(
             [changed("tidying", "Leave every branch as it is.")],
             ["pictures".to_owned(), "handing".to_owned()],
-            ["tools".to_owned(), "github-habits".to_owned(), "handing".to_owned()],
+            ["tools".to_owned(), "parallel".to_owned(), "handing".to_owned()],
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, true, true), "MacBook Pro (macOS 15, arm64)");
+        let told = theirs.told(&has(true, true), "MacBook Pro (macOS 15, arm64)");
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
         assert!(!told.contains(words("tidying")) && !told.contains(words("pictures")), "{told}");
-        assert!(!told.contains("start_dev_server"), "a removed template is not told: {told}");
         assert!(!told.contains("preview_*"), "a removed template is not told: {told}");
-        assert!(!told.contains("link_github_item"), "a removed github template is not told: {told}");
+        assert!(!told.contains("subagents"), "a removed parallel template is not told: {told}");
         assert!(told.contains(words("handing")), "what Alton's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     }
@@ -453,7 +433,7 @@ mod tests {
         let theirs = Theirs::from_kept(
             [("pictures".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
             ["tools".to_owned()],
-            ["github-habits".to_owned()],
+            ["parallel".to_owned()],
             String::new(),
             String::new(),
         );
@@ -467,14 +447,15 @@ mod tests {
             (Some("Leave every branch as it is."), false)
         );
         assert!(of("tools").off && !of("tidying").off);
-        assert!(of("tools").altons.contains("preview_*") && of("tools").altons.contains("start_dev_server"));
-        assert!(of("github-habits").deleted && !of("tidying").deleted);
+        assert!(of("tools").altons.contains("preview_*") && of("tools").altons.contains("canvas_*"));
+        assert!(of("parallel").deleted && !of("tidying").deleted);
         assert!(
             of("handing").altons.ends_with(&Path::new("/alton").join("handed").join("<session>").display().to_string())
         );
-        assert!(!of("handing").changeable && of("github-habits").changeable);
+        assert!(!of("handing").changeable && of("parallel").changeable);
         assert_eq!(of("tools").goes_to, "To sessions with Alton\u{2019}s tools");
+        assert_eq!(of("parallel").goes_to, "");
+        assert!(of("parallel").altons.contains("subagents"));
         assert_eq!(of("tidying").goes_to, "To sessions in a git repository");
-        assert_eq!(of("github-habits").goes_to, "To sessions with Alton\u{2019}s tools, in a GitHub repository");
     }
 }
