@@ -19,6 +19,8 @@ use crate::ui::{
 pub enum SegmentedStyle {
     /// Natural-width segments with text and optional icons.
     Standard,
+    /// Compact text segments for dense headers such as the Command Palette search bar.
+    Compact,
     /// Expands to fill available width, distributing extra space evenly across segments.
     Fill,
     /// Compact icon-only segments for docked toolbars, preserving accessible labels.
@@ -34,8 +36,9 @@ pub fn segmented(
 ) -> AnyElement {
     match style {
         SegmentedStyle::Icons => segmented_icon_bar(name, ways, chosen, on_choose),
-        SegmentedStyle::Standard => segmented_text_bar(name, ways, chosen, on_choose, false),
-        SegmentedStyle::Fill => segmented_text_bar(name, ways, chosen, on_choose, true),
+        SegmentedStyle::Standard => segmented_text_bar(name, ways, chosen, on_choose, false, false),
+        SegmentedStyle::Compact => segmented_text_bar(name, ways, chosen, on_choose, false, true),
+        SegmentedStyle::Fill => segmented_text_bar(name, ways, chosen, on_choose, true, false),
     }
 }
 
@@ -88,6 +91,7 @@ fn segmented_text_bar(
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
     fill: bool,
+    compact: bool,
 ) -> AnyElement {
     if grouped() && os() == Os::Ios {
         let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
@@ -99,6 +103,9 @@ fn segmented_text_bar(
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
         return if fill { control.w_full().into_element() } else { control.into_element() };
     }
+    let seg_h = if compact && is_desktop() { 24.0 } else { tokens::control() - 6.0 };
+    let text_step = if compact { Type::Micro } else { Type::Step };
+    let pad = if compact { 2.0 } else { 3.0 };
     let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
         let on = move || chosen() == key;
         tab()
@@ -109,8 +116,9 @@ fn segmented_text_bar(
             .items_center()
             .justify_center()
             .gap_1p5()
-            .h(px(tokens::control() - 6.0))
-            .px_2p5()
+            .h(px(seg_h))
+            .when(compact, |t| t.px_2())
+            .when(!compact, |t| t.px_2p5())
             .rounded(|| tokens::corner(Corner::Small))
             .text_color(|| theme().muted_foreground)
             .transition_all()
@@ -120,8 +128,8 @@ fn segmented_text_bar(
             .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
             .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
-            .child(glyph.map(|glyph| icon(glyph, 14.0)))
-            .child(label(says, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+            .child(glyph.map(|glyph| icon(glyph, if compact { 12.5 } else { 14.0 })))
+            .child(label(says, text_step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
     };
     tabs()
         .orientation(Some(Axis::Horizontal))
@@ -130,7 +138,7 @@ fn segmented_text_bar(
         .when(!fill, |t| t.self_start())
         .when(fill, |t| t.self_stretch())
         .gap_0p5()
-        .p(px(3.0))
+        .p(px(pad))
         .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| tokens::ink(Ink::Segment))
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
