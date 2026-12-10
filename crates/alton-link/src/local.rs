@@ -117,24 +117,10 @@ struct Loopback {
 const LOCAL_CONNECT_WAIT: Duration = Duration::from_millis(500);
 const SAYS_SECRET: Duration = Duration::from_secs(5);
 
-fn write_loopback_atomically(home: &Path, kept: &Loopback) -> Result<()> {
-    let bytes = serde_json::to_vec(kept)?;
-    let tmp = home.join(format!("altond.local.tmp.{}", std::process::id()));
-    let file = loopback(home);
-    carrier::write_private(&tmp, &bytes)?;
-    for attempt in 0..10 {
-        match std::fs::rename(&tmp, &file) {
-            Ok(()) => return Ok(()),
-            Err(why) if attempt < 9 && why.kind() == std::io::ErrorKind::PermissionDenied => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(why) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(why).with_context(|| format!("could not write {}", file.display()));
-            }
-        }
-    }
-    Ok(())
+/// Writes where a loopback door listens and its secret, privately and atomically, so a reader never
+/// sees a partial file.
+fn write_loopback(file: &Path, kept: &Loopback) -> Result<()> {
+    carrier::write_private(file, &serde_json::to_vec(kept)?)
 }
 
 fn same(given: &[u8], kept: &[u8]) -> bool {
@@ -178,7 +164,7 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
                 .context("could not listen on this machine's loopback")?;
             listener.set_nonblocking(true)?;
             let kept = Loopback { port: listener.local_addr()?.port(), secret: carrier::secret() };
-            write_loopback_atomically(home, &kept)?;
+            write_loopback(&loopback(home), &kept)?;
             Ok(LocalDoor(Listener::Loopback(listener, kept.secret)))
         }
     }
@@ -280,12 +266,6 @@ fn peer_bridge_loopback(home: &Path) -> PathBuf {
     home.join("altond.peer")
 }
 
-fn write_peer_loopback_atomically(home: &Path, kept: &Loopback) -> Result<()> {
-    let bytes = serde_json::to_vec(kept)?;
-    let file = peer_bridge_loopback(home);
-    carrier::write_private(&file, &bytes)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PeerBridgeReq {
     Control { peer: HostId },
@@ -332,9 +312,10 @@ pub(crate) fn spawn_peer_bridge<A, F, Fut>(
     Fut: std::future::Future<Output = Option<PeerBridgeOpened>> + Send + 'static,
 {
     let home = home.to_path_buf();
-    let allows_pid = std::sync::Arc::new(allows_pid);
     let open_peer = std::sync::Arc::new(open_peer);
     let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
+    #[cfg(not(unix))]
+    let _ = allows_pid;
     #[cfg(unix)]
     if Local::of_this_machine() == Local::Socket {
         use std::os::unix::fs::PermissionsExt;
@@ -391,7 +372,7 @@ pub(crate) fn spawn_peer_bridge<A, F, Fut>(
     let Ok(addr) = std_listener.local_addr() else { return };
     let secret = carrier::secret();
     let kept = Loopback { port: addr.port(), secret: secret.clone() };
-    if write_peer_loopback_atomically(&home, &kept).is_err() {
+    if write_loopback(&peer_bridge_loopback(&home), &kept).is_err() {
         return;
     }
     let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
@@ -694,7 +675,7 @@ mod tests {
             dead.local_addr().unwrap().port()
         };
         let stale = Loopback { port: dead_port, secret: "00112233445566778899aabbccddeeff".into() };
-        write_loopback_atomically(&home, &stale).unwrap();
+        write_loopback(&loopback(&home), &stale).unwrap();
 
         let stop = Arc::new(AtomicBool::new(false));
         let saw_corrupt = Arc::new(AtomicBool::new(false));
@@ -715,7 +696,7 @@ mod tests {
         for _ in 0..25 {
             let door = open_locally(&home, Local::Loopback).expect("reopen over stale loopback");
             drop(door);
-            write_loopback_atomically(&home, &stale).unwrap();
+            write_loopback(&loopback(&home), &stale).unwrap();
         }
         stop.store(true, Ordering::Relaxed);
         reader.join().unwrap();

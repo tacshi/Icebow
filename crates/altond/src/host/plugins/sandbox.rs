@@ -270,15 +270,18 @@ fn canonical_or_clean(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn sbpl_escape_str(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn sbpl_escape(path: &Path) -> String {
     let resolved = canonical_or_clean(path);
     sbpl_escape_str(&resolved.to_string_lossy())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn allow_ancestor_metadata(rules: &mut String, base: &Path, child: &Path) {
     let base_canon = canonical_or_clean(base);
     let child_canon = canonical_or_clean(child);
@@ -299,6 +302,7 @@ fn allow_ancestor_metadata(rules: &mut String, base: &Path, child: &Path) {
 }
 
 /// Builds a macOS Seatbelt SBPL profile enforcing `permissions`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn build_macos_sbpl(
     permissions: &PermissionsSpec,
     paths: &SandboxPaths<'_>,

@@ -378,7 +378,7 @@ pub(super) async fn review(
     review_with_plugins(params, allowed_roots, reviewer.as_deref(), plugin_classifier).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) async fn review_with_classifier(
     params: &Value,
     allowed_roots: &[PathBuf],
@@ -1496,35 +1496,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn external_classifier_judges_ambiguous_and_never_overrides_hard_gates() {
         let roots = vec![PathBuf::from("/tmp/repo")];
-        #[cfg(unix)]
-        {
-            let allow_all = r#"printf '{"verdict":"allow","reason":"local health check"}'"#;
-            let deny_all = r#"printf '{"verdict":"deny","reason":"disallowed script"}'"#;
-            let broken = "exit 1";
+        let allow_all = r#"printf '{"verdict":"allow","reason":"local health check"}'"#;
+        let deny_all = r#"printf '{"verdict":"deny","reason":"disallowed script"}'"#;
+        let broken = "exit 1";
 
-            assert_eq!(
-                review_with_classifier(&exec_req("curl -s http://localhost:3000/health"), &roots, Some(allow_all))
-                    .await,
-                Verdict::Allow("local health check".into())
-            );
-            assert_eq!(
-                review_with_classifier(&exec_req("python3 scripts/x.py"), &roots, Some(deny_all)).await,
-                Verdict::Deny("disallowed script".into())
-            );
-            assert_eq!(
-                review_with_classifier(&exec_req("python3 scripts/x.py"), &roots, Some(broken)).await,
-                Verdict::Ask,
-                "broken classifier must fail closed to Ask"
-            );
-            assert_eq!(
-                review_with_classifier(&exec_req("gh pr merge 5"), &roots, Some(allow_all)).await,
-                Verdict::Ask,
-                "external classifier must never override HardGate"
-            );
-        }
+        assert_eq!(
+            review_with_classifier(&exec_req("curl -s http://localhost:3000/health"), &roots, Some(allow_all)).await,
+            Verdict::Allow("local health check".into())
+        );
+        assert_eq!(
+            review_with_classifier(&exec_req("python3 scripts/x.py"), &roots, Some(deny_all)).await,
+            Verdict::Deny("disallowed script".into())
+        );
+        assert_eq!(
+            review_with_classifier(&exec_req("python3 scripts/x.py"), &roots, Some(broken)).await,
+            Verdict::Ask,
+            "broken classifier must fail closed to Ask"
+        );
+        assert_eq!(
+            review_with_classifier(&exec_req("gh pr merge 5"), &roots, Some(allow_all)).await,
+            Verdict::Ask,
+            "external classifier must never override HardGate"
+        );
     }
 
     #[tokio::test]
@@ -1708,7 +1705,7 @@ mod tests {
         ));
         assert!(matches!(classify(&file_req("read", rel_file.to_str().unwrap()), &roots), Classification::Safe(_)));
         assert!(matches!(
-            classify(&exec_req(&format!("cat {}", linked_file.display())), &roots),
+            classify(&exec_req(&format!("cat '{}'", linked_file.display())), &roots),
             Classification::Safe(_)
         ));
         assert_eq!(classify(&file_req("edit", unrelated_file.to_str().unwrap()), &roots), Classification::HardGate);

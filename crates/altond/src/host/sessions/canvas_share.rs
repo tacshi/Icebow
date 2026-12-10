@@ -582,27 +582,25 @@ mod tests {
         assert_eq!(mode, 0o700, "staging dir must be mode 0700");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn falls_back_to_next_runner_when_first_runner_binary_disappears() {
+        use std::os::unix::fs::PermissionsExt;
+
         let staging = create_staging_dir("alton-missing", "<h1>hi</h1>").expect("staging dir");
         let missing = Runner {
             name: "wrangler",
             program: staging.0.join("does-not-exist-wrangler"),
             args: &["deploy", "--temporary"],
         };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let fallback_script = staging.0.join("ok-npx.sh");
-            std::fs::write(&fallback_script, "#!/bin/sh\necho 'https://alton-missing.temp-ok.workers.dev'\n").unwrap();
-            let mut perms = std::fs::metadata(&fallback_script).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&fallback_script, perms).unwrap();
-            let fallback =
-                Runner { name: "npx", program: fallback_script, args: &["--yes", "wrangler@latest", "deploy"] };
-            let (url, _, used) = deploy_with_runners(&[missing, fallback], &staging.0, None).await.unwrap();
-            assert_eq!(used, "npx");
-            assert_eq!(url, "https://alton-missing.temp-ok.workers.dev");
-        }
+        let fallback_script = staging.0.join("ok-npx.sh");
+        std::fs::write(&fallback_script, "#!/bin/sh\necho 'https://alton-missing.temp-ok.workers.dev'\n").unwrap();
+        let mut perms = std::fs::metadata(&fallback_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fallback_script, perms).unwrap();
+        let fallback = Runner { name: "npx", program: fallback_script, args: &["--yes", "wrangler@latest", "deploy"] };
+        let (url, _, used) = deploy_with_runners(&[missing, fallback], &staging.0, None).await.unwrap();
+        assert_eq!(used, "npx");
+        assert_eq!(url, "https://alton-missing.temp-ok.workers.dev");
     }
 }
