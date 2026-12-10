@@ -4,7 +4,7 @@ use std::{
 };
 
 use alton_proto::{
-    Asker, Ci, Claim, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq, SessionId, SessionRole,
+    Asker, Ci, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq, SessionId, SessionRole,
     SessionState, SessionSummary,
 };
 use anyhow::{Context, Result, bail};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::{files::Worktree, projects::Folder};
 
 mod ci;
+mod claims;
 pub(crate) mod github;
 pub(crate) mod plugins;
 pub(crate) mod roles;
@@ -21,6 +22,8 @@ mod schema;
 mod sessions;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use claims::{Claimed, Holding};
 
 use schema::SCHEMA;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -352,42 +355,6 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         pinned: row.get(32)?,
         context_usage: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
-}
-
-/// A claim's name as claims are compared: two sessions asking for "iOS Simulator" and "ios  simulator"
-/// ask for the same thing.
-pub(super) fn claim_name(what: &str) -> String {
-    what.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
-pub(super) fn holding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Holding> {
-    Ok(Holding {
-        session: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
-        title: row.get(1)?,
-        claim: Claim { what: row.get(2)?, why: row.get(3)?, since_ms: row.get::<_, i64>(4)? as u64 },
-    })
-}
-
-pub(super) const HOLDING: &str = "SELECT claims.session_id, sessions.title, claims.what, claims.why, claims.since_ms
-    FROM claims JOIN sessions ON sessions.id = claims.session_id";
-
-/// A claim and the session holding it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Holding {
-    pub session: SessionId,
-    pub title: String,
-    pub claim: Claim,
-}
-
-/// What asking for a claim came to.
-#[derive(Debug)]
-pub(crate) enum Claimed {
-    /// It is the session's now, and its summary says so.
-    Taken(Event),
-    /// The session held it already.
-    Kept,
-    /// Another session holds it.
-    By(Holding),
 }
 
 pub(super) fn as_it_stands(items: Vec<Timed>) -> Vec<Timed> {

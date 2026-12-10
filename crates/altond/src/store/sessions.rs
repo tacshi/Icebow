@@ -8,9 +8,8 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Brought, Claimed, Grown, HOLDING, Holding, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add,
-    as_it_stands, bump, changed, claim_name, holding, now_ms, push_agent, put, put_said, row, seq, state_name,
-    state_named, summary, summed,
+    Brought, Grown, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, as_it_stands, bump, changed,
+    now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed,
 };
 use crate::{attached, files::Worktree};
 
@@ -510,32 +509,6 @@ impl Store {
     pub(crate) fn keep_tasks(&mut self, session: &SessionId, tasks: &[Task]) -> Result<Option<Event>> {
         let kept = (!tasks.is_empty()).then(|| serde_json::to_string(tasks)).transpose()?;
         update_session_column_if_changed(&mut self.db, row(session)?, "tasks", kept.as_deref())
-    }
-
-    pub(crate) fn claim(&mut self, session: &SessionId, what: &str, why: &str) -> Result<Claimed> {
-        let id = row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let outcome = acquire_claim_in_tx(&tx, id, session, what, why)?;
-        if matches!(outcome, Claimed::Taken(_)) {
-            tx.commit()?;
-        }
-        Ok(outcome)
-    }
-
-    pub(crate) fn release(&mut self, session: &SessionId, what: Option<&str>) -> Result<(Vec<String>, Option<Event>)> {
-        let id = row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let gone = delete_session_claims(&tx, id, what)?;
-        if gone.is_empty() {
-            return Ok((gone, None));
-        }
-        let event = changed(&tx, id)?;
-        tx.commit()?;
-        Ok((gone, Some(event)))
-    }
-
-    pub(crate) fn claims(&self) -> Result<Vec<Holding>> {
-        query_all_claims(&self.db)
     }
 
     pub(crate) fn interrupt(&mut self, says: &str) -> Result<()> {
@@ -1300,40 +1273,6 @@ fn wake_done_session(tx: &Transaction<'_>, id: i64, says: &str) -> Result<bool> 
         params![id, says, now_ms()],
     )?;
     Ok(now > 0)
-}
-
-fn acquire_claim_in_tx(tx: &Transaction<'_>, id: i64, session: &SessionId, what: &str, why: &str) -> Result<Claimed> {
-    let name = claim_name(what);
-    let held = tx.query_row(&format!("{HOLDING} WHERE claims.name = ?1"), [&name], holding).optional()?;
-    match held {
-        Some(held) if held.session == *session => return Ok(Claimed::Kept),
-        Some(held) => return Ok(Claimed::By(held)),
-        None => {}
-    }
-    let working = tx
-        .query_row("SELECT state IN ('running', 'waiting') FROM sessions WHERE id = ?1", [id], |row| row.get(0))
-        .optional()?
-        .unwrap_or(false);
-    if !working {
-        bail!("Only a session that is working holds a claim, and this one is not.")
-    }
-    tx.execute(
-        "INSERT INTO claims (name, session_id, what, why, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![name, id, what.split_whitespace().collect::<Vec<_>>().join(" "), why.trim(), now_ms()],
-    )?;
-    Ok(Claimed::Taken(changed(tx, id)?))
-}
-
-fn delete_session_claims(tx: &Transaction<'_>, id: i64, what: Option<&str>) -> Result<Vec<String>> {
-    Ok(tx
-        .prepare("DELETE FROM claims WHERE session_id = ?1 AND (?2 IS NULL OR name = ?2) RETURNING what")?
-        .query_map(params![id, what.map(claim_name)], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?)
-}
-
-fn query_all_claims(db: &Connection) -> Result<Vec<Holding>> {
-    let mut all = db.prepare(&format!("{HOLDING} ORDER BY claims.since_ms, claims.name"))?;
-    Ok(all.query_map([], holding)?.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<bool> {
