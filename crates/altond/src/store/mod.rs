@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::{files::Worktree, projects::Folder};
 
 mod canvases;
+mod ci;
 pub(crate) mod github;
 pub(crate) mod plugins;
 pub(crate) mod pushes;
@@ -497,15 +498,23 @@ impl Store {
         Ok(Self { db, branches: HashMap::new() })
     }
 
-    /// Reads tables a subsystem keeps for itself, outside the session timeline.
-    pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        Ok(f(&self.db)?)
+    /// Reads tables a subsystem keeps for itself, outside the session timeline, as of one moment.
+    pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
+        self.within(rusqlite::TransactionBehavior::Deferred, f)
     }
 
     /// Changes tables a subsystem keeps for itself in one transaction, committed only when `f`
     /// succeeds.
     pub(crate) fn write<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.within(rusqlite::TransactionBehavior::Immediate, f)
+    }
+
+    fn within<T>(
+        &mut self,
+        behavior: rusqlite::TransactionBehavior,
+        f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        let tx = self.db.transaction_with_behavior(behavior)?;
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
