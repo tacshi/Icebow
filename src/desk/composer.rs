@@ -66,7 +66,7 @@ pub(super) fn pasted_name(file: &PastedFile, taken: &[String]) -> String {
     numbered(name, taken)
 }
 
-fn now_nanos() -> u128 {
+pub(super) fn now_nanos() -> u128 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
 }
 
@@ -166,7 +166,7 @@ async fn choose_gallery(
 }
 
 #[cfg(target_os = "ios")]
-use self::ios::choose as choose_gallery;
+use super::ios::choose as choose_gallery;
 
 fn command_asked(draft: &str) -> Option<&str> {
     draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
