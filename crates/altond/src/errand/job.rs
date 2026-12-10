@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use alton_client::{Client, Link, Update};
+use alton_client::{Client, Link, SubscribeMode, Update};
 use alton_proto::{
     Call, Choice, ChoiceKind, ErrandState, Event, HostId, JobId, JobShell, JobState, JobStatus, JobSync, RemoteJob,
     Request, SessionId, SessionState, THIS_COMPUTER,
@@ -343,7 +343,7 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     entry.stands(ErrandState::Reaching, format!("Reaching {computer}."));
     let door = door_for(&host, &place);
     let (heard, mut updates) = mpsc::unbounded_channel();
-    let there = Client::connect(door.clone(), move |update| drop(heard.send(update)));
+    let there = Client::connect_with(door.clone(), SubscribeMode::None, move |update| drop(heard.send(update)));
     let connect_outcome = tokio::select! {
         biased;
         () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),

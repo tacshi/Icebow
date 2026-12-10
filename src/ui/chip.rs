@@ -470,19 +470,14 @@ pub fn check_option(
         .child(label(title, Type::Step).number_of_lines(1))
 }
 
-/// Where the open session runs: its folders and its branch. Its computer goes unsaid, as the
-/// session's row in the list names it.
+/// Where the open session runs: its computer (when viewing another paired computer), its folders,
+/// and its branch.
 pub fn place_mark(
+    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> View {
-    let says = move || {
-        let folders = match names().as_slice() {
-            [] => "Runs in no folder".to_owned(),
-            several => format!("Runs in {}", chosen(several)),
-        };
-        SharedString::from(format!("{folders}{}", spoken_branch(branch())))
-    };
+    let says = move || place_mark_spoken(computer(), &names(), branch());
     view()
         .h(px(tokens::small()))
         .flex_row()
@@ -499,7 +494,19 @@ pub fn place_mark(
         .accessible(true)
         .label(says)
         .child(icon_of(move || if names().is_empty() { Icon::Chat } else { Icon::Folder }, 14.0))
-        .child(place_named(|| None, names, branch))
+        .child(place_named(computer, names, branch))
+}
+
+fn place_mark_spoken(
+    computer: Option<SharedString>,
+    names: &[SharedString],
+    branch: Option<SharedString>,
+) -> SharedString {
+    let folders = match names {
+        [] => "Runs in no folder".to_owned(),
+        several => format!("Runs in {}", chosen(several)),
+    };
+    SharedString::from(format!("{folders}{}{}", spoken_branch(branch), spoken_on(computer)))
 }
 
 /// What runs now beside where the session runs: a task its agent left running in the background,
@@ -624,6 +631,18 @@ mod tests {
         assert_eq!(chosen(&[]), "Just chat");
         assert_eq!(chosen(&["Alton".into()]), "Alton");
         assert_eq!(chosen(&["Alton".into(), "aSnap".into()]), "Alton +1");
+    }
+
+    #[test]
+    fn place_mark_names_remote_computer_when_viewing_another_host() {
+        assert_eq!(on(Some("ROCKYPC".into()), chosen(&[])), "ROCKYPC \u{00b7} Just chat");
+        assert_eq!(on(None, chosen(&[])), "Just chat");
+        assert_eq!(place_mark_spoken(None, &[], None), "Runs in no folder");
+        assert_eq!(place_mark_spoken(Some("ROCKYPC".into()), &[], None), "Runs in no folder, on ROCKYPC");
+        assert_eq!(
+            place_mark_spoken(Some("ROCKYPC".into()), &["Alton".into()], Some("main".into())),
+            "Runs in Alton, branch main, on ROCKYPC"
+        );
     }
 
     #[test]

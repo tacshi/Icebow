@@ -815,6 +815,14 @@ impl Host {
                 setup.look_for_agents();
                 Ok(json!({ "settings": self.settings_for(screen) }))
             }
+            Call::BriefSettings {} => {
+                setup.look_for_agents();
+                Ok(json!({ "settings": self.brief_settings_for(screen) }))
+            }
+            Call::PeerOverview {} => {
+                setup.look_for_agents();
+                Ok(json!({ "described": crate::errand::here_described(self) }))
+            }
             Call::CheckAgents {} => {
                 setup.check_agents();
                 Ok(Value::Null)
@@ -960,8 +968,30 @@ impl Host {
         self.pairing.network_change();
     }
 
+    pub(crate) fn brief_settings_for(&self, screen: Screen) -> HostSettings {
+        let mut settings = self.settings_for(screen);
+        settings.commands.clear();
+        for agent in &mut settings.agents {
+            agent.commands.clear();
+        }
+        settings
+    }
+
     pub(crate) fn snapshot(&self) -> Result<Event> {
         self.sessions.snapshot()
+    }
+
+    pub(crate) fn light_snapshot(&self, session: Option<&SessionId>) -> Result<Event> {
+        self.sessions.light_snapshot(session)
+    }
+
+    pub(crate) fn recent_snapshot(
+        &self,
+        extra: Option<&SessionId>,
+        limit: usize,
+        include_projects: bool,
+    ) -> Result<Event> {
+        self.sessions.recent_snapshot(extra, limit, include_projects)
     }
 
     pub(crate) fn busy(&self, session: &SessionId) -> Option<String> {

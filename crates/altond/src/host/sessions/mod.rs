@@ -270,6 +270,19 @@ impl Sessions {
         self.store().snapshot()
     }
 
+    pub(super) fn light_snapshot(&self, session: Option<&SessionId>) -> Result<Event> {
+        self.store().light_snapshot(session)
+    }
+
+    pub(super) fn recent_snapshot(
+        &self,
+        extra: Option<&SessionId>,
+        limit: usize,
+        include_projects: bool,
+    ) -> Result<Event> {
+        self.store().recent_snapshot(extra, limit, include_projects)
+    }
+
     pub(super) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
         self.store().summary(session)
     }

@@ -64,7 +64,7 @@ fn runs(desk: Desk) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap_1p5()
-        .child(place_mark(names, move || desk.current().open_branch()))
+        .child(place_mark(move || other_computer(desk, desk.current()), names, move || desk.current().open_branch()))
         .child(paused)
 }
 

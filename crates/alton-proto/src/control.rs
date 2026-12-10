@@ -113,6 +113,14 @@ pub enum Frame {
 pub enum Call {
     #[serde(rename = "shell.subscribe")]
     Subscribe { cursor: Option<Seq> },
+    /// Subscribes to live shell events without downloading the full historical session snapshot.
+    /// Sends only `session` (if specified) in the initial snapshot, then streams live `Event::Session`
+    /// updates normally.
+    #[serde(rename = "shell.subscribe_light")]
+    SubscribeLight {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+    },
     #[serde(rename = "sessions.watch")]
     Watch { session: SessionId, cursor: Option<Seq> },
     #[serde(rename = "sessions.send")]
@@ -391,6 +399,14 @@ pub enum Call {
     Unpush {},
     #[serde(rename = "host.settings")]
     Settings {},
+    /// Like `host.settings`, but omits per-agent slash-command catalogs to keep peer errand
+    /// payloads small over WAN/relay links.
+    #[serde(rename = "host.brief_settings")]
+    BriefSettings {},
+    /// Compact peer overview (`Described`) for `list_computers` / `list_agents` without downloading
+    /// full session history or slash-command catalogs.
+    #[serde(rename = "host.overview")]
+    PeerOverview {},
     #[serde(rename = "host.set")]
     Set { key: String, value: String },
     /// Asks the host's agents again whether they are signed in, and those that said no what they

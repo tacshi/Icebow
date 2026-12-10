@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use alton_client::Client;
+use alton_client::{Client, SubscribeMode};
 use alton_proto::{
     AgentOffer, Asker, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState, HostId, HostSettings,
     RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary, THIS_COMPUTER, active_option_name,
@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail};
 use tokio::sync::{Notify, mpsc, watch};
 
 pub(crate) use job::AskedJob;
-pub(crate) use survey::{list_agents, survey};
+pub(crate) use survey::{here as here_described, list_agents, survey};
 
 use crate::host::{Host, MOST_HOPS};
 
@@ -587,7 +587,10 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, mut aim: Aim, text: String, fro
     };
     entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
     let (heard, mut updates) = mpsc::unbounded_channel();
-    let there = Client::connect(aim.door(&host), move |update| drop(heard.send(update)));
+    let there =
+        Client::connect_with(aim.door(&host), SubscribeMode::Light { session: aim.to.clone() }, move |update| {
+            drop(heard.send(update))
+        });
     let want_remote_settings = aim.to.is_none() && matches!(aim.place, Place::There(_));
     let (latest, remote_settings) =
         match follow::reached(&aim.computer, &there, want_remote_settings, &mut updates).await {

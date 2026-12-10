@@ -3,6 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use alton_link::{Hears, LocalDoor, Says};
 use alton_proto::{
     Answer, Bytes, Call, DeviceId, Event, Frame, Hello, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
+    encode_wire_bytes, try_encode_wire,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -186,7 +187,9 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             reader: Reader::default(),
             event_parts: false,
             response_parts: false,
+            compress: false,
             shell: None,
+            shell_light: None,
             ui_registered: false,
             preview_open: false,
             watching: HashMap::new(),
@@ -216,7 +219,9 @@ pub(crate) async fn serve(
         reader: Reader::default(),
         event_parts: false,
         response_parts: false,
+        compress: false,
         shell: None,
+        shell_light: None,
         ui_registered: false,
         preview_open: false,
         watching: HashMap::new(),
@@ -253,7 +258,11 @@ struct Connection {
     reader: Reader,
     event_parts: bool,
     response_parts: bool,
+    compress: bool,
     shell: Option<Seq>,
+    /// Set when the client subscribed via `Call::SubscribeLight`; holds the optional target
+    /// session so `catch_up()` stays compact instead of sending the full historical snapshot.
+    shell_light: Option<Option<SessionId>>,
     ui_registered: bool,
     preview_open: bool,
     watching: HashMap<SessionId, Seq>,
@@ -275,8 +284,13 @@ impl Connection {
         serde_json::to_writer(&mut wire, frame)?;
         let length = wire.len() - 4;
         if length <= alton_proto::MAX_FRAME {
-            wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
-            self.write.write_all(&wire).await?;
+            if self.compress {
+                let framed = encode_wire_bytes(&wire[4..], true)?;
+                self.write.write_all(&framed).await?;
+            } else {
+                wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
+                self.write.write_all(&wire).await?;
+            }
             return Ok(());
         }
         match frame {
@@ -321,7 +335,8 @@ impl Connection {
             } else {
                 Frame::EventPart { text, last }
             };
-            self.write.write_all(&encode(&serde_json::to_value(part)?)).await?;
+            let encoded = try_encode_wire(&serde_json::to_value(part)?, self.compress)?;
+            self.write.write_all(&encoded).await?;
             rest = remaining;
         }
         Ok(())
@@ -352,7 +367,8 @@ impl Connection {
             Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) },
             screen::shown(),
         )
-        .running_jobs(true);
+        .running_jobs(true)
+        .light_errand(true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -367,6 +383,7 @@ impl Connection {
         }
         self.event_parts = accepts_event_parts(&theirs);
         self.response_parts = accepts_response_parts(&theirs);
+        self.compress = theirs.supports_deflate();
         let mut changes = self.host.listen();
         let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());
@@ -703,6 +720,7 @@ impl Connection {
                 let snapshot = self.host.snapshot()?;
                 let seq = snapshot.seq();
                 self.shell = Some(seq);
+                self.shell_light = None;
                 if !self.ui_registered {
                     self.ui_registered = true;
                     self.host.preview_ui_connected();
@@ -711,6 +729,14 @@ impl Connection {
                     self.send(&Frame::Event(snapshot)).await?;
                 }
                 self.host.in_front();
+                Ok(json!({ "seq": seq }))
+            }
+            Call::SubscribeLight { session } => {
+                let snapshot = self.host.light_snapshot(session.as_ref())?;
+                let seq = snapshot.seq();
+                self.shell = Some(seq);
+                self.shell_light = Some(session);
+                self.send(&Frame::Event(snapshot)).await?;
                 Ok(json!({ "seq": seq }))
             }
             Call::PreviewStatus { open, .. } => {
@@ -915,7 +941,10 @@ impl Connection {
     async fn catch_up(&mut self) -> Result<()> {
         self.check_access()?;
         if self.shell.is_some() {
-            let snapshot: Event = self.host.snapshot()?;
+            let snapshot: Event = match &self.shell_light {
+                Some(session) => self.host.recent_snapshot(session.as_ref(), 12, false)?,
+                None => self.host.snapshot()?,
+            };
             self.shell = Some(snapshot.seq());
             self.send(&Frame::Event(snapshot)).await?;
         }

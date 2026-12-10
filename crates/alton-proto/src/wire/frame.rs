@@ -1,6 +1,10 @@
 use serde_json::Value;
 
 pub const MAX_FRAME: usize = 1024 * 1024;
+/// High bit of the 4-byte big-endian length header: when set, the frame body is raw-deflate
+/// compressed JSON whose uncompressed length is at most `MAX_FRAME`.
+pub const COMPRESSED_FLAG: u32 = 0x8000_0000;
+const COMPRESS_MIN_BYTES: usize = 512;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FrameError {
@@ -26,13 +30,31 @@ fn frame_bytes(len: u32, body: &[u8]) -> Vec<u8> {
     frame
 }
 
-pub fn try_encode(message: &Value) -> Result<Vec<u8>, FrameError> {
-    let body = message.to_string().into_bytes();
+/// Frames an already-serialized UTF-8 JSON payload, optionally applying raw-deflate compression
+/// when `compress` is true and the payload is large enough to benefit.
+pub fn encode_wire_bytes(body: &[u8], compress: bool) -> Result<Vec<u8>, FrameError> {
     if body.len() > MAX_FRAME {
         return Err(FrameError::TooLong(body.len()));
     }
+    if compress && body.len() >= COMPRESS_MIN_BYTES {
+        let deflated = miniz_oxide::deflate::compress_to_vec(body, 4);
+        if deflated.len() < body.len()
+            && let Ok(len) = u32::try_from(deflated.len())
+        {
+            return Ok(frame_bytes(len | COMPRESSED_FLAG, &deflated));
+        }
+    }
     let len = u32::try_from(body.len()).map_err(|_| FrameError::TooLong(body.len()))?;
-    Ok(frame_bytes(len, &body))
+    Ok(frame_bytes(len, body))
+}
+
+pub fn try_encode(message: &Value) -> Result<Vec<u8>, FrameError> {
+    try_encode_wire(message, false)
+}
+
+pub fn try_encode_wire(message: &Value, compress: bool) -> Result<Vec<u8>, FrameError> {
+    let body = message.to_string().into_bytes();
+    encode_wire_bytes(&body, compress)
 }
 
 pub fn encode(message: &Value) -> Vec<u8> {
@@ -73,7 +95,9 @@ impl Reader {
         let Some(head) = unread.first_chunk::<4>() else {
             return Ok(None);
         };
-        let length = u32::from_be_bytes(*head) as usize;
+        let raw = u32::from_be_bytes(*head);
+        let compressed = (raw & COMPRESSED_FLAG) != 0;
+        let length = (raw & !COMPRESSED_FLAG) as usize;
         if length > MAX_FRAME {
             self.reset();
             return Err(FrameError::TooLong(length));
@@ -84,7 +108,15 @@ impl Reader {
         let start = self.cursor + 4;
         let end = start + length;
         self.cursor = end;
-        let parsed = serde_json::from_slice(&self.pending[start..end]).map(Some).map_err(|_| FrameError::NotJson);
+        let slice = &self.pending[start..end];
+        let parsed = if compressed {
+            match miniz_oxide::inflate::decompress_to_vec_with_limit(slice, MAX_FRAME) {
+                Ok(plain) => serde_json::from_slice(&plain).map(Some).map_err(|_| FrameError::NotJson),
+                Err(_) => Err(FrameError::NotJson),
+            }
+        } else {
+            serde_json::from_slice(slice).map(Some).map_err(|_| FrameError::NotJson)
+        };
         if self.cursor == self.pending.len() {
             self.reset();
         }
@@ -115,10 +147,55 @@ mod tests {
     }
 
     #[test]
+    fn compressed_large_frames_shrink_and_round_trip() {
+        let large = json!({
+            "frame": "event",
+            "sessions": (0..64).map(|i| json!({
+                "id": format!("w{i}"),
+                "title": "A repetitive session summary payload",
+                "says": "Working through the same structured JSON keys over and over again",
+            })).collect::<Vec<_>>(),
+        });
+        let plain = try_encode_wire(&large, false).unwrap();
+        let packed = try_encode_wire(&large, true).unwrap();
+        assert!(packed.len() * 3 < plain.len(), "expected strong compression: {} vs {}", packed.len(), plain.len());
+        let header = u32::from_be_bytes(packed[..4].try_into().unwrap());
+        assert_ne!(header & COMPRESSED_FLAG, 0);
+
+        let mut reader = Reader::default();
+        reader.feed(&packed);
+        assert_eq!(reader.next_frame().unwrap(), Some(large));
+    }
+
+    #[test]
+    fn small_frames_stay_uncompressed_even_when_compression_enabled() {
+        let small = json!({ "id": 1 });
+        let wire = try_encode_wire(&small, true).unwrap();
+        let header = u32::from_be_bytes(wire[..4].try_into().unwrap());
+        assert_eq!(header & COMPRESSED_FLAG, 0);
+        let mut reader = Reader::default();
+        reader.feed(&wire);
+        assert_eq!(reader.next_frame().unwrap(), Some(small));
+    }
+
+    #[test]
     fn a_frame_longer_than_allowed_is_refused_before_it_is_read() {
         let mut reader = Reader::default();
         reader.feed(&((MAX_FRAME + 1) as u32).to_be_bytes());
         assert_eq!(reader.next_frame(), Err(FrameError::TooLong(MAX_FRAME + 1)));
+    }
+
+    #[test]
+    fn compressed_frame_inflating_past_limit_is_rejected() {
+        let huge = vec![b' '; MAX_FRAME + 1024];
+        let deflated = miniz_oxide::deflate::compress_to_vec(&huge, 4);
+        assert!(deflated.len() < MAX_FRAME);
+        let mut wire = Vec::with_capacity(4 + deflated.len());
+        wire.extend_from_slice(&((deflated.len() as u32) | COMPRESSED_FLAG).to_be_bytes());
+        wire.extend_from_slice(&deflated);
+        let mut reader = Reader::default();
+        reader.feed(&wire);
+        assert_eq!(reader.next_frame(), Err(FrameError::NotJson));
     }
 
     #[test]

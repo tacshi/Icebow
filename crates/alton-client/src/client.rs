@@ -12,7 +12,7 @@ use std::{
 use alton_link::{Code, DialError, Doors, Given, Invitation, Line, PortProbe};
 use alton_proto::{
     Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Frame, Hello, HostId, Item, Reader,
-    Seq, SessionId, Shell, TerminalId, agree, try_encode,
+    Seq, SessionId, Shell, TerminalId, agree, try_encode, try_encode_wire,
 };
 
 use crate::{
@@ -64,6 +64,19 @@ pub enum Host {
     Linked { home: PathBuf, code: Option<String>, name: String },
 }
 
+/// How a [`Client`] subscribes to shell state on connect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubscribeMode {
+    /// Full UI subscription: full session snapshot, devices, terminals, and live updates.
+    Full,
+    /// Lightweight errand subscription: live `Event::Session` stream without downloading the full
+    /// historical session snapshot (optionally seeding just `session` when targeting an existing
+    /// session), and without devices/terminals. Falls back to full subscribe on older hosts.
+    Light { session: Option<SessionId> },
+    /// No shell/devices/terminals subscription at all (e.g., `run_on_computer` or `list_agents`).
+    None,
+}
+
 struct Out {
     send: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     hang_up: Arc<dyn Fn() + Send + Sync>,
@@ -83,6 +96,8 @@ struct Shared {
     doors: Doors,
     heard: AtomicU64,
     again: AtomicBool,
+    compress: AtomicBool,
+    light_errand: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,13 +134,13 @@ enum Asking {
 }
 
 impl Shared {
-    fn encode_req(id: u64, call: Call) -> Option<Vec<u8>> {
+    fn encode_req(&self, id: u64, call: Call) -> Option<Vec<u8>> {
         let value = serde_json::to_value(Frame::Req { id, call }).ok()?;
-        try_encode(&value).ok()
+        try_encode_wire(&value, self.compress.load(Ordering::Relaxed)).ok()
     }
 
     fn ask_with_id(&self, id: u64, call: Call) -> bool {
-        let Some(bytes) = Self::encode_req(id, call) else { return false };
+        let Some(bytes) = self.encode_req(id, call) else { return false };
         let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(out) = out.as_ref() else { return false };
         let Some(send) = &out.send else { return false };
@@ -140,7 +155,7 @@ impl Shared {
 
     fn ask_best_effort(&self, call: Call) -> bool {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let Some(bytes) = Self::encode_req(id, call) else { return false };
+        let Some(bytes) = self.encode_req(id, call) else { return false };
         let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(out) = out.as_ref() else { return false };
         let Some(send) = &out.send else { return false };
@@ -277,6 +292,10 @@ pub struct Client {
 
 impl Client {
     pub fn connect(host: Host, hear: impl FnMut(Update) + Send + 'static) -> Self {
+        Self::connect_with(host, SubscribeMode::Full, hear)
+    }
+
+    pub fn connect_with(host: Host, subscribe: SubscribeMode, hear: impl FnMut(Update) + Send + 'static) -> Self {
         let code = match &host {
             Host::Linked { code, .. } => code.clone(),
             Host::Here(_) => None,
@@ -293,9 +312,12 @@ impl Client {
             doors: Doors::default(),
             heard: AtomicU64::new(0),
             again: AtomicBool::new(false),
+            compress: AtomicBool::new(false),
+            light_errand: AtomicBool::new(false),
         });
         let keeper = Keeper {
             host: host.clone(),
+            subscribe,
             shared: shared.clone(),
             hear: Arc::new(Mutex::new(Box::new(hear))),
             sessions: Sessions::default(),
@@ -306,13 +328,19 @@ impl Client {
         Self { host, shared }
     }
 
+    /// Whether the connected peer advertised lightweight errand RPCs (`host.overview`,
+    /// `host.brief_settings`, `shell.subscribe_light`) in its `Hello` handshake.
+    pub fn supports_light_errand(&self) -> bool {
+        self.shared.light_errand.load(Ordering::Relaxed)
+    }
+
     pub fn pair(&self, code: &str) {
         *self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(code.trim().to_owned());
     }
 
     pub fn ask(&self, call: Call) -> bool {
         match call {
-            Call::Subscribe { .. } => false,
+            Call::Subscribe { .. } | Call::SubscribeLight { .. } => false,
             Call::Watch { session, .. } => {
                 self.shared.watch(&session);
                 true
@@ -458,6 +486,7 @@ fn emit(hear: &Hear, update: Update) {
 
 struct Keeper {
     host: Host,
+    subscribe: SubscribeMode,
     shared: Arc<Shared>,
     hear: Hear,
     sessions: Sessions,
@@ -619,6 +648,8 @@ impl Keeper {
         handshake_done.store(true, Ordering::Release);
         match hello_frame {
             Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
+                self.shared.compress.store(theirs.supports_deflate(), Ordering::Relaxed);
+                self.shared.light_errand.store(theirs.supports_light_errand(), Ordering::Relaxed);
                 if let Some(way) = way {
                     let hear = self.hear.clone();
                     way.watch_transport(move |transport| {
@@ -665,16 +696,28 @@ impl Keeper {
         }
         self.shared.heard.fetch_add(1, Ordering::Relaxed);
         emit(&self.hear, Update::Link(Link::Connected));
-        self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
-        self.shared.act(Call::Devices {});
-        self.shared.act(Call::Terminals {});
-        let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        for terminal in following {
-            self.shared.act(Call::AttachTerminal { terminal });
-        }
-        let pushed = self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        if let Some(pushed) = pushed {
-            self.shared.act(pushed);
+        match &self.subscribe {
+            SubscribeMode::Full => {
+                self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
+                self.shared.act(Call::Devices {});
+                self.shared.act(Call::Terminals {});
+                let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                for terminal in following {
+                    self.shared.act(Call::AttachTerminal { terminal });
+                }
+                let pushed = self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                if let Some(pushed) = pushed {
+                    self.shared.act(pushed);
+                }
+            }
+            SubscribeMode::Light { session } => {
+                if self.shared.light_errand.load(Ordering::Relaxed) {
+                    self.shared.ask(Call::SubscribeLight { session: session.clone() });
+                } else {
+                    self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
+                }
+            }
+            SubscribeMode::None => {}
         }
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let watched_set: std::collections::HashSet<&SessionId> = watched.iter().collect();
@@ -713,9 +756,15 @@ impl Keeper {
                             emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
                         Heard::Stale => {}
-                        Heard::Gap => {
-                            self.shared.ask(Call::Subscribe { cursor: None });
-                        }
+                        Heard::Gap => match &self.subscribe {
+                            SubscribeMode::Light { session } if self.shared.light_errand.load(Ordering::Relaxed) => {
+                                self.shared.ask(Call::SubscribeLight { session: session.clone() });
+                            }
+                            SubscribeMode::None => {}
+                            _ => {
+                                self.shared.ask(Call::Subscribe { cursor: None });
+                            }
+                        },
                     }
                 }
                 Frame::ResponsePart { .. } | Frame::EventPart { .. } => {
