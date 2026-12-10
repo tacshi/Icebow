@@ -12,7 +12,7 @@ use nsh_base::{input, theme};
 use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
 use serde_json::Value;
 
-use super::Open;
+use super::workspace::Open;
 use crate::{
     desk::Desk,
     stage::SurfaceId,

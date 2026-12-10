@@ -10,11 +10,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use alton_proto::{Call, DeviceId, KeptFolder};
+use alton_proto::{AGENT_CUSTOM, Call, DeviceId, KeptFolder};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
-use super::{Open, agent_rows, called, permissions, sign_in, signs_in, usual_agent};
+use super::{
+    agents::{agent_rows, sign_in, signs_in, usual_agent},
+    workspace::{Open, called, permissions},
+};
 use crate::{
     desk::Desk,
     host::Host,
@@ -386,7 +389,7 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
     let settings = move || host.settings().unwrap_or_default();
     let changes = !host.elsewhere();
     let rows =
-        move || agent_rows(&settings(), changes).into_iter().filter(|row| row.key != super::AGENT_CUSTOM).collect();
+        move || agent_rows(&settings(), changes).into_iter().filter(|row| row.key != AGENT_CUSTOM).collect();
     let act = move |key: &SharedString| {
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {

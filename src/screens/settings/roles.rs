@@ -6,7 +6,7 @@ use alton_proto::{
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::{Open, offline_sync_note};
+use super::workspace::{Open, offline_sync_note};
 use crate::{
     desk::Desk,
     ui::{
