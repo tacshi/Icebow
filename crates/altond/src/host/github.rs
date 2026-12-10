@@ -2,12 +2,13 @@
 //! linking items to sessions, fetching CI logs, and safe `expectedHeadSha`-verified merge/review.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use alton_proto::{
@@ -15,9 +16,10 @@ use alton_proto::{
     Request, ReviewVerdict, SessionId,
 };
 use anyhow::{Context, Result, bail};
+use rusqlite::params;
 
 use super::{
-    git::{ci_watch::CiWatch, github_db},
+    git::ci_watch::CiWatch,
     sessions::Sessions,
     shared::{Change, Shared},
 };
@@ -134,7 +136,7 @@ impl GitHub {
         match kind {
             GitHubKind::Issue => {
                 let mut detail = files::github::issue_detail(&folder, number).await?;
-                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::Issue)?;
+                let linked = self.shared.store().linked_sessions_map(&repo, GitHubKind::Issue)?;
                 if let Some(sessions) = linked.get(&number) {
                     detail.summary.linked_sessions = sessions.clone();
                 }
@@ -147,8 +149,8 @@ impl GitHub {
                     let left = tokio::task::spawn_blocking(move || files::left_of(&folder, &merged));
                     detail.branch = left.await.unwrap_or_default();
                 }
-                let linked = github_db::linked_sessions_map(&self.shared, &repo, GitHubKind::PullRequest)?;
-                let reviewed = github_db::reviewed_shas(&self.shared, &repo)?;
+                let linked = self.shared.store().linked_sessions_map(&repo, GitHubKind::PullRequest)?;
+                let reviewed = reviewed_shas(&self.shared, &repo)?;
                 if let Some(sessions) = linked.get(&number) {
                     detail.summary.linked_sessions = sessions.clone();
                 }
@@ -202,13 +204,13 @@ impl GitHub {
         if link.state.is_empty() {
             link.state = "open".to_owned();
         }
-        let event = github_db::link_item(&self.shared, session, &link)?;
+        let event = self.shared.store().link_github_item(session, &link)?;
         self.shared.tell(Change::Shell(event));
         Ok(link)
     }
 
     pub(super) fn unlink(&self, session: &SessionId, kind: GitHubKind, number: u64) -> Result<()> {
-        if let Some(event) = github_db::unlink_item(&self.shared, session, kind, number)? {
+        if let Some(event) = self.shared.store().unlink_github_item(session, kind, number)? {
             self.shared.tell(Change::Shell(event));
         }
         Ok(())
@@ -225,8 +227,7 @@ impl GitHub {
     ) -> Result<Vec<SessionId>> {
         let merged_sha = files::github::merge_pr(folder, number, expected_head_sha, method).await?;
         let repo = files::repo_slug(folder).unwrap_or_default();
-        let (mut sessions, events) = github_db::update_link_state(
-            &self.shared,
+        let (mut sessions, events) = self.shared.store().update_github_link_state(
             &repo,
             GitHubKind::PullRequest,
             number,
@@ -318,7 +319,7 @@ impl GitHub {
         let sha = files::github::submit_review(folder, number, verdict, body, expected_head_sha).await?;
         let repo = files::repo_slug(folder).unwrap_or_default();
         if !repo.is_empty() {
-            let _ = github_db::record_pr_review(&self.shared, &repo, number, &sha, session);
+            let _ = record_pr_review(&self.shared, &repo, number, &sha, session);
         }
         Ok(sha)
     }
@@ -340,7 +341,7 @@ impl GitHub {
         let folder = self.session_folder(&target)?;
         let from_ci = self.shared.store().ci(&target)?.map(|c| c.commit).filter(|s| !s.is_empty());
         let from_watch =
-            github_db::pr_watch(&self.shared, &target)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
+            self.shared.store().pr_watch(&target)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
         let commit = from_ci.or(from_watch);
         let commit = match commit {
             Some(sha) => sha,
@@ -487,7 +488,7 @@ async fn list_in(
     match kind {
         GitHubKind::Issue => {
             list.issues = files::github::list_issues(folder, state, query).await?;
-            let linked = github_db::linked_sessions_map(shared, &repo, GitHubKind::Issue)?;
+            let linked = shared.store().linked_sessions_map(&repo, GitHubKind::Issue)?;
             for issue in &mut list.issues {
                 issue.linked_sessions = linked.get(&issue.number).cloned().unwrap_or_default();
                 issue.project = Some(project.clone());
@@ -495,8 +496,8 @@ async fn list_in(
         }
         _ => {
             list.pulls = files::github::list_pulls(folder, state, query).await?;
-            let linked = github_db::linked_sessions_map(shared, &repo, GitHubKind::PullRequest)?;
-            let reviewed = github_db::reviewed_shas(shared, &repo)?;
+            let linked = shared.store().linked_sessions_map(&repo, GitHubKind::PullRequest)?;
+            let reviewed = reviewed_shas(shared, &repo)?;
             for pull in &mut list.pulls {
                 pull.linked_sessions = linked.get(&pull.number).cloned().unwrap_or_default();
                 pull.reviewed_head_sha = reviewed.get(&pull.number).cloned();
@@ -505,4 +506,68 @@ async fn list_in(
         }
     }
     Ok(list)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+}
+
+/// Records the PR head SHA reviewed through this host in `pr_reviews` so the PR list shows
+/// whether the current head has already been reviewed.
+fn record_pr_review(
+    shared: &Shared,
+    repo: &str,
+    number: u64,
+    head_sha: &str,
+    session: Option<&SessionId>,
+) -> Result<()> {
+    let sid: i64 = session.and_then(|s| s.0.strip_prefix('w')?.parse().ok()).unwrap_or(0);
+    shared.store().write(|tx| {
+        tx.execute(
+            "INSERT INTO pr_reviews (repo, number, head_sha, session_id, reviewed_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (repo, number) DO UPDATE SET
+               head_sha = excluded.head_sha,
+               session_id = excluded.session_id,
+               reviewed_ms = excluded.reviewed_ms",
+            params![repo, number as i64, head_sha, sid, now_ms()],
+        )?;
+        Ok(())
+    })
+}
+
+fn reviewed_shas(shared: &Shared, repo: &str) -> Result<HashMap<u64, String>> {
+    shared.store().read(|db| {
+        let mut stmt = db.prepare("SELECT number, head_sha FROM pr_reviews WHERE repo = ?1")?;
+        let rows = stmt.query_map([repo], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_reviews_records_and_updates_head_sha_per_repo() {
+        let home = std::env::temp_dir().join(format!("alton-pr-reviews-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+
+        assert!(reviewed_shas(&shared, "studio/repo").unwrap().is_empty());
+
+        record_pr_review(&shared, "studio/repo", 12, "sha1", Some(&SessionId("w7".into()))).unwrap();
+        record_pr_review(&shared, "studio/repo", 15, "sha2", None).unwrap();
+        record_pr_review(&shared, "other/repo", 12, "other", None).unwrap();
+        record_pr_review(&shared, "studio/repo", 12, "sha3", Some(&SessionId("w8".into()))).unwrap();
+
+        let shas = reviewed_shas(&shared, "studio/repo").unwrap();
+        assert_eq!(shas.len(), 2);
+        assert_eq!(shas.get(&12).map(String::as_str), Some("sha3"));
+        assert_eq!(shas.get(&15).map(String::as_str), Some("sha2"));
+        assert_eq!(reviewed_shas(&shared, "other/repo").unwrap().get(&12).map(String::as_str), Some("other"));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

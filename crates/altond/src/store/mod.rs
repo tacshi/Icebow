@@ -15,7 +15,7 @@ use crate::{files::Worktree, projects::Folder};
 
 mod ci;
 mod claims;
-pub(crate) mod github;
+mod github;
 pub(crate) mod plugins;
 pub(crate) mod roles;
 mod schema;
@@ -24,6 +24,7 @@ mod sessions;
 mod tests;
 
 pub(crate) use claims::{Claimed, Holding};
+pub(crate) use github::PrWatchRecord;
 
 use schema::SCHEMA;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -41,7 +41,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     activity::Activity,
     asking::{Answer, Asking, CallerAnswer, CallerSink, Ended, Given},
-    git::{ci_watch::CiWatch, github_db, landings::Landings},
+    git::{ci_watch::CiWatch, landings::Landings},
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
@@ -544,7 +544,7 @@ impl Sessions {
                     let _ = self.store().keep_carried(&session);
                 }
                 for link in &said.links {
-                    let linked_ev = github_db::link_item(&self.shared, &session, link).ok();
+                    let linked_ev = self.store().link_github_item(&session, link).ok();
                     if let Some(ev) = linked_ev {
                         self.tell(Change::Shell(ev));
                     }

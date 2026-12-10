@@ -11,7 +11,7 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
     let session = sessions.begin("Cleanup race", "", &[], AGENT_AUTO, 0, None).unwrap();
     let link = serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
         .unwrap();
-    github_db::link_item(&sessions.shared, &session, &link).unwrap();
+    sessions.store().link_github_item(&session, &link).unwrap();
     let (asks, mut received) = mpsc::unbounded_channel();
     sessions.live().insert(
         session.clone(),

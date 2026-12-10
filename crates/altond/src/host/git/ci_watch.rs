@@ -19,14 +19,13 @@ use alton_proto::{
 use anyhow::{Result, bail};
 use tokio::sync::Notify;
 
-use super::github_db::{self, PrWatchRecord};
 use crate::host::shared::{Change, Shared};
 use crate::{
     files::{
         self, Branch, BranchPr, ci,
         github::{PrRemark, PrSnapshot},
     },
-    store::{Failed, Store},
+    store::{Failed, PrWatchRecord, Store},
 };
 
 pub(crate) const PR_WATCH_WAKE_LIMIT: u32 = 10;
@@ -437,7 +436,7 @@ impl CiWatch {
         auto_wake: Option<bool>,
     ) {
         let repo = files::repo_slug(folder).unwrap_or_default();
-        let existing = github_db::pr_watch(&self.shared, session).ok().flatten();
+        let existing = self.store().pr_watch(session).ok().flatten();
         let mut record = match existing {
             Some(rec) if rec.state.number == number => rec,
             _ => PrWatchRecord {
@@ -471,8 +470,8 @@ impl CiWatch {
             head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
             draft: false,
         };
-        let linked = github_db::link_item(&self.shared, session, &link).ok();
-        let watched = github_db::save_pr_watch(&self.shared, session, Some(&record), None).ok().flatten();
+        let linked = self.store().link_github_item(session, &link).ok();
+        let watched = self.store().save_pr_watch(session, Some(&record), None).ok();
         if let Some(ev) = linked {
             self.tell(Change::Shell(ev));
         }
@@ -491,22 +490,19 @@ impl CiWatch {
         watch: bool,
     ) -> Result<()> {
         if !watch {
-            if let Some(event) = github_db::save_pr_watch(&self.shared, session, None, None)? {
-                self.tell(Change::Shell(event));
-            }
+            let event = self.store().save_pr_watch(session, None, None)?;
+            self.tell(Change::Shell(event));
             return Ok(());
         }
-        let existing = github_db::pr_watch(&self.shared, session)?;
+        let existing = self.store().pr_watch(session)?;
         if let Some(mut existing) = existing
             && number.is_none_or(|n| n == existing.state.number)
         {
             if let Some(aw) = auto_wake {
                 existing.state.auto_wake = aw;
             }
-            let ev = github_db::save_pr_watch(&self.shared, session, Some(&existing), None)?;
-            if let Some(event) = ev {
-                self.tell(Change::Shell(event));
-            }
+            let event = self.store().save_pr_watch(session, Some(&existing), None)?;
+            self.tell(Change::Shell(event));
             self.nudge_pr_watch();
             return Ok(());
         }
@@ -543,10 +539,9 @@ impl CiWatch {
     }
 
     pub(in crate::host) fn dismiss_pr_offer(&self, session: &SessionId) -> Result<()> {
-        let Some(mut rec) = github_db::pr_watch(&self.shared, session)? else { return Ok(()) };
-        if rec.state.pending_offer.take().is_some()
-            && let Some(event) = github_db::save_pr_watch(&self.shared, session, Some(&rec), None)?
-        {
+        let Some(mut rec) = self.store().pr_watch(session)? else { return Ok(()) };
+        if rec.state.pending_offer.take().is_some() {
+            let event = self.store().save_pr_watch(session, Some(&rec), None)?;
             self.tell(Change::Shell(event));
         }
         Ok(())
@@ -697,7 +692,7 @@ impl CiWatch {
             loop {
                 let Some(watch) = host.upgrade() else { return };
                 let active = if crate::host::setup::github_enabled(&watch.shared) {
-                    github_db::active_pr_watches(&watch.shared).unwrap_or_default()
+                    watch.store().active_pr_watches().unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -765,19 +760,21 @@ impl CiWatch {
         if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
             self.landed(session);
             let head_opt = (!snap.head_sha.is_empty()).then_some(snap.head_sha.as_str());
-            let (linked_sessions, link_events) = github_db::update_link_state(
-                &self.shared,
-                &previous.repo,
-                GitHubKind::PullRequest,
-                snap.number,
-                "merged",
-                head_opt,
-            )
-            .unwrap_or_default();
+            let (linked_sessions, link_events) = self
+                .store()
+                .update_github_link_state(
+                    &previous.repo,
+                    GitHubKind::PullRequest,
+                    snap.number,
+                    "merged",
+                    head_opt,
+                )
+                .unwrap_or_default();
             for ev in link_events {
                 self.tell(Change::Shell(ev));
             }
-            if let Ok(Some(ev)) = github_db::save_pr_watch(&self.shared, session, None, None) {
+            let cleared = self.store().save_pr_watch(session, None, None);
+            if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
             on_merged(session.clone());
@@ -799,19 +796,21 @@ impl CiWatch {
             {
                 self.heard(session, &ci.commit, None);
             }
-            let (_, link_events) = github_db::update_link_state(
-                &self.shared,
-                &previous.repo,
-                GitHubKind::PullRequest,
-                snap.number,
-                "closed",
-                None,
-            )
-            .unwrap_or_default();
+            let (_, link_events) = self
+                .store()
+                .update_github_link_state(
+                    &previous.repo,
+                    GitHubKind::PullRequest,
+                    snap.number,
+                    "closed",
+                    None,
+                )
+                .unwrap_or_default();
             for ev in link_events {
                 self.tell(Change::Shell(ev));
             }
-            if let Ok(Some(ev)) = github_db::save_pr_watch(&self.shared, session, None, None) {
+            let cleared = self.store().save_pr_watch(session, None, None);
+            if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
             return;
@@ -892,7 +891,8 @@ impl CiWatch {
 
         if next != *previous {
             let alert = alert_buf.as_ref().map(|(says, next)| Failed { says, next });
-            if let Ok(Some(ev)) = github_db::save_pr_watch(&self.shared, session, Some(&next), alert) {
+            let saved = self.store().save_pr_watch(session, Some(&next), alert);
+            if let Ok(ev) = saved {
                 self.tell(Change::Shell(ev));
             }
         }
@@ -923,7 +923,8 @@ impl CiWatch {
             Ok(None) => {}
             Err(why) => crate::host_log!("the merged pull request's checks were not let go: {why:#}"),
         }
-        if let Ok(Some(event)) = github_db::save_pr_watch(&self.shared, session, None, None) {
+        let cleared = self.store().save_pr_watch(session, None, None);
+        if let Ok(event) = cleared {
             self.tell(Change::Shell(event));
         }
     }

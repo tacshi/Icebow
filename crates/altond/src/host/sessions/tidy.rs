@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use alton_proto::{Branches, ProjectId, SessionId};
 use anyhow::{Context, Result};
 
-use super::{Sessions, github_db};
+use super::Sessions;
 use crate::{files, host::shared::Change};
 
 impl Sessions {
@@ -35,7 +35,7 @@ impl Sessions {
             (wt, made)
         };
         let has_made = raw_made.iter().any(|place| files::is_repository(&place.folder));
-        let links_merged = github_db::all_pull_links_merged(&self.shared, session);
+        let links_merged = self.store().all_pull_links_merged(session);
         if !has_wt && !has_made && !links_merged {
             return;
         }
@@ -142,7 +142,7 @@ impl Sessions {
             .await
             .unwrap_or_default()
         };
-        let links_merged = github_db::all_pull_links_merged(&host.shared, &session);
+        let links_merged = host.store().all_pull_links_merged(&session);
         if left.is_empty() && made_places.is_empty() && !links_merged {
             return;
         }
