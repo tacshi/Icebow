@@ -20,7 +20,7 @@ use alton_proto::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use super::{Sessions, handover};
+use super::{Sessions, recap};
 use crate::{
     agent::Ask,
     attached, files,
@@ -256,9 +256,9 @@ impl Sessions {
                 let (opening, conversation) = {
                     let store = self.store();
                     let (text, files) = store.opening(parent).unwrap_or_default();
-                    (handover::Opening { text, files }, store.conversation(parent).unwrap_or_default())
+                    (recap::Opening { text, files }, store.conversation(parent).unwrap_or_default())
                 };
-                handover::told(self.shared.home(), Some(opening), conversation, None)
+                recap::told(self.shared.home(), Some(opening), conversation, None)
                     .map(|before| before.text)
                     .unwrap_or_default()
             }

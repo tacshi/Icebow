@@ -10,6 +10,7 @@ mod dev_servers;
 mod exit_tests;
 mod handover;
 mod plugin_hooks;
+mod recap;
 mod role_hooks;
 mod roles;
 mod tidy;
@@ -1150,9 +1151,9 @@ impl Sessions {
             let (opening, conversation) = {
                 let store = self.store();
                 let (text, files) = store.opening(session)?;
-                (handover::Opening { text, files }, store.conversation(session)?)
+                (recap::Opening { text, files }, store.conversation(session)?)
             };
-            handover::told(self.shared.home(), Some(opening), conversation, now)
+            recap::told(self.shared.home(), Some(opening), conversation, now)
         } else {
             None
         };
