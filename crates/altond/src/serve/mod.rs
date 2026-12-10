@@ -597,6 +597,7 @@ impl Connection {
                 | Call::ConfigureRole { .. }
                 | Call::ProposePlugin { .. }
                 | Call::AddPlugin { .. }
+                | Call::InstallBuiltInPlugin { .. }
                 | Call::AddMcpPlugin { .. }
                 | Call::RemovePlugin { .. }
                 | Call::ReloadPlugin { .. }

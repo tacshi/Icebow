@@ -521,10 +521,19 @@ impl Host {
                 Ok(json!({ "accepted": accepted }))
             }
             Call::PreviewStatus { .. } => Ok(Value::Null),
-            Call::ListPlugins {} => Ok(json!({ "plugins": self.plugins.list() })),
+            Call::ListPlugins {} => Ok(json!({
+                "plugins": self.plugins.list(),
+                "built_in_plugins": self.plugins.built_in_catalog(),
+            })),
             Call::AddPlugin { path } => {
                 own_screen(screen, "Plugins are installed")?;
                 let summary = self.plugins.add_from_dir(Path::new(&path)).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::InstallBuiltInPlugin { plugin } => {
+                own_screen(screen, "Built-in plugins are installed")?;
+                let summary = self.plugins.install_built_in(&plugin).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
@@ -1087,6 +1096,7 @@ impl Host {
         let mut s = self.setup.settings();
         s.supports_plugins = true;
         s.plugins = self.plugins.list();
+        s.built_in_plugins = self.plugins.built_in_catalog();
         s
     }
 

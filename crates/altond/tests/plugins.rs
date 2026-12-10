@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use alton_client::Update;
 use alton_proto::{
-    Call, PluginProposal, PluginProposalAction, PluginSummary, PluginTier, PluginToolSpec, Saying, SessionId,
-    SessionState,
+    BuiltInPlugin, Call, PluginProposal, PluginProposalAction, PluginSummary, PluginTier, PluginToolSpec, Saying,
+    SessionId, SessionState,
 };
 use altond::Config;
 use rusqlite::Connection;
@@ -638,4 +638,74 @@ rl.on("line", (line) => {
     drop(running2);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&ext_dir);
+}
+
+#[test]
+fn host_lists_and_installs_built_in_plugins_over_rpc() {
+    let home = std::env::temp_dir().join(format!("altond-plugins-builtin-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+
+    let start_host = || {
+        altond::start(Config {
+            home: home.clone(),
+            pace: Duration::from_millis(50),
+            agent: None,
+            agents: Vec::new(),
+            editors: Vec::new(),
+            tool: None,
+            link: false,
+            relays: None,
+        })
+        .unwrap()
+    };
+
+    let running = start_host();
+
+    let listed = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
+    let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
+    let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
+    assert_eq!(built_ins.len(), 6);
+    assert_eq!(installed.len(), 6);
+    assert!(installed.iter().all(|p| p.built_in && !p.enabled));
+    assert!(built_ins.iter().any(|p| p.id == "release-checklist" && p.tier == PluginTier::Declarative));
+
+    let tools = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
+    assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
+
+    let enabled =
+        alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: "release-checklist".into(), enabled: true })
+            .unwrap();
+    let summary: PluginSummary = serde_json::from_value(enabled["plugin"].clone()).unwrap();
+    assert_eq!(summary.id, "release-checklist");
+    assert!(summary.built_in);
+    assert!(summary.enabled);
+    assert_eq!(summary.canvases, vec!["checklist"]);
+
+    let removed = alton_client::ask_once(&home, Call::RemovePlugin { plugin: "release-checklist".into() }).unwrap();
+    assert_eq!(removed["removed"], true);
+
+    // Restarting the daemon must not re-seed the deleted built-in plugin.
+    drop(running);
+    let running2 = start_host();
+    let after_restart = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
+    let installed_after: Vec<PluginSummary> = serde_json::from_value(after_restart["plugins"].clone()).unwrap();
+    assert_eq!(installed_after.len(), 5);
+    assert!(!installed_after.iter().any(|p| p.id == "release-checklist"));
+
+    // Restoring brings it back enabled.
+    let restored =
+        alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "release-checklist".into() }).unwrap();
+    let restored_summary: PluginSummary = serde_json::from_value(restored["plugin"].clone()).unwrap();
+    assert_eq!(restored_summary.id, "release-checklist");
+    assert!(restored_summary.built_in);
+    assert!(restored_summary.enabled);
+
+    assert!(
+        alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "unknown-plugin".into() }).is_err(),
+        "unknown built-in plugin must fail cleanly"
+    );
+
+    drop(running2);
+    let _ = std::fs::remove_dir_all(&home);
 }

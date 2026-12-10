@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use alton_proto::{
-    Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus, PluginSummary,
-    PluginTier,
+    BuiltInPlugin, Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus,
+    PluginSummary, PluginTier,
 };
 use nsh_base::{input, theme};
 use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
@@ -142,6 +142,31 @@ fn capability_tile(tag: &'static str, tag_hex: u32, title: &'static str, detail:
         .child(label(detail, Type::Micro).text_color(|| theme().muted_foreground))
 }
 
+fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
+    let mut pills: Vec<AnyElement> = Vec::new();
+    for prefix in &p.sources {
+        pills.push(capability_badge(format!("@{prefix}:"), Some(0x16A34A)).into_element());
+    }
+    for cmd in &p.commands {
+        pills.push(capability_badge(format!("/{cmd}"), Some(0x3B82F6)).into_element());
+    }
+    for canvas in &p.canvases {
+        pills.push(capability_badge(format!("Stage: {canvas}"), Some(0xD97706)).into_element());
+    }
+    if !p.tools.is_empty() {
+        let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
+        pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(0x8B5CF6)).into_element());
+    }
+    if !p.schedules.is_empty() {
+        let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
+        pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
+    }
+    if !p.secrets.is_empty() {
+        pills.push(capability_badge("Keychain".to_owned(), None).into_element());
+    }
+    pills
+}
+
 fn capability_badge(text_str: String, hex: Option<u32>) -> View {
     let shared = SharedString::from(text_str);
     let base = view().px_2().py_0p5().rounded(|| corner(Corner::Small));
@@ -182,12 +207,24 @@ fn mcp_text_field(
 pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
     let host = move || desk.current();
     let plugins = move || host().settings().map(|s| s.plugins).unwrap_or_default();
+    let built_ins = move || host().settings().map(|s| s.built_in_plugins).unwrap_or_default();
     let expanded: Signal<Option<String>> = signal(None);
+    let installing: Signal<Option<String>> = signal(None);
     let add_mode: Signal<&'static str> = signal(ADD_MCP);
     let install_path = signal(String::new());
     let mcp_name = signal(String::new());
     let mcp_command = signal(String::new());
     let mcp_secret = signal(String::new());
+
+    effect(move || {
+        let installed = plugins();
+        let failed = desk.trouble().is_some();
+        if let Some(pending) = installing.get_untracked()
+            && (failed || installed.iter().any(|p| p.id == pending))
+        {
+            installing.set(None);
+        }
+    });
 
     let start_creator_chat = move |prompt: &'static str| {
         let current = host();
@@ -446,18 +483,19 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     PluginTier::Mcp => "MCP Bridge",
                     PluginTier::Unknown => "Plugin",
                 };
+                let origin = if p.built_in { "Built-in \u{00b7} " } else { "" };
                 let state = if !p.enabled {
                     "Disabled"
                 } else if p.scorecard.breaker_open {
                     "Circuit breaker open"
                 } else if p.scorecard.calls_ok > 0 {
-                    return SharedString::from(format!("{tier} \u{00b7} {}ms", p.scorecard.p50_latency_ms));
+                    return SharedString::from(format!("{origin}{tier} \u{00b7} {}ms", p.scorecard.p50_latency_ms));
                 } else if p.running {
                     "Running"
                 } else {
                     "Enabled"
                 };
-                SharedString::from(format!("{tier} \u{00b7} {state}"))
+                SharedString::from(format!("{origin}{tier} \u{00b7} {state}"))
             })
         };
 
@@ -476,20 +514,29 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
         let badges = dynamic(move || {
             let p = plugin.get();
             let mut pills: Vec<AnyElement> = Vec::new();
-            for src in &p.sources {
-                pills.push(capability_badge(format!("@{}:", src.prefix), Some(0x16A34A)).into_element());
-            }
-            for cmd in &p.commands {
-                pills.push(capability_badge(format!("/{}", cmd.name), Some(0x3B82F6)).into_element());
-            }
-            for canvas in &p.canvases {
-                pills.push(capability_badge(format!("Stage: {canvas}"), Some(0xD97706)).into_element());
-            }
-            if !p.tools.is_empty() {
-                pills.push(capability_badge(format!("{} tools", p.tools.len()), Some(0x8B5CF6)).into_element());
-            }
-            if !p.schedules.is_empty() {
-                pills.push(capability_badge(format!("{} schedules", p.schedules.len()), None).into_element());
+            if p.enabled {
+                for src in &p.sources {
+                    pills.push(capability_badge(format!("@{}:", src.prefix), Some(0x16A34A)).into_element());
+                }
+                for cmd in &p.commands {
+                    pills.push(capability_badge(format!("/{}", cmd.name), Some(0x3B82F6)).into_element());
+                }
+                for canvas in &p.canvases {
+                    pills.push(capability_badge(format!("Stage: {canvas}"), Some(0xD97706)).into_element());
+                }
+                if !p.tools.is_empty() {
+                    let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
+                    pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(0x8B5CF6)).into_element());
+                }
+                if !p.schedules.is_empty() {
+                    let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
+                    pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
+                }
+            } else if let Some(catalog_entry) = built_ins().into_iter().find(|b| b.id == p.id) {
+                pills = built_in_capability_pills(&catalog_entry);
+                if !p.secrets.is_empty() {
+                    pills.pop();
+                }
             }
             if !p.secrets.is_empty() {
                 let all_set = p.secrets.iter().all(|s| s.configured);
@@ -502,6 +549,9 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             }
             view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills).into_element()
         });
+
+        let row_desc = move || plugin.with(|p| SharedString::from(p.description.clone()));
+        let has_row_desc = move || plugin.with(|p| !p.description.is_empty());
 
         let header_left = pressable()
             .flex_1()
@@ -519,6 +569,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
                     .child(label(summary, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
             )
+            .child(when(has_row_desc, move || view().pl(px(15.0)).child(note(row_desc))))
             .child(view().pl(px(15.0)).child(badges));
 
         let pid_stage = stored(id.clone());
@@ -561,8 +612,6 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
 
         let details = when(is_open, move || {
             let pid = id_stored.get();
-            let desc = move || plugin.with(|p| SharedString::from(p.description.clone()));
-            let has_desc = move || plugin.with(|p| !p.description.is_empty());
             let trouble = move || plugin.with(|p| SharedString::from(p.trouble.clone()));
             let has_trouble = move || plugin.with(|p| !p.trouble.is_empty());
 
@@ -771,7 +820,6 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .pt_1()
                 .pb_3()
                 .pl(px(15.0))
-                .child(when(has_desc, move || note(desc)))
                 .child(scorecard)
                 .child(schedules_row)
                 .child(when(has_trouble, move || label(trouble, Type::Micro).text_color(|| theme().destructive)))
@@ -784,17 +832,122 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
         view().child(header).child(details).child(rule())
     };
 
-    view().child(anatomy).child(creator_card).child(install_section).child(group_of(
-        "Installed plugins",
-        spaced(
-            view()
-                .child(when(
-                    move || plugins().is_empty(),
-                    || note("No plugins installed yet \u{2014} pick a starter above or connect an MCP server."),
-                ))
-                .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin)),
-        ),
-    ))
+    // 5. Removed built-in plugins available to restore in one tap
+    let removed_built_ins = move || {
+        let installed = plugins();
+        built_ins().into_iter().filter(|b| !installed.iter().any(|p| p.id == b.id)).collect::<Vec<_>>()
+    };
+
+    let render_built_in = move |item: ReadSignal<BuiltInPlugin>, _| {
+        let id = item.with_untracked(|p| p.id.clone());
+        let id_stored = stored(id.clone());
+        let title = move || item.with(|p| SharedString::from(format!("{} \u{00b7} v{}", p.name, p.version)));
+        let tier_label = move || {
+            item.with(|p| {
+                SharedString::from(match p.tier {
+                    PluginTier::Declarative => "Declarative",
+                    PluginTier::Subprocess => "Subprocess",
+                    PluginTier::Mcp => "MCP Bridge",
+                    PluginTier::Unknown => "Plugin",
+                })
+            })
+        };
+        let desc = move || item.with(|p| SharedString::from(p.description.clone()));
+        let has_desc = move || item.with(|p| !p.description.is_empty());
+        let is_installing = move || installing.with(|cur| cur.as_deref() == Some(id_stored.get().as_str()));
+
+        let badges = dynamic(move || {
+            let pills = built_in_capability_pills(&item.get());
+            if pills.is_empty() {
+                return view().into_element();
+            }
+            view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills).into_element()
+        });
+
+        let restore_test_id = format!("settings-builtin-plugin-restore-{id}");
+        let action = dynamic(move || {
+            if host().elsewhere() {
+                return label("Host screen", Type::Micro).text_color(|| theme().muted_foreground).into_element();
+            }
+            let caption = move || {
+                if is_installing() { SharedString::from("Restoring\u{2026}") } else { SharedString::from("Restore") }
+            };
+            button(Variant::Soft, Size::Xs, caption)
+                .test_id(&restore_test_id)
+                .disabled(is_installing)
+                .on_press(move || {
+                    let pid = id_stored.get();
+                    if host().ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
+                        installing.set(Some(pid));
+                    } else {
+                        host().say("The host did not hear that.");
+                    }
+                })
+                .into_element()
+        });
+
+        let row = view()
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap_3()
+            .py_2p5()
+            .test_id(&format!("settings-builtin-plugin-{id}"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_2()
+                            .child(label(title, Type::Step).font_weight(STRONG))
+                            .child(label(tier_label, Type::Micro).text_color(|| theme().muted_foreground)),
+                    )
+                    .child(when(has_desc, move || note(desc)))
+                    .child(badges),
+            )
+            .child(view().flex_shrink_0().pt_0p5().child(action));
+
+        view().child(row).child(rule())
+    };
+
+    let empty_installed = move || {
+        if removed_built_ins().is_empty() {
+            SharedString::from("No plugins installed yet \u{2014} pick a starter above or connect an MCP server.")
+        } else {
+            SharedString::from(
+                "No plugins installed yet \u{2014} restore a built-in plugin below, pick a starter above, or connect an MCP server.",
+            )
+        }
+    };
+
+    let built_in_section = when(
+        move || !removed_built_ins().is_empty(),
+        move || {
+            group_of(
+                "Built-in plugins",
+                spaced(view().child(each(removed_built_ins, |p: &BuiltInPlugin| p.id.clone(), render_built_in))),
+            )
+        },
+    );
+
+    view()
+        .child(anatomy)
+        .child(creator_card)
+        .child(install_section)
+        .child(group_of(
+            "Installed plugins",
+            spaced(view().child(when(move || plugins().is_empty(), move || note(empty_installed))).child(each(
+                plugins,
+                |p: &PluginSummary| p.id.clone(),
+                render_plugin,
+            ))),
+        ))
+        .child(built_in_section)
 }
 
 #[cfg(test)]
