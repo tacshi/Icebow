@@ -1290,7 +1290,7 @@ impl Setup {
         alton_link::active_subprocess_env().apply_map(&mut login.env);
         let folder = projects::home_dir().unwrap_or_else(|| self.shared.home().to_path_buf());
         let (line, terminals) = (terminals::line_of(&login.argv, &login.env), self.terminals.clone());
-        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run(&folder, None, size, &line)).await??;
+        let (shell, ran) = tokio::task::spawn_blocking(move || terminals.run_private(&folder, size, &line)).await??;
         let (host, id) = (Arc::downgrade(self), id.to_owned());
         tokio::spawn(async move {
             let Ok(_) = ran.await else { return };

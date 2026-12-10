@@ -167,6 +167,7 @@ struct Pty {
     shell: Mutex<Shell>,
     process: Option<Process>,
     pinned_port: Option<u16>,
+    private: bool,
     tail: Mutex<Tail>,
     out: broadcast::Sender<Out>,
     closed: AtomicBool,
@@ -175,11 +176,16 @@ struct Pty {
 
 impl Pty {
     fn new(shell: Shell, process: Option<Process>) -> Arc<Self> {
+        Self::with_privacy(shell, process, false)
+    }
+
+    fn with_privacy(shell: Shell, process: Option<Process>, private: bool) -> Arc<Self> {
         let pinned_port = shell.dev_server.as_ref().and_then(|s| s.port);
         Arc::new(Self {
             shell: Mutex::new(shell),
             process,
             pinned_port,
+            private,
             tail: Mutex::new(Tail::default()),
             out: broadcast::channel(1024).0,
             closed: AtomicBool::new(false),
@@ -290,7 +296,23 @@ pub(crate) struct DevServerStarted {
 enum LaunchMode {
     Interactive,
     Run(Report),
+    SignIn(Report),
     DevServer { command: String, server: DevServer },
+}
+
+/// Whether `shell` may be listed or read by an agent running inside `session`.
+///
+/// Interactive Stage shells (`!agent`, no `command`, no `dev_server`) are host-scoped in Alton's
+/// Right Stage and stay open across sessions, so any session on the host can inspect them.
+/// Session-scoped terminals (agent logs, dev servers, and one-shot `Call::Run` commands) remain
+/// isolated to their owning session, and unowned runs such as agent sign-in terminals (`session:
+/// None` with `command: Some(...)`) are never exposed to sessions.
+pub(crate) fn visible_to_session(shell: &Shell, session: &SessionId) -> bool {
+    shell.session.as_ref() == Some(session) || is_interactive_stage_shell(shell)
+}
+
+fn is_interactive_stage_shell(shell: &Shell) -> bool {
+    !shell.agent && shell.command.is_none() && shell.dev_server.is_none()
 }
 
 fn describe_shell(shell: &Shell) -> String {
@@ -348,6 +370,19 @@ impl Terminals {
     ) -> Result<(Shell, oneshot::Receiver<Ran>)> {
         let (to, ran) = oneshot::channel();
         let shell = self.start(folder, session, size, LaunchMode::Run(Report { command: command.to_owned(), to }))?;
+        Ok((shell, ran))
+    }
+
+    /// Runs a private host-level command (such as an agent OAuth sign-in flow) whose terminal
+    /// must never be listed or read by agent sessions.
+    pub(crate) fn run_private(
+        self: &Arc<Self>,
+        folder: &Path,
+        size: Cells,
+        command: &str,
+    ) -> Result<(Shell, oneshot::Receiver<Ran>)> {
+        let (to, ran) = oneshot::channel();
+        let shell = self.start(folder, None, size, LaunchMode::SignIn(Report { command: command.to_owned(), to }))?;
         Ok((shell, ran))
     }
 
@@ -565,15 +600,19 @@ impl Terminals {
         let (shell, given) = program();
         let mut command = CommandBuilder::new(&shell);
         command.args(given);
-        let (command_text, dev_server, report, keep_on_exit) = match mode {
-            LaunchMode::Interactive => (None, None, None, false),
+        let (command_text, dev_server, report, keep_on_exit, private) = match mode {
+            LaunchMode::Interactive => (None, None, None, false, false),
             LaunchMode::Run(report) => {
                 command.args(only(&report.command));
-                (Some(report.command.clone()), None, Some(report), true)
+                (Some(report.command.clone()), None, Some(report), true, false)
+            }
+            LaunchMode::SignIn(report) => {
+                command.args(only(&report.command));
+                (Some(report.command.clone()), None, Some(report), true, true)
             }
             LaunchMode::DevServer { command: cmd, server } => {
                 command.args(only(&cmd));
-                (Some(cmd), Some(server), None, true)
+                (Some(cmd), Some(server), None, true, false)
             }
         };
         command.cwd(folder);
@@ -613,7 +652,7 @@ impl Terminals {
             killer: Mutex::new(child.clone_killer()),
             tree: Mutex::new(Tree::of(child.process_id())),
         };
-        let pty = Pty::new(listed.clone(), Some(process));
+        let pty = Pty::with_privacy(listed.clone(), Some(process), private);
         held(&self.all).insert(id.clone(), pty.clone());
         let reading = pty.clone();
         let reader_terminals = self.clone();
@@ -787,7 +826,7 @@ impl Terminals {
             .filter_map(|pty| {
                 let shell = held(&pty.shell).clone();
                 if let Some(s) = session
-                    && shell.session.as_ref() != Some(s)
+                    && (pty.private || !visible_to_session(&shell, s))
                 {
                     return None;
                 }
@@ -811,21 +850,12 @@ impl Terminals {
                 anyhow!("No open terminal with id `{}`. Open terminals: {open}", target.0)
             })?,
             None => {
-                let mut candidates: Vec<&(Arc<Pty>, Shell, u64)> = entries
-                    .iter()
-                    .filter(|(_, shell, _)| match session {
-                        Some(s) => shell.session.as_ref() == Some(s) || shell.session.is_none(),
-                        None => true,
-                    })
-                    .collect();
-                if candidates.is_empty() {
-                    return Ok("No terminals are open for this session.".to_owned());
-                }
+                let mut candidates: Vec<&(Arc<Pty>, Shell, u64)> = entries.iter().collect();
                 candidates.sort_by_key(|(_, shell, touched)| {
                     let is_user = !shell.agent;
                     let matches_session = is_user && session.is_some() && shell.session.as_ref() == session;
                     let running = shell.ended.is_none();
-                    (matches_session, is_user, running, *touched)
+                    (is_user, running, matches_session, *touched)
                 });
                 *candidates.last().expect("candidates is non-empty")
             }
@@ -1187,7 +1217,7 @@ mod tests {
         );
         other.show(b"other shell\r\n");
 
-        let unrelated = Pty::new(
+        let unrelated = Pty::with_privacy(
             Shell {
                 id: TerminalId("t-signin".into()),
                 title: "Sign in".into(),
@@ -1197,10 +1227,11 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 agent: false,
-                command: None,
+                command: Some("claude login".into()),
                 dev_server: None,
             },
             None,
+            true,
         );
         unrelated.show(b"oauth-secret-code\r\n");
 
@@ -1232,7 +1263,7 @@ mod tests {
         assert!(got.starts_with("Terminal t2 (pwsh, /repo, running)"), "{got}");
         assert!(got.contains("error[E0499]: borrow\nline 2"), "{got}");
         assert!(got.contains("Other open terminals: t1 (pwsh, /other, running)"), "{got}");
-        assert!(!got.contains("t-signin"), "unowned host terminals must not leak into session reads: {got}");
+        assert!(!got.contains("t-signin"), "private sign-in terminals must not leak into session reads: {got}");
 
         let explicit = terminals.read(Some(&session), Some(&TerminalId("t1".into())), Some(10)).unwrap();
         assert!(explicit.starts_with("Terminal t1 (pwsh, /other, running)"), "{explicit}");
@@ -1241,9 +1272,136 @@ mod tests {
 
         assert!(
             terminals.read(Some(&session), Some(&TerminalId("t-signin".into())), None).is_err(),
-            "session-scoped read must refuse unowned host/sign-in terminals"
+            "session-scoped read must refuse private sign-in terminals"
         );
         assert!(terminals.read(Some(&session), Some(&TerminalId("missing".into())), None).is_err());
+    }
+
+    #[test]
+    fn stage_shells_are_visible_across_sessions_while_private_and_other_runs_stay_hidden() {
+        let terminals = Terminals::default();
+        let current = SessionId("w1242".into());
+        let earlier = SessionId("w1240".into());
+
+        let unowned_stage = Shell {
+            id: TerminalId("t-unowned".into()),
+            title: "zsh".into(),
+            folder: "/repo".into(),
+            session: None,
+            ended: None,
+            cols: 80,
+            rows: 24,
+            agent: false,
+            command: None,
+            dev_server: None,
+        };
+        let earlier_stage = Shell {
+            id: TerminalId("t-earlier".into()),
+            title: "zsh".into(),
+            folder: "/repo".into(),
+            session: Some(earlier.clone()),
+            ended: None,
+            cols: 80,
+            rows: 24,
+            agent: false,
+            command: None,
+            dev_server: None,
+        };
+        let signin = Shell {
+            id: TerminalId("t-signin".into()),
+            title: "zsh".into(),
+            folder: "/".into(),
+            session: None,
+            ended: None,
+            cols: 80,
+            rows: 24,
+            agent: false,
+            command: Some("claude login".into()),
+            dev_server: None,
+        };
+        let other_run = Shell {
+            id: TerminalId("t-other-run".into()),
+            title: "zsh".into(),
+            folder: "/other".into(),
+            session: Some(earlier.clone()),
+            ended: None,
+            cols: 80,
+            rows: 24,
+            agent: false,
+            command: Some("cargo test".into()),
+            dev_server: None,
+        };
+        let other_dev = Shell {
+            id: TerminalId("t-other-dev".into()),
+            title: "web".into(),
+            folder: "/other".into(),
+            session: Some(earlier.clone()),
+            ended: None,
+            cols: 80,
+            rows: 24,
+            agent: false,
+            command: Some("npm run dev".into()),
+            dev_server: Some(DevServer { name: Some("web".into()), port: Some(5173), url: None }),
+        };
+        let other_agent = Shell {
+            id: TerminalId("agent-w1240".into()),
+            title: "Agent".into(),
+            folder: "/other".into(),
+            session: Some(earlier),
+            ended: None,
+            cols: 80,
+            rows: 24,
+            agent: true,
+            command: None,
+            dev_server: None,
+        };
+
+        assert!(visible_to_session(&unowned_stage, &current));
+        assert!(visible_to_session(&earlier_stage, &current));
+        assert!(!visible_to_session(&signin, &current));
+        assert!(!visible_to_session(&other_run, &current));
+        assert!(!visible_to_session(&other_dev, &current));
+        assert!(!visible_to_session(&other_agent, &current));
+
+        let unowned_pty = Pty::new(unowned_stage, None);
+        unowned_pty.show(b"older stage output\r\n");
+        let earlier_pty = Pty::new(earlier_stage, None);
+        earlier_pty.show(b"scripts/run-ios.sh failed\r\n");
+        let signin_pty = Pty::with_privacy(signin, None, true);
+        signin_pty.show(b"secret-token\r\n");
+        let other_run_pty = Pty::new(other_run, None);
+        other_run_pty.show(b"other session run\r\n");
+        let other_dev_pty = Pty::new(other_dev, None);
+        other_dev_pty.show(b"other session dev server\r\n");
+        let other_agent_pty = Pty::new(other_agent, None);
+        other_agent_pty.show(b"other session agent\r\n");
+
+        {
+            let mut all = held(&terminals.all);
+            all.insert(TerminalId("t-unowned".into()), unowned_pty);
+            all.insert(TerminalId("t-earlier".into()), earlier_pty);
+            all.insert(TerminalId("t-signin".into()), signin_pty);
+            all.insert(TerminalId("t-other-run".into()), other_run_pty);
+            all.insert(TerminalId("t-other-dev".into()), other_dev_pty);
+            all.insert(TerminalId("agent-w1240".into()), other_agent_pty);
+        }
+
+        // Default read for `current` picks the most recently active Stage shell (`t-earlier`)
+        // and lists `t-unowned` as another open terminal, without leaking sign-in or other-session runs.
+        let got = terminals.read(Some(&current), None, Some(200)).unwrap();
+        assert!(got.starts_with("Terminal t-earlier (zsh, /repo, running)"), "{got}");
+        assert!(got.contains("scripts/run-ios.sh failed"), "{got}");
+        assert!(got.contains("Other open terminals: t-unowned (zsh, /repo, running)"), "{got}");
+        assert!(!got.contains("t-signin"), "{got}");
+        assert!(!got.contains("t-other-run"), "{got}");
+        assert!(!got.contains("t-other-dev"), "{got}");
+        assert!(!got.contains("agent-w1240"), "{got}");
+
+        assert!(terminals.read(Some(&current), Some(&TerminalId("t-unowned".into())), None).is_ok());
+        assert!(terminals.read(Some(&current), Some(&TerminalId("t-signin".into())), None).is_err());
+        assert!(terminals.read(Some(&current), Some(&TerminalId("t-other-run".into())), None).is_err());
+        assert!(terminals.read(Some(&current), Some(&TerminalId("t-other-dev".into())), None).is_err());
+        assert!(terminals.read(Some(&current), Some(&TerminalId("agent-w1240".into())), None).is_err());
     }
 
     #[tokio::test]

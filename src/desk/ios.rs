@@ -15,7 +15,7 @@ use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString, N
 use objc2_ui_kit::{UIUserInterfaceStyle, UIViewController};
 use tokio::sync::oneshot;
 
-use super::{finish_staged, fresh_slot, now_nanos, picked_name};
+use super::composer::{finish_staged, fresh_slot, now_nanos, picked_name};
 
 #[link(name = "PhotosUI", kind = "framework")]
 unsafe extern "C" {}

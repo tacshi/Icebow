@@ -522,7 +522,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         LIST_TERMINALS => {
             let answer = alton_client::ask_once(home, Call::Terminals {})?;
             let mut shells: Vec<Shell> = serde_json::from_value(answer["terminals"].clone()).unwrap_or_default();
-            shells.retain(|shell| shell.session.as_ref() == Some(session));
+            shells.retain(|shell| crate::machine::terminals::visible_to_session(shell, session));
             Ok((listed_terminals(&shells), None))
         }
         READ_TERMINAL => {
