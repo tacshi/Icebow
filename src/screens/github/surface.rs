@@ -1,0 +1,209 @@
+//! Pull request / issue detail view registered as a built-in [`Surface`] inside the Right Stage.
+
+use alton_proto::{GitHubDetail, GitHubKind};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::{
+    desk::Desk,
+    stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
+    ui::{Icon, STRONG, Type, icon_of, is_safe_http_url, label, small_icon_button},
+};
+
+use super::{
+    detail::{format_state, issue_tone, item_detail_view, pr_glyph_tone, quiet},
+    state::{DetailMode, Open, fetch_detail, lookup_detail, project_name, project_repo_slug},
+};
+
+pub(super) fn stage_surface_title(kind: GitHubKind, number: u64) -> SharedString {
+    match kind {
+        GitHubKind::Issue => format!("Issue #{number}").into(),
+        _ => format!("PR #{number}").into(),
+    }
+}
+
+pub(super) fn stage_header_subtitle(project: &str, state: Option<&str>, loading: bool) -> SharedString {
+    let status = state.or(loading.then_some("Loading\u{2026}"));
+    match (project.is_empty(), status) {
+        (true, Some(status)) => SharedString::from(status.to_owned()),
+        (true, None) => SharedString::default(),
+        (false, Some(status)) => format!("{project} \u{b7} {status}").into(),
+        (false, None) => SharedString::from(project.to_owned()),
+    }
+}
+
+/// Pull request / issue detail view registered as a built-in [`Surface`] inside the Right Stage.
+pub(in crate::screens) struct GitHubSurface {
+    desk: Desk,
+    open: Open,
+}
+
+impl GitHubSurface {
+    pub(in crate::screens) fn new(desk: Desk, open: Open) -> Self {
+        Self { desk, open }
+    }
+}
+
+impl Surface for GitHubSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let desk = self.desk;
+        SurfaceSpec {
+            id: SurfaceId::github(),
+            scope: SurfaceScope::Host,
+            title: computed(move || {
+                desk.opened_github_item()
+                    .map(|item| stage_surface_title(item.kind, item.number))
+                    .unwrap_or_else(|| SharedString::from("Pull request"))
+            }),
+            close_label: computed(move || {
+                if desk.opened_github_item().is_some_and(|item| item.kind == GitHubKind::Issue) {
+                    SharedString::from("Close issue")
+                } else {
+                    SharedString::from("Close pull request")
+                }
+            }),
+            icon: Icon::PullRequest,
+            symbol: "arrow.triangle.pull",
+            min_width: 400.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(move || desk.opened_github_item().is_some()),
+            badge: computed(|| None),
+        }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let current = computed(move || {
+            let item = desk.opened_github_item()?;
+            let repo = project_repo_slug(item.host, &item.project);
+            let proj = project_name(item.host, &item.project);
+            let (detail, loading) =
+                item.host.github().with(|g| (lookup_detail(g, &repo, item.kind, item.number), g.detail_loading));
+            Some((item, proj, detail, loading))
+        });
+        let glyph = move || -> Icon {
+            let Some((item, _, detail, _)) = current.get() else { return Icon::PullRequest };
+            match detail {
+                Some(GitHubDetail::Pull(p)) => pr_glyph_tone(&p.summary.state, p.summary.draft).0,
+                Some(GitHubDetail::Issue(_)) => Icon::Issue,
+                None if item.kind == GitHubKind::Issue => Icon::Issue,
+                None => Icon::PullRequest,
+            }
+        };
+        let icon_color = move || -> AdaptiveColor {
+            let Some((_, _, detail, _)) = current.get() else { return theme().muted_foreground };
+            match detail {
+                Some(GitHubDetail::Pull(p)) => pr_glyph_tone(&p.summary.state, p.summary.draft).1.fg(),
+                Some(GitHubDetail::Issue(i)) => issue_tone(&i.summary.state).fg(),
+                None => theme().muted_foreground,
+            }
+        };
+        let number = move || -> SharedString {
+            current.get().map(|(item, ..)| format!("#{}", item.number).into()).unwrap_or_default()
+        };
+        let subtitle = move || -> SharedString {
+            let Some((_, proj, detail, loading)) = current.get() else { return SharedString::default() };
+            let state = detail.as_ref().map(|d| match d {
+                GitHubDetail::Pull(p) => format_state(&p.summary.state, p.summary.draft),
+                GitHubDetail::Issue(i) => format_state(&i.summary.state, false),
+            });
+            stage_header_subtitle(&proj, state.as_deref(), loading)
+        };
+        Some(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .pl_1p5()
+                .child(view().flex_shrink_0().text_color(icon_color).child(icon_of(glyph, 13.0)))
+                .child(label(number, Type::Meta).font_weight(STRONG).tabular_nums().flex_shrink_0())
+                .child(when(
+                    move || !subtitle().is_empty(),
+                    move || {
+                        label(subtitle, Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let desk = self.desk;
+        let open = self.open;
+        let url = computed(move || {
+            let item = desk.opened_github_item()?;
+            let repo = project_repo_slug(item.host, &item.project);
+            if let Some(detail) = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number)) {
+                let url = match detail {
+                    GitHubDetail::Pull(p) => p.summary.url,
+                    GitHubDetail::Issue(i) => i.summary.url,
+                };
+                if !url.is_empty() {
+                    return Some(url);
+                }
+            }
+            if !repo.is_empty() {
+                let seg = if item.kind == GitHubKind::Issue { "issues" } else { "pull" };
+                return Some(format!("https://github.com/{repo}/{seg}/{}", item.number));
+            }
+            None
+        });
+        let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || {
+            if let Some(item) = untracked(|| desk.opened_github_item()) {
+                fetch_detail(item.host, item.project, item.kind, item.number);
+            }
+        });
+        let external_btn = when(
+            move || url.with(Option::is_some),
+            move || {
+                small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || {
+                    if let Some(u) = url.get_untracked()
+                        && is_safe_http_url(&u)
+                    {
+                        drop(open_url(u));
+                    }
+                })
+            },
+        );
+        let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into()).on_press(move || {
+            if let Some(item) = untracked(|| desk.opened_github_item()) {
+                desk.close_opened_github_item();
+                open.open_item(item.host, item.project, item.kind, item.number);
+            }
+        });
+        Some(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(refresh_btn)
+                .child(external_btn)
+                .child(browse_btn)
+                .into_element(),
+        )
+    }
+
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
+        let item = computed(move || desk.opened_github_item());
+        let detail = computed(move || {
+            let item = item.get()?;
+            let repo = project_repo_slug(item.host, &item.project);
+            item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number))
+        });
+        let loading = computed(move || item.get().is_some_and(|item| item.host.github().with(|g| g.detail_loading)));
+        let mode = DetailMode::Stage(ctx);
+        let content = dynamic(move || {
+            let Some(item) = item.get() else { return quiet("") };
+            item_detail_view(item.host, mode, item.project, item.kind, item.number, detail.get(), loading)
+        });
+        view().flex_1().min_h(px(0.0)).test_id("gh-detail").child(content).into_element()
+    }
+}

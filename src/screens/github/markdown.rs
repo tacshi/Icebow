@@ -1,0 +1,405 @@
+//! Untrusted GitHub Markdown sanitization, safe URL validation, in-app Markdown rendering, and
+//! action-intent prompt builders for pull requests and issues.
+
+use alton_proto::{IssueDetail, PullDetail};
+use nsh_core::prelude::*;
+
+use crate::{
+    host::Host,
+    ui::{OpenLink, is_safe_http_url, reading_document},
+};
+
+pub(crate) fn issue_work_prompt(detail: &IssueDetail) -> String {
+    let s = &detail.summary;
+    format!(
+        "Work on GitHub issue #{}: {}\nURL: {}\n\n{}\n\n\
+         Explore the codebase, implement a clean fix or feature addressing this issue, run the relevant tests, \
+         and summarize what changed.",
+        s.number,
+        s.title,
+        s.url,
+        trimmed_body(&detail.body),
+    )
+}
+
+pub(crate) fn issue_brainstorm_prompt(detail: &IssueDetail) -> String {
+    let s = &detail.summary;
+    format!(
+        "Brainstorm and plan GitHub issue #{}: {}\nURL: {}\n\n{}\n\n\
+         Do not edit files yet. Inspect the relevant code, analyze tradeoffs and edge cases, ask any clarifying \
+         questions, and propose a concrete implementation plan.",
+        s.number,
+        s.title,
+        s.url,
+        trimmed_body(&detail.body),
+    )
+}
+
+pub(crate) fn pr_review_prompt(detail: &PullDetail) -> String {
+    let s = &detail.summary;
+    let short = s.head_sha.get(..7).unwrap_or(&s.head_sha);
+    format!(
+        "Review GitHub PR #{}: {} (head {short}, {} -> {})\nURL: {}\n\n{}\n\n\
+         1. Inspect the diff (`gh pr diff {}`) and verify intent, correctness, edge cases, and codebase style.\n\
+         2. Run affected checks/tests in this worktree.\n\
+         3. Report concrete findings with `file:line` references and a clear verdict.\n\
+         4. Do not approve, request changes, or merge silently: if ready to post a review or merge, use \
+            `request_github_approval` with expected_head_sha `{}`.",
+        s.number,
+        s.title,
+        s.head_branch,
+        s.base_branch,
+        s.url,
+        trimmed_body(&detail.body),
+        s.number,
+        s.head_sha,
+    )
+}
+
+pub(crate) fn pr_carry_on_prompt(detail: &PullDetail) -> String {
+    let s = &detail.summary;
+    let unresolved = detail.threads.iter().filter(|t| !t.resolved).count();
+    let failing: Vec<&str> = detail
+        .checks
+        .iter()
+        .filter(|c| matches!(c.conclusion.as_str(), "failure" | "timed_out" | "startup_failure" | "error"))
+        .map(|c| c.name.as_str())
+        .collect();
+    let mut focus = Vec::new();
+    if !failing.is_empty() {
+        focus.push(format!("Fix failing CI checks: {}.", failing.join(", ")));
+    }
+    if unresolved > 0 {
+        focus.push(format!("Address the {unresolved} unresolved review thread(s)."));
+    }
+    if focus.is_empty() {
+        focus.push("Continue work on this pull request, verify tests, and prepare it to merge.".to_owned());
+    }
+    format!(
+        "Carry on GitHub PR #{}: {} ({} -> {})\nURL: {}\n\n{}",
+        s.number,
+        s.title,
+        s.head_branch,
+        s.base_branch,
+        s.url,
+        focus.join(" "),
+    )
+}
+
+pub(crate) fn pr_conflict_prompt(detail: &PullDetail) -> String {
+    let s = &detail.summary;
+    format!(
+        "Resolve merge conflicts on GitHub PR #{}: {} ({} -> {})\nURL: {}\n\n\
+         Merge `origin/{}` into this branch (do not rebase or force-push), resolve every conflict preserving \
+         the PR's intent and newer trunk changes without asking questions, run the relevant build/tests, and push.",
+        s.number, s.title, s.head_branch, s.base_branch, s.url, s.base_branch,
+    )
+}
+
+fn trimmed_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        "(No description provided.)".to_owned()
+    } else if trimmed.chars().count() > 2500 {
+        let cut: String = trimmed.chars().take(2500).collect();
+        format!("{cut}\n\u{2026}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(super) fn display_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() { "(No description provided.)".to_owned() } else { trimmed.to_owned() }
+}
+
+pub(in crate::screens) fn is_safe_markdown_link_url(url: &str) -> bool {
+    if is_safe_http_url(url) {
+        return true;
+    }
+    let trimmed = url.trim();
+    if trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:")) && trimmed.len() > 7
+}
+
+fn extract_img_tag_src(tag: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let mut i = 4; // skip `<img`
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let attr_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_') {
+            i += 1;
+        }
+        let attr_name = &tag[attr_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            let s = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            let v = &tag[s..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            v
+        } else {
+            let s = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            &tag[s..i]
+        };
+        if attr_name.eq_ignore_ascii_case("src") {
+            return Some(val.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn sanitize_markdown_line_outside_code(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+
+    // Neutralize reference definitions `[label]: /local/or/unsafe` at start of line (<= 3 spaces).
+    let leading_spaces = bytes.iter().take(4).take_while(|&&b| b == b' ').count();
+    if leading_spaces <= 3
+        && bytes.get(leading_spaces) == Some(&b'[')
+        && let Some(rel_close) = line[leading_spaces + 1..].find("]:")
+    {
+        let after_colon = line[leading_spaces + 1 + rel_close + 2..].trim_start();
+        let target = if let Some(inner) = after_colon.strip_prefix('<') {
+            inner.split('>').next().unwrap_or("")
+        } else {
+            after_colon.split_whitespace().next().unwrap_or("")
+        };
+        if !target.is_empty() && !target.starts_with('#') && !is_safe_markdown_link_url(target) {
+            out.push_str(&line[..leading_spaces]);
+            out.push('\\');
+            out.push_str(&line[leading_spaces..]);
+            return out;
+        }
+    }
+
+    while i < bytes.len() {
+        // Skip inline code spans (matching backtick run length).
+        if bytes[i] == b'`' {
+            let tick_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let tick_len = i - tick_start;
+            let mut closed = None;
+            let mut j = i;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let s = j;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        j += 1;
+                    }
+                    if j - s == tick_len {
+                        closed = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            let end = closed.unwrap_or(i);
+            out.push_str(&line[tick_start..end]);
+            i = end;
+            continue;
+        }
+
+        // Inline Markdown image `![alt](target)`
+        if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
+            let mut j = i + 2;
+            let mut depth = 1usize;
+            while j < bytes.len() && depth > 0 {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'[' {
+                    depth += 1;
+                } else if bytes[j] == b']' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 && bytes.get(j) == Some(&b'(') {
+                let alt = &line[i + 2..j - 1];
+                let mut k = j + 1;
+                let mut paren_depth = 1usize;
+                while k < bytes.len() && paren_depth > 0 {
+                    if bytes[k] == b'\\' && k + 1 < bytes.len() {
+                        k += 2;
+                        continue;
+                    }
+                    if bytes[k] == b'(' {
+                        paren_depth += 1;
+                    } else if bytes[k] == b')' {
+                        paren_depth -= 1;
+                    }
+                    k += 1;
+                }
+                if paren_depth == 0 {
+                    let raw_target = line[j + 1..k - 1].trim();
+                    let dest = if let Some(inner) = raw_target.strip_prefix('<') {
+                        inner.split('>').next().unwrap_or("")
+                    } else {
+                        raw_target.split_whitespace().next().unwrap_or("")
+                    };
+                    if !is_safe_http_url(dest) {
+                        let trimmed_alt = alt.trim();
+                        if trimmed_alt.is_empty() {
+                            out.push_str("[Image]");
+                        } else {
+                            out.push_str("[Image: ");
+                            out.push_str(trimmed_alt);
+                            out.push(']');
+                        }
+                        i = k;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Raw HTML `<img ...>` tag
+        if bytes[i] == b'<'
+            && bytes.get(i + 1..i + 4).is_some_and(|t| t.eq_ignore_ascii_case(b"img"))
+            && bytes.get(i + 4).is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+        {
+            let mut k = i + 4;
+            let mut quote: Option<u8> = None;
+            while k < bytes.len() {
+                let b = bytes[k];
+                match quote {
+                    Some(q) if b == q => quote = None,
+                    Some(_) => {}
+                    None if b == b'"' || b == b'\'' => quote = Some(b),
+                    None if b == b'>' => {
+                        k += 1;
+                        break;
+                    }
+                    None => {}
+                }
+                k += 1;
+            }
+            let tag = &line[i..k];
+            let safe_src = extract_img_tag_src(tag).is_some_and(|src| is_safe_http_url(&src));
+            if !safe_src {
+                out.push_str("[Image]");
+                i = k;
+                continue;
+            }
+        }
+
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strips or neutralizes local/non-HTTP(S) image embeds (`file://`, `/abs/path`, relative paths)
+/// from untrusted GitHub PR/Issue Markdown outside fenced code blocks and inline code spans.
+pub(in crate::screens) fn sanitize_github_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<(u8, usize)> = None;
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        let leading = line.len() - trimmed.len();
+        if leading <= 3 {
+            let f_byte = trimmed.as_bytes().first().copied();
+            if matches!(f_byte, Some(b'`' | b'~')) {
+                let ch = f_byte.unwrap();
+                let count = trimmed.bytes().take_while(|&b| b == ch).count();
+                if count >= 3 {
+                    match fence {
+                        None => {
+                            if ch != b'`' || !trimmed[count..].contains('`') {
+                                fence = Some((ch, count));
+                                out.push_str(line);
+                                continue;
+                            }
+                        }
+                        Some((open_ch, open_count))
+                            if open_ch == ch && count >= open_count && trimmed[count..].trim().is_empty() =>
+                        {
+                            fence = None;
+                            out.push_str(line);
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        if fence.is_some() {
+            out.push_str(line);
+        } else {
+            out.push_str(&sanitize_markdown_line_outside_code(line));
+        }
+    }
+    out
+}
+
+pub(super) fn gh_markdown(host: Host, text: String) -> View {
+    let sanitized = SharedString::from(sanitize_github_markdown(&text));
+    view().child(dynamic(move || {
+        provide_context(OpenLink(std::rc::Rc::new(|url, _, _| {
+            if is_safe_markdown_link_url(url) {
+                drop(open_url(url.to_owned()));
+            }
+            true
+        })));
+        let words = sanitized.clone();
+        reading_document(
+            move || words.clone(),
+            |_| {},
+            |_| {},
+            move |all, first| {
+                let mut adjusted_first = 0usize;
+                let mut filtered = Vec::new();
+                for (idx, (name, src)) in all.into_iter().enumerate() {
+                    if is_safe_http_url(&src) {
+                        if idx == first {
+                            adjusted_first = filtered.len();
+                        }
+                        filtered.push((name, src));
+                    }
+                }
+                if !filtered.is_empty() {
+                    host.show_pictures(filtered, adjusted_first, None);
+                }
+            },
+        )
+    }))
+}

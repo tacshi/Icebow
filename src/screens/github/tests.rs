@@ -1,4 +1,24 @@
-use super::*;
+use alton_proto::{
+    Call, CheckItem, GitHubKind, GitHubLink, IssueDetail, IssueSummary, PrOffer, Project, ProjectId, PullDetail,
+    PullSummary, SessionId, SessionSummary,
+};
+use nsh_core::prelude::*;
+
+use crate::{
+    host::{GitHubAct, GitHubCache},
+    ui::{GitHubTone, Size, Variant, button, offer_card},
+};
+
+use super::{
+    detail::{check_sort_rank, checks_tab_badge},
+    markdown::{
+        display_body, is_safe_markdown_link_url, issue_brainstorm_prompt, issue_work_prompt, pr_conflict_prompt,
+        pr_review_prompt, sanitize_github_markdown,
+    },
+    offer,
+    state::{parse_github_repo_slug, resolve_link_project, resolve_project},
+    surface::{stage_header_subtitle, stage_surface_title},
+};
 
 #[test]
 fn action_intent_prompts_carry_context_and_expected_head_sha_guard() {
