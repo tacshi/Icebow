@@ -3,9 +3,17 @@ use nsh_core::prelude::PastedFile;
 use alton_proto::{AgentCommand, Project, ProjectId};
 
 use super::{
-    about, asked_for, finish_staged, found_by, found_in, fresh_slot, in_order_added, last_used, most_recent_first,
-    named_offer_rank, pasted_name, pick_empty_offers, picked_name, search_words, session_mention_rank,
-    session_offer_tier, without_active_at_query, written_in,
+    about,
+    composer::{
+        asked_for, auto_pick_role_agent, finish_staged, found_by, fresh_slot, named_offer_rank, pasted_name,
+        pick_empty_offers, picked_name, session_mention_rank, session_offer_tier, without_active_at_query, written_in,
+    },
+    found_in,
+    hosts::{
+        MeetTracker, PeerReachSlot, dev_daemon_candidates, host_retry_delay, meet_retry_delay,
+        pick_failover_host_index, stale_peer_reach_updates,
+    },
+    in_order_added, last_used, most_recent_first, search_words,
 };
 
 fn project(name: &str, added_ms: u64) -> Project {
@@ -372,17 +380,15 @@ fn auto_pick_role_agent_prefers_different_signed_in_agent_with_quota() {
         make("codex-acp", "Codex", Some(true), 70),
     ];
     // Main session is Antigravity -> picks Codex (different provider, healthier quota than Claude).
-    assert_eq!(super::auto_pick_role_agent(&agents, "Antigravity").unwrap().id, "codex-acp");
+    assert_eq!(auto_pick_role_agent(&agents, "Antigravity").unwrap().id, "codex-acp");
     // Main session is Codex -> picks Antigravity.
-    assert_eq!(super::auto_pick_role_agent(&agents, "Codex").unwrap().id, "agy");
+    assert_eq!(auto_pick_role_agent(&agents, "Codex").unwrap().id, "agy");
     // Only one agent -> falls back to it.
-    assert_eq!(super::auto_pick_role_agent(&agents[..1], "Antigravity").unwrap().id, "agy");
+    assert_eq!(auto_pick_role_agent(&agents[..1], "Antigravity").unwrap().id, "agy");
 }
 
 #[test]
 fn mobile_failover_switches_away_from_offline_first_computer_to_online_peer() {
-    use super::pick_failover_host_index;
-
     // First computer (idx 0) offline, second computer (idx 1) online -> fails over to idx 1.
     assert_eq!(pick_failover_host_index(false, 0, false, None, &[false, true]), Some(1));
     // Current computer already online -> stays put.
@@ -400,8 +406,6 @@ fn mobile_failover_switches_away_from_offline_first_computer_to_online_peer() {
 #[test]
 fn local_host_retry_backoff_and_dev_daemon_lookup_cover_windows_and_custom_targets() {
     use std::{path::Path, time::Duration};
-
-    use super::{dev_daemon_candidates, host_retry_delay};
 
     assert_eq!(host_retry_delay(0), Duration::from_secs(2));
     assert_eq!(host_retry_delay(1), Duration::from_secs(4));
@@ -427,8 +431,6 @@ fn connected_host_propagates_fresher_reach_to_already_paired_offline_peers() {
     use std::{collections::HashMap, path::PathBuf};
 
     use alton_proto::{Computer, HostId};
-
-    use super::{PeerReachSlot, stale_peer_reach_updates};
 
     let mac_id = HostId("a".repeat(64));
     let pc_id = HostId("b".repeat(64));
@@ -465,8 +467,6 @@ fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_an
     };
 
     use alton_proto::HostId;
-
-    use super::{MeetTracker, meet_retry_delay};
 
     assert_eq!(meet_retry_delay(0), Duration::ZERO);
     assert_eq!(meet_retry_delay(1), Duration::from_secs(10));
