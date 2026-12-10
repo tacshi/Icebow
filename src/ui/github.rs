@@ -516,6 +516,7 @@ pub fn gh_review_thread_card(
         _ if !path.is_empty() => path,
         _ => "Review thread".to_owned(),
     };
+    let file_icon = Icon::of_file(&where_text);
     let where_s = SharedString::from(where_text);
     let resolved_pill = resolved.then(|| gh_meta_pill("Resolved"));
     let body_rows: Vec<View> = entries
@@ -570,7 +571,7 @@ pub fn gh_review_thread_card(
                 .border_color(|| theme().border)
                 .bg(|| theme().muted.opacity(0.35))
                 .text_color(|| theme().muted_foreground)
-                .child(icon(Icon::File, 13.0))
+                .child(icon(file_icon, 13.0))
                 .child(mono(move || where_s.clone(), Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
                 .child(resolved_pill),
         )
@@ -762,6 +763,7 @@ pub fn gh_file_diff_card(
             icon(if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()
         })))
         .child(mono(letter, Type::Meta).font_weight(STRONG).text_color(move || tone.fg()).flex_shrink_0())
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::of_file(&path), 14.0)))
         .child(mono(move || path_s.clone(), Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(comment_pill)
         .child(add_label)

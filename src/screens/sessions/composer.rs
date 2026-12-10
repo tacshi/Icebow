@@ -497,7 +497,8 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     Offer { key, glyph: Icon::At, title: listed.session.id.0.into(), under }
                 }
                 Offered::File(file) => {
-                    Offer { key, glyph: Icon::File, title: file.name.into(), under: file.under.into() }
+                    let glyph = Icon::of_file(&file.name);
+                    Offer { key, glyph, title: file.name.into(), under: file.under.into() }
                 }
             }
         };

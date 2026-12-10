@@ -11,7 +11,7 @@ use crate::{
     timeline::{Going, StepKey},
     ui::{
         button::{focus_ring, hint_on},
-        icons::{Icon, icon, icon_of},
+        icons::{Icon, icon_of},
         motion,
         status::breathing_dot,
         text::{STRONG, Type, label, mono},
@@ -303,7 +303,12 @@ fn file_chip_button(
                 on_go(Going::File(p.target));
             }
         })
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::File, 12.5)))
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(move || Icon::of_file(&full_path()), 13.0)),
+        )
         .child(
             label(display, Type::Step)
                 .font_weight(STRONG)

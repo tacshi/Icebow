@@ -20,10 +20,13 @@ pub enum Shown {
 }
 
 impl Shown {
-    fn glyph(&self) -> Icon {
+    fn glyph(&self, name: &str) -> Icon {
         match self {
-            Shown::Picture(_) | Shown::File => Icon::File,
-            Shown::Video => Icon::Video,
+            Shown::Picture(_) | Shown::File => Icon::of_file(name),
+            Shown::Video => match Icon::of_file(name) {
+                Icon::File => Icon::Video,
+                glyph => glyph,
+            },
             Shown::Folder => Icon::Folder,
             Shown::Session => Icon::At,
         }
@@ -162,7 +165,10 @@ pub fn along_row(
                     .child(thumbnail(src, failed))
                     .into_element()
             }
-            shown => card(thing, shown.glyph()).pr_7().into_element(),
+            shown => {
+                let glyph = shown.glyph(&thing.with_untracked(|thing| thing.name.clone()));
+                card(thing, glyph).pr_7().into_element()
+            }
         });
         let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
             .absolute()
@@ -186,7 +192,7 @@ pub fn along_row(
 
 pub fn went_along(all: impl Fn() -> Vec<Along> + Copy + 'static) -> impl IntoElement {
     let tile = |thing: ReadSignal<Along>, _| {
-        let glyph = thing.with_untracked(|thing| thing.shown.glyph());
+        let glyph = thing.with_untracked(|thing| thing.shown.glyph(&thing.name));
         card(thing, glyph).pr_3().accessible(true).label(move || thing.with(|thing| thing.says(true)))
     };
     when(
@@ -451,7 +457,8 @@ mod tests {
     fn a_video_card_shows_its_video_glyph_kind_and_size() {
         let clip = Along::file("file 1".into(), "IMG_0349.MOV".into(), Some(18_400_000), Shown::Video);
         assert_eq!(clip.under, "MOV \u{00b7} 18.4 MB");
-        assert_eq!(clip.shown.glyph(), Icon::Video);
+        assert_eq!(clip.shown.glyph(&clip.name), Icon::of_file("IMG_0349.MOV"));
+        assert_eq!(Shown::Video.glyph("untitled"), Icon::Video);
         assert_eq!(clip.says(false), "Attached: IMG_0349.MOV");
         assert_eq!(clip.says(true), "Sent: IMG_0349.MOV");
     }

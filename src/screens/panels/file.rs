@@ -202,7 +202,10 @@ impl Surface for FileSurface {
                 .gap_1p5()
                 .pl_1p5()
                 .child(
-                    view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::File, 13.0)),
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon_of(move || Icon::of_file(&name()), 13.0)),
                 )
                 .child(
                     label(name, Type::Meta).font_weight(STRONG).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(56.0)),
