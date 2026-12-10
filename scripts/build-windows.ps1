@@ -232,13 +232,13 @@ function Find-InnoSetup {
 }
 
 $Certificate = $env:ALTON_WIN_SIGN_CERT
+$PfxPath = $null
 if ($Certificate) {
     $SignTool = Find-SignTool
     if (-not $SignTool) { Stop-Build 'signing takes signtool, from the Windows SDK: https://developer.microsoft.com/windows/downloads/windows-sdk' }
     $Signing = @('sign', '/fd', 'SHA256')
     if (Test-Path -LiteralPath $Certificate -PathType Leaf) {
-        $Signing += '/f', (Resolve-Path -LiteralPath $Certificate).Path
-        if ($env:ALTON_WIN_SIGN_PASSWORD) { $Signing += '/p', $env:ALTON_WIN_SIGN_PASSWORD }
+        $PfxPath = (Resolve-Path -LiteralPath $Certificate).Path
     } else {
         $Signing += '/sha1', ($Certificate -replace '\s', '')
     }
@@ -249,8 +249,26 @@ if ($Certificate) {
 }
 
 function Add-Signatures([string[]]$Files) {
-    Invoke-Logged $SignTool ($Signing + $Files)
-    if ($Mode -eq 'release') { Invoke-Logged $SignTool (@('verify', '/pa') + $Files) }
+    $importedCertPath = $null
+    try {
+        $signArgs = $Signing
+        if ($PfxPath) {
+            if ($env:ALTON_WIN_SIGN_PASSWORD) {
+                $securePw = ConvertTo-SecureString -String $env:ALTON_WIN_SIGN_PASSWORD -AsPlainText -Force
+                $certObj = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePw
+                $importedCertPath = "Cert:\CurrentUser\My\$($certObj.Thumbprint)"
+                $signArgs += '/sha1', $certObj.Thumbprint
+            } else {
+                $signArgs += '/f', $PfxPath
+            }
+        }
+        Invoke-Logged $SignTool ($signArgs + $Files)
+        if ($Mode -eq 'release') { Invoke-Logged $SignTool (@('verify', '/pa') + $Files) }
+    } finally {
+        if ($importedCertPath -and (Test-Path -LiteralPath $importedCertPath)) {
+            Remove-Item -LiteralPath $importedCertPath -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Write-WindowsIcon([string]$PngPath, [string]$IcoPath) {

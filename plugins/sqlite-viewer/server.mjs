@@ -64,24 +64,61 @@ function resolveWorkspaceDbPath(rawPath) {
   return resolved;
 }
 
+function stripLeadingSqlComments(raw) {
+  let s = String(raw || '');
+  while (true) {
+    s = s.trimStart();
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl === -1 ? '' : s.slice(nl + 1);
+      continue;
+    }
+    if (s.startsWith('/*')) {
+      const end = s.indexOf('*/', 2);
+      if (end === -1) return '';
+      s = s.slice(end + 2);
+      continue;
+    }
+    break;
+  }
+  return s;
+}
+
 function assertReadOnlySql(sql) {
   const trimmed = String(sql || '').trim();
-  if (!trimmed) throw new Error('SQL query cannot be empty.');
-  const head = trimmed.split(/\s+/, 1)[0].toUpperCase();
+  const uncommented = stripLeadingSqlComments(trimmed);
+  if (!uncommented) throw new Error('SQL query cannot be empty.');
+  const head = uncommented.split(/\s+/, 1)[0].toUpperCase();
   if (!['SELECT', 'WITH', 'PRAGMA', 'EXPLAIN'].includes(head)) {
     throw new Error('Only read-only SELECT, WITH, PRAGMA, and EXPLAIN queries are permitted.');
   }
   return trimmed;
 }
 
+function normalizeSqlValue(val) {
+  if (typeof val === 'bigint') return val.toString();
+  if (val instanceof Uint8Array) return `<BLOB ${val.byteLength} bytes>`;
+  return val;
+}
+
+function normalizeRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = {};
+  for (const [k, v] of Object.entries(row)) {
+    out[k] = normalizeSqlValue(v);
+  }
+  return out;
+}
+
 function listTables(dbPath) {
   const safePath = resolveWorkspaceDbPath(dbPath);
   const db = new DatabaseSync(safePath, { open: true, readOnly: true });
   try {
+    db.exec('PRAGMA query_only = ON');
     const stmt = db.prepare(
       "SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
     );
-    return { safePath, tables: stmt.all() };
+    return { safePath, tables: stmt.all().map(normalizeRow) };
   } finally {
     db.close();
   }
@@ -91,9 +128,23 @@ function runQuery(safePath, rawSql) {
   const sql = assertReadOnlySql(rawSql);
   const db = new DatabaseSync(safePath, { open: true, readOnly: true });
   try {
+    db.exec('PRAGMA query_only = ON');
     const stmt = db.prepare(sql);
-    const rows = stmt.all().slice(0, MAX_ROWS);
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    if (typeof stmt.setReadBigInts === 'function') {
+      stmt.setReadBigInts(true);
+    }
+    const rows = [];
+    for (const row of stmt.iterate()) {
+      rows.push(normalizeRow(row));
+      if (rows.length >= MAX_ROWS) break;
+    }
+    let columns = [];
+    if (typeof stmt.columns === 'function') {
+      columns = stmt.columns().map((c) => c.name);
+    }
+    if (columns.length === 0 && rows.length > 0) {
+      columns = Object.keys(rows[0]);
+    }
     return { columns, rows, count: rows.length };
   } finally {
     db.close();

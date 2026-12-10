@@ -22,10 +22,11 @@ final class NotificationService: UNNotificationServiceExtension {
             contentHandler(request.content)
             return
         }
-        let fallback = Self.stripped(content)
+        let masterKey = Self.loadMasterKey()
+        let fallback = Self.stripped(content, hasMasterKey: masterKey != nil)
         self.sanitizedFallback = (fallback.mutableCopy() as? UNMutableNotificationContent)
 
-        guard let masterKey = Self.loadMasterKey(),
+        guard let masterKey,
               let aad = Self.aad(for: request.content.userInfo),
               let host = request.content.userInfo["host"] as? String,
               !host.isEmpty,
@@ -40,9 +41,12 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        content.title = told["title"] as? String ?? content.title
-        content.body = told["body"] as? String ?? content.body
-        var info = fallback.userInfo
+        content.title = told["title"] as? String ?? "Alton"
+        content.body = told["body"] as? String ?? "A session has news."
+        var info = Self.stripped(
+            (request.content.mutableCopy() as? UNMutableNotificationContent) ?? content,
+            hasMasterKey: false
+        ).userInfo
         if let category = told["category"] as? String,
            let session = info["session"] as? String,
            let reqId = told["request"] as? String,
@@ -75,12 +79,22 @@ final class NotificationService: UNNotificationServiceExtension {
         }
     }
 
-    /// Removes any unauthenticated interactive-action fields from cleartext APNs `userInfo`.
-    static func stripped(_ content: UNMutableNotificationContent) -> UNMutableNotificationContent {
+    /// Removes unauthenticated interactive-action fields from cleartext APNs `userInfo`.
+    /// When `hasMasterKey` is true (decryption failed or timed out on a keyed device), also resets
+    /// alert text to the generic sealed notice and strips unverified `opens`/`host`/`session`
+    /// routing keys so forged pushes cannot phish or deep-link into sessions.
+    static func stripped(_ content: UNMutableNotificationContent, hasMasterKey: Bool) -> UNMutableNotificationContent {
         content.categoryIdentifier = ""
         var info = content.userInfo
-        for key in ["sealed", "request", "allow", "deny", "verified"] {
+        for key in ["sealed", "request", "allow", "deny", "verified", "alton_local", "home"] {
             info.removeValue(forKey: key)
+        }
+        if hasMasterKey {
+            content.title = "Alton"
+            content.body = "A session has news."
+            for key in ["opens", "host", "session"] {
+                info.removeValue(forKey: key)
+            }
         }
         content.userInfo = info
         return content
@@ -130,7 +144,12 @@ final class NotificationService: UNNotificationServiceExtension {
         allow: String,
         deny: String
     ) -> String {
-        let msg = Data("alton-push-verified:\(host):\(session):\(request):\(allow):\(deny)".utf8)
+        var msg = Data("alton-push-verified-v2".utf8)
+        for field in [host, session, request, allow, deny] {
+            let utf8 = Data(field.utf8)
+            msg.append(Data(":\(utf8.count):".utf8))
+            msg.append(utf8)
+        }
         let mac = HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: masterKey))
         return mac.map { String(format: "%02x", $0) }.joined()
     }

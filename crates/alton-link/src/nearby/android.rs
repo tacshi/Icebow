@@ -40,7 +40,7 @@ fn first<'local>(env: &mut JNIEnv<'local>, args: &JObjectArray<'_>) -> Result<JO
 fn said(env: &mut JNIEnv<'_>, service: &JObject<'_>) -> Result<Vec<(String, String)>> {
     let attributes = env.call_method(service, "getAttributes", "()Ljava/util/Map;", &[])?.l()?;
     let mut said = Vec::new();
-    for key in ["id", "at"] {
+    for key in ["id", "at", "pair"] {
         let name = env.new_string(key)?;
         let signature = "(Ljava/lang/Object;)Ljava/lang/Object;";
         let value = env.call_method(&attributes, "get", signature, &[JValue::Object(&name)])?.l()?;

@@ -85,11 +85,33 @@ pub fn load(home: &Path) -> Result<RolesFile> {
 }
 
 pub fn save(home: &Path, file: &RolesFile) -> Result<()> {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(home)
+            .with_context(|| format!("could not make {}", home.display()))?;
+    }
+    #[cfg(not(unix))]
     std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
     let at = path(home);
-    let tmp = home.join(format!("roles.json.tmp.{}", std::process::id()));
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = home.join(format!("roles.json.tmp.{}.{seq}", std::process::id()));
     let body = serde_json::to_string_pretty(file)?;
-    std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut out = opts.open(&tmp).with_context(|| format!("could not write {}", tmp.display()))?;
+    std::io::Write::write_all(&mut out, format!("{body}\n").as_bytes())
+        .with_context(|| format!("could not write {}", tmp.display()))?;
+    drop(out);
     std::fs::rename(&tmp, &at).with_context(|| format!("could not replace {}", at.display()))
 }
 

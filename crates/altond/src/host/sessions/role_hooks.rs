@@ -24,7 +24,7 @@ use crate::{
 
 /// Prefix marking an internal conflict-merge wake where a review hook need not run until
 /// substantive code changes follow.
-const ALTON_CONFLICT_WAKE: &str = "(Alton PR Watch)\n\nPR #";
+const ALTON_CONFLICT_WAKE: &str = "(Alton PR Watch)\nPR #";
 
 impl Sessions {
     /// After a turn ends done: the roles hooked to a turn that changed files, unless it changed

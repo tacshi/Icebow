@@ -127,8 +127,9 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
     const out = (base && typeof base === 'object' && !Array.isArray(base)) ? Object.assign({{}}, base) : {{}};
     for (const k of Object.keys(patch)) {{
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (patch[k] === null) delete out[k];
-      else out[k] = merge(out[k], patch[k]);
+      else out[k] = merge(Object.prototype.hasOwnProperty.call(out, k) ? out[k] : undefined, patch[k]);
     }}
     return out;
   }}
@@ -456,6 +457,8 @@ impl Surface for CanvasSurface {
                         let action = parsed["action"].as_str().unwrap_or_default().to_owned();
                         if !action.is_empty() {
                             let payload = parsed.get("payload").cloned().unwrap_or(Value::Null);
+                            let send_to_active = session.is_none() && action == "send";
+                            let send_payload = send_to_active.then(|| payload.clone());
                             host.ask(Call::CanvasEvent {
                                 session,
                                 producer: msg_producer.clone(),
@@ -463,6 +466,19 @@ impl Surface for CanvasSurface {
                                 action,
                                 payload,
                             });
+                            if let Some(send_payload) = send_payload
+                                && let Some(active) = untracked(|| host.open_session())
+                            {
+                                let text = match &send_payload {
+                                    Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                                    other => format!("[Canvas `{msg_id}`]: {other}"),
+                                };
+                                host.ask(Call::Send(alton_proto::Saying {
+                                    text,
+                                    session: Some(active.id),
+                                    ..alton_proto::Saying::default()
+                                }));
+                            }
                         }
                     }
                     Some("state") => {
@@ -548,7 +564,8 @@ impl Surface for CanvasSurface {
                 return;
             };
             let theme_json = untracked(current_theme_json);
-            let standalone = build_standalone_canvas_html(&canvas.html, &canvas.title, &canvas.state, Some(&theme_json));
+            let standalone =
+                build_standalone_canvas_html(&canvas.html, &canvas.title, &canvas.state, Some(&theme_json));
             host.export_canvas_html(canvas.title, canvas.id, standalone, open_drop, move |outcome| {
                 if let Ok((path, file_name)) = outcome {
                     let _ = exported.try_set(Some(ExportedSnapshot { path, file_name }));
@@ -667,14 +684,18 @@ impl Surface for CanvasSurface {
                                 } else {
                                     format!("Live for ~60 minutes \u{b7} via {}", shared.runner)
                                 };
-                                let claim_btn = claim.map(|claim_url| {
+                                let claim_btn = claim.filter(|u| crate::ui::is_safe_http_url(u)).map(|claim_url| {
                                     icon_text_button(
                                         Variant::Soft,
                                         Size::Xs,
                                         Icon::External,
                                         "Claim on Cloudflare",
                                     )
-                                    .on_press(move || drop(open_url(claim_url.clone())))
+                                    .on_press(move || {
+                                        if crate::ui::is_safe_http_url(&claim_url) {
+                                            drop(open_url(claim_url.clone()));
+                                        }
+                                    })
                                 });
                                 view()
                                     .gap_1p5()
@@ -712,7 +733,11 @@ impl Surface for CanvasSurface {
                                             )
                                             .child(
                                                 icon_text_button(Variant::Default, Size::Xs, Icon::External, "Open")
-                                                    .on_press(move || drop(open_url(open_live.clone()))),
+                                                    .on_press(move || {
+                                                        if crate::ui::is_safe_http_url(&open_live) {
+                                                            drop(open_url(open_live.clone()));
+                                                        }
+                                                    }),
                                             )
                                             .child(claim_btn)
                                             .child(
@@ -1058,5 +1083,7 @@ mod tests {
         assert!(script.contains("window.__altonInit = function(nextState, nextTheme)"));
         assert!(script.contains("call(method, params)"));
         assert!(script.contains("window.__altonResolveCall = function(callId, ok, payload)"));
+        assert!(script.contains("k === '__proto__' || k === 'constructor' || k === 'prototype'"));
+        assert!(OFFLINE_CSP.contains("form-action 'none';"));
     }
 }

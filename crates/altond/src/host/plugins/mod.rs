@@ -75,16 +75,24 @@ static INSTALL_SEQ: AtomicU64 = AtomicU64::new(1);
 enum SlotBackend {
     #[default]
     None,
-    Subprocess(Arc<PluginProcess>),
-    Mcp(Arc<McpBridgeProcess>),
+    Subprocess {
+        proc: Arc<PluginProcess>,
+        secret_gen: u64,
+        roots: Vec<PathBuf>,
+    },
+    Mcp {
+        proc: Arc<McpBridgeProcess>,
+        secret_gen: u64,
+        roots: Vec<PathBuf>,
+    },
 }
 
 impl SlotBackend {
     fn status(&self) -> (bool, bool) {
         match self {
             SlotBackend::None => (false, false),
-            SlotBackend::Subprocess(p) => (p.is_alive(), p.is_sandboxed()),
-            SlotBackend::Mcp(m) => (m.is_alive(), m.is_sandboxed()),
+            SlotBackend::Subprocess { proc: p, .. } => (p.is_alive(), p.is_sandboxed()),
+            SlotBackend::Mcp { proc: m, .. } => (m.is_alive(), m.is_sandboxed()),
         }
     }
 }
@@ -131,6 +139,7 @@ struct PluginSlot {
     manifest: PluginManifest,
     enabled: bool,
     decommissioned: AtomicBool,
+    secret_gen: AtomicU64,
     scope: Arc<Mutex<EffectScope>>,
     storage: Arc<PluginStorage>,
     secrets: Arc<SecretVault>,
@@ -139,6 +148,10 @@ struct PluginSlot {
 }
 
 impl PluginSlot {
+    fn needs_workspace_roots_rebind(&self, prev_roots: &[PathBuf], cur_roots: &[PathBuf]) -> bool {
+        matches!(self.manifest.permissions.filesystem.as_str(), "worktree_read" | "worktree_write")
+            && prev_roots != cur_roots
+    }
     fn should_prewarm(&self) -> bool {
         if !self.enabled {
             return false;
@@ -250,11 +263,18 @@ impl PluginSlot {
         if self.decommissioned.load(Ordering::SeqCst) {
             return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
         }
-        if let SlotBackend::Subprocess(existing) = &*guard {
-            if existing.is_alive() {
-                return Ok(existing.clone());
+        let cur_secret_gen = self.secret_gen.load(Ordering::SeqCst);
+        let cur_roots = bridge.workspace_roots();
+        if let SlotBackend::Subprocess { proc: existing, secret_gen, roots } = &*guard {
+            if *secret_gen == cur_secret_gen && !self.needs_workspace_roots_rebind(roots, &cur_roots) {
+                if existing.is_alive() {
+                    return Ok(existing.clone());
+                }
+                self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_restart();
+            } else {
+                let _ = existing.request("plugin.shutdown", json!({}), Duration::from_millis(250)).await;
+                existing.terminate();
             }
-            self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_restart();
         }
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
@@ -267,7 +287,7 @@ impl PluginSlot {
             ctx,
         )
         .await?;
-        *guard = SlotBackend::Subprocess(spawned.clone());
+        *guard = SlotBackend::Subprocess { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
         Ok(spawned)
     }
 
@@ -287,11 +307,17 @@ impl PluginSlot {
         if self.decommissioned.load(Ordering::SeqCst) {
             return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
         }
-        if let SlotBackend::Mcp(existing) = &*guard {
-            if existing.is_alive() {
-                return Ok(existing.clone());
+        let cur_secret_gen = self.secret_gen.load(Ordering::SeqCst);
+        let cur_roots = bridge.workspace_roots();
+        if let SlotBackend::Mcp { proc: existing, secret_gen, roots } = &*guard {
+            if *secret_gen == cur_secret_gen && !self.needs_workspace_roots_rebind(roots, &cur_roots) {
+                if existing.is_alive() {
+                    return Ok(existing.clone());
+                }
+                self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_restart();
+            } else {
+                existing.terminate();
             }
-            self.scope.lock().unwrap_or_else(|p| p.into_inner()).record_restart();
         }
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
@@ -304,7 +330,7 @@ impl PluginSlot {
             ctx,
         )
         .await?;
-        *guard = SlotBackend::Mcp(spawned.clone());
+        *guard = SlotBackend::Mcp { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
         Ok(spawned)
     }
 
@@ -381,11 +407,11 @@ impl PluginSlot {
         let mut guard = self.backend.lock().await;
         match std::mem::take(&mut *guard) {
             SlotBackend::None => {}
-            SlotBackend::Subprocess(proc) => {
+            SlotBackend::Subprocess { proc, .. } => {
                 let _ = proc.request("plugin.shutdown", json!({}), Duration::from_millis(500)).await;
                 proc.terminate();
             }
-            SlotBackend::Mcp(mcp) => {
+            SlotBackend::Mcp { proc: mcp, .. } => {
                 mcp.terminate();
             }
         }
@@ -551,6 +577,7 @@ impl PluginManager {
             manifest,
             enabled,
             decommissioned: AtomicBool::new(false),
+            secret_gen: AtomicU64::new(0),
             scope: Arc::new(Mutex::new(scope_inner)),
             storage,
             secrets: self.secrets.clone(),
@@ -827,7 +854,8 @@ impl PluginManager {
         proposal: &PluginProposal,
         session_folders: &[PathBuf],
     ) -> Result<StagedPluginProposal> {
-        stage_plugin_proposal(proposal, session_folders, &self.plugins_root)
+        let has_stored_secrets = self.secrets.has_any_for_plugin(proposal.id.trim());
+        stage_plugin_proposal(proposal, session_folders, &self.plugins_root, has_stored_secrets)
     }
 
     pub(crate) async fn apply_staged_proposal(&self, staged: StagedPluginProposal) -> Result<PluginSummary> {
@@ -853,6 +881,10 @@ impl PluginManager {
         let _ = self.bridge.schedule_delete_all(id);
         if slot.dir.exists() {
             let _ = std::fs::remove_dir_all(&slot.dir);
+        }
+        let data_dir = self.data_root.join(id);
+        if data_dir.exists() {
+            let _ = std::fs::remove_dir_all(&data_dir);
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.forget(id);
@@ -910,7 +942,7 @@ impl PluginManager {
         let slot = self.get_slot(id)?;
         slot.storage.set_config_value(&slot.manifest.config, key, value)?;
         let maybe_proc = match &*slot.backend.lock().await {
-            SlotBackend::Subprocess(p) if p.is_alive() => Some(p.clone()),
+            SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
             _ => None,
         };
         if let Some(proc) = maybe_proc {
@@ -927,6 +959,14 @@ impl PluginManager {
             bail!("Plugin `{}` does not declare a secret named `{key}`.", slot.manifest.id);
         }
         self.secrets.set(&slot.manifest.id, key, value)?;
+        slot.secret_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = slot.backend.try_lock() {
+            match std::mem::take(&mut *guard) {
+                SlotBackend::None => {}
+                SlotBackend::Subprocess { proc, .. } => proc.terminate(),
+                SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
+            }
+        }
         Ok(self.slot_summary(&slot))
     }
 
@@ -957,6 +997,7 @@ impl PluginManager {
                 let quota = self.quotas.get_for_plugin(&slot.manifest.id, &prov.id);
                 let is_disabled = disabled_agents.contains(&prov.id);
                 out.push(build_provider_entry(
+                    &slot.dir,
                     &slot.manifest.id,
                     &slot.manifest.name,
                     prov,
@@ -1048,7 +1089,7 @@ impl PluginManager {
         if !local_screen {
             bail!("Desktop command openers run on the host computer's own screen.");
         }
-        execute_command_opener(&opener.command, target.worktree, target.landings)?;
+        execute_command_opener(&slot.dir, &opener.command, target.worktree, target.landings)?;
         Ok(true)
     }
 
@@ -1263,7 +1304,7 @@ impl PluginManager {
             let mut map = BTreeMap::new();
             for slot in guard.values().filter(|s| s.enabled && s.manifest.tier == PluginTier::Subprocess) {
                 for src in &slot.manifest.sources {
-                    map.insert(src.prefix.clone(), slot.clone());
+                    map.entry(src.prefix.clone()).or_insert_with(|| slot.clone());
                 }
             }
             map
@@ -1375,6 +1416,8 @@ impl PluginManager {
         if !is_registered {
             bail!("Plugin `{id}` does not expose a tool named `{tool}`.");
         }
+        let folders_str: Vec<String> =
+            self.bridge.workspace_roots().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,
@@ -1384,6 +1427,7 @@ impl PluginManager {
                 "tool": tool,
                 "arguments": arguments,
                 "session": session.0,
+                "folders": folders_str,
             }),
             CALL_TIMEOUT,
         )
@@ -1770,7 +1814,7 @@ impl PluginManager {
             "toolCall": params["toolCall"],
             "allowedRoots": roots,
         });
-        let mut saw_ask = false;
+        let mut strict_failed = false;
         let mut allow_reason: Option<String> = None;
         for slot in slots {
             match slot
@@ -1786,17 +1830,22 @@ impl PluginManager {
             {
                 Ok(Some(res)) => match parse_verdict(&slot.manifest.id, &res) {
                     PluginVerdict::Deny(reason) => return Some(PluginVerdict::Deny(reason)),
-                    PluginVerdict::Ask => saw_ask = true,
+                    // `Ask` means "no opinion / abstain", allowing another classifier plugin to decide.
+                    PluginVerdict::Ask => {}
                     PluginVerdict::Allow(reason) => {
                         if allow_reason.is_none() {
                             allow_reason = Some(reason);
                         }
                     }
                 },
-                Ok(None) | Err(_) => saw_ask = true,
+                Ok(None) | Err(_) => {
+                    if slot.manifest.strict {
+                        strict_failed = true;
+                    }
+                }
             }
         }
-        if saw_ask {
+        if strict_failed {
             Some(PluginVerdict::Ask)
         } else {
             Some(allow_reason.map(PluginVerdict::Allow).unwrap_or(PluginVerdict::Ask))
@@ -1825,8 +1874,8 @@ impl Drop for PluginManager {
                 if let Ok(mut guard) = slot.backend.try_lock() {
                     match std::mem::take(&mut *guard) {
                         SlotBackend::None => {}
-                        SlotBackend::Subprocess(proc) => proc.terminate(),
-                        SlotBackend::Mcp(mcp) => mcp.terminate(),
+                        SlotBackend::Subprocess { proc, .. } => proc.terminate(),
+                        SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
                     }
                 }
             }

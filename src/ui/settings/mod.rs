@@ -1721,11 +1721,7 @@ fn pick_with(
 ) -> AnyElement {
     let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
     let listed = signal(false);
-    let trigger_h = if quiet {
-        if is_desktop() { 26.0 } else { 30.0 }
-    } else {
-        tokens::control()
-    };
+    let trigger_h = if quiet { if is_desktop() { 26.0 } else { 30.0 } } else { tokens::control() };
     let trigger = nsh_base::button()
         .h(px(trigger_h))
         .max_w(px(240.0))
@@ -1733,17 +1729,21 @@ fn pick_with(
         .flex_row()
         .items_center()
         .gap_1p5()
-        .style_when(move || !quiet, |s| {
-            s.pl_2p5()
-                .pr_2()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-        })
-        .style_when(move || quiet, |s| {
-            s.pl_2().pr_1p5().rounded(|| tokens::corner(Corner::Small)).bg(|| theme().muted.opacity(0.6))
-        })
+        .style_when(
+            move || !quiet,
+            |s| {
+                s.pl_2p5()
+                    .pr_2()
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+            },
+        )
+        .style_when(
+            move || quiet,
+            |s| s.pl_2().pr_1p5().rounded(|| tokens::corner(Corner::Small)).bg(|| theme().muted.opacity(0.6)),
+        )
         .text_color(|| theme().foreground)
         .transition_all()
         .duration(motion::INSTANT)

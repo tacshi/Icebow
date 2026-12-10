@@ -9,6 +9,10 @@ use super::{Store, Timed, add, changed, now_ms, row};
 const IDLE_MAX_OUTBOX_ROWS: i64 = 1_000;
 const HARD_MAX_OUTBOX_ROWS: i64 = 10_000;
 
+fn clamp_i64(val: u64) -> i64 {
+    i64::try_from(val).unwrap_or(i64::MAX)
+}
+
 /// One durable post-hook event persisted in `plugin_outbox`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OutboxEvent {
@@ -185,7 +189,7 @@ impl Store {
                  failed_seq = 0,
                  failed_attempts = 0,
                  updated_ms = excluded.updated_ms",
-            params![plugin, seq as i64, now],
+            params![plugin, clamp_i64(seq), now],
         )?;
         Ok(())
     }
@@ -200,7 +204,7 @@ impl Store {
                  failed_attempts = CASE WHEN plugin_cursors.failed_seq = ?2 THEN plugin_cursors.failed_attempts + 1 ELSE 1 END,
                  failed_seq = ?2,
                  updated_ms = ?3",
-            params![plugin, seq as i64, now],
+            params![plugin, clamp_i64(seq), now],
         )?;
         let attempts: i64 = self
             .db
@@ -254,7 +258,7 @@ impl Store {
              ORDER BY position ASC",
         )?;
         let rows = stmt
-            .query_map(params![id, turn as i64], |r| {
+            .query_map(params![id, clamp_i64(turn)], |r| {
                 Ok(TurnCheckpoint {
                     name: r.get(0)?,
                     path: r.get(1)?,
@@ -358,7 +362,7 @@ impl Store {
                     WHEN plugin_schedules.spec = excluded.spec THEN plugin_schedules.next_run_ms
                     ELSE excluded.next_run_ms
                 END",
-            params![plugin, schedule_id, spec_json, i64::from(declarative), next_run_ms as i64],
+            params![plugin, schedule_id, spec_json, i64::from(declarative), clamp_i64(next_run_ms)],
         )?;
         Ok(())
     }
@@ -392,7 +396,7 @@ impl Store {
                         WHEN plugin_schedules.spec = excluded.spec THEN plugin_schedules.next_run_ms
                         ELSE excluded.next_run_ms
                     END",
-                params![plugin, id, spec_text, *next_ms as i64],
+                params![plugin, id, spec_text, clamp_i64(*next_ms)],
             )?;
         }
         tx.commit()?;
@@ -416,7 +420,14 @@ impl Store {
                  next_run_ms = CASE WHEN next_run_ms = ?4 THEN ?5 ELSE next_run_ms END,
                  last_status = ?6
              WHERE plugin = ?1 AND schedule_id = ?2",
-            params![plugin, schedule_id, last_run_ms as i64, expected_scheduled_ms as i64, next_run_ms as i64, status],
+            params![
+                plugin,
+                schedule_id,
+                clamp_i64(last_run_ms),
+                clamp_i64(expected_scheduled_ms),
+                clamp_i64(next_run_ms),
+                status
+            ],
         )?;
         Ok(())
     }
@@ -453,7 +464,7 @@ impl Store {
              ORDER BY next_run_ms ASC
              LIMIT 32",
         )?;
-        let rows = stmt.query_map([now_ms as i64], parse_schedule_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt.query_map([clamp_i64(now_ms)], parse_schedule_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 }

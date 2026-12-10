@@ -392,6 +392,7 @@ fn tap(code: u16, shift: bool) {
     }
 }
 
+#[cfg(test)]
 fn keycode(character: char) -> Option<(u16, bool)> {
     const PLAIN: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
     const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>\0 ~";
@@ -421,10 +422,7 @@ pub(super) fn type_text(text: &str) -> Result<()> {
     may_move()?;
     wake();
     for character in text.chars() {
-        match keycode(character) {
-            Some((code, shift)) => tap(code, shift),
-            None => type_character(character),
-        }
+        type_character(character);
     }
     Ok(())
 }

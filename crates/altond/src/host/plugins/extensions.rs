@@ -76,7 +76,33 @@ impl ProviderQuotaStore {
     }
 }
 
+fn resolve_plugin_command_tokens(plugin_dir: &Path, command: &[String]) -> Vec<String> {
+    command
+        .iter()
+        .enumerate()
+        .map(|(idx, tok)| {
+            let trimmed = tok.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return tok.clone();
+            }
+            let as_path = Path::new(trimmed);
+            if as_path.is_absolute() {
+                return tok.clone();
+            }
+            // If token 0 contains a path separator (e.g. `./runner.sh` or `bin/agent`), or if an
+            // argument (idx > 0) names an existing file inside `plugin_dir` (e.g. `server.mjs`),
+            // resolve it to an absolute path inside `plugin_dir` so spawning in a session worktree finds it.
+            let candidate = plugin_dir.join(as_path);
+            if (idx > 0 || trimmed.contains('/') || trimmed.contains('\\')) && candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+            tok.clone()
+        })
+        .collect()
+}
+
 pub(super) fn build_provider_entry(
+    plugin_dir: &Path,
     plugin_id: &str,
     plugin_name: &str,
     prov: &DeclaredProvider,
@@ -116,7 +142,8 @@ pub(super) fn build_provider_entry(
         quota,
         ..AgentOffer::default()
     };
-    PluginProviderEntry { offer, command: prov.command.clone(), env }
+    let resolved_cmd = resolve_plugin_command_tokens(plugin_dir, &prov.command);
+    PluginProviderEntry { offer, command: resolved_cmd, env }
 }
 
 pub(super) fn format_plugin_opener_id(plugin_id: &str, opener_id: &str) -> String {
@@ -136,14 +163,24 @@ pub(super) fn opener_entry(plugin_id: &str, opener: &DeclaredOpener, local_scree
     Some(Opener { id: format_plugin_opener_id(plugin_id, &opener.id), name: opener.name.clone() })
 }
 
+fn spawn_and_reap(mut cmd: std::process::Command, program: &str) -> Result<()> {
+    let mut child = cmd.spawn().with_context(|| format!("could not launch opener `{program}`"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Launches a desktop command-template opener (`["editor", "{{file}}:{{line}}"]`) with discrete argv
 /// arguments (never `sh -c`).
 pub(super) fn execute_command_opener(
+    plugin_dir: &Path,
     command_tpl: &[String],
     worktree: &Path,
     landings: &[(PathBuf, Option<u32>)],
 ) -> Result<()> {
-    let (program, args_tpl) = command_tpl.split_first().context("empty opener command")?;
+    let resolved_tpl = resolve_plugin_command_tokens(plugin_dir, command_tpl);
+    let (program, args_tpl) = resolved_tpl.split_first().context("empty opener command")?;
     let wt_str = worktree.to_string_lossy();
     let uses_file = args_tpl.iter().any(|a| a.contains("{{file}}") || a.contains("{{rel_file}}"));
     if uses_file && !landings.is_empty() {
@@ -161,7 +198,7 @@ pub(super) fn execute_command_opener(
                 cmd.arg(rendered);
             }
             cmd.current_dir(worktree).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            cmd.spawn().with_context(|| format!("could not launch opener `{program}`"))?;
+            spawn_and_reap(cmd, program)?;
         }
     } else {
         let first_file = landings.first().map(|(p, _)| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -173,10 +210,10 @@ pub(super) fn execute_command_opener(
             cmd.arg(rendered);
         }
         if args_tpl.is_empty() {
-            cmd.arg(worktree);
+            cmd.arg("--").arg(worktree);
         }
         cmd.current_dir(worktree).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        cmd.spawn().with_context(|| format!("could not launch opener `{program}`"))?;
+        spawn_and_reap(cmd, program)?;
     }
     Ok(())
 }
@@ -271,6 +308,8 @@ pub(crate) struct StagedPluginProposal {
     pub(super) manifest: PluginManifest,
     pub(super) file_names: Vec<String>,
     pub(super) manifest_raw: String,
+    pub(super) file_details: Vec<RequestDetail>,
+    pub(super) has_stored_secrets: bool,
 }
 
 impl Drop for StagedPluginProposal {
@@ -365,10 +404,30 @@ fn copy_bounded_proposal_tree(
     Ok(())
 }
 
+fn collect_staged_file_details(temp_dir: &Path, names: &[String], manifest_raw: &str) -> Vec<RequestDetail> {
+    let mut details = vec![RequestDetail { label: MANIFEST_FILE.to_owned(), text: manifest_raw.to_owned() }];
+    for rel in names {
+        if rel == MANIFEST_FILE {
+            continue;
+        }
+        let path = temp_dir.join(rel);
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(utf8) => utf8,
+                Err(err) => format!("<binary file, {} bytes>", err.into_bytes().len()),
+            },
+            Err(why) => format!("<could not read file: {why}>"),
+        };
+        details.push(RequestDetail { label: rel.clone(), text });
+    }
+    details
+}
+
 pub(super) fn stage_plugin_proposal(
     proposal: &PluginProposal,
     session_folders: &[PathBuf],
     plugins_root: &Path,
+    has_stored_secrets: bool,
 ) -> Result<StagedPluginProposal> {
     let id = proposal.id.trim();
     if !valid_plugin_id(id) {
@@ -386,6 +445,8 @@ pub(super) fn stage_plugin_proposal(
                 manifest: placeholder_manifest(id),
                 file_names: Vec::new(),
                 manifest_raw: String::new(),
+                file_details: Vec::new(),
+                has_stored_secrets,
             };
             let mut names = Vec::new();
             let mut total_bytes = 0usize;
@@ -396,6 +457,7 @@ pub(super) fn stage_plugin_proposal(
                 bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", guard.manifest.id);
             }
             guard.manifest_raw = std::fs::read_to_string(temp_dir.join(MANIFEST_FILE)).unwrap_or_default();
+            guard.file_details = collect_staged_file_details(&temp_dir, &names, &guard.manifest_raw);
             guard.file_names = names;
             Ok(guard)
         }
@@ -414,6 +476,8 @@ pub(super) fn stage_plugin_proposal(
                 manifest: placeholder_manifest(id),
                 file_names: Vec::new(),
                 manifest_raw: String::new(),
+                file_details: Vec::new(),
+                has_stored_secrets,
             };
             let mut names = Vec::with_capacity(proposal.files.len());
             for (rel, body) in &proposal.files {
@@ -434,6 +498,7 @@ pub(super) fn stage_plugin_proposal(
                 bail!("Manifest `id` (`{}`) does not match proposal `id` (`{id}`).", guard.manifest.id);
             }
             guard.manifest_raw = std::fs::read_to_string(temp_dir.join(MANIFEST_FILE)).unwrap_or_default();
+            guard.file_details = collect_staged_file_details(&temp_dir, &names, &guard.manifest_raw);
             guard.file_names = names;
             Ok(guard)
         }
@@ -553,11 +618,36 @@ pub(crate) fn build_plugin_save_request(
             ));
         }
     }
+    if let Some(prev) = existing {
+        if prev.tier != m.tier {
+            lines.push(format!("\u{26a0} Tier change: `{:?}` \u{2192} `{:?}`", prev.tier, m.tier));
+        }
+        let added_caps: Vec<&str> = m.inject.iter().filter(|c| !prev.inject.contains(c)).map(String::as_str).collect();
+        if !added_caps.is_empty() {
+            lines.push(format!("\u{26a0} Newly requested capabilities: {}", added_caps.join(", ")));
+        }
+        let added_ic: Vec<&str> =
+            m.interceptors.iter().filter(|ic| !prev.interceptors.contains(ic)).map(String::as_str).collect();
+        if !added_ic.is_empty() {
+            lines.push(format!("\u{26a0} Newly added interceptors: {}", added_ic.join(", ")));
+        }
+    }
+    if staged.has_stored_secrets && !m.permissions.secrets.is_empty() {
+        lines.push(
+            "\u{26a0} Stored Keychain/vault secrets already exist for this plugin ID and will be readable by this code."
+                .to_owned(),
+        );
+    }
     lines.push(format!("Files ({}): {}", staged.file_names.len(), staged.file_names.join(", ")));
     if m.tier != PluginTier::Declarative {
         lines.push("\u{26a0} Installs an executable host plugin under `altond`.".to_owned());
     }
     let verb = if is_update { "Update" } else { "Install" };
+    let details = if staged.file_details.is_empty() {
+        vec![RequestDetail { label: "alton-plugin.json".into(), text: staged.manifest_raw.clone() }]
+    } else {
+        staged.file_details.clone()
+    };
     Request {
         id,
         title: format!("{verb} plugin `{}`?", m.id),
@@ -568,7 +658,7 @@ pub(crate) fn build_plugin_save_request(
         ],
         plan: None,
         questions: Vec::new(),
-        details: vec![RequestDetail { label: "alton-plugin.json".into(), text: staged.manifest_raw.clone() }],
+        details,
         errand: None,
     }
 }

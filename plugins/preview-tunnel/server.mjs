@@ -60,8 +60,17 @@ function stopTunnel(port) {
   const entry = tunnels.get(port);
   if (!entry) return false;
   tunnels.delete(port);
+  if (entry.rlOut) entry.rlOut.close();
+  if (entry.rlErr) entry.rlErr.close();
   if (entry.child && !entry.child.killed) {
     entry.child.kill('SIGTERM');
+  }
+  if (entry.provider === 'tailscale') {
+    try {
+      spawnSync('tailscale', ['funnel', '--https=443', 'off'], { stdio: 'ignore', timeout: 2000 });
+    } catch {
+      // Best-effort Tailscale funnel teardown.
+    }
   }
   return true;
 }
@@ -144,28 +153,27 @@ function startCloudflared(port, label, session) {
       }
     }, 10000);
 
-    const onLine = async (raw) => {
-      const text = String(raw);
-      for (const line of text.split(/\r?\n/)) {
-        appendLog(entry, line);
-        const match = line.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-        if (match && !entry.url) {
-          entry.url = match[0];
-          entry.status = 'live';
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            await pushCanvasState();
-            resolve(entry);
-          } else {
-            await pushCanvasState();
-          }
+    const onLine = async (line) => {
+      appendLog(entry, line);
+      const match = String(line).match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      if (match && !entry.url) {
+        entry.url = match[0];
+        entry.status = 'live';
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          await pushCanvasState();
+          resolve(entry);
+        } else {
+          await pushCanvasState();
         }
       }
     };
 
-    child.stdout.on('data', onLine);
-    child.stderr.on('data', onLine);
+    entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    entry.rlOut.on('line', onLine);
+    entry.rlErr.on('line', onLine);
     child.on('error', (err) => {
       clearTimeout(timer);
       tunnels.delete(port);
@@ -216,27 +224,27 @@ function startTailscale(port, label, session) {
       }
     }, 8000);
 
-    const onLine = async (raw) => {
-      for (const line of String(raw).split(/\r?\n/)) {
-        appendLog(entry, line);
-        const match = line.match(/https:\/\/[a-z0-9.-]+\.ts\.net[^\s]*/i);
-        if (match && !entry.url) {
-          entry.url = match[0];
-          entry.status = 'live';
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            await pushCanvasState();
-            resolve(entry);
-          } else {
-            await pushCanvasState();
-          }
+    const onLine = async (line) => {
+      appendLog(entry, line);
+      const match = String(line).match(/https:\/\/[a-z0-9.-]+\.ts\.net[^\s]*/i);
+      if (match && !entry.url) {
+        entry.url = match[0];
+        entry.status = 'live';
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          await pushCanvasState();
+          resolve(entry);
+        } else {
+          await pushCanvasState();
         }
       }
     };
 
-    child.stdout.on('data', onLine);
-    child.stderr.on('data', onLine);
+    entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    entry.rlOut.on('line', onLine);
+    entry.rlErr.on('line', onLine);
     child.on('error', (err) => {
       clearTimeout(timer);
       tunnels.delete(port);
@@ -381,7 +389,7 @@ rl.on('line', async (line) => {
     } else if (frame.method === 'plugin.shutdown') {
       stopAllTunnels();
       reply({ ok: true });
-      process.exit(0);
+      setTimeout(() => process.exit(0), 30);
     } else {
       fail(new Error(`Unsupported RPC: ${frame.method}`));
     }

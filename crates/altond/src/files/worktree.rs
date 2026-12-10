@@ -4,7 +4,10 @@ use alton_proto::Base;
 use anyhow::{Context, Result, bail};
 
 use super::{
-    branch::{Branch, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, is_clean, succeeds, trunk, trunk_base},
+    branch::{
+        Branch, can_force_remove_landed_worktree, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, succeeds,
+        trunk, trunk_base,
+    },
     git, hooks, out, word,
 };
 
@@ -165,7 +168,7 @@ impl Worktree {
         let initialized = hooks::copy_included(&self.origin, &self.at)
             .and_then(|()| hooks::run_setup(&self.origin, &self.at, &self.branch));
         if initialized.is_err() {
-            let _ = out(git(&self.origin).args(["worktree", "remove", "--force", &self.at.to_string_lossy()]));
+            let _ = out(git(&self.origin).args(["worktree", "remove", "--force", "--", &self.at.to_string_lossy()]));
             if let Some(parent) = self.at.parent() {
                 let _ = std::fs::remove_dir(parent);
             }
@@ -201,9 +204,9 @@ impl Worktree {
             return false;
         }
         let at = self.at.to_string_lossy();
-        let mut removed = out(git(&self.origin).args(["worktree", "remove", &at]));
-        if removed.is_err() && landed && is_clean(&self.at) {
-            removed = out(git(&self.origin).args(["worktree", "remove", "--force", &at]));
+        let mut removed = out(git(&self.origin).args(["worktree", "remove", "--", &at]));
+        if removed.is_err() && landed && can_force_remove_landed_worktree(&self.at) {
+            removed = out(git(&self.origin).args(["worktree", "remove", "--force", "--", &at]));
         }
         match removed {
             Ok(_) => {
@@ -774,6 +777,9 @@ mod tests {
         std::fs::write(wt.at.join("tracked.txt"), "modified\n").unwrap();
         assert!(!wt.remove_settled(true), "modified tracked file still blocks removal even when landed");
         std::fs::write(wt.at.join("tracked.txt"), "hello\n").unwrap();
+        std::fs::write(wt.at.join("unfinished.rs"), "pub fn draft() {}\n").unwrap();
+        assert!(!wt.remove_settled(true), "untracked non-ignored user file blocks removal even when landed");
+        std::fs::remove_file(wt.at.join("unfinished.rs")).unwrap();
         assert!(wt.remove_settled(true), "landed worktree with only untracked build files is removed");
         assert!(!wt.at.exists());
 

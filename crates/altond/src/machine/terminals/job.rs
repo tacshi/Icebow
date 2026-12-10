@@ -53,6 +53,10 @@ mod windows {
                 TerminateJobObject(self.0, 1);
             }
         }
+
+        pub(crate) fn end_after_reap(&self) {
+            self.end();
+        }
     }
 
     impl Drop for Tree {
@@ -68,24 +72,35 @@ mod windows {
 pub(crate) use windows::Tree;
 
 #[cfg(unix)]
-pub(crate) struct Tree(i32);
+pub(crate) struct Tree(std::sync::atomic::AtomicI32);
 
 #[cfg(unix)]
 impl Tree {
     pub(crate) fn of(process: Option<u32>) -> Option<Tree> {
-        process.and_then(|p| i32::try_from(p).ok()).filter(|&p| p > 1).map(Tree)
+        process
+            .and_then(|p| i32::try_from(p).ok())
+            .filter(|&p| p > 1)
+            .map(|p| Tree(std::sync::atomic::AtomicI32::new(p)))
     }
 
     pub(crate) fn end(&self) {
+        let pid = self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
+        if pid <= 1 {
+            return;
+        }
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         const SIGHUP: i32 = 1;
         const SIGKILL: i32 = 9;
         unsafe {
-            let _ = kill(-self.0, SIGHUP);
-            let _ = kill(-self.0, SIGKILL);
+            let _ = kill(-pid, SIGHUP);
+            let _ = kill(-pid, SIGKILL);
         }
+    }
+
+    pub(crate) fn end_after_reap(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -99,4 +114,6 @@ impl Tree {
     }
 
     pub(crate) fn end(&self) {}
+
+    pub(crate) fn end_after_reap(&self) {}
 }

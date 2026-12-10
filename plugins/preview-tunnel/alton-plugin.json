@@ -7,7 +7,7 @@
   "tier": "subprocess",
   "runtime": {
     "command": ["node", "server.mjs"],
-    "persistent": false
+    "persistent": true
   },
   "inject": ["canvas", "tools", "storage"],
   "permissions": {

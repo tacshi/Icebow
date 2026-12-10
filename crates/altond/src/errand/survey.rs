@@ -127,7 +127,7 @@ fn described(
 }
 
 fn here(host: &Host) -> Described {
-    let settings = host.settings();
+    let settings = host.settings_for(crate::host::Screen::Elsewhere);
     let (sessions, projects) = match host.snapshot() {
         Ok(Event::Snapshot { sessions, projects, .. }) => (sessions, projects),
         _ => (Vec::new(), Vec::new()),

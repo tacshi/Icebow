@@ -1,4 +1,12 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use alton_client::{Client, Link, Update};
 use alton_proto::{
@@ -35,9 +43,14 @@ pub(super) struct JobEntry {
     pub session: SessionId,
     pub now: watch::Sender<RemoteJob>,
     pub cancel: Notify,
+    pub cancelled: AtomicBool,
 }
 
 impl JobEntry {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
     fn stands(&self, state: ErrandState, says: impl Into<String>) {
         let says = says.into();
         self.now.send_modify(|job| {
@@ -95,15 +108,34 @@ fn approval_request(id: &str, place: &Place, computer: &str, asked: &AskedJob) -
 }
 
 async fn allowed(host: &Host, entry: &JobEntry, place: &Place, computer: &str, asked: &AskedJob) -> Result<(), String> {
+    if entry.is_cancelled() {
+        return Err(format!("The job was stopped before asking to run on {computer}."));
+    }
     let rule = rule_of(place);
     if host.unasked(&rule) {
         return Ok(());
     }
     let id = entry.now.borrow().id.clone();
-    let answered = host
-        .raise(&entry.session, approval_request(&id, place, computer, asked))
+    let req = approval_request(&id, place, computer, asked);
+    let req_id = req.id.clone();
+    struct PendingJobApproval<'a>(&'a Host, &'a SessionId, String);
+    impl Drop for PendingJobApproval<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.expire_approval(self.1, &self.2);
+        }
+    }
+    let _guard = PendingJobApproval(host, &entry.session, req_id);
+    let mut answered = host
+        .raise(&entry.session, req)
         .map_err(|why| format!("The person could not be asked, so nothing was run on {computer}: {why}"))?;
-    match answered.await.as_deref() {
+    let outcome = tokio::select! {
+        biased;
+        () = entry.cancel.notified() => {
+            return Err(format!("The job was stopped before running on {computer}."));
+        }
+        res = &mut answered => res,
+    };
+    match outcome.as_deref() {
         Ok(YES) => Ok(()),
         Ok(ALWAYS) => {
             let _ = host.set_unasked(&rule, true);
@@ -183,6 +215,12 @@ async fn wait_started(computer: &str, updates: &mut mpsc::UnboundedReceiver<Upda
         .unwrap_or_else(|_| Err(anyhow!("{computer} did not confirm that the job started.")))
 }
 
+async fn deliver_stop_job(there: &Client, job: &JobId) {
+    let asker = there.asker();
+    let call = Call::StopJob { job: job.clone() };
+    let _ = tokio::task::spawn_blocking(move || asker.ask(call, Duration::from_secs(3))).await;
+}
+
 async fn poll_until_done(
     host: &Host,
     entry: &JobEntry,
@@ -193,6 +231,14 @@ async fn poll_until_done(
     here: &mut broadcast::Receiver<Change>,
 ) -> Result<JobStatus> {
     loop {
+        if entry.is_cancelled() {
+            deliver_stop_job(there, job).await;
+            bail!("The job was stopped.");
+        }
+        if host.was_stopped(&entry.session) {
+            deliver_stop_job(there, job).await;
+            bail!("The job was stopped with the session that asked.");
+        }
         if !there.ask(Call::JobStatus { job: job.clone(), wait: POLL_WAIT }) {
             bail!("The connection to {computer} went.");
         }
@@ -202,7 +248,7 @@ async fn poll_until_done(
             tokio::select! {
                 biased;
                 () = entry.cancel.notified() => {
-                    let _ = there.ask(Call::StopJob { job: job.clone() });
+                    deliver_stop_job(there, job).await;
                     bail!("The job was stopped.");
                 }
                 change = here.recv() => {
@@ -212,7 +258,7 @@ async fn poll_until_done(
                         Err(RecvError::Closed) => bail!("This computer\u{2019}s host is stopping."),
                     };
                     if called_off {
-                        let _ = there.ask(Call::StopJob { job: job.clone() });
+                        deliver_stop_job(there, job).await;
                         bail!("The job was stopped with the session that asked.");
                     }
                 }
@@ -284,6 +330,9 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     }
 
     let mut here = host.listen();
+    if entry.is_cancelled() {
+        return failed(anyhow!("The job was stopped."));
+    }
     if host.was_stopped(&entry.session) {
         return entry.stands(
             ErrandState::Refused,
@@ -295,20 +344,37 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     let door = door_for(&host, &place);
     let (heard, mut updates) = mpsc::unbounded_channel();
     let there = Client::connect(door.clone(), move |update| drop(heard.send(update)));
-    if let Err(why) = connect_and_check(&computer, &mut updates).await {
+    let connect_outcome = tokio::select! {
+        biased;
+        () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
+        res = connect_and_check(&computer, &mut updates) => res,
+    };
+    if let Err(why) = connect_outcome {
         return failed(why);
+    }
+    if entry.is_cancelled() || host.was_stopped(&entry.session) {
+        return failed(anyhow!("The job was stopped."));
     }
 
     let job_errand_id = entry.now.borrow().id.clone();
     let sync = if asked.sync {
         entry.stands(ErrandState::Working, format!("Syncing repository to {computer}."));
-        match prepare_sync(&host, &entry.session, &door, &job_errand_id).await {
+        let sync_outcome = tokio::select! {
+            biased;
+            () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
+            res = prepare_sync(&host, &entry.session, &door, &job_errand_id) => res,
+        };
+        match sync_outcome {
             Ok(sync) => sync,
             Err(why) => return failed(why),
         }
     } else {
         JobSync::None
     };
+
+    if entry.is_cancelled() || host.was_stopped(&entry.session) {
+        return failed(anyhow!("The job was stopped."));
+    }
 
     host.step(&entry.session, &format!("Running on {computer}: {}", brief(&asked.command)));
     entry.stands(ErrandState::Working, format!("Running on {computer}: {}", brief(&asked.command)));
@@ -331,6 +397,10 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         Err(why) => return failed(why),
     };
     entry.now.send_modify(|r| r.job = Some(remote_job.clone()));
+    if entry.is_cancelled() || host.was_stopped(&entry.session) {
+        deliver_stop_job(&there, &remote_job).await;
+        return failed(anyhow!("The job was stopped."));
+    }
 
     let status = match poll_until_done(&host, &entry, &computer, &there, &remote_job, &mut updates, &mut here).await {
         Ok(status) => status,

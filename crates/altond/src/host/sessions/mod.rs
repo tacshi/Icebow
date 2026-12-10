@@ -189,6 +189,8 @@ pub(super) struct Sessions {
     /// Agents already tried in the current automatic failover chain for each session, so failover
     /// never loops back to an agent that just failed. Cleared when a turn completes normally.
     failover_tried: Mutex<HashMap<SessionId, HashSet<String>>>,
+    /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
+    approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
 }
 
 impl Sessions {
@@ -223,6 +225,7 @@ impl Sessions {
             worktrees: Mutex::new(()),
             waiting: Mutex::new(HashSet::new()),
             failover_tried: Mutex::new(HashMap::new()),
+            approved_preview_evals: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -517,6 +520,7 @@ impl Sessions {
                 };
                 let session = self.begin(text, &fallback, &projects, choice, hops, said.from.as_ref())?;
                 let branching = branching(said);
+                let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
                 let prepare = match branching {
                     Branching::Here => None,
                     Branching::New { .. } | Branching::PullRequest { .. } => {
@@ -529,7 +533,8 @@ impl Sessions {
                         None
                     }
                 };
-                if said.links.iter().any(|link| link.kind == alton_proto::GitHubKind::PullRequest) {
+                if carried_branching || said.links.iter().any(|link| link.kind == alton_proto::GitHubKind::PullRequest)
+                {
                     let _ = self.store().keep_carried(&session);
                 }
                 for link in &said.links {
@@ -1375,7 +1380,11 @@ impl Sessions {
                     Some((turn, did)) => {
                         let asked_any = matches!(
                             did,
-                            Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. } | Did::ContextUsage(_)
+                            Did::Asked(_)
+                                | Did::Allowed(_)
+                                | Did::ApprovedPreviewEval
+                                | Did::Rewound { .. }
+                                | Did::ContextUsage(_)
                         );
                         let current =
                             self.live().get(session).is_some_and(|live| live.id == id && (live.turn == turn || asked_any));
@@ -1485,7 +1494,10 @@ impl Sessions {
     }
 
     fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
-        let asked = matches!(did, Did::Asked(_) | Did::Allowed(_) | Did::Rewound { .. } | Did::ContextUsage(_));
+        let asked = matches!(
+            did,
+            Did::Asked(_) | Did::Allowed(_) | Did::ApprovedPreviewEval | Did::Rewound { .. } | Did::ContextUsage(_)
+        );
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return;
         }
@@ -1540,6 +1552,11 @@ impl Sessions {
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
+            Did::ApprovedPreviewEval => {
+                let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
+                *map.entry(session.clone()).or_insert(0) += 1;
+                Ok(())
+            }
             Did::Named(name) => self.store().name(session, &name).map(|named| {
                 if let Some(event) = named {
                     self.tell(Change::Shell(event));
@@ -1669,10 +1686,18 @@ impl Sessions {
             .and_then(|s| s.role)
             .is_some_and(|r| r.access == alton_proto::RoleAccess::ReadOnly);
         if !read_only {
+            let (attached_files, agent_session) = {
+                let store = self.store();
+                (store.attached(session).unwrap_or_default(), store.agent_session(session).ok().flatten())
+            };
             let user_home = crate::projects::home_dir();
-            roots.extend(super::results::extra_readable_roots(self.shared.home(), user_home.as_deref(), session));
-            roots.push(self.shared.home().join("attached"));
-            roots.push(std::env::temp_dir());
+            roots.extend(super::results::extra_readable_roots_scoped(
+                self.shared.home(),
+                user_home.as_deref(),
+                session,
+                agent_session.as_deref(),
+            ));
+            roots.extend(super::results::session_attached_roots(self.shared.home(), &attached_files));
         }
         roots
     }
@@ -1921,7 +1946,7 @@ impl Sessions {
             return self.record(session, Item::Proposal { text }, None);
         }
         let offered = request.choices.clone();
-        let answered = self.raise(session, request)?;
+        let answered = self.raise_plan(session, request)?;
         let (host, session) = (Arc::clone(self), session.clone());
         tokio::spawn(async move {
             let Ok(chose) = answered.await else { return };
@@ -1937,9 +1962,94 @@ impl Sessions {
         Ok(())
     }
 
+    pub(in crate::host) fn is_session_planning(&self, session: &SessionId) -> bool {
+        let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
+        let Ok(chosen) = self.chosen(session, &agent) else { return false };
+        chosen.iter().any(|(id, val)| id.eq_ignore_ascii_case("mode") && val.to_ascii_lowercase().contains("plan"))
+    }
+
+    pub(in crate::host) async fn ensure_preview_eval_approved(
+        self: &Arc<Self>,
+        session: &SessionId,
+        script: &str,
+    ) -> Result<()> {
+        {
+            let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(credits) = map.get_mut(session)
+                && *credits > 0
+            {
+                *credits -= 1;
+                if *credits == 0 {
+                    map.remove(session);
+                }
+                return Ok(());
+            }
+        }
+        static PREVIEW_EVAL_APPROVALS: AtomicU64 = AtomicU64::new(1);
+        let req_id = format!("pveval-{}", PREVIEW_EVAL_APPROVALS.fetch_add(1, Ordering::Relaxed));
+        let preview: String = script.trim().chars().take(600).collect();
+        let request = Request {
+            id: req_id.clone(),
+            title: "Run JavaScript in live preview?".into(),
+            what: Some(if preview.is_empty() { "(empty script)".into() } else { preview }),
+            choices: vec![
+                alton_proto::Choice { id: "allow".into(), name: "Allow".into(), kind: ChoiceKind::AllowOnce },
+                alton_proto::Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
+            ],
+            plan: None,
+            questions: Vec::new(),
+            details: Vec::new(),
+            errand: None,
+        };
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
+            fn drop(&mut self) {
+                if let Some(f) = self.0.take() {
+                    f();
+                }
+            }
+        }
+        let expire_id = req_id.clone();
+        let pending = OnDrop(Some(|| {
+            let _ = self.expire_approval(session, &expire_id);
+        }));
+        let mut answered = self.raise(session, request)?;
+        let choice = match tokio::time::timeout(Duration::from_secs(60), &mut answered).await {
+            Ok(Ok(choice)) => choice,
+            Ok(Err(_)) => bail!("Preview eval approval was cancelled."),
+            Err(_) => {
+                if self.expire_approval(session, &req_id)? {
+                    bail!("Preview eval approval expired after 60s.");
+                }
+                answered.await.context("Preview eval approval was cancelled.")?
+            }
+        };
+        drop(pending);
+        if choice != "allow" {
+            bail!("The person declined running JavaScript in the live preview.");
+        }
+        Ok(())
+    }
+
     pub(super) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         let (answer, answered) = oneshot::channel();
-        if !self.asking.put(session, request, Answer::Caller(CallerSink::Choice(answer)))? {
+        if !self.asking.put(
+            session,
+            request,
+            Answer::Caller { sink: CallerSink::Choice(answer), manages_release: false },
+        )? {
+            bail!("That session was stopped.")
+        }
+        Ok(answered)
+    }
+
+    fn raise_plan(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
+        let (answer, answered) = oneshot::channel();
+        if !self.asking.put(
+            session,
+            request,
+            Answer::Caller { sink: CallerSink::Choice(answer), manages_release: true },
+        )? {
             bail!("That session was stopped.")
         }
         Ok(answered)
@@ -1951,7 +2061,11 @@ impl Sessions {
         request: Request,
     ) -> Result<oneshot::Receiver<CallerAnswer>> {
         let (answer, answered) = oneshot::channel();
-        if !self.asking.put(session, request, Answer::Caller(CallerSink::WithOverrides(answer)))? {
+        if !self.asking.put(
+            session,
+            request,
+            Answer::Caller { sink: CallerSink::WithOverrides(answer), manages_release: false },
+        )? {
             bail!("That session was stopped.")
         }
         Ok(answered)
@@ -2026,9 +2140,9 @@ impl Sessions {
         for caller in answered.also {
             caller.send(CallerAnswer { choice: word.clone(), override_agent: None, override_chosen: Vec::new() });
         }
-        let caller_handled = matches!(answered.to, Answer::Caller(_));
+        let caller_manages_release = matches!(answered.to, Answer::Caller { manages_release: true, .. });
         match answered.to {
-            Answer::Caller(caller) => caller.send(caller_answer),
+            Answer::Caller { sink, .. } => sink.send(caller_answer),
             Answer::Agent => {
                 let ask = |request: &str| match given {
                     Given::Expired => unreachable!(),
@@ -2047,7 +2161,7 @@ impl Sessions {
                 }
             }
         }
-        if answered.rests && !caller_handled {
+        if answered.rests && !caller_manages_release {
             let _ = self.release(session);
         }
         Ok(())

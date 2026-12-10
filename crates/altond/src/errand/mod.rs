@@ -710,6 +710,9 @@ impl Errands {
         }
         let own = host.name();
         let place = place(own.as_deref(), host.computers(), &asked.computer)?;
+        if matches!(place, Place::Here) && asked.to.as_ref() == Some(session) {
+            bail!("message_session cannot target its own session; reply directly instead.");
+        }
         let computer = match &place {
             Place::Here => own.clone().unwrap_or_else(|| "this computer".to_owned()),
             Place::There(to) => to.name.clone(),
@@ -735,9 +738,7 @@ impl Errands {
         let entry = Arc::new(Entry { session: session.clone(), here, now: watch::channel(first).0 });
         {
             let mut all = self.lock();
-            if all.len() >= 128 {
-                all.retain(|_, existing| !over(existing.now.borrow().state));
-            }
+            evict_oldest_over(&mut all, 128, |existing| over(existing.now.borrow().state));
             all.insert(id.clone(), entry.clone());
         }
         let aim = Aim {
@@ -823,20 +824,22 @@ impl Errands {
             cut: false,
             files: Vec::new(),
         };
-        let entry =
-            Arc::new(job::JobEntry { session: session.clone(), now: watch::channel(first).0, cancel: Notify::new() });
+        let entry = Arc::new(job::JobEntry {
+            session: session.clone(),
+            now: watch::channel(first).0,
+            cancel: Notify::new(),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        });
         {
             let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
-            if jobs.len() >= 128 {
-                jobs.retain(|_, existing| !over(existing.now.borrow().state));
-            }
+            evict_oldest_over(&mut jobs, 128, |existing| over(existing.now.borrow().state));
             jobs.insert(id.clone(), entry.clone());
         }
         tokio::spawn(job::run(host.clone(), entry, place, computer, asked));
         Ok(id)
     }
 
-    pub(crate) async fn job_standing(&self, id: &str, wait: u64) -> Result<RemoteJob> {
+    pub(crate) async fn job_standing(&self, id: &str, wait: u64, caller: Option<&SessionId>) -> Result<RemoteJob> {
         let entry = self
             .jobs
             .lock()
@@ -844,10 +847,15 @@ impl Errands {
             .get(id)
             .cloned()
             .with_context(|| format!("There is no remote job {id} on this host."))?;
+        if let Some(caller) = caller
+            && entry.session != *caller
+        {
+            bail!("Remote job {id} belongs to another session.");
+        }
         Ok(job::wait_for(entry, wait).await)
     }
 
-    pub(crate) async fn stop_job(&self, id: &str) -> Result<RemoteJob> {
+    pub(crate) async fn stop_job(&self, id: &str, caller: Option<&SessionId>) -> Result<RemoteJob> {
         let entry = self
             .jobs
             .lock()
@@ -855,8 +863,33 @@ impl Errands {
             .get(id)
             .cloned()
             .with_context(|| format!("There is no remote job {id} on this host."))?;
-        entry.cancel.notify_one();
+        if let Some(caller) = caller
+            && entry.session != *caller
+        {
+            bail!("Remote job {id} belongs to another session.");
+        }
+        entry.cancelled.store(true, Ordering::Release);
+        entry.cancel.notify_waiters();
         Ok(job::wait_for(entry, 5).await)
+    }
+}
+
+fn evict_oldest_over<V>(map: &mut HashMap<String, V>, cap: usize, is_over: impl Fn(&V) -> bool) {
+    if map.len() < cap {
+        return;
+    }
+    let need_free = (map.len() + 1).saturating_sub(cap);
+    let mut finished: Vec<(u64, String)> = map
+        .iter()
+        .filter(|(_, v)| is_over(v))
+        .map(|(k, _)| {
+            let seq = k.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap_or(0);
+            (seq, k.clone())
+        })
+        .collect();
+    finished.sort_by_key(|(seq, _)| *seq);
+    for (_, key) in finished.into_iter().take(need_free) {
+        map.remove(&key);
     }
 }
 

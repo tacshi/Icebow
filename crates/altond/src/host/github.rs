@@ -370,25 +370,32 @@ impl GitHub {
         wait: u64,
     ) -> Result<String> {
         let folder = self.session_folder(session)?;
+        let repo = files::repo_slug(&folder);
+        let pr_ref = |number: u64| match &repo {
+            Some(slug) => format!("PR #{number} ({slug})"),
+            None => format!("PR #{number}"),
+        };
         let (title, what, allow_label) = match &approval {
             GitHubApproval::Merge { number, expected_head_sha, method, summary } => {
                 let short = expected_head_sha.get(..7).unwrap_or(expected_head_sha);
-                let title = format!("Merge PR #{number} ({})?", method.label());
+                let target = pr_ref(*number);
+                let title = format!("Merge {target} ({})?", method.label());
                 let detail = if summary.trim().is_empty() {
                     format!("Head commit {short}. Refuses if new commits land first.")
                 } else {
                     format!("{}\n\nHead commit {short}.", summary.trim())
                 };
-                (title, detail, format!("Merge PR #{number}"))
+                (title, detail, format!("Merge {target}"))
             }
             GitHubApproval::Review { number, expected_head_sha, verdict, body, summary } => {
                 let short = expected_head_sha.get(..7).unwrap_or(expected_head_sha);
+                let target = pr_ref(*number);
                 let verb = match verdict {
                     ReviewVerdict::Approve => "Approve",
                     ReviewVerdict::RequestChanges => "Request changes on",
                     ReviewVerdict::Comment => "Comment on",
                 };
-                let title = format!("{verb} PR #{number}?");
+                let title = format!("{verb} {target}?");
                 let preview = if !summary.trim().is_empty() {
                     summary.trim().to_owned()
                 } else {
@@ -399,7 +406,7 @@ impl GitHub {
                 } else {
                     format!("{preview}\n\nHead commit {short}.")
                 };
-                (title, detail, format!("{verb} PR #{number}"))
+                (title, detail, format!("{verb} {target}"))
             }
         };
         let id = format!("gh-{}", APPROVALS.fetch_add(1, Ordering::Relaxed));

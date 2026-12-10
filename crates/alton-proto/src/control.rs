@@ -20,6 +20,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Frame {
     Hello(Hello),
     Req {
@@ -743,9 +744,15 @@ pub enum Call {
         job: String,
         #[serde(default)]
         wait: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
     },
     #[serde(rename = "errands.job_stop")]
-    StopRemoteJob { job: String },
+    StopRemoteJob {
+        job: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+    },
     /// Starts an agentless job on this host (`jobs.start`).
     #[serde(rename = "jobs.start")]
     StartJob {

@@ -540,30 +540,46 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// The branch each session's worktree was last seen on, by the worktree's path.
-    pub(crate) fn worktree_branches(&self) -> Result<Vec<(String, String)>> {
+    /// The branch each session's worktree was last seen on, by `(session_id, created_ms, path, branch)`.
+    pub(crate) fn worktree_branches(&self) -> Result<Vec<(SessionId, u64, String, String)>> {
         let mut of = self.db.prepare(
-            "SELECT DISTINCT path, branch FROM session_projects WHERE origin IS NOT NULL AND branch IS NOT NULL",
+            "SELECT s.id, s.created_ms, sp.path, sp.branch
+             FROM session_projects sp
+             JOIN sessions s ON s.id = sp.session_id
+             WHERE sp.origin IS NOT NULL AND sp.branch IS NOT NULL",
         )?;
-        let kept = of.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let kept = of.query_map([], |row| {
+            Ok((
+                SessionId(format!("w{}", row.get::<_, i64>(0)?)),
+                row.get::<_, i64>(1)?.max(0) as u64,
+                row.get(2)?,
+                row.get(3)?,
+            ))
+        })?;
         Ok(kept.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Worktrees found on another branch than the one kept, switched or renamed in them: each keeps
-    /// the branch it is on now, and the sessions working in it are told again.
-    pub(crate) fn worktree_branches_switched(&mut self, switched: &[(String, String)]) -> Result<Vec<Event>> {
+    /// the branch it is on now (clearing `made` when switched onto a pre-existing user branch), and
+    /// the sessions working in it are told again.
+    pub(crate) fn worktree_branches_switched(
+        &mut self,
+        switched: &[(SessionId, String, String, bool)],
+    ) -> Result<Vec<Event>> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut sessions = Vec::new();
-        for (path, branch) in switched {
-            let mut of =
-                tx.prepare("SELECT DISTINCT session_id FROM session_projects WHERE path = ?1 AND origin IS NOT NULL")?;
-            let working = of.query_map([path], |row| row.get::<_, i64>(0))?;
-            sessions.extend(working.collect::<rusqlite::Result<Vec<_>>>()?);
-            drop(of);
-            tx.execute(
-                "UPDATE session_projects SET branch = ?2 WHERE path = ?1 AND origin IS NOT NULL",
-                params![path, branch],
+        for (session, path, branch, keep_made) in switched {
+            let id = row(session)?;
+            let updated = tx.execute(
+                "UPDATE session_projects
+                 SET branch = ?3,
+                     made = CASE WHEN made != 0 AND ?4 THEN 1 ELSE 0 END
+                 WHERE session_id = ?1 AND path = ?2 AND origin IS NOT NULL",
+                params![id, path, branch, *keep_made],
             )?;
+            if updated > 0 {
+                sessions.push(id);
+            }
         }
         sessions.sort_unstable();
         sessions.dedup();
@@ -810,7 +826,10 @@ impl Store {
             let turns: i64 = tx.query_row("SELECT turns FROM sessions WHERE id = ?1", [id], |row| row.get(0))?;
             if turns as u64 == begun.turn {
                 tx.execute(
-                    "UPDATE sessions SET state = 'stopped', says = ?2, updated_ms = ?3
+                    "UPDATE sessions
+                     SET state = 'stopped',
+                         says = ?2,
+                         updated_ms = ?3
                      WHERE id = ?1 AND state = 'running'",
                     params![id, why, now_ms()],
                 )?;

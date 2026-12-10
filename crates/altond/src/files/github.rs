@@ -115,6 +115,12 @@ async fn ask_json(folder: &Path, args: &[&str]) -> Result<Value> {
 
 /// Extracts `owner/repo` from a GitHub SSH or HTTPS remote URL.
 pub(crate) fn parse_github_slug(url: &str) -> Option<String> {
+    fn valid_part(part: &str) -> bool {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    }
     let url = url.trim().trim_end_matches('/');
     let rest = url
         .strip_prefix("git@github.com:")
@@ -128,7 +134,7 @@ pub(crate) fn parse_github_slug(url: &str) -> Option<String> {
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     let mut parts = rest.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
-    if owner.is_empty() || name.is_empty() || parts.next().is_some() {
+    if !valid_part(owner) || !valid_part(name) || parts.next().is_some() {
         return None;
     }
     Some(format!("{owner}/{name}"))
@@ -343,6 +349,7 @@ pub(crate) struct PrSnapshot {
 pub(crate) struct PrRemark {
     pub id: String,
     pub author: String,
+    pub author_is_bot: bool,
     pub author_association: Option<String>,
     pub body: String,
     pub path: Option<String>,
@@ -355,20 +362,22 @@ impl PrRemark {
     /// eligible to wake a local session unattended when `auto_wake` is enabled.
     pub(crate) fn trusted_for_auto_wake(&self) -> bool {
         let author = self.author.trim().to_ascii_lowercase();
-        let known_bot = matches!(
-            author.as_str(),
-            "coderabbitai"
-                | "coderabbitai[bot]"
-                | "copilot-pull-request-reviewer"
-                | "copilot-pull-request-reviewer[bot]"
-                | "github-actions"
-                | "github-actions[bot]"
-        );
+        let verified_bot = self.author_is_bot || author.ends_with("[bot]");
+        let known_bot = verified_bot
+            && matches!(
+                author.as_str(),
+                "coderabbitai"
+                    | "coderabbitai[bot]"
+                    | "copilot-pull-request-reviewer"
+                    | "copilot-pull-request-reviewer[bot]"
+                    | "github-actions"
+                    | "github-actions[bot]"
+            );
         if known_bot {
             return true;
         }
         match self.author_association.as_deref() {
-            None => true,
+            None => false,
             Some(assoc) => matches!(assoc, "OWNER" | "MEMBER" | "COLLABORATOR"),
         }
     }
@@ -448,11 +457,11 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 50) {
         nodes {
           id isResolved path line
-          comments(last: 1) { nodes { id body updatedAt authorAssociation author { login } } }
+          comments(last: 1) { nodes { id body updatedAt authorAssociation author { __typename login } } }
         }
       }
       comments(last: 20) {
-        nodes { id body updatedAt authorAssociation author { login } }
+        nodes { id body updatedAt authorAssociation author { __typename login } }
       }
     }
   }
@@ -781,9 +790,27 @@ pub(crate) async fn submit_review(
     } else if verdict != ReviewVerdict::Comment {
         bail!("Approving or requesting changes requires expected_head_sha.");
     }
+    let trimmed = body.trim();
+    if let Some(slug) = repo_slug(folder) {
+        let event = match verdict {
+            ReviewVerdict::Approve => "APPROVE",
+            ReviewVerdict::RequestChanges => "REQUEST_CHANGES",
+            ReviewVerdict::Comment => "COMMENT",
+        };
+        let mut payload = serde_json::json!({
+            "commit_id": live,
+            "event": event,
+        });
+        if !trimmed.is_empty() || verdict == ReviewVerdict::Comment {
+            payload["body"] = Value::String(trimmed.to_owned());
+        }
+        let encoded = serde_json::to_vec(&payload).context("Could not encode pull request review payload.")?;
+        let endpoint = format!("repos/{slug}/pulls/{number}/reviews");
+        run_gh_stdin(folder, &["api", "--method", "POST", &endpoint, "--input", "-"], &encoded, MUTATES_FOR).await?;
+        return Ok(live);
+    }
     let num = number.to_string();
     let mut args = vec!["pr", "review", &num, verdict.gh_flag()];
-    let trimmed = body.trim();
     if !trimmed.is_empty() {
         args.extend(["--body", trimmed]);
     }
@@ -1278,6 +1305,7 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
             Some(PrRemark {
                 id,
                 author: last["author"]["login"].as_str().unwrap_or_default().to_owned(),
+                author_is_bot: last["author"]["__typename"].as_str() == Some("Bot"),
                 author_association: last["authorAssociation"].as_str().map(str::to_owned),
                 body: last["body"].as_str().unwrap_or_default().to_owned(),
                 path: (!path.is_empty()).then_some(path),
@@ -1291,6 +1319,7 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
         remarks.push(PrRemark {
             id: id.to_owned(),
             author: node["author"]["login"].as_str().unwrap_or_default().to_owned(),
+            author_is_bot: node["author"]["__typename"].as_str() == Some("Bot"),
             author_association: node["authorAssociation"].as_str().map(str::to_owned),
             body: node["body"].as_str().unwrap_or_default().to_owned(),
             path: None,
@@ -1356,6 +1385,34 @@ mod tests {
         assert_eq!(parse_github_slug("https://github.com/ada/alton/").as_deref(), Some("ada/alton"));
         assert_eq!(parse_github_slug("ssh://git@github.com/ada/alton.git").as_deref(), Some("ada/alton"));
         assert_eq!(parse_github_slug("https://gitlab.com/ada/alton.git"), None);
+        assert_eq!(parse_github_slug("https://github.com/ada/alton?foo=bar"), None);
+        assert_eq!(parse_github_slug("https://github.com/../alton"), None);
+        assert_eq!(parse_github_slug("https://github.com/ada/.."), None);
+    }
+
+    #[test]
+    fn pr_remark_auto_wake_fails_closed_on_missing_association_and_unverified_bot_logins() {
+        let missing_assoc = PrRemark { author: "stranger".into(), author_association: None, ..Default::default() };
+        assert!(!missing_assoc.trusted_for_auto_wake());
+
+        let spoofed_bot = PrRemark {
+            author: "coderabbitai".into(),
+            author_is_bot: false,
+            author_association: Some("NONE".into()),
+            ..Default::default()
+        };
+        assert!(!spoofed_bot.trusted_for_auto_wake());
+
+        let verified_bot = PrRemark {
+            author: "coderabbitai".into(),
+            author_is_bot: true,
+            author_association: Some("NONE".into()),
+            ..Default::default()
+        };
+        assert!(verified_bot.trusted_for_auto_wake());
+
+        let member = PrRemark { author: "ada".into(), author_association: Some("MEMBER".into()), ..Default::default() };
+        assert!(member.trusted_for_auto_wake());
     }
 
     #[test]

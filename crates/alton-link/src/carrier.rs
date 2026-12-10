@@ -791,9 +791,10 @@ pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<E
 }
 
 /// Whether dialing a host with cached `relays` should fall back to n0 public relays + Pkarr/DNS
-/// when direct/cached addresses do not answer (true unless the host pinned a custom `Relays::Own`).
+/// when direct/cached addresses do not answer (only when `Relays::Public` is configured, so
+/// `Relays::Off`, `Relays::Tailscale`, and `Relays::Own` never contact public infrastructure).
 pub(crate) fn allows_public_fallback(relays: &Relays) -> bool {
-    !matches!(relays, Relays::Own(_))
+    matches!(relays, Relays::Public)
 }
 
 /// Alternate public relay URLs from `pool` that are not already present in `base`.
@@ -933,8 +934,8 @@ mod tests {
         );
         assert_eq!(addrs, vec!["172.24.0.1:55399", "192.168.1.88:55399", "127.0.0.1:55399"]);
         assert!(allows_public_fallback(&Relays::Public));
-        assert!(allows_public_fallback(&Relays::Tailscale));
-        assert!(allows_public_fallback(&Relays::Off));
+        assert!(!allows_public_fallback(&Relays::Tailscale));
+        assert!(!allows_public_fallback(&Relays::Off));
         assert!(!allows_public_fallback(&Relays::Own("https://relay.example.com".into())));
     }
 

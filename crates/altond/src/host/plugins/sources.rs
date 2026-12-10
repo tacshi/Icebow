@@ -77,31 +77,46 @@ pub(super) fn extract_source_refs(text: &str, known_prefixes: &BTreeSet<String>)
         }
     };
 
-    // 1. Scan `plugin://<prefix>/<id>` targets first.
-    let mut cursor = text;
-    while let Some(idx) = cursor.find("plugin://") {
-        let after = &cursor[idx + "plugin://".len()..];
-        let end = after
-            .bytes()
-            .position(|b| b.is_ascii_whitespace() || matches!(b, b')' | b'"' | b'\'' | b'>'))
-            .unwrap_or(after.len());
-        if let Some((prefix, id)) = after[..end].split_once('/') {
-            push(prefix, id);
-        }
-        cursor = &after[end..];
-    }
-
-    // 2. Scan bare `@<prefix>:<id>` tokens outside inline/fenced backticks.
+    // Scan `plugin://<prefix>/<id>` targets and bare `@<prefix>:<id>` tokens outside backtick code spans
+    // (supporting multi-backtick spans like ``code`` and ```fenced```).
     let bytes = text.as_bytes();
-    let mut in_code = false;
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'`' {
-            in_code = !in_code;
-            i += 1;
+            let mut ticks = 0;
+            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            i += ticks;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    let mut close_ticks = 0;
+                    while i + close_ticks < bytes.len() && bytes[i + close_ticks] == b'`' {
+                        close_ticks += 1;
+                    }
+                    i += close_ticks;
+                    if close_ticks == ticks {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
             continue;
         }
-        if !in_code && bytes[i] == b'@' {
+        if text[i..].starts_with("plugin://") {
+            let after = &text[i + "plugin://".len()..];
+            let end = after
+                .bytes()
+                .position(|b| b.is_ascii_whitespace() || matches!(b, b')' | b'"' | b'\'' | b'>'))
+                .unwrap_or(after.len());
+            if let Some((prefix, id)) = after[..end].split_once('/') {
+                push(prefix, id);
+            }
+            i += "plugin://".len() + end;
+            continue;
+        }
+        if bytes[i] == b'@' {
             let preceded_by_word = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
             if !preceded_by_word {
                 let rest = &text[i + 1..];

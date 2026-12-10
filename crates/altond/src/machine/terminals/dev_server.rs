@@ -25,37 +25,28 @@ pub(crate) fn detect_loopback_url(text: &str) -> Option<(u16, String)> {
     last
 }
 
+pub(crate) fn has_explicit_loopback_url(text: &str, want_port: u16) -> bool {
+    text.lines().any(|line| scan_explicit_urls(line).is_some_and(|(port, _)| port == want_port))
+}
+
 fn scan_explicit_urls(line: &str) -> Option<(u16, String)> {
     let lower = line.to_ascii_lowercase();
     let mut cursor = 0;
     let mut found: Option<(u16, String)> = None;
+    const SCHEME: &str = "http://";
     while cursor < lower.len() {
-        let rest = &lower[cursor..];
-        let next_http = rest.find("http://").map(|i| (i, "http://"));
-        let next_https = rest.find("https://").map(|i| (i, "https://"));
-        let (rel, scheme) = match (next_http, next_https) {
-            (Some(a), Some(b)) => {
-                if a.0 <= b.0 {
-                    a
-                } else {
-                    b
-                }
-            }
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => break,
+        let Some(rel) = lower[cursor..].find(SCHEME) else {
+            break;
         };
         let start = cursor + rel;
-        let after_scheme = start + scheme.len();
+        let after_scheme = start + SCHEME.len();
         let token_end = line[after_scheme..]
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
             .map_or(line.len(), |i| after_scheme + i);
-        let candidate = line[after_scheme..token_end].trim_end_matches(|c: char| {
-            matches!(c, '.' | ',' | ';' | ')' | ']' | '}' | '!' | '?')
-        });
+        let candidate = line[after_scheme..token_end].trim_end_matches(['.', ',', ';', ')', ']', '}', '!', '?']);
         if let Some((port, path)) = parse_loopback_authority_and_path(candidate) {
             let clean_path = if path == "/" { "" } else { path };
-            found = Some((port, format!("{scheme}localhost:{port}{clean_path}")));
+            found = Some((port, format!("http://localhost:{port}{clean_path}")));
         }
         cursor = token_end.max(after_scheme);
     }
@@ -84,16 +75,30 @@ fn strip_loopback_host(authority: &str) -> Option<&str> {
 
 fn scan_bare_port(line: &str) -> Option<(u16, String)> {
     let lower = line.to_ascii_lowercase();
+    if lower.contains("eaddrinuse")
+        || lower.contains("in use")
+        || lower.contains("address already")
+        || lower.contains("failed to bind")
+        || lower.contains("cannot bind")
+    {
+        return None;
+    }
     // Direct `localhost:PORT`, `127.0.0.1:PORT`, `0.0.0.0:PORT`, `[::1]:PORT`
     for prefix in ["localhost:", "127.0.0.1:", "0.0.0.0:", "[::1]:"] {
         let mut cursor = 0;
         while let Some(rel) = lower[cursor..].find(prefix) {
-            let digits_start = cursor + rel + prefix.len();
-            let digits: String = lower[digits_start..].chars().take_while(char::is_ascii_digit).collect();
-            if let Ok(port) = digits.parse::<u16>()
-                && port >= 1024
-            {
-                return Some((port, format!("http://localhost:{port}")));
+            let start = cursor + rel;
+            let digits_start = start + prefix.len();
+            let boundary_ok = start == 0
+                || (!lower.as_bytes()[start - 1].is_ascii_alphanumeric()
+                    && !matches!(lower.as_bytes()[start - 1], b'/' | b':' | b'@'));
+            if boundary_ok {
+                let digits: String = lower[digits_start..].chars().take_while(char::is_ascii_digit).collect();
+                if let Ok(port) = digits.parse::<u16>()
+                    && port >= 1024
+                {
+                    return Some((port, format!("http://localhost:{port}")));
+                }
             }
             cursor = digits_start;
         }
@@ -104,13 +109,22 @@ fn scan_bare_port(line: &str) -> Option<(u16, String)> {
         || lower.contains("started")
         || lower.contains("running")
         || lower.contains("ready");
-    if mentions_listen && let Some(at) = lower.find("port ") {
-        let after = lower[at + 5..].trim_start();
-        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(port) = digits.parse::<u16>()
-            && port >= 1024
-        {
-            return Some((port, format!("http://localhost:{port}")));
+    if mentions_listen {
+        let mut cursor = 0;
+        while let Some(rel) = lower[cursor..].find("port ") {
+            let at = cursor + rel;
+            let boundary_ok = at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphanumeric();
+            let after_port = at + 5;
+            if boundary_ok {
+                let after = lower[after_port..].trim_start();
+                let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+                if let Ok(port) = digits.parse::<u16>()
+                    && port >= 1024
+                {
+                    return Some((port, format!("http://localhost:{port}")));
+                }
+            }
+            cursor = after_port;
         }
     }
     None
@@ -152,7 +166,10 @@ Port 5173 is in use, trying another one...
     #[test]
     fn ignores_privileged_ports_and_external_hosts() {
         assert_eq!(detect_loopback_url("http://localhost:80/"), None);
+        assert_eq!(detect_loopback_url("https://localhost:5173/"), None);
         assert_eq!(detect_loopback_url("http://example.com:3000/"), None);
         assert_eq!(detect_loopback_url("compiled 42 modules in 1200ms"), None);
+        assert_eq!(detect_loopback_url("Generated report 2026 — server ready"), None);
+        assert_eq!(detect_loopback_url("Error: listen EADDRINUSE: address already in use 127.0.0.1:3000"), None);
     }
 }

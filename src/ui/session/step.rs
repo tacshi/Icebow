@@ -740,7 +740,7 @@ mod tests {
                 .child(step_row(
                     || SharedString::from("Find state.sqlite path usage"),
                     move || Some(cmd_detail_stored.get()),
-                    || SharedString::default(),
+                    SharedString::default,
                     move || expanded.get(),
                     move || expanded.update(|open| *open = !*open),
                     move |_| {},
@@ -748,7 +748,7 @@ mod tests {
                 .child(step_row(
                     || SharedString::from("Read crates/altond/src/store/tests.rs"),
                     move || Some(file_detail_stored.get()),
-                    || SharedString::default(),
+                    SharedString::default,
                     || false,
                     || {},
                     move |going| {

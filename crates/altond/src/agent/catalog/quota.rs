@@ -1010,7 +1010,7 @@ pub(crate) fn parse_antigravity_cli_usage(text: &str, now_ms: u64) -> Option<Age
     let value: Value = serde_json::from_str(trimmed).ok().or_else(|| {
         let start = trimmed.find('{')?;
         let end = trimmed.rfind('}')?;
-        serde_json::from_str(&trimmed[start..=end]).ok()
+        serde_json::from_str(trimmed.get(start..=end)?).ok()
     })?;
 
     if value.get("status").and_then(Value::as_str) != Some("SUCCESS") {

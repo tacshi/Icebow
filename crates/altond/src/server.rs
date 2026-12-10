@@ -151,6 +151,9 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
     let errands = Arc::new(Errands::default());
     door.answer(move |read, write, peer_pid| {
         let plugin_peer = peer_pid.is_some_and(|pid| host.is_plugin_peer_pid(pid));
+        if plugin_peer {
+            return;
+        }
         let own = Connection {
             host: host.clone(),
             terminals: terminals.clone(),
@@ -328,7 +331,11 @@ impl Connection {
         let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
             .showing_screen(screen::shown())
             .running_jobs(true);
-        let Incoming::Hello(theirs) = Self::next(&mut self.read, &mut self.reader).await? else {
+        let hello_wait =
+            tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
+                .await
+                .map_err(|_| anyhow::anyhow!("timed out waiting for client hello"))??;
+        let Incoming::Hello(theirs) = hello_wait else {
             return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
         self.send(&Frame::Hello(ours.clone())).await?;
@@ -577,6 +584,7 @@ impl Connection {
                 | Call::PluginCardAction { .. }
                 | Call::PluginCall { .. }
                 | Call::PluginToolCall { .. }
+                | Call::CanvasShare { .. }
                 | Call::PreviewCommand { .. }
                 | Call::UninstallAgent { .. }
                 | Call::SignOutAgent { .. }
@@ -637,12 +645,17 @@ impl Connection {
                 host.reject_if_read_only_role(&session, "run_on_computer")?;
                 let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
                 let job = errands.ask_job(&host, &session, asked)?;
-                Ok(json!({ "remote_job": errands.job_standing(&job, wait).await? }))
+                Ok(json!({ "remote_job": errands.job_standing(&job, wait, Some(&session)).await? }))
             }
-            Call::AwaitRemoteJob { job, wait } => {
-                Ok(json!({ "remote_job": errands_only()?.job_standing(&job, wait).await? }))
+            Call::AwaitRemoteJob { job, wait, session } => {
+                Ok(json!({ "remote_job": errands_only()?.job_standing(&job, wait, session.as_ref()).await? }))
             }
-            Call::StopRemoteJob { job } => Ok(json!({ "remote_job": errands_only()?.stop_job(&job).await? })),
+            Call::StopRemoteJob { job, session } => {
+                if let Some(ref s) = session {
+                    host.reject_if_read_only_role(s, "remote_job")?;
+                }
+                Ok(json!({ "remote_job": errands_only()?.stop_job(&job, session.as_ref()).await? }))
+            }
             Call::Claim { session, what, why, wait } => {
                 let asking = errands_only()?.asking(&session);
                 Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
@@ -690,6 +703,12 @@ impl Connection {
                         self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
                     }
                 }
+                if self.watching.len() >= 128
+                    && !self.watching.contains_key(&session)
+                    && let Some(evict) = self.watching.keys().next().cloned()
+                {
+                    self.watching.remove(&evict);
+                }
                 self.watching.insert(session, last);
                 Ok(json!({ "seq": last }))
             }
@@ -707,6 +726,9 @@ impl Connection {
             }
             Call::Terminals {} => Ok(json!({ "terminals": self.terminals.list() })),
             Call::ReadTerminal { session, terminal, tail_lines } => {
+                if let Some(ref s) = session {
+                    self.host.reject_if_read_only_role(s, "read_terminal")?;
+                }
                 let told = self.terminals.read(session.as_ref(), terminal.as_ref(), tail_lines)?;
                 Ok(json!({ "told": told }))
             }
@@ -778,7 +800,7 @@ impl Connection {
     async fn pass_on(&mut self, change: Change) -> Result<()> {
         match change {
             Change::Settings => {
-                let settings = self.host.settings();
+                let settings = self.host.settings_for(self.screen());
                 self.send(&Frame::Settings(Box::new(settings))).await?;
             }
             Change::Shell(event) => {
@@ -794,6 +816,12 @@ impl Connection {
                         self.send(&timed.frame(session)).await?;
                     } else if timed.seq > heard {
                         let last = self.replay(&session, Some(heard)).await?;
+                        if self.watching.len() >= 128
+                            && !self.watching.contains_key(&session)
+                            && let Some(evict) = self.watching.keys().next().cloned()
+                        {
+                            self.watching.remove(&evict);
+                        }
                         self.watching.insert(session, last);
                     }
                 }

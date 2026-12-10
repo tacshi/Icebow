@@ -46,11 +46,14 @@ impl Ghostty {
         self.term.scrollback_rows().unwrap_or(0)
     }
 
-    fn forget_screen(&self, history_before: usize) {
+    fn forget_screen(&self, history_before: usize, cleared_history: bool) {
         let mut kept = self.kept.borrow_mut();
         kept.screen.clear();
         let history_now = self.scrolled_off();
-        if history_now < history_before || (self.max_scrollback > 0 && history_now >= self.max_scrollback) {
+        if cleared_history
+            || history_now < history_before
+            || (self.max_scrollback > 0 && history_now >= self.max_scrollback)
+        {
             kept.history.clear();
         }
     }
@@ -133,11 +136,41 @@ fn style_of(style: Style) -> TerminalStyle {
     drawn
 }
 
+/// Detects whether `bytes` contains `CSI 3 J` (clear scrollback) or `ESC c` (`RIS` full reset)
+/// so cached `kept.history` lines are invalidated even when new lines scroll off in the same chunk.
+fn contains_scrollback_clear(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            match bytes.get(i + 1) {
+                Some(b'c') => return true,
+                Some(b'[') => {
+                    let start = i + 2;
+                    let mut end = start;
+                    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b';') {
+                        end += 1;
+                    }
+                    if bytes.get(end) == Some(&b'J')
+                        && bytes[start..end].split(|&b| b == b';').any(|param| param == b"3")
+                    {
+                        return true;
+                    }
+                    i = end;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 impl TerminalEmulator for Ghostty {
     fn feed(&mut self, bytes: &[u8]) {
         let before = self.scrolled_off();
+        let cleared_history = contains_scrollback_clear(bytes);
         self.term.vt_write(bytes);
-        self.forget_screen(before);
+        self.forget_screen(before, cleared_history);
         for event in self.term.events() {
             match event {
                 Event::PtyWrite(reply) => self.events.push(TerminalEmulatorEvent::Reply(reply)),
@@ -273,5 +306,15 @@ mod tests {
         let mut emulator = Ghostty::new(TerminalSize::new(10, 2), 10).unwrap();
         emulator.feed(b"\x1b]0;build\x07\x07");
         assert_eq!(emulator.take_events(), [TerminalEmulatorEvent::Title("build".into()), TerminalEmulatorEvent::Bell]);
+    }
+
+    #[test]
+    fn csi_3j_clears_cached_scrollback_even_when_new_lines_scroll_in_same_chunk() {
+        let mut emulator = Ghostty::new(TerminalSize::new(10, 2), 100).unwrap();
+        emulator.feed(b"stale1\r\nstale2\r\nscreen1\r\nscreen2");
+        assert_eq!(texts(&emulator), ["stale1", "stale2", "screen1", "screen2"]);
+        // Clear screen + scrollback (`CSI 2 J` + `CSI 3 J` + `CSI H`) and immediately scroll 2 new lines in one feed.
+        emulator.feed(b"\x1b[2J\x1b[3J\x1b[Hfresh1\r\nfresh2\r\nfresh3\r\nfresh4");
+        assert_eq!(texts(&emulator), ["fresh1", "fresh2", "fresh3", "fresh4"]);
     }
 }

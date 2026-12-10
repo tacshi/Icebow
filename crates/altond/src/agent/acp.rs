@@ -678,8 +678,21 @@ fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)
 /// The agent's own "this once" to answer what it asks with, when the person need not be asked: a
 /// call of Alton's own tool, a command the person let it run without asking, or (when `routine`
 /// is true) a routine non-destructive git / GitHub PR workflow command.
-fn unasked<'a>(params: &'a Value, allowed: &Allowed, routine: bool) -> Option<&'a Value> {
-    if tool::auto_allow(&params["toolCall"]).is_none() && !allowed.lets(params, routine) {
+fn unasked<'a>(
+    params: &'a Value,
+    allowed: &Allowed,
+    routine: bool,
+    planning: bool,
+    roots: &[PathBuf],
+) -> Option<&'a Value> {
+    if planning {
+        tool::auto_allow_read_only(&params["toolCall"])?;
+        return shape::allow_once(params);
+    }
+    if tool::auto_allow(&params["toolCall"]).is_some() {
+        return shape::allow_once(params);
+    }
+    if guardian::is_hard_gated_or_disallowed(params, roots) || !allowed.lets(params, routine) {
         return None;
     }
     shape::allow_once(params)
@@ -718,9 +731,21 @@ struct Pending {
     /// Whether this request is a plan approval card (rejecting it cancels the turn normally so the
     /// session rests in plan mode).
     is_plan: bool,
+    /// Whether approving this request grants one `preview_act` `eval` invocation.
+    is_preview_eval: bool,
 }
 
 impl Pending {
+    fn allows_choice(&self, choice: &str) -> bool {
+        if choice == shape::ALLOW_WHILE_PLANNING {
+            return true;
+        }
+        if self.always.is_some() && choice == "alton-always" {
+            return true;
+        }
+        self.allows.as_ref().and_then(Value::as_str) == Some(choice)
+    }
+
     /// What the agent hears of the person's choice: the option itself, its own "this once" for
     /// Alton's "always", or the form skipped.
     fn chose(&self, choice: &str) -> Value {
@@ -1370,6 +1395,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 if let Some(session) = self.session.as_mut() {
                     let _ = session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await;
                 }
+                self.stopping = Some(tokio::time::Instant::now() + CANCEL_GRACE);
             }
             _ => {}
         }
@@ -1454,13 +1480,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return;
         }
         let Some(session) = self.session.as_mut() else { return };
-        if self.start.read_only
-            && let Some((mode, asks)) = shape::asking_mode(&self.options)
-        {
-            // A read-only role stays in a mode where the agent asks before it edits or runs
-            // anything, whatever was chosen for it, so every such step meets the read-only gate.
-            self.chosen.retain(|(option, _)| *option != mode);
-            self.chosen.push_front((mode, asks));
+        if self.start.read_only {
+            if let Some((mode, asks)) = shape::asking_mode(&self.options) {
+                // A read-only role stays in a mode where the agent asks before it edits or runs
+                // anything, whatever was chosen for it, so every such step meets the read-only gate.
+                self.chosen.retain(|(option, _)| *option != mode && !is_mode_option(&self.options, option));
+                self.chosen.push_front((mode, asks));
+            } else {
+                self.chosen.retain(|(option, _)| !is_mode_option(&self.options, option));
+            }
         }
         while let Some((option, value)) = self.chosen.pop_front() {
             if !wanted(&self.options, &option, &value) {
@@ -1712,7 +1740,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
             return wire(&mut self.session)?.send(cancelled).await;
         }
-        if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) {
+        let in_session_guess = !self.aside() && matches!(self.doing, Doing::Guessing { state: Guess::Asked(_), .. });
+        if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) || in_session_guess {
             let outcome = match shape::reject_once(params) {
                 Some(no) => json!({ "outcome": "selected", "optionId": no }),
                 None => json!({ "outcome": "cancelled" }),
@@ -1720,13 +1749,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(reply).await;
         }
+        if matches!(self.doing, Doing::Guessing { state: Guess::Waiting(_), .. }) {
+            self.doing = Doing::Idle;
+        }
         let enriched = self.tool_calls.enrich(params);
         let params = enriched.as_ref();
+        let mut roots = self.start.folders.clone();
+        roots.push(self.start.outbox.clone());
+        roots.push(self.start.inbox.clone());
+        roots.push(self.start.attached.clone());
         if self.start.read_only {
-            let mut roots = self.start.folders.clone();
-            roots.push(self.start.outbox.clone());
-            roots.push(self.start.inbox.clone());
-            roots.push(self.start.attached.clone());
             match guardian::review_read_only(params, &roots) {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
@@ -1758,21 +1790,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         let planning = shape::planning(&self.options).is_some();
+        let planning_safe = planning && guardian::review_while_planning(params, &roots);
         let auto_routine = !planning
             && (self.session.as_ref().is_some_and(|session| session.wire.dialect.auto_routine_git)
                 || always::asks_once_only(params));
-        let allowed = unasked(params, &self.allowed, auto_routine)
-            .or_else(|| shape::allow_once(params).filter(|_| planning && self.allowed_while_planning));
+        let allowed = unasked(params, &self.allowed, auto_routine, planning, &roots)
+            .or_else(|| shape::allow_once(params).filter(|_| planning_safe && self.allowed_while_planning));
         if let Some(yes) = allowed {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(allowed).await;
         }
         if self.start.guardian && !planning {
-            let mut roots = self.start.folders.clone();
-            roots.push(self.start.outbox.clone());
-            roots.push(self.start.inbox.clone());
-            roots.push(self.start.attached.clone());
             match guardian::review(params, &roots, self.start.classifier.as_ref()).await {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
@@ -1798,30 +1827,38 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 guardian::Verdict::Ask => {}
             }
-        } else if !self.start.read_only && !planning {
-            let mut roots = self.start.folders.clone();
-            roots.push(self.start.outbox.clone());
-            roots.push(self.start.inbox.clone());
-            roots.push(self.start.attached.clone());
-            if let Some(yes) = auto_file_allow(params, &self.options, self.start.read_only, planning, &roots) {
-                let outcome = json!({ "outcome": "selected", "optionId": yes });
-                let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
-                return wire(&mut self.session)?.send(reply).await;
-            }
+        } else if !self.start.read_only
+            && !planning
+            && let Some(yes) = auto_file_allow(params, &self.options, self.start.read_only, planning, &roots)
+        {
+            let outcome = json!({ "outcome": "selected", "optionId": yes });
+            let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
+            return wire(&mut self.session)?.send(reply).await;
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);
-        // While it plans, one tap allows all it asks until it is done planning; else a command
-        // line it asks about can be allowed from then on.
+        // While it plans, one tap allows read-only exploration until it is done planning; else a
+        // command line it asks about can be allowed from then on.
         let always = if planning {
-            request = shape::while_planning(request);
+            if planning_safe {
+                request = shape::while_planning(request);
+            }
             None
         } else {
             always::offer(params, &mut request)
         };
         let allows = shape::allow_once(params).cloned();
         let is_plan = request.plan.is_some();
-        self.pending.push(Pending { request: request.id.clone(), asked: id, form: None, always, allows, is_plan });
+        let is_preview_eval = tool::is_gated_preview_act_call(&params["toolCall"]);
+        self.pending.push(Pending {
+            request: request.id.clone(),
+            asked: id,
+            form: None,
+            always,
+            allows,
+            is_plan,
+            is_preview_eval,
+        });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -1836,7 +1873,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// Puts the questions the agent asks as a form to the person; a form Alton cannot show is
     /// declined, as if the person had skipped it.
     async fn elicited(&mut self, id: Value, params: &Value, line: &str) -> Result<()> {
-        if self.is_other_session(params) {
+        if self.is_other_session(params)
+            || matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. } | Doing::Guessing { .. })
+        {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
             return wire(&mut self.session)?.send(declined).await;
         }
@@ -1852,6 +1891,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             always: None,
             allows: None,
             is_plan: false,
+            is_preview_eval: false,
         });
         (self.did)(self.last, Did::Asked(request));
         Ok(())
@@ -2115,6 +2155,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.ask_aside(guess_id).await;
             }
             Doing::Guessing { turn, state: Guess::Asked(asked), seen } if *asked == id => {
+                self.stopping = None;
                 let Ok(ended) = result else {
                     if aside && let Some(session) = self.session.as_mut() {
                         session.guesser = None;
@@ -2316,6 +2357,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 let pending = self.pending.iter().find(|pending| pending.request == request);
                 if pending.is_some_and(|pending| pending.is_plan) {
                     self.plan_answered = true;
+                }
+                if pending.is_some_and(|pending| pending.is_preview_eval && pending.allows_choice(&choice)) {
+                    (self.did)(self.last, Did::ApprovedPreviewEval);
                 }
                 let offered = pending.and_then(|pending| pending.always.as_ref());
                 if let Some(allowed) = offered.and_then(|offered| self.allowed.chose(offered, &choice)) {
@@ -2852,9 +2896,9 @@ mod tests {
             "toolCall": { "toolCallId": "call_claim_1", "title": "MCP Tool claim", "kind": "other" },
             "options": options
         });
-        assert_eq!(unasked(&alton_perm, &allowed, false), None, "raw minimal payload lacks server proof");
+        assert_eq!(unasked(&alton_perm, &allowed, false, false, &[]), None, "raw minimal payload lacks server proof");
         let enriched = tracked.enrich(&alton_perm);
-        assert_eq!(unasked(&enriched, &allowed, false), Some(&json!("allow")));
+        assert_eq!(unasked(&enriched, &allowed, false, false, &[]), Some(&json!("allow")));
 
         // Another MCP server's `claim` tool still prompts.
         let other_perm = json!({
@@ -2862,7 +2906,7 @@ mod tests {
             "options": options
         });
         let enriched_other = tracked.enrich(&other_perm);
-        assert_eq!(unasked(&enriched_other, &allowed, false), None);
+        assert_eq!(unasked(&enriched_other, &allowed, false, false, &[]), None);
 
         // Completing a tool call prunes it from the tracker.
         tracked.record(&json!({
@@ -2871,6 +2915,6 @@ mod tests {
             "status": "completed"
         }));
         let after_done = tracked.enrich(&alton_perm);
-        assert_eq!(unasked(&after_done, &allowed, false), None);
+        assert_eq!(unasked(&after_done, &allowed, false, false, &[]), None);
     }
 }

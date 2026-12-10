@@ -37,6 +37,11 @@ pub fn try_encode(message: &Value) -> Result<Vec<u8>, FrameError> {
 
 pub fn encode(message: &Value) -> Vec<u8> {
     let body = message.to_string().into_bytes();
+    debug_assert!(
+        body.len() <= MAX_FRAME,
+        "encoded frame ({} bytes) exceeds MAX_FRAME ({MAX_FRAME} bytes); use try_encode for variable-size payloads",
+        body.len()
+    );
     let len = u32::try_from(body.len()).unwrap_or(u32::MAX);
     frame_bytes(len, &body)
 }

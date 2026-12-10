@@ -128,8 +128,12 @@ mod system {
         unsafe {
             let manager: Retained<AnyObject> = msg_send![manager_cls, defaultManager];
             let attrs: Retained<AnyObject> = msg_send![dict_cls, dictionaryWithObject: &*prot_val, forKey: &*prot_key];
-            let err: *mut AnyObject = std::ptr::null_mut();
-            let _: bool = msg_send![&*manager, setAttributes: &*attrs, ofItemAtPath: &*path_str, error: &err];
+            let mut err: *mut AnyObject = std::ptr::null_mut();
+            let ok: objc2::runtime::Bool =
+                msg_send![&*manager, setAttributes: &*attrs, ofItemAtPath: &*path_str, error: &mut err];
+            if !ok.as_bool() {
+                log::warn!("notices: could not set file protection on {}", path.display());
+            }
         }
     }
 

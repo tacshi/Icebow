@@ -634,6 +634,7 @@ fn profile_cmd(args: &[String]) -> Result<String, String> {
             let mut file = altond::profiles::load(&home).map_err(|e| format!("{e:#}"))?;
             file.profiles.insert(id.clone(), profile);
             altond::profiles::save(&home, &file).map_err(|e| format!("{e:#}"))?;
+            let _ = alton_client::ask_once(&home, Call::ProbeAgents {});
             Ok(format!("Saved profile `{id}` in {}.", altond::profiles::path(&home).display()))
         }
         [sub, id] if sub == "rm" => {
@@ -642,6 +643,7 @@ fn profile_cmd(args: &[String]) -> Result<String, String> {
                 return Err(format!("No profile called `{id}`."));
             }
             altond::profiles::save(&home, &file).map_err(|e| format!("{e:#}"))?;
+            let _ = alton_client::ask_once(&home, Call::ProbeAgents {});
             Ok(format!("Removed profile `{id}`."))
         }
         _ => Err("usage: altond profile <ls [--json] | set <id> ... | rm <id>>".into()),
@@ -776,15 +778,28 @@ fn role_cmd(args: &[String]) -> Result<String, String> {
         }
         [sub, rest @ ..] if sub == "set" => {
             let (handle, spec) = parse_role_set(rest)?;
-            altond::roles::upsert(&home, &handle, spec).map_err(|e| format!("{e:#}"))?;
+            if alton_client::ask_once(&home, Call::SaveRole { handle: handle.clone(), role: Some(spec.clone()) })
+                .is_err()
+            {
+                altond::roles::upsert(&home, &handle, spec).map_err(|e| format!("{e:#}"))?;
+            }
             Ok(format!("Saved role `@{handle}` in {}.", altond::roles::path(&home).display()))
         }
         [sub, handle] if sub == "rm" => {
-            altond::roles::remove(&home, handle).map_err(|e| format!("{e:#}"))?;
+            let trimmed = handle.trim().to_ascii_lowercase();
+            let exists = altond::roles::load(&home).is_ok_and(|f| f.roles.contains_key(&trimmed));
+            if !exists {
+                return Err(format!("No role called `@{trimmed}`."));
+            }
+            if alton_client::ask_once(&home, Call::SaveRole { handle: trimmed.clone(), role: None }).is_err() {
+                altond::roles::remove(&home, &trimmed).map_err(|e| format!("{e:#}"))?;
+            }
             Ok(format!("Removed role `@{handle}`."))
         }
         [sub] if sub == "restore" => {
-            altond::roles::restore_defaults(&home).map_err(|e| format!("{e:#}"))?;
+            if alton_client::ask_once(&home, Call::RestoreDefaultRoles {}).is_err() {
+                altond::roles::restore_defaults(&home).map_err(|e| format!("{e:#}"))?;
+            }
             Ok(format!("Restored built-in roles in {}.", altond::roles::path(&home).display()))
         }
         _ => Err("usage: altond role <ls [--json] | set <handle> ... | rm <handle> | restore>".into()),

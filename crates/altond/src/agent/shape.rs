@@ -1392,6 +1392,9 @@ pub(super) fn reject_once(params: &Value) -> Option<&Value> {
 /// What the agent asks while it plans, with Alton's choice to allow all it asks until it is done
 /// planning after its own "allow", when it offers no "always" of its own.
 pub(super) fn while_planning(mut request: Request) -> Request {
+    if request.plan.is_some() {
+        return request;
+    }
     let always = request.choices.iter().any(|choice| choice.kind == ChoiceKind::AllowAlways);
     let once = request.choices.iter().position(|choice| choice.kind == ChoiceKind::AllowOnce);
     if let Some(once) = once.filter(|_| !always) {
@@ -1407,20 +1410,23 @@ pub(super) fn while_planning(mut request: Request) -> Request {
 
 /// The option through which the agent plans, while it is set to plan: as Antigravity's mode is.
 pub(super) fn planning(options: &[AgentOption]) -> Option<&AgentOption> {
+    let flat = |value: &str| value.to_lowercase().replace(['-', '_', ' '], "");
     let plans = |value: &str| value.to_lowercase().contains("plan");
-    options
-        .iter()
-        .find(|option| plans(&option.current) && option.choices.iter().any(|choice| choice.value == option.current))
+    options.iter().find(|option| {
+        (option.id == "mode" || flat(&option.category) == "mode")
+            && plans(&option.current)
+            && option.choices.iter().any(|choice| choice.value == option.current)
+    })
 }
 
 /// The agent's mode option and the value of it in which the agent asks before it edits or runs
-/// anything, for a read-only role: Codex's read-only, else the agent's default mode (Claude Code's,
-/// as against accept-edits or bypass). None when the agent offers no such mode.
+/// anything, for a read-only role: Codex's read-only, else the agent's default/ask/manual/plan mode
+/// (as against accept-edits or bypass). None when the agent offers no such mode.
 pub(super) fn asking_mode(options: &[AgentOption]) -> Option<(String, String)> {
     let flat = |value: &str| value.to_lowercase().replace(['-', '_', ' '], "");
     let modes = options.iter().find(|option| option.id == "mode" || flat(&option.category) == "mode")?;
     let pick = |wanted: &str| modes.choices.iter().find(|choice| flat(&choice.value) == wanted);
-    let asks = pick("readonly").or_else(|| pick("default"))?;
+    let asks = pick("readonly").or_else(|| pick("default")).or_else(|| pick("ask")).or_else(|| pick("manual"))?;
     Some((modes.id.clone(), asks.value.clone()))
 }
 

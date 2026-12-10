@@ -233,7 +233,9 @@ fn read(id: &str, said: &str) -> Option<Account> {
 /// refreshed from Anthropic's profile API. When both match the same account, prefer the fresher
 /// profile tier.
 fn claude(said: &str) -> Option<Account> {
-    let json = &said[said.find('{')?..=said.rfind('}')?];
+    let start = said.find('{')?;
+    let end = said.rfind('}')?;
+    let json = said.get(start..=end)?;
     let told: Value = serde_json::from_str(json).ok()?;
     let profile = (told["loggedIn"].as_bool() == Some(true) && told["authMethod"].as_str() == Some("claude.ai"))
         .then(|| claude_profile(told["configDirectory"].as_str()))

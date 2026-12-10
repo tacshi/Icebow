@@ -66,8 +66,8 @@ impl Sessions {
     ) -> Result<Value> {
         let producer = producer.trim();
         let id = id.trim();
-        if !alton_proto::valid_canvas_slug(producer) {
-            bail!("Canvas producer `{producer}` must use lowercase letters, digits, `-`, or `_`.");
+        if producer != alton_proto::CANVAS_PRODUCER_AGENT {
+            bail!("Session `canvas_open` must use producer `{}`.", alton_proto::CANVAS_PRODUCER_AGENT);
         }
         if !alton_proto::valid_canvas_slug(id) {
             bail!("Canvas id `{id}` must use lowercase letters, digits, `-`, or `_`.");
@@ -120,8 +120,11 @@ impl Sessions {
     ) -> Result<Value> {
         let producer = producer.trim();
         let id = id.trim();
-        if !alton_proto::valid_canvas_slug(producer) || !alton_proto::valid_canvas_slug(id) {
-            bail!("Canvas producer and id must use lowercase letters, digits, `-`, or `_`.");
+        if producer != alton_proto::CANVAS_PRODUCER_AGENT || !alton_proto::valid_canvas_slug(id) {
+            bail!(
+                "Session `canvas_update` requires producer `{}` and a valid canvas id.",
+                alton_proto::CANVAS_PRODUCER_AGENT
+            );
         }
         let scope = alton_proto::CanvasScope::session(session.clone());
         let canvas = self.store().update_canvas(&scope, producer, id, title, html, patches, state)?;
@@ -197,17 +200,16 @@ impl Sessions {
         let producer = producer.trim();
         let id = id.trim();
         let event = self.store().record_canvas_event(&scope, producer, id, action, &payload)?;
-        if producer == alton_proto::CANVAS_PRODUCER_AGENT {
-            if action == "send"
-                && let Some(session) = session
-            {
-                let text = match &payload {
-                    Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
-                    other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
-                };
-                let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
-            }
-        } else {
+        if action == "send"
+            && let Some(session) = session
+        {
+            let text = match &payload {
+                Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
+            };
+            let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
+        }
+        if producer != alton_proto::CANVAS_PRODUCER_AGENT {
             self.plugins.on_canvas_event(producer, scope, id.to_owned(), action.to_owned(), payload);
         }
         Ok(json!({ "event": event }))
@@ -241,7 +243,7 @@ impl Sessions {
         let producer = producer.trim();
         let id = id.trim();
         if !alton_proto::valid_canvas_slug(producer) || !alton_proto::valid_canvas_slug(id) {
-            bail!("Canvas producer and id must use lowercase letters, digits, `-`, or `_`.");
+            bail!("Invalid canvas producer or id.");
         }
         let scope = match session {
             Some(session) => alton_proto::CanvasScope::session(session.clone()),

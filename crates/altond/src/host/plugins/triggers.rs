@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 const DEFAULT_MIN_INTERVAL_SECS: u64 = 30;
+const MAX_INTERVAL_SECS: u64 = 365 * 86_400;
 const TICK_POLL: Duration = Duration::from_secs(1);
 
 pub(super) type BoxTickFuture = Pin<Box<dyn Future<Output = bool> + Send + 'static>>;
@@ -84,6 +85,9 @@ impl ScheduleSpec {
             (Some(secs), None) => {
                 if secs < min_secs {
                     bail!("Schedule `{}` interval `{secs}s` is below minimum `{min_secs}s`.", self.id);
+                }
+                if secs > MAX_INTERVAL_SECS {
+                    bail!("Schedule `{}` interval `{secs}s` exceeds maximum `{MAX_INTERVAL_SECS}s` (1 year).", self.id);
                 }
             }
             (None, Some(expr)) => {

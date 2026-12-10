@@ -294,11 +294,34 @@ pub fn gh_item_row(
         .child(chevron)
 }
 
+/// Returns `true` when `url` is a well-formed `https://` or `http://` external web URL safe to
+/// hand to the OS URL opener (`open_url`). Rejects `file://`, `javascript:`, custom app schemes,
+/// and control characters.
+pub fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    let rest = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.chars().any(char::is_whitespace)
+}
+
 /// The head of a pull request or an issue shown beside the list: its glyph, number and title,
 /// what it is of, and where it is on GitHub.
 pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: SharedString, url: String) -> View {
-    let shows = (!url.is_empty()).then(|| {
-        small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || drop(open_url(url.clone())))
+    let shows = is_safe_http_url(&url).then(|| {
+        small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || {
+            if is_safe_http_url(&url) {
+                drop(open_url(url.clone()));
+            }
+        })
     });
     let row = view()
         .w_full()
@@ -327,7 +350,7 @@ pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: Sh
 
 /// One CI check row inside the PR detail view.
 pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) -> impl IntoElement {
-    let has_url = !url.is_empty();
+    let has_url = is_safe_http_url(&url);
     let name_s = SharedString::from(name.clone());
     let state_s = SharedString::from(state.clone());
     let spoken = SharedString::from(format!("{name}: {state}"));
@@ -355,7 +378,7 @@ pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) 
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(move || {
-            if !url.is_empty() {
+            if is_safe_http_url(&url) {
                 drop(open_url(url.clone()));
             }
         })
@@ -584,9 +607,12 @@ pub fn gh_check_log_row(
             SharedString::from(format!("{name}: {state}. {verb}"))
         }
     };
-    let external = (!url.is_empty()).then(|| {
-        small_icon_button(Icon::External, || "Open check on GitHub".into())
-            .on_press(move || drop(open_url(url.clone())))
+    let external = is_safe_http_url(&url).then(|| {
+        small_icon_button(Icon::External, || "Open check on GitHub".into()).on_press(move || {
+            if is_safe_http_url(&url) {
+                drop(open_url(url.clone()));
+            }
+        })
     });
     let min_h = if tokens::fingers() { 44.0 } else { 32.0 };
     let trigger = nsh_base::button()

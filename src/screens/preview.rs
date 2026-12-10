@@ -713,12 +713,11 @@ pub(crate) fn resolve_bar_input(raw: &str, current_logical_url: &str) -> Option<
 /// when viewing a tunneled remote dev server.
 pub(crate) fn logical_from_nav(nav_url: &str, remote_port: Option<u16>, local_port: Option<u16>) -> Option<String> {
     let (port, rest) = parse_loopback_http_url(nav_url)?;
-    if let (Some(remote), Some(local)) = (remote_port, local_port)
-        && port == local
-    {
-        return Some(format!("http://localhost:{remote}{rest}"));
+    match (remote_port, local_port) {
+        (Some(remote), Some(local)) => (port == local).then(|| format!("http://localhost:{remote}{rest}")),
+        (None, None) => Some(format!("http://localhost:{port}{rest}")),
+        _ => None,
     }
-    Some(format!("http://localhost:{port}{rest}"))
 }
 
 /// Rewrites `value["url"]` in an inspector JSON payload back to the logical dev server URL when
@@ -791,26 +790,44 @@ fn eval_options() -> EvaluateOptions {
     opts
 }
 
-fn build_eval_script(command: &PreviewCommand) -> Option<String> {
-    match command {
-        PreviewCommand::Open { .. } => None,
+fn wrap_with_origin_guard(inner_expr: &str, pinned_local_port: Option<u16>) -> String {
+    let port_check = match pinned_local_port {
+        Some(lp) => format!("p === {lp}"),
+        None => "p >= 1024".to_owned(),
+    };
+    format!(
+        "(() => {{ \
+           const h = String(location.hostname || '').toLowerCase(); \
+           const p = Number(location.port || 0); \
+           const loop = h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'; \
+           if (location.protocol !== 'http:' || !loop || !({port_check})) {{ \
+             return {{ error: 'Refused: preview navigated away from allowed loopback origin.' }}; \
+           }} \
+           return {inner_expr}; \
+         }})()"
+    )
+}
+
+fn build_eval_script(command: &PreviewCommand, pinned_local_port: Option<u16>) -> Option<String> {
+    let inner = match command {
+        PreviewCommand::Open { .. } => return None,
         PreviewCommand::Inspect { selector, max_depth, include_styles } => {
             let opts = json!({
                 "selector": selector,
                 "maxDepth": max_depth,
                 "includeStyles": include_styles,
             });
-            Some(format!(
-                "window.__altonPreview ? window.__altonPreview.inspect({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }}",
+            format!(
+                "(window.__altonPreview ? window.__altonPreview.inspect({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
                 js_json(&opts)
-            ))
+            )
         }
         PreviewCommand::Console { level, clear } => {
             let opts = json!({ "level": level, "clear": clear });
-            Some(format!(
-                "window.__altonPreview ? window.__altonPreview.console({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }}",
+            format!(
+                "(window.__altonPreview ? window.__altonPreview.console({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
                 js_json(&opts)
-            ))
+            )
         }
         PreviewCommand::Act { kind, target, value, script } => {
             let kind_str = match kind {
@@ -828,12 +845,13 @@ fn build_eval_script(command: &PreviewCommand) -> Option<String> {
                 "value": value,
                 "script": script,
             });
-            Some(format!(
-                "window.__altonPreview ? window.__altonPreview.act({}) : Promise.resolve({{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
+            format!(
+                "(window.__altonPreview ? window.__altonPreview.act({}) : Promise.resolve({{ error: 'Inspector shim not initialized yet; reload the preview.' }}))",
                 js_json(&opts)
-            ))
+            )
         }
-    }
+    };
+    Some(wrap_with_origin_guard(&inner, pinned_local_port))
 }
 
 /// Live loopback dev preview surface hosted in the Right Stage.
@@ -1103,7 +1121,9 @@ impl Surface for PreviewSurface {
         let external_btn = small_icon_button(Icon::External, || SharedString::from("Open in system browser"))
             .test_id("preview-open-external")
             .on_press(move || {
-                if let Some(open) = desk.opened_preview() {
+                if let Some(open) = desk.opened_preview()
+                    && logical_from_nav(&open.load_url, open.remote_port, open.local_port).is_some()
+                {
                     drop(open_url(open.load_url));
                 }
             });
@@ -1219,10 +1239,22 @@ impl Surface for PreviewSurface {
                     continue;
                 }
                 let req_id = entry.request_id.clone();
+                let entry_session = entry.session.clone();
                 let cmd = entry.command.clone();
                 let current_open = open.clone();
                 untracked(|| {
-                    if !is_loopback_preview_url(&current_open.load_url) {
+                    if current_open.session.as_ref() != Some(&entry_session) {
+                        host.reply_preview(
+                            req_id,
+                            false,
+                            json!("Refused: live preview belongs to a different session."),
+                        );
+                        return;
+                    }
+                    if !is_loopback_preview_url(&current_open.load_url)
+                        || logical_from_nav(&current_open.load_url, current_open.remote_port, current_open.local_port)
+                            .is_none()
+                    {
                         host.reply_preview(req_id, false, json!("Refused: live preview is not on a loopback origin."));
                         return;
                     }
@@ -1231,7 +1263,7 @@ impl Surface for PreviewSurface {
                         web_ref.reload();
                         return;
                     }
-                    let Some(script) = build_eval_script(&cmd) else {
+                    let Some(script) = build_eval_script(&cmd, current_open.local_port) else {
                         host.reply_preview(req_id, false, json!("Unsupported preview command."));
                         return;
                     };
@@ -1303,11 +1335,22 @@ impl Surface for PreviewSurface {
                         .incognito(true)
                         .allow_navigation(["localhost", "127.0.0.1", "::1"])
                         .injected_java_script_before_content(INSPECTOR_SHIM)
-                        .on_load_start(move |_: &WebNavigation| {
+                        .on_load_start(move |nav: &WebNavigation| {
                             loading.set(true);
                             error_msg.set(None);
                             picking.set(false);
                             error_count.set(0);
+                            if !nav.url.is_empty()
+                                && nav.url != "about:blank"
+                                && let Some(open) = desk.opened_preview()
+                                && logical_from_nav(&nav.url, open.remote_port, open.local_port).is_none()
+                            {
+                                web_ref.stop_loading();
+                                loading.set(false);
+                                error_msg.set(Some("Blocked navigation outside the allowed preview origin.".to_owned()));
+                                desk.update_preview_navigation(open.logical_url, "about:blank".to_owned());
+                                target_url.set("about:blank".to_owned());
+                            }
                         })
                         .on_navigation_state_change(move |nav: &WebNavigation| {
                             loading.set(nav.loading);
@@ -1317,14 +1360,23 @@ impl Surface for PreviewSurface {
                                 page_title.set(nav.title.clone());
                             }
                             if !nav.url.is_empty()
+                                && nav.url != "about:blank"
                                 && let Some(open) = desk.opened_preview()
-                                && let Some(logical) = logical_from_nav(&nav.url, open.remote_port, open.local_port)
                             {
-                                if !bar_focused.get_untracked() {
-                                    bar_text.set(display_url_for_bar(&logical));
-                                }
-                                if logical != open.logical_url || nav.url != open.load_url {
-                                    desk.update_preview_navigation(logical, nav.url.clone());
+                                if let Some(logical) = logical_from_nav(&nav.url, open.remote_port, open.local_port) {
+                                    if !bar_focused.get_untracked() {
+                                        bar_text.set(display_url_for_bar(&logical));
+                                    }
+                                    if logical != open.logical_url || nav.url != open.load_url {
+                                        desk.update_preview_navigation(logical, nav.url.clone());
+                                    }
+                                } else {
+                                    web_ref.stop_loading();
+                                    loading.set(false);
+                                    error_msg
+                                        .set(Some("Blocked navigation outside the allowed preview origin.".to_owned()));
+                                    desk.update_preview_navigation(open.logical_url, "about:blank".to_owned());
+                                    target_url.set("about:blank".to_owned());
                                 }
                             }
                         })
@@ -1515,16 +1567,24 @@ mod tests {
     }
 
     #[test]
-    fn maps_tunneled_navigation_back_to_logical_url() {
+    fn maps_tunneled_navigation_back_to_logical_url_and_blocks_cross_port_escapes() {
         assert_eq!(
             logical_from_nav("http://127.0.0.1:54321/dashboard?x=1", Some(5173), Some(54321)),
             Some("http://localhost:5173/dashboard?x=1".into())
         );
+        // Tunneled remote preview MUST reject any navigation to another local port on the viewer!
+        assert_eq!(logical_from_nav("http://127.0.0.1:8080/admin", Some(5173), Some(54321)), None);
+        assert_eq!(logical_from_nav("http://localhost:5173/dashboard", Some(5173), Some(54321)), None);
         assert_eq!(
             logical_from_nav("http://localhost:3000/home", None, None),
             Some("http://localhost:3000/home".into())
         );
         assert_eq!(logical_from_nav("https://evil.example/", Some(5173), Some(54321)), None);
+
+        let tunneled_eval =
+            build_eval_script(&PreviewCommand::Console { level: None, clear: false }, Some(54321)).expect("script");
+        assert!(tunneled_eval.contains("location.protocol !== 'http:'"));
+        assert!(tunneled_eval.contains("p === 54321"));
     }
 
     #[test]

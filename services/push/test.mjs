@@ -12,7 +12,31 @@ const env = {
   APNS_KEY_ID: "KEY1234567",
   APNS_TEAM_ID: "TEAM123456",
 };
-const payload = { aps: { alert: { title: "Logo roundness", body: "Done" } }, host: "h1", session: "w1" };
+const payload = {
+  aps: {
+    alert: { title: "Logo roundness", body: "Done" },
+    "thread-id": "w1@h1",
+    "content-available": 1,
+    badge: 99,
+  },
+  opens: "session",
+  host: "h1",
+  session: "w1",
+  sealed: "c2VhbGVk",
+  extra_spoofed: "dropped",
+};
+const expectedDelivered = {
+  aps: {
+    alert: { title: "Alton", body: "A session has news." },
+    sound: "default",
+    "thread-id": "w1@h1",
+    "mutable-content": 1,
+  },
+  opens: "session",
+  host: "h1",
+  session: "w1",
+  sealed: "c2VhbGVk",
+};
 
 function post(body, path = "/v1/push", method = "POST") {
   const init = method === "POST" ? { method, body: JSON.stringify(body) } : { method };
@@ -35,7 +59,7 @@ test("a notice goes to the APNs server of its token's environment, signed with t
   assert.deepEqual(await answer.json(), { status: 200, gone: false });
   const [{ url, init }] = sent;
   assert.equal(url, `https://api.sandbox.push.apple.com/3/device/${token}`);
-  assert.deepEqual(JSON.parse(init.body), payload);
+  assert.deepEqual(JSON.parse(init.body), expectedDelivered);
   assert.equal(init.headers["apns-topic"], "app.capyvibe.alton");
   assert.equal(init.headers["apns-push-type"], "alert");
   assert.equal(init.headers["apns-collapse-id"], "w1@h1");
@@ -113,4 +137,29 @@ test("when PUSH_TOKEN is configured, requests must present a matching bearer tok
   });
   assert.equal((await service.fetch(ok, authed)).status, 200);
   assert.equal(sent.length, 1);
+});
+
+test("rotating APNS_KEY with identical PEM footer mints a fresh JWT immediately", async () => {
+  const pair2 = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pkcs8_2 = Buffer.from(await crypto.subtle.exportKey("pkcs8", pair2.privateKey)).toString("base64");
+  const rotatedEnv = {
+    ...env,
+    APNS_KEY: `-----BEGIN PRIVATE KEY-----\n${pkcs8_2}\n-----END PRIVATE KEY-----\n`,
+  };
+  const tokA = "cd".repeat(32);
+  const tokB = "ef".repeat(32);
+  const firstSent = apns(200);
+  await service.fetch(post({ token: tokA, sandbox: true, payload }), env);
+  const secondSent = apns(200);
+  await service.fetch(post({ token: tokB, sandbox: true, payload }), rotatedEnv);
+  assert.notEqual(secondSent[0].init.headers.authorization, firstSent[0].init.headers.authorization);
+  const [head, claims, sig] = secondSent[0].init.headers.authorization.replace(/^bearer /, "").split(".");
+  assert.ok(
+    await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      pair2.publicKey,
+      Buffer.from(sig, "base64url"),
+      new TextEncoder().encode(`${head}.${claims}`),
+    ),
+  );
 });

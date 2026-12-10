@@ -460,7 +460,7 @@ fn away(desk: Desk) -> SharedString {
 /// Pure link-status resolution for the unified multi-computer Sessions list header: empty whenever
 /// at least one paired computer is connected so an offline peer does not hijack the shared title.
 fn list_away_for(links: &[Link], start_failed: bool) -> &'static str {
-    if links.is_empty() || links.iter().any(|link| *link == Link::Connected) {
+    if links.is_empty() || links.contains(&Link::Connected) {
         return "";
     }
     if links.len() == 1 {
@@ -474,7 +474,7 @@ fn list_away_for(links: &[Link], start_failed: bool) -> &'static str {
             Link::Unreachable => "Out of reach",
         };
     }
-    if links.iter().any(|link| *link == Link::Connecting) {
+    if links.contains(&Link::Connecting) {
         return "Connecting\u{2026}";
     }
     "Out of reach"

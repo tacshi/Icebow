@@ -237,7 +237,14 @@
         const top = document.createElement('div');
         top.className = 'header';
         const left = document.createElement('div');
-        left.innerHTML = `<strong>${t.label || ('Port ' + t.port)}</strong> <span class="meta">127.0.0.1:${t.port} · ${t.provider} · ${t.status}</span>`;
+        const strong = document.createElement('strong');
+        strong.textContent = t.label || ('Port ' + t.port);
+        const meta = document.createElement('span');
+        meta.className = 'meta';
+        meta.textContent = `127.0.0.1:${t.port} · ${t.provider} · ${t.status}`;
+        left.appendChild(strong);
+        left.appendChild(document.createTextNode(' '));
+        left.appendChild(meta);
         const stopBtn = document.createElement('button');
         stopBtn.className = 'ghost';
         stopBtn.textContent = 'Stop';

@@ -5,6 +5,8 @@
 //! or `git log`. A line that does what its words alone do not tell, as one that builds a command
 //! as it runs or writes to a file, is asked about each time.
 
+use std::path::{Component, Path};
+
 use alton_proto::{Choice, ChoiceKind, Request};
 use serde_json::Value;
 
@@ -16,9 +18,29 @@ const ALWAYS: &str = "alton-always";
 /// Programs whose name does not tell what allowing them would allow: they run the commands they
 /// are given, change what the commands after them see, or are the shell's own words.
 const UNTOLD: &str = "sudo doas su env xargs eval exec command builtin nohup time timeout gtimeout nice ionice \
-    caffeinate watch parallel script trap source . sh bash zsh fish dash ksh csh tcsh osascript export set unset \
-    declare typeset local readonly alias unalias hash enable shopt setopt unsetopt emulate function coproc if elif \
-    then else for while until do case select";
+    caffeinate watch parallel script trap source . sh bash zsh fish dash ksh csh tcsh osascript pwsh powershell cmd \
+    export set unset declare typeset local readonly alias unalias hash enable shopt setopt unsetopt emulate function \
+    coproc if elif then else for while until do case select";
+
+/// Multiplexed CLIs whose bare 1-word prefix (when global flags precede the subcommand) would
+/// grant far more than the single subcommand the person saw.
+const MULTIPLEXED_PROGRAMS: &[&str] = &[
+    "git",
+    "gh",
+    "cargo",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "docker",
+    "podman",
+    "kubectl",
+    "terraform",
+    "tofu",
+    "wrangler",
+    "uv",
+    "go",
+];
 
 /// `gh` command groups whose second word names the actual action (as `gh pr create` vs `gh pr merge`),
 /// so allowing one action never silently allows a dangerous sibling like `gh pr merge`.
@@ -76,20 +98,25 @@ impl Allowed {
     /// Whether what the agent asks is a command line the person let it run without asking, or
     /// (when `routine` is true) a routine non-destructive git / GitHub PR workflow command.
     pub(super) fn lets(&self, params: &Value, routine: bool) -> bool {
-        let Some(commands) = command_line(params).and_then(commands) else { return false };
-        if commands.is_empty() {
+        let Some(parsed) = command_line(params).and_then(parse_line) else { return false };
+        if parsed.is_empty() {
+            return false;
+        }
+        if parsed.iter().any(|cmd| cmd.reads.iter().any(|r| is_unsafe_relative_or_rooted_arg(r))) {
             return false;
         }
         let by_user = |command: &Vec<String>| self.0.iter().any(|prefix| command.starts_with(prefix));
-        if commands.iter().all(by_user) {
+        if parsed.iter().all(|cmd| by_user(&cmd.words)) {
             return true;
         }
         if !routine {
             return false;
         }
-        let has_routine = commands.iter().any(|command| is_routine_git_or_gh(command));
+        let has_routine = parsed.iter().any(|cmd| is_routine_git_or_gh(&cmd.words));
         has_routine
-            && commands.iter().all(|command| by_user(command) || is_routine_git_or_gh(command) || is_cd(command))
+            && parsed
+                .iter()
+                .all(|cmd| by_user(&cmd.words) || is_routine_git_or_gh(&cmd.words) || is_safe_relative_cd(&cmd.words))
     }
 
     /// The person chose `choice` on the request `offered` was put on: when it was Alton's
@@ -144,10 +171,44 @@ pub(super) fn program_name(program: &str) -> &str {
     program.strip_suffix(".exe").or_else(|| program.strip_suffix(".EXE")).unwrap_or(program)
 }
 
+pub(super) fn base_program_lower(program: &str) -> String {
+    let stripped = program_name(program);
+    let base = stripped.rsplit(['/', '\\']).next().unwrap_or(stripped);
+    base.to_ascii_lowercase()
+}
+
+fn is_unsafe_relative_or_rooted_arg(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "/dev/null" {
+        return false;
+    }
+    if trimmed.starts_with('~') {
+        return true;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute()
+        || path.has_root()
+        || path.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
+    {
+        return true;
+    }
+    path.components().filter_map(|c| c.as_os_str().to_str()).any(|part| {
+        matches!(
+            part.to_ascii_lowercase().as_str(),
+            ".git" | ".ssh" | ".aws" | ".gnupg" | ".netrc" | ".npmrc" | ".pypirc"
+        )
+    })
+}
+
 pub(super) fn is_cd(command: &[String]) -> bool {
     command.first().map(String::as_str) == Some("cd")
-        && command.len() <= 2
-        && command.get(1).is_none_or(|arg| !arg.starts_with('-'))
+        && command.len() == 2
+        && !command[1].starts_with('-')
+        && !command[1].starts_with('~')
+}
+
+fn is_safe_relative_cd(command: &[String]) -> bool {
+    is_cd(command) && !is_unsafe_relative_or_rooted_arg(&command[1])
 }
 
 fn is_force_flag(arg: &str) -> bool {
@@ -178,22 +239,39 @@ pub(super) fn is_git_branch_destructive(arg: &str) -> bool {
 /// Destructive or approval-gated actions (`gh pr merge`, `gh pr review`, `gh pr close`, `gh api`,
 /// `git push --force`, `git reset`, `git clean`, `git branch -D`) always return `false`.
 pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
-    let Some(program) = command.first().map(|word| program_name(word)) else { return false };
+    let Some(raw_prog) = command.first() else { return false };
+    if raw_prog.contains('/') || raw_prog.contains('\\') {
+        return false;
+    }
+    let program = program_name(raw_prog);
     match program {
         "git" => {
             let mut at = 1;
             while let Some(arg) = command.get(at).map(String::as_str) {
-                if matches!(arg, "-c" | "--config-env" | "--git-dir" | "--work-tree")
+                if arg.starts_with("-c")
+                    || matches!(arg, "--config-env" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix")
                     || arg.starts_with("--config-env=")
                     || arg.starts_with("--exec-path")
                     || arg.starts_with("--git-dir=")
                     || arg.starts_with("--work-tree=")
+                    || arg.starts_with("--namespace=")
+                    || arg.starts_with("--super-prefix=")
                 {
                     return false;
                 }
+                if let Some(dir) = arg.strip_prefix("-C").filter(|rest| !rest.is_empty()) {
+                    if is_unsafe_relative_or_rooted_arg(dir) {
+                        return false;
+                    }
+                    at += 1;
+                    continue;
+                }
                 match arg {
                     "-C" => {
-                        if command.get(at + 1).is_none() {
+                        let Some(dir) = command.get(at + 1).map(String::as_str) else {
+                            return false;
+                        };
+                        if is_unsafe_relative_or_rooted_arg(dir) {
                             return false;
                         }
                         at += 2;
@@ -209,12 +287,19 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
                 a == "--no-index"
                     || a == "--ext-diff"
                     || a.starts_with("--output")
+                    || (matches!(sub, "diff" | "log" | "show")
+                        && (a == "-o" || (a.starts_with("-o") && !a.starts_with("--"))))
                     || a.starts_with("--open-files-in-pager")
                     || a.starts_with("--upload-pack")
                     || a.starts_with("--receive-pack")
                     || a.starts_with("--exec")
                     || (sub == "grep" && a.starts_with("-O"))
-                    || (matches!(sub, "fetch" | "pull" | "push") && a == "-u" && sub == "fetch")
+                    || (sub == "fetch" && (a == "-u" || (a.starts_with("-u") && !a.starts_with("--"))))
+                    || (sub == "commit"
+                        && (a == "-F"
+                            || a == "--file"
+                            || a.starts_with("--file=")
+                            || (a.starts_with("-F") && !a.starts_with("--"))))
             });
             if unsafe_git_arg {
                 return false;
@@ -230,15 +315,28 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
                 }
                 "pull" => !args.iter().any(|arg| is_force_flag(arg)),
                 "push" => !args.iter().any(|arg| is_git_push_unsafe(arg)),
-                "switch" | "checkout" => {
+                "switch" => {
                     !args.iter().any(|arg| matches!(arg.as_str(), "-f" | "--force" | "--discard-changes" | "--"))
                 }
+                "checkout" => args.len() == 2 && matches!(args[0].as_str(), "-b" | "-B") && !args[1].starts_with('-'),
                 _ => false,
             }
         }
         "gh" => {
             let Some(group) = command.get(1).map(String::as_str) else { return false };
             let action = command.get(2).map(String::as_str);
+            let has_file_flag = command.iter().skip(3).any(|arg| {
+                let a = arg.as_str();
+                a == "-F"
+                    || a == "--body-file"
+                    || a == "--input"
+                    || a.starts_with("--body-file=")
+                    || a.starts_with("--input=")
+                    || (a.starts_with("-F") && !a.starts_with("--"))
+            });
+            if has_file_flag {
+                return false;
+            }
             matches!(
                 (group, action),
                 ("pr", Some("create" | "edit" | "ready" | "view" | "list" | "diff" | "checks" | "status"))
@@ -257,11 +355,27 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
 fn prefixes(line: &str) -> Option<Prefixes> {
     let mut all: Prefixes = Vec::new();
     for command in commands(line)? {
+        let base_prog = base_program_lower(&command[0]);
+        if is_cd(&command) {
+            let prefix = command.clone();
+            if !all.contains(&prefix) {
+                all.push(prefix);
+            }
+            continue;
+        }
+        if base_prog == "cd" {
+            return None;
+        }
         let subcommand = command.get(1).filter(|word| is_subcommand(word));
-        let action = subcommand
-            .filter(|sub| program_name(&command[0]) == "gh" && GH_GROUPS.contains(&sub.as_str()))
-            .and_then(|_| command.get(2))
-            .filter(|word| is_subcommand(word));
+        if MULTIPLEXED_PROGRAMS.contains(&base_prog.as_str()) && subcommand.is_none() {
+            return None;
+        }
+        let needs_gh_action = base_prog == "gh" && subcommand.is_some_and(|sub| GH_GROUPS.contains(&sub.as_str()));
+        let action =
+            subcommand.filter(|_| needs_gh_action).and_then(|_| command.get(2)).filter(|word| is_subcommand(word));
+        if needs_gh_action && action.is_none() {
+            return None;
+        }
         let prefix: Vec<String> = command.iter().take(1).chain(subcommand).chain(action).cloned().collect();
         if !all.contains(&prefix) {
             all.push(prefix);
@@ -287,11 +401,19 @@ enum Target {
     Descriptor,
 }
 
+/// One parsed command in a compound line, alongside any `< file` input redirection targets attached to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParsedCommand {
+    pub words: Vec<String>,
+    pub reads: Vec<String>,
+}
+
 /// A command line as it is read, word by word.
 #[derive(Default)]
 struct Reading {
-    commands: Vec<Vec<String>>,
+    commands: Vec<ParsedCommand>,
     words: Vec<Word>,
+    reads: Vec<String>,
     word: Option<Word>,
     target: Option<Target>,
 }
@@ -345,7 +467,10 @@ impl Reading {
                 self.words.push(word);
                 true
             }
-            Some(Target::Read) => true,
+            Some(Target::Read) => {
+                self.reads.push(word.text);
+                true
+            }
             Some(Target::Write) => word.text == "/dev/null",
             Some(Target::Descriptor) => {
                 word.text == "-" || word.text == "/dev/null" || word.text.chars().all(|c| c.is_ascii_digit())
@@ -372,22 +497,26 @@ impl Reading {
             return None;
         }
         let words = std::mem::take(&mut self.words);
-        let Some(program) = words.first() else { return Some(()) };
+        let reads = std::mem::take(&mut self.reads);
+        let Some(program) = words.first() else {
+            return reads.is_empty().then_some(());
+        };
+        let base = base_program_lower(&program.text);
         let named = program.bare
+            && !base.is_empty()
             && program.text.chars().all(|c| c.is_ascii_alphanumeric() || "._/+@:,%-".contains(c))
-            && !UNTOLD.split_whitespace().any(|untold| untold == program.text);
+            && !UNTOLD.split_whitespace().any(|untold| untold == base);
         if !named {
             return None;
         }
-        self.commands.push(words.into_iter().map(|word| word.text).collect());
+        self.commands.push(ParsedCommand { words: words.into_iter().map(|word| word.text).collect(), reads });
         Some(())
     }
 }
 
-/// The commands a line runs, each as its words, or None when the line does what its words alone
-/// do not tell: runs a command it builds as it goes, writes to a file, sets what a command sees,
-/// or has a command whose program is one of those or is not named plainly.
-pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
+/// Parses `line` into its individual commands and `< file` input redirections, or `None` when the
+/// line contains subshells, variable/brace expansions, unsafe output redirections, or `UNTOLD` wrappers.
+pub(super) fn parse_line(line: &str) -> Option<Vec<ParsedCommand>> {
     let chars: Vec<char> = line.chars().collect();
     let mut reading = Reading::default();
     let mut at = 0;
@@ -408,7 +537,7 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
                     escaped => reading.push(escaped, false),
                 }
             }
-            '`' | '$' => return None,
+            '`' | '$' | '{' | '}' => return None,
             '=' if next == Some('(') => return None,
             '#' if reading.word.is_none() => return None,
             ' ' | '\t' | '\r' => reading.end_word()?,
@@ -445,6 +574,13 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
     }
     reading.end_command()?;
     Some(reading.commands)
+}
+
+/// The commands a line runs, each as its words, or None when the line does what its words alone
+/// do not tell: runs a command it builds as it goes, writes to a file, sets what a command sees,
+/// or has a command whose program is one of those or is not named plainly.
+pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
+    parse_line(line).map(|parsed| parsed.into_iter().map(|cmd| cmd.words).collect())
 }
 
 #[cfg(test)]
@@ -515,6 +651,16 @@ mod tests {
             "gh api 'never closed",
             "gh api x # and a comment",
             "gh api x \\",
+            "{ echo pwn; } > out.txt",
+            "{ cat /etc/passwd; }",
+            "/usr/bin/sudo gh api x",
+            "/bin/sh -c 'gh api x'",
+            "/usr/bin/env FOO=1 gh api x",
+            "find . | /usr/bin/xargs rm",
+            "gh -R owner/repo pr view 1",
+            "gh pr -R owner/repo merge 1",
+            "git -C repo status",
+            "cd",
         ] {
             assert_eq!(starts(untold), None, "{untold}");
         }
@@ -627,6 +773,14 @@ mod tests {
             "git diff --no-index /etc/passwd /dev/null",
             "git diff --output=/tmp/out.patch",
             "git -c core.sshCommand=sh fetch",
+            "git -ccore.sshCommand=sh fetch",
+            "git fetch -ush origin",
+            "git commit -F /etc/passwd",
+            "git checkout .",
+            "gh pr create --title x --body-file ~/.ssh/id_rsa",
+            "cd && git status",
+            "cd /etc && git status",
+            "git status < ~/.ssh/id_rsa",
             "cd repo",
         ] {
             assert!(!allowed.lets(&asks(must_ask), true), "must still ask: {must_ask}");

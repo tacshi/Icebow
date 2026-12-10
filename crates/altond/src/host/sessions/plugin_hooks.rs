@@ -217,6 +217,8 @@ impl Sessions {
             (store.summary(session).ok().flatten(), store.turn_checkpoints(session, turn).unwrap_or_default())
         };
         let Some(summary) = summary else { return };
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let total_files: u32 = checkpoints.iter().map(|c| c.files).sum();
         self.plugins.emit_hook(
             "session.turn.after",
@@ -230,6 +232,7 @@ impl Sessions {
                 "says": summary.says,
                 "files_changed": total_files,
                 "checkpoints": checkpoints,
+                "folders": folders_str,
                 "origin_plugin": origin_plugin,
             }),
         );
@@ -278,6 +281,8 @@ impl Sessions {
         url: &str,
         head_sha: &str,
     ) {
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
         self.plugins.emit_hook(
             "ci.failed",
             Some(session),
@@ -287,6 +292,7 @@ impl Sessions {
                 "failed_checks": failed,
                 "url": url,
                 "head_sha": head_sha,
+                "folders": folders_str,
             }),
         );
     }
@@ -300,10 +306,35 @@ impl Sessions {
         folders: &[String],
         agent: Option<&str>,
     ) -> Result<SessionId> {
+        let mut validated_folders = Vec::with_capacity(folders.len());
+        if !folders.is_empty() {
+            let registered: Vec<PathBuf> = self
+                .store()
+                .projects()?
+                .into_iter()
+                .map(|proj| {
+                    let p = PathBuf::from(&proj.path);
+                    std::fs::canonicalize(&p).unwrap_or(p)
+                })
+                .collect();
+            for raw in folders {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let candidate = std::fs::canonicalize(trimmed).unwrap_or_else(|_| PathBuf::from(trimmed));
+                if !registered.iter().any(|reg| reg == &candidate) {
+                    bail!(
+                        "Plugin `{plugin}` cannot start a session in unregistered host folder `{trimmed}`; add the project in Alton first."
+                    );
+                }
+                validated_folders.push(trimmed.to_owned());
+            }
+        }
         let said = Saying {
             session: None,
             text: format!("[Plugin `{plugin}`]\n\n{}", prompt.trim()),
-            folders: folders.to_vec(),
+            folders: validated_folders,
             agent: agent.map(str::to_owned),
             ..Saying::default()
         };

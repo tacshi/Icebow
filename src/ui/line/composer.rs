@@ -533,12 +533,17 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
                 let marked = |name: &str| child.marks().iter().find(|mark| mark.ty.name() == name);
                 if let Some(link) = marked(&names.link) {
                     let goes = link.attrs.get("href").and_then(Value::as_str).unwrap_or_default();
-                    if let Some((name, path)) = names::file_linked(words, goes) {
-                        let kept: Vec<Mark> =
-                            child.marks().iter().filter(|mark| mark.ty.name() != names.link).cloned().collect();
-                        if let Some(chip) = atom(schema, FILE, &[(PATH, &path), (NAME, &name)], kept) {
+                    let kept = || -> Vec<Mark> {
+                        child.marks().iter().filter(|mark| mark.ty.name() != names.link).cloned().collect()
+                    };
+                    if let Some((prefix, id)) = names::source_linked(words, goes) {
+                        if let Some(chip) = atom(schema, SOURCE, &[(PREFIX, &prefix), (ID, &id)], kept()) {
                             replacements.push((at, at + size, chip));
                         }
+                    } else if let Some((name, path)) = names::file_linked(words, goes)
+                        && let Some(chip) = atom(schema, FILE, &[(PATH, &path), (NAME, &name)], kept())
+                    {
+                        replacements.push((at, at + size, chip));
                     }
                 } else if marked(&names.code).is_none() {
                     let marks = child.marks().to_vec();
@@ -635,7 +640,11 @@ fn session(
     plugins.extend(kit.plugins());
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins))
         .expect("the starter schema makes an editor");
-    let chips = NodeViews::new().with(SESSION, Arc::new(Chip)).with(FILE, Arc::new(Chip)).with(ROLE, Arc::new(Chip));
+    let chips = NodeViews::new()
+        .with(SESSION, Arc::new(Chip))
+        .with(FILE, Arc::new(Chip))
+        .with(ROLE, Arc::new(Chip))
+        .with(SOURCE, Arc::new(Chip));
     EditorSession::new(state, chips)
 }
 

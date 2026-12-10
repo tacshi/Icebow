@@ -12,7 +12,7 @@ use std::{
 use alton_link::{Code, DialError, Doors, Given, Invitation, Line, PortProbe};
 use alton_proto::{
     Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Frame, Hello, HostId, Item, Reader,
-    Seq, SessionId, Shell, TerminalId, agree, encode, try_encode,
+    Seq, SessionId, Shell, TerminalId, agree, try_encode,
 };
 
 use crate::{
@@ -52,6 +52,7 @@ fn compaction_label(
 
 const RETRY: Duration = Duration::from_millis(1000);
 const ANSWERS: Duration = Duration::from_secs(3);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_WATCHED: usize = 96;
 
 pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Alton. Update the older one.";
@@ -247,7 +248,15 @@ impl Shared {
 
     fn look_again(&self) {
         let heard = self.heard.load(Ordering::Relaxed);
-        if !self.ask(Call::Devices {}) {
+        let sent_probe = self.ask(Call::Devices {});
+        let handshake_pending = !sent_probe
+            && self
+                .out
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .is_some_and(|out| out.send.is_none());
+        if !sent_probe && !handshake_pending {
             return;
         }
         let asked = Instant::now();
@@ -583,12 +592,32 @@ impl Keeper {
         }
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
-        if write.write_all(&encode(&hello)).is_err() {
+        let hello_bytes = try_encode(&hello).map_err(|e| e.to_string())?;
+        if write.write_all(&hello_bytes).is_err() {
             hang_up();
             return Err("The connection to the host was lost.".to_owned());
         }
+        let handshake_done = Arc::new(AtomicBool::new(false));
+        {
+            let done = handshake_done.clone();
+            let timeout_hangup = hang_up.clone();
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + HELLO_TIMEOUT;
+                while Instant::now() < deadline {
+                    if done.load(Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if !done.load(Ordering::Acquire) {
+                    timeout_hangup();
+                }
+            });
+        }
         let mut reader = Reader::default();
-        match next(&mut stream, &mut reader) {
+        let hello_frame = next(&mut stream, &mut reader);
+        handshake_done.store(true, Ordering::Release);
+        match hello_frame {
             Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
                 if let Some(way) = way {
                     let hear = self.hear.clone();
@@ -648,6 +677,8 @@ impl Keeper {
             self.shared.act(pushed);
         }
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let watched_set: std::collections::HashSet<&SessionId> = watched.iter().collect();
+        self.timelines.retain(|s, _| watched_set.contains(s));
         for session in watched {
             let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
             if !self.shared.ask_best_effort(Call::Watch { session, cursor }) {
@@ -1285,6 +1316,7 @@ mod step_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use alton_proto::encode;
     use std::{os::unix::net::UnixListener, sync::mpsc};
 
     #[test]

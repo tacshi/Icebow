@@ -1076,6 +1076,7 @@ mod tests {
             path: Some("src/lib.rs".into()),
             line: Some(10),
             updated_ms: 1,
+            ..Default::default()
         });
 
         let (rec2, events2) = evaluate_pr_watch(&rec, &s);

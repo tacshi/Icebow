@@ -84,6 +84,7 @@ impl RepoRefs {
     }
 
     /// Non-trunk local branch names currently pointing at `head_sha`.
+    #[cfg(test)]
     pub(crate) fn local_branches_at(&self, head_sha: &str) -> Vec<String> {
         if head_sha.is_empty() {
             return Vec::new();
@@ -225,7 +226,7 @@ impl Leftover {
 /// it is spare, and, once it is `gone_there` too, what the repository remembers of it on `origin`.
 fn delete_here(folder: &Path, name: &str, merged: &str, gone_there: bool) -> Result<()> {
     if Leftover::of(folder, name, merged) == Leftover::Spare {
-        out(git(folder).args(["branch", "--delete", "--force", name]))?;
+        out(git(folder).args(["branch", "--delete", "--force", "--", name]))?;
     }
     let remembered = format!("refs/remotes/origin/{name}");
     if gone_there && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])) {
@@ -259,6 +260,95 @@ pub(super) fn succeeds(git: &mut Command) -> bool {
 
 pub(super) fn is_clean(folder: &Path) -> bool {
     out(git(folder).args(["status", "--porcelain", "--untracked-files=no"])).is_ok_and(|s| s.trim_ascii().is_empty())
+}
+
+/// Whether a settled worktree whose branch has already landed can safely run `git worktree remove --force`
+/// without destroying tracked edits or untracked user source files (allowing only git-ignored files
+/// and disposable lock/setup metadata files).
+pub(super) fn can_force_remove_landed_worktree(folder: &Path) -> bool {
+    let Ok(raw) = out(git(folder).args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])) else {
+        return false;
+    };
+    raw.split(|b| *b == 0).filter(|entry| !entry.is_empty()).all(|entry| {
+        let Some(path_bytes) = entry.strip_prefix(b"?? ") else {
+            return false;
+        };
+        let Ok(rel) = std::str::from_utf8(path_bytes) else {
+            return false;
+        };
+        if rel.is_empty() || rel.ends_with('/') {
+            return false;
+        }
+        let Some(name) = Path::new(rel).file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        matches!(
+            name,
+            "Cargo.lock"
+                | "package-lock.json"
+                | "pnpm-lock.yaml"
+                | "yarn.lock"
+                | "bun.lock"
+                | "bun.lockb"
+                | ".DS_Store"
+                | "Thumbs.db"
+                | ".setup-ran"
+        )
+    })
+}
+
+/// Whether `branch` was freshly created locally for this session at or after `since_ms` (including
+/// renames of `session_key`), rather than being the trunk, a branch that predates the session, or a
+/// local tracking checkout of an existing `origin/<branch>` ref.
+pub(crate) fn branch_created_since(folder: &Path, branch: &str, session_key: &str, since_ms: u64) -> bool {
+    if branch.is_empty() || trunk(folder).as_deref() == Some(branch) {
+        return false;
+    }
+    if branch == session_key {
+        return true;
+    }
+    let Ok(common) = word(git(folder).args(["rev-parse", "--git-common-dir"])) else {
+        return false;
+    };
+    let mut log_path = folder.join(common).join("logs").join("refs").join("heads");
+    for part in branch.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+        log_path.push(part);
+    }
+    let Ok(text) = std::fs::read_to_string(log_path) else {
+        return false;
+    };
+    let renamed_prefix = format!("Branch: renamed refs/heads/{session_key} to ");
+    if text
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(_, subject)| subject.trim()))
+        .any(|subject| subject.starts_with(&renamed_prefix))
+    {
+        return true;
+    }
+    let Some(oldest) = text.lines().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let Some((header, subject)) = oldest.split_once('\t') else {
+        return false;
+    };
+    let subject = subject.trim();
+    if subject == format!("branch: Created from origin/{branch}")
+        || subject
+            .strip_prefix("branch: Created from refs/remotes/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(_, remote_branch)| remote_branch == branch)
+    {
+        return false;
+    }
+    let mut tokens = header.split_whitespace().rev();
+    let _tz = tokens.next();
+    let Some(Ok(ts_secs)) = tokens.next().map(str::parse::<u64>) else {
+        return false;
+    };
+    ts_secs >= since_ms / 1000
 }
 
 pub(crate) fn is_dirty(folder: &Path) -> bool {
@@ -306,7 +396,7 @@ pub(crate) fn fast_forward_trunk(folder: &Path, unstrand: Option<&str>, busy: &[
         && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &here]))
         && !in_a_worktree(folder, &here)
     {
-        let _ = out(git(folder).args(["switch", "--quiet", &trunk]));
+        let _ = out(git(folder).args(["switch", "--quiet", "--", &trunk]));
     }
     if !succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &here]))
         || !succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &there]))
@@ -360,14 +450,14 @@ pub(crate) fn tidy_landed_branch(
         if let Some(wt) = worktree_of(folder, &kept)
             && wt.join(".git").is_file()
             && !is_busy(&wt, busy)
-            && out(git(folder).args(["worktree", "remove", &wt.to_string_lossy()])).is_ok()
+            && out(git(folder).args(["worktree", "remove", "--", &wt.to_string_lossy()])).is_ok()
             && let Some(parent) = wt.parent()
         {
             let _ = std::fs::remove_dir(parent);
         }
         fast_forward_trunk(folder, Some(name), busy);
         if !in_a_worktree(folder, &kept) {
-            let _ = out(git(folder).args(["branch", "--delete", "--force", name]));
+            let _ = out(git(folder).args(["branch", "--delete", "--force", "--", name]));
         }
     } else {
         fast_forward_trunk(folder, None, busy);
@@ -740,6 +830,49 @@ mod tests {
         let refs = RepoRefs::of(&repo);
         assert!(refs.local_branches_at(&main_sha).is_empty(), "trunk is excluded");
         assert_eq!(refs.local_branches_at(&feat_sha), vec!["feat/multi-host".to_owned()]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn branch_created_since_distinguishes_session_branches_from_preexisting_ones() {
+        let (home, repo) = repository("branch-created-since");
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        let remote = home.join("origin.git");
+        run(&repo, &["init", "--bare", "--quiet", &remote.to_string_lossy()]);
+        run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+        run(&repo, &["switch", "--quiet", "-c", "preexisting"]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "preexisting"]);
+        run(&repo, &["switch", "--quiet", "main"]);
+        run(&repo, &["branch", "-D", "--quiet", "preexisting"]);
+        run(&repo, &["branch", "--quiet", "old-local", "main"]);
+
+        let future_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            .saturating_add(10_000) as u64;
+        assert!(!branch_created_since(&repo, "old-local", "w1", future_ms), "predates session");
+
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let wt = home.join("wt-w1").join("repo");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        run(&repo, &["worktree", "add", "--quiet", "-b", "w1", &wt.to_string_lossy(), "refs/remotes/origin/main"]);
+        run(&wt, &["branch", "--move", "tide-fix"]);
+        assert!(branch_created_since(&wt, "tide-fix", "w1", now_ms), "renamed session branch stays owned");
+
+        run(&wt, &["checkout", "--quiet", "preexisting"]);
+        assert!(!branch_created_since(&wt, "preexisting", "w1", now_ms), "tracking checkout of origin/* excluded");
+
+        run(&wt, &["checkout", "--quiet", "-b", "feat/fresh", "refs/remotes/origin/main"]);
+        assert!(branch_created_since(&wt, "feat/fresh", "w1", now_ms), "freshly created branch is owned");
         let _ = std::fs::remove_dir_all(home);
     }
 }

@@ -479,12 +479,32 @@ impl PluginManifest {
             if !valid_secret_key(&sec.key) {
                 bail!("Plugin `{}` declares invalid secret key `{}`.", self.id, sec.key);
             }
-            if !seen_secrets.insert(&sec.key) {
+            if !seen_secrets.insert(sec.key.as_str()) {
                 bail!("Plugin `{}` declares duplicate secret key `{}`.", self.id, sec.key);
+            }
+        }
+        for perm_sec in &self.permissions.secrets {
+            if !valid_secret_key(perm_sec) {
+                bail!("Plugin `{}` declares invalid `permissions.secrets` key `{perm_sec}`.", self.id);
+            }
+            if !seen_secrets.contains(perm_sec.as_str()) {
+                bail!(
+                    "Plugin `{}` lists `{perm_sec}` in `permissions.secrets` without declaring it in `secrets`.",
+                    self.id
+                );
             }
         }
         let min_sched = min_interval_secs();
         let mut seen_schedules = BTreeSet::new();
+        if !self.schedules.is_empty()
+            && self.tier == PluginTier::Declarative
+            && !self.inject.iter().any(|c| c == "sessions.wake")
+        {
+            bail!(
+                "Declarative plugin `{}` declares `schedules` (which create/wake sessions) without listing `sessions.wake` in `inject`.",
+                self.id
+            );
+        }
         for sched in &self.schedules {
             sched.validate(min_sched).with_context(|| format!("plugin `{}`", self.id))?;
             if !seen_schedules.insert(&sched.id) {

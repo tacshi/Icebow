@@ -339,11 +339,18 @@ fn wait_on_client(
     client.ask(Call::Watch { session: session.clone(), cursor: None });
     let deadline = timeout.map(|limit| Instant::now() + limit);
     let mut saw_steps = false;
+    let mut saw_terminal_compaction = false;
+    let mut done_without_message_since: Option<Instant> = None;
     let mut latest_summary: Option<SessionSummary> = None;
     let mut latest_reply: Option<String> = None;
     let mut latest_turn: u64 = 0;
 
-    let ready = |summary: &SessionSummary, saw_steps: bool, latest_turn: u64| -> bool {
+    let ready = |summary: &SessionSummary,
+                 saw_steps: bool,
+                 latest_turn: u64,
+                 saw_terminal_compaction: bool,
+                 done_since: Option<Instant>|
+     -> bool {
         if summary.state == SessionState::Running {
             return false;
         }
@@ -361,6 +368,8 @@ fn wait_on_client(
         if let Some(turn) = min_turn
             && summary.state == SessionState::Done
             && latest_turn < turn
+            && !saw_terminal_compaction
+            && !done_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(250))
         {
             return false;
         }
@@ -368,41 +377,78 @@ fn wait_on_client(
     };
 
     loop {
-        match recv_until(updates, deadline)? {
-            Update::Link(link) => {
-                if let Some(why) = link_error(host, link) {
-                    return Err(why);
-                }
+        let poll_deadline = match (deadline, done_without_message_since) {
+            (Some(d), Some(since)) => Some(d.min(since + Duration::from_millis(260))),
+            (Some(d), None) => Some(d),
+            (None, Some(since)) => Some(since + Duration::from_millis(260)),
+            (None, None) => None,
+        };
+        match recv_until(updates, poll_deadline) {
+            Err(why) if done_without_message_since.is_some() && deadline.is_none_or(|d| Instant::now() < d) => {
+                let _ = why;
             }
-            Update::Refused(why) => return Err(why),
-            Update::Message { session: of, text, turn } if of == session => {
-                if turn >= latest_turn {
-                    latest_turn = turn;
-                    latest_reply = Some(text);
-                }
-            }
-            Update::Steps { session: of, steps } if of == session => {
-                saw_steps = true;
-                if let Some(answer) = last_answer(&steps) {
-                    latest_reply = Some(answer);
-                }
-            }
-            Update::Busy { session: of, .. } if of == session => {
-                saw_steps = true;
-            }
-            Update::Sessions(sessions) => {
-                let Some(found) = sessions.into_iter().find(|item| item.id == session) else {
-                    if latest_summary.is_some() || min_turn.is_none() {
-                        return Err(format!("Session {} was not found.", session.0));
+            Err(why) => return Err(why),
+            Ok(update) => match update {
+                Update::Link(link) => {
+                    if let Some(why) = link_error(host, link) {
+                        return Err(why);
                     }
-                    continue;
-                };
-                latest_summary = Some(found);
-            }
-            _ => {}
+                }
+                Update::Refused(why) => return Err(why),
+                Update::Message { session: of, text, turn } if of == session => {
+                    if turn >= latest_turn {
+                        latest_turn = turn;
+                        latest_reply = Some(text);
+                    }
+                }
+                Update::Steps { session: of, steps } if of == session => {
+                    saw_steps = true;
+                    if let Some(answer) = last_answer(&steps) {
+                        latest_reply = Some(answer);
+                    } else if let Some(last) = steps.last()
+                        && last.by == By::Compacted
+                        && last
+                            .compacted
+                            .as_ref()
+                            .is_some_and(|c| !matches!(c.status, alton_proto::CompactionStatus::InProgress))
+                    {
+                        saw_terminal_compaction = true;
+                        latest_reply = Some(last.text.clone());
+                    }
+                }
+                Update::Busy { session: of, .. } if of == session => {
+                    saw_steps = true;
+                }
+                Update::Sessions(sessions) => {
+                    let Some(found) = sessions.into_iter().find(|item| item.id == session) else {
+                        if latest_summary.is_some() || min_turn.is_none() {
+                            return Err(format!("Session {} was not found.", session.0));
+                        }
+                        continue;
+                    };
+                    if found.state == SessionState::Running {
+                        done_without_message_since = None;
+                    } else if min_turn.is_some_and(|t| found.turns >= t && latest_turn < t)
+                        && found.state == SessionState::Done
+                        && done_without_message_since.is_none()
+                    {
+                        done_without_message_since = Some(Instant::now());
+                    }
+                    latest_summary = Some(found);
+                }
+                _ => {}
+            },
         }
         if let Some(summary) = &latest_summary
-            && ready(summary, saw_steps, latest_turn)
+            && summary.state == SessionState::Done
+            && saw_steps
+            && min_turn.is_some_and(|t| summary.turns >= t && latest_turn < t)
+            && done_without_message_since.is_none()
+        {
+            done_without_message_since = Some(Instant::now());
+        }
+        if let Some(summary) = &latest_summary
+            && ready(summary, saw_steps, latest_turn, saw_terminal_compaction, done_without_message_since)
         {
             let reply = latest_reply.or_else(|| {
                 let summary_text = summary.says.trim();

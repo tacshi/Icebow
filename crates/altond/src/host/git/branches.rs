@@ -44,11 +44,15 @@ fn look(shared: &Shared) {
 /// One on no branch, or gone, keeps the name it had.
 fn follow_worktrees(shared: &Shared) {
     let Ok(kept) = shared.store().worktree_branches() else { return };
-    let now = |(path, branch): (String, String)| {
+    let now = |(session, created_ms, path, branch): (alton_proto::SessionId, u64, String, String)| {
         let now = files::on_branch(Path::new(&path))?;
-        (now != branch).then_some((path, now))
+        if now == branch {
+            return None;
+        }
+        let keep_made = now == session.0 || files::branch_created_since(Path::new(&path), &now, &session.0, created_ms);
+        Some((session, path, now, keep_made))
     };
-    let switched: Vec<(String, String)> = kept.into_iter().filter_map(now).collect();
+    let switched: Vec<_> = kept.into_iter().filter_map(now).collect();
     if switched.is_empty() {
         return;
     }

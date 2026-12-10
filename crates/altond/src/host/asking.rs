@@ -43,7 +43,9 @@ pub(super) enum Answer {
     /// The agent asked: its answer goes back to it.
     Agent,
     /// Alton asked, for one of its own tools: the call that asked hears the answer.
-    Caller(CallerSink),
+    /// `manages_release` is true only when the caller itself sends a follow-up turn or releases
+    /// queued messages (e.g. post-turn plan approval cards).
+    Caller { sink: CallerSink, manages_release: bool },
 }
 
 /// What the person answers with: one of the choices, or their answers to the questions.
@@ -124,7 +126,7 @@ fn waiting_on(request: &Request) -> String {
 /// its own tools, or its own "allow all while it plans" to the agent.
 fn answers_more(answer: &Answer, always: &Choice) -> bool {
     always.kind == ChoiceKind::AllowAlways
-        && (matches!(answer, Answer::Caller(_)) || always.id == crate::agent::ALLOW_WHILE_PLANNING)
+        && (matches!(answer, Answer::Caller { .. }) || always.id == crate::agent::ALLOW_WHILE_PLANNING)
 }
 
 /// Whether a question behind the one answered offers the very "always" the person chose for it.
@@ -154,6 +156,9 @@ impl Asking {
     pub(super) fn put(&self, session: &SessionId, request: Request, answer: Answer) -> Result<bool> {
         let mut asked = self.lock();
         if let Some(asking) = asked.get_mut(session) {
+            if asking.questions.iter().any(|q| q.request.id == request.id) {
+                bail!("Duplicate approval request id `{}`.", request.id);
+            }
             asking.questions.push_back(Question { request, answer });
             return Ok(true);
         }
@@ -227,7 +232,7 @@ impl Asking {
         for question in questions {
             let too = answered_too(&question);
             match (too, question.answer) {
-                (true, Answer::Caller(caller)) => also.push(caller),
+                (true, Answer::Caller { sink, .. }) => also.push(sink),
                 (true, Answer::Agent) => asked_too.push(question.request.id),
                 (_, answer) => asking.questions.push_back(Question { request: question.request, answer }),
             }

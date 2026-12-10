@@ -24,7 +24,8 @@ fi
 
 rm -rf "$appex"
 mkdir -p "$appex"
-cache="$OUT/ios-cache/$sdk"
+sdk_build="$(xcrun --sdk "$sdk" --show-sdk-build-version 2>/dev/null || echo unknown)"
+cache="$OUT/ios-cache/$sdk-$sdk_build"
 bin="$cache/$name"
 needs_build=false
 if [[ ! -f "$bin" || "$notices/NotificationService.swift" -nt "$bin" ]]; then

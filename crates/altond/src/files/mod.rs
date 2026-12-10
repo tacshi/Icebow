@@ -16,8 +16,8 @@ mod remote;
 mod worktree;
 
 pub(crate) use branch::{
-    Branch, RepoRefs, branches, checked_out, delete_left, fast_forward_trunk, has_commits, left_of, on_branch,
-    on_trunk, sync_trunk, tidy_landed_branch,
+    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, has_commits,
+    left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::find;
 pub(crate) use github::{BranchPr, repo_slug};
@@ -56,10 +56,9 @@ fn git_program() -> std::ffi::OsString {
     "git".into()
 }
 
-fn git(folder: &Path) -> Command {
+pub(super) fn git_bare() -> Command {
     let mut git = Command::new(git_program());
     alton_link::active_subprocess_env().apply_std(&mut git);
-    git.arg("-C").arg(folder).args(["-c", "core.quotePath=false", "--literal-pathspecs"]);
     for inherited in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
         git.env_remove(inherited);
     }
@@ -72,6 +71,12 @@ fn git(folder: &Path) -> Command {
     }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut git, 0x0800_0000);
+    git
+}
+
+fn git(folder: &Path) -> Command {
+    let mut git = git_bare();
+    git.arg("-C").arg(folder).args(["-c", "core.quotePath=false", "--literal-pathspecs"]);
     git
 }
 
@@ -195,7 +200,7 @@ pub(crate) fn changed(folder: &Path, before: &str, after: &str) -> Result<Vec<Ch
 
 /// What `git <args>` prints in `dir`, trimmed: none when it fails or prints nothing.
 pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git").args(args).current_dir(dir).output().ok()?;
+    let out = git(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }

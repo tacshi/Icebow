@@ -199,7 +199,7 @@ impl Jobs {
         std::fs::create_dir_all(&out_dir).with_context(|| format!("could not make {}", out_dir.display()))?;
 
         // Prepare working directory (blocking git unpack if requested).
-        let folder = req.folder.clone().filter(|f| !f.trim().is_empty());
+        let folder = req.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_owned);
         let sync = req.sync;
         let id_str = id.0.clone();
 
@@ -570,7 +570,14 @@ async fn run_job(
 
     let outcome = tokio::select! {
         status = child.wait() => {
-            terminate_tree(pid, &tree).await;
+            // `child.wait()` has already reaped `pid`; only close handle-backed job objects (Windows)
+            // rather than signalling `-pid` on Unix after PID `pid` is eligible for OS reuse.
+            #[cfg(windows)]
+            if let Some(tree) = &tree {
+                tree.end();
+            }
+            #[cfg(not(windows))]
+            let _ = &tree;
             Outcome::Exited(status)
         }
         () = entry.cancel.notified() => {
@@ -689,12 +696,26 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 }
 
 fn match_segments(pat: &[&str], seg: &[&str]) -> bool {
-    match (pat.first(), seg.first()) {
-        (None, None) => true,
-        (Some(&"**"), _) => match_segments(&pat[1..], seg) || (!seg.is_empty() && match_segments(pat, &seg[1..])),
-        (Some(p), Some(s)) => wildcard_match(p.as_bytes(), s.as_bytes()) && match_segments(&pat[1..], &seg[1..]),
-        _ => false,
+    let mut dp = vec![false; seg.len() + 1];
+    dp[0] = true;
+    for &p in pat {
+        if p == "**" {
+            for j in 1..=seg.len() {
+                if dp[j - 1] {
+                    dp[j] = true;
+                }
+            }
+        } else {
+            let mut next = vec![false; seg.len() + 1];
+            for (j, &s) in seg.iter().enumerate() {
+                if dp[j] && wildcard_match(p.as_bytes(), s.as_bytes()) {
+                    next[j + 1] = true;
+                }
+            }
+            dp = next;
+        }
     }
+    dp[seg.len()]
 }
 
 fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
@@ -827,6 +848,10 @@ mod tests {
         assert!(glob_matches("build/**/*.dmg", "build/a/b/Alton-1.0.dmg"));
         assert!(glob_matches("*.txt", "notes.txt"));
         assert!(glob_matches("a?c.bin", "abc.bin"));
+        assert!(!glob_matches(
+            "a/**/b/**/c/**/d/**/e/**/f/**/g/*.dmg",
+            "a/b/x/b/x/c/x/d/x/e/x/f/x/b/c/d/e/f/x/b/c/d/e/f/nope.txt"
+        ));
 
         assert!(validate_glob("build/*.dmg").is_ok());
         assert!(validate_glob("../secret").is_err());

@@ -50,9 +50,34 @@ fn host_instance(host: &HostId) -> String {
     format!("alton-host-{}", host.0.get(..16).unwrap_or(&host.0))
 }
 
+/// Caps an mDNS `"at"` comma-joined socket list on whole-address boundaries so `"at=<value>"`
+/// always fits within the 255-byte DNS-SD single TXT string limit (RFC 6763 §6.1).
+fn join_addrs_within_txt_limit(addrs: &[String]) -> String {
+    const MAX_AT_VALUE_BYTES: usize = 255 - 3; // `"at="`
+    let mut out = String::new();
+    for addr in addrs {
+        if addr.parse::<SocketAddr>().is_err() {
+            continue;
+        }
+        let sep = usize::from(!out.is_empty());
+        if out.len() + sep + addr.len() > MAX_AT_VALUE_BYTES {
+            break;
+        }
+        if sep > 0 {
+            out.push(',');
+        }
+        out.push_str(addr);
+    }
+    out
+}
+
 pub(crate) fn announce(host: &HostId, reach: &[String]) -> Option<Announced> {
     let port = reach.iter().find_map(|place| place.parse::<SocketAddr>().ok())?.port();
-    let said = [("id", host.0.clone()), ("at", reach.join(",")), ("pair", "1".to_owned())];
+    let at = join_addrs_within_txt_limit(reach);
+    if at.is_empty() {
+        return None;
+    }
+    let said = [("id", host.0.clone()), ("at", at), ("pair", "1".to_owned())];
     system::announce(&instance(host), port, &said).map(Announced)
 }
 
@@ -68,7 +93,11 @@ pub(crate) fn announce_host(host: &HostId, reach: &[String]) -> Option<Announced
         .cloned()
         .collect();
     let port = lan.iter().find_map(|place| place.parse::<SocketAddr>().ok())?.port();
-    let said = [("id", host.0.clone()), ("at", lan.join(",")), ("pair", "0".to_owned())];
+    let at = join_addrs_within_txt_limit(&lan);
+    if at.is_empty() {
+        return None;
+    }
+    let said = [("id", host.0.clone()), ("at", at), ("pair", "0".to_owned())];
     system::announce(&host_instance(host), port, &said).map(Announced)
 }
 
@@ -171,5 +200,13 @@ mod tests {
             Some(vec!["192.168.1.50:5500".into(), "10.0.0.8:5500".into()])
         );
         assert_eq!(parse_host_reach(vec![], &HostId("rockypc".into())), None);
+    }
+
+    #[test]
+    fn txt_at_field_truncates_on_whole_socket_addr_boundaries_under_255_bytes() {
+        let many: Vec<String> = (1..=30).map(|i| format!("192.168.100.{i}:55399")).collect();
+        let joined = join_addrs_within_txt_limit(&many);
+        assert!(joined.len() + 3 <= 255, "at=<val> must fit in 255-byte DNS-SD TXT entry");
+        assert!(joined.split(',').all(|s| s.parse::<SocketAddr>().is_ok()));
     }
 }

@@ -113,7 +113,7 @@ impl Sessions {
     }
 
     pub(super) async fn tidy_session(host: Arc<Self>, session: SessionId, ask_github: bool) {
-        let (left, raw_places, folders) = {
+        let (left, raw_places, folders, created_ms) = {
             let store = host.store();
             if !store.is_settled_or_archived(&session).unwrap_or(false) {
                 return;
@@ -122,6 +122,7 @@ impl Sessions {
                 store.worktrees_left(&session).unwrap_or_default(),
                 store.made_places(&session).unwrap_or_default(),
                 store.folders(&session).unwrap_or_default(),
+                store.summary(&session).ok().flatten().map_or(0, |s| s.created_ms),
             )
         };
         let made_places: Vec<crate::store::MadePlace> = if raw_places.is_empty() {
@@ -206,14 +207,7 @@ impl Sessions {
             if !any_branch && !any_sha {
                 continue;
             }
-            let mut branches = place.branches;
-            for (_, sha) in &place.open_prs {
-                for branch in refs.local_branches_at(sha) {
-                    if !place.held_elsewhere.contains(&branch) && !branches.contains(&branch) {
-                        branches.push(branch);
-                    }
-                }
-            }
+            let branches = place.branches;
             if ask_github {
                 for (number, sha) in place.merged_prs.iter().chain(&place.open_prs) {
                     let relevant = refs.has_sha(sha) || branches.iter().any(|b| refs.remotes.contains_key(b));
@@ -223,7 +217,13 @@ impl Sessions {
                     if let Ok(Some(merged)) = files::github::merged_branch(&place.folder, *number).await
                         && !merged.fork
                     {
-                        if place.held_elsewhere.contains(&merged.name) {
+                        let owned = if refs.has_branch(&merged.name) {
+                            merged.name == session.0
+                                || files::branch_created_since(&place.folder, &merged.name, &session.0, created_ms)
+                        } else {
+                            branches.contains(&merged.name)
+                        };
+                        if !owned || place.held_elsewhere.contains(&merged.name) {
                             continue;
                         }
                         let mut remote_gone = !merged.there;
@@ -242,7 +242,10 @@ impl Sessions {
                 }
             }
             for branch in &branches {
-                if !refs.has_branch(branch) || landed_made.iter().any(|(f, n, _, _)| *f == place.folder && n == branch)
+                if !refs.has_branch(branch)
+                    || landed_made.iter().any(|(f, n, _, _)| *f == place.folder && n == branch)
+                    || (*branch != session.0
+                        && !files::branch_created_since(&place.folder, branch, &session.0, created_ms))
                 {
                     continue;
                 }

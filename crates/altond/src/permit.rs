@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use alton_proto::{Choice, ChoiceKind, Permission, Request, SessionId};
 use anyhow::{Result, bail};
@@ -12,11 +18,14 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 const ALLOW: &str = "allow";
 const NOT_NOW: &str = "not-now";
 
+static NEXT_PERMIT: AtomicU64 = AtomicU64::new(1);
+
 fn asked(permission: &Permission, why: &str) -> Request {
     let choice = |id: &str, name: &str, kind| Choice { id: id.to_owned(), name: name.to_owned(), kind };
     let why = why.trim();
+    let seq = NEXT_PERMIT.fetch_add(1, Ordering::Relaxed);
     Request {
-        id: format!("permission-{}", permission.id),
+        id: format!("permission-{}-{seq}", permission.id),
         title: format!("Let this computer\u{2019}s agents use {}?", permission.name),
         what: Some(if why.is_empty() { permission.about.clone() } else { why.to_owned() }),
         choices: vec![
@@ -124,8 +133,10 @@ mod tests {
         let request = asked(&screen, "  To take a screenshot of the simulator  ");
         assert_eq!(request.title, "Let this computer\u{2019}s agents use Screen Recording?");
         assert_eq!(request.what.as_deref(), Some("To take a screenshot of the simulator"));
-        assert_eq!(request.id, "permission-screen");
-        assert_eq!(asked(&screen, "").what.as_deref(), Some("See the screen."));
+        assert!(request.id.starts_with("permission-screen-"), "unexpected id: {}", request.id);
+        let second = asked(&screen, "");
+        assert_ne!(request.id, second.id, "consecutive permission requests must carry distinct ids");
+        assert_eq!(second.what.as_deref(), Some("See the screen."));
         let kinds: Vec<_> = request.choices.iter().map(|choice| (choice.name.as_str(), choice.kind)).collect();
         assert_eq!(kinds, [("Allow\u{2026}", ChoiceKind::AllowOnce), ("Not now", ChoiceKind::RejectOnce)]);
     }

@@ -641,9 +641,24 @@ impl Chosen {
         if !self.proxy_no_proxy.trim().is_empty() {
             out.push_str(&format!("{PROXY_NO_PROXY}={}\n", clean_line(self.proxy_no_proxy.trim())));
         }
-        let tmp = folder.join("prefs.tmp");
-        if std::fs::write(&tmp, out).is_ok() {
-            let _ = std::fs::rename(&tmp, folder.join("prefs"));
+        static NEXT_PREFS_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = NEXT_PREFS_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = folder.join(format!("prefs.tmp.{}.{seq}", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        if let Ok(mut file) = opts.open(&tmp) {
+            if std::io::Write::write_all(&mut file, out.as_bytes()).is_ok() {
+                drop(file);
+                let _ = std::fs::rename(&tmp, folder.join("prefs"));
+            } else {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 

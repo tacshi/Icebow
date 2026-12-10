@@ -24,7 +24,7 @@ use crate::{
     Code, Ticket,
     carrier::{self, ALPN, Open, Relays},
     dial::{Line, line_from_quic_streams},
-    local::spawn_peer_bridge,
+    local::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
     pairing::Offers,
 };
 
@@ -41,6 +41,10 @@ pub trait Gate: Send + Sync + 'static {
     fn opens(&self, device: &DeviceId, port: u16) -> bool;
 
     fn peer_present(&self, _device: &DeviceId, _came: bool) {}
+
+    fn allows_local_peer_pid(&self, _pid: u32) -> bool {
+        true
+    }
 }
 
 struct PeerPresenceGuard {
@@ -197,7 +201,7 @@ impl Linked {
         if let Some(existing) = self.live_peer_connection(peer)
             && let Some((send, recv)) = self.open_control_on(&existing).await
         {
-            return Some(line_from_quic_streams(send, recv, None, None));
+            return Some(line_from_quic_streams(send, recv, None, Some(existing), None));
         }
         if *peer == self.host {
             return None;
@@ -208,7 +212,7 @@ impl Linked {
             conn.close(0u32.into(), b"bye");
             return None;
         };
-        Some(line_from_quic_streams(send, recv, Some(conn), None))
+        Some(line_from_quic_streams(send, recv, Some(conn.clone()), Some(conn), None))
     }
 
     /// Ensures a Syncthing-style bidirectional peer connection exists to paired computer `peer`:
@@ -226,30 +230,14 @@ impl Linked {
             Ok(Ok(c)) => Some(c),
             _ => None,
         };
-        if conn.is_none() {
-            let public_endpoint = if matches!(self.relays, Relays::Public) {
-                Some(self.endpoint.clone())
-            } else if carrier::allows_public_fallback(&self.relays) {
-                carrier::cached_client_endpoint(self.endpoint.secret_key().clone(), &Relays::Public).await.ok()
-            } else {
-                None
-            };
-            if let Some(pub_ep) = public_endpoint {
-                if !matches!(self.relays, Relays::Public) {
-                    conn = tokio::time::timeout(RELAY_WAIT, pub_ep.connect(addr.clone(), ALPN))
-                        .await
-                        .ok()
-                        .and_then(Result::ok);
-                }
-                for url in carrier::alternate_relay_urls(&addr, &carrier::default_public_relay_urls()) {
-                    if conn.is_some() {
-                        break;
-                    }
-                    let candidate = iroh::EndpointAddr::new(addr.id).with_relay_url(url);
-                    if let Ok(Ok(c)) = tokio::time::timeout(PROBE_CONNECT_WAIT, pub_ep.connect(candidate, ALPN)).await {
-                        conn = Some(c);
-                        break;
-                    }
+        if conn.is_none() && matches!(self.relays, Relays::Public) {
+            for url in carrier::alternate_relay_urls(&addr, &carrier::default_public_relay_urls()) {
+                let candidate = iroh::EndpointAddr::new(addr.id).with_relay_url(url);
+                if let Ok(Ok(c)) =
+                    tokio::time::timeout(PROBE_CONNECT_WAIT, self.endpoint.connect(candidate, ALPN)).await
+                {
+                    conn = Some(c);
+                    break;
                 }
             }
         }
@@ -670,13 +658,40 @@ async fn listen_with_health_interval(
     let (presence_stop, mut presence_rx) = tokio::sync::watch::channel(false);
     if let Some(home_dir) = key.parent() {
         let bridge_linked = linked.clone();
-        spawn_peer_bridge(home_dir, presence_stop.subscribe(), move |peer| {
-            let linked = bridge_linked.clone();
-            async move {
-                let conn = linked.live_peer_connection(&peer)?;
-                linked.open_control_on(&conn).await
-            }
-        });
+        let bridge_gate = gate.clone();
+        spawn_peer_bridge(
+            home_dir,
+            presence_stop.subscribe(),
+            move |pid| bridge_gate.allows_local_peer_pid(pid),
+            move |req| {
+                let linked = bridge_linked.clone();
+                async move {
+                    match req {
+                        PeerBridgeReq::Control { peer } => {
+                            let conn = linked.live_peer_connection(&peer)?;
+                            let (send, recv) = linked.open_control_on(&conn).await?;
+                            Some(PeerBridgeOpened::Stream(send, recv))
+                        }
+                        PeerBridgeReq::Tcp { peer, port } => {
+                            let conn = linked.live_peer_connection(&peer)?;
+                            let (mut send, recv) = tokio::time::timeout(OPEN_WAIT, conn.open_bi()).await.ok()?.ok()?;
+                            carrier::send_open(&mut send, &Open::Tcp { port }).await.ok()?;
+                            Some(PeerBridgeOpened::Stream(send, recv))
+                        }
+                        PeerBridgeReq::Probe { peer, port } => {
+                            let conn = linked.live_peer_connection(&peer)?;
+                            let (mut send, mut recv) =
+                                tokio::time::timeout(PROBE_CONNECT_WAIT, conn.open_bi()).await.ok()?.ok()?;
+                            carrier::send_open(&mut send, &Open::Probe { port }).await.ok()?;
+                            let _ = send.finish();
+                            let mut code = [0u8; 1];
+                            tokio::time::timeout(PROBE_CONNECT_WAIT, recv.read_exact(&mut code)).await.ok()?.ok()?;
+                            Some(PeerBridgeOpened::Probe(code[0]))
+                        }
+                    }
+                }
+            },
+        );
     }
     let (near_tx, mut near_rx) = tokio::sync::watch::channel(carrier::near(&endpoint));
     tokio::spawn(async move {

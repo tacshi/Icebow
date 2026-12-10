@@ -372,3 +372,37 @@ fn offered_ci_roles_filters_offer_mode_respects_mute_and_builds_prompts() {
     assert!(prompt.contains("Failed checks: Check, Lint"));
     assert!(prompt.contains("read_ci_logs"));
 }
+
+#[test]
+fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
+    assert!(crate::ui::is_safe_http_url("https://github.com/ada/alton/pull/1"));
+    assert!(crate::ui::is_safe_http_url("http://example.com/a"));
+    assert!(!crate::ui::is_safe_http_url("file:///etc/passwd"));
+    assert!(!crate::ui::is_safe_http_url("javascript:alert(1)"));
+    assert!(!crate::ui::is_safe_http_url("ssh://git@github.com"));
+    assert!(!crate::ui::is_safe_http_url("https://"));
+
+    assert!(is_safe_markdown_link_url("https://github.com/ada/alton"));
+    assert!(is_safe_markdown_link_url("mailto:sec@example.com"));
+    assert!(!is_safe_markdown_link_url("file:///System/Applications/Calculator.app"));
+    assert!(!is_safe_markdown_link_url("ms-msdt:/id PCWDiagnostic"));
+
+    let raw = "Remote ok: ![Shot](https://user-images.githubusercontent.com/1/ok.png)\n\
+               Local abs: ![Leak](/Users/victim/Desktop/secret.png)\n\
+               Local file: ![File](file:///Users/victim/.ssh/id_ed25519)\n\
+               Raw img: <img src=\"/tmp/private.png\" alt=\"x\"> and <img src=\"https://img.shields.io/badge/ok-green\">\n\
+               Code span: `![Keep](/Users/victim/example.png)`\n\
+               ```\n![InFence](/Users/victim/fenced.png)\n```\n\
+               [badref]: /Users/victim/ref.png";
+    let clean = sanitize_github_markdown(raw);
+    assert!(clean.contains("![Shot](https://user-images.githubusercontent.com/1/ok.png)"));
+    assert!(clean.contains("<img src=\"https://img.shields.io/badge/ok-green\">"));
+    assert!(clean.contains("[Image: Leak]"));
+    assert!(clean.contains("[Image: File]"));
+    assert!(!clean.contains("(/Users/victim/Desktop/secret.png)"));
+    assert!(!clean.contains("file:///Users/victim"));
+    assert!(!clean.contains("<img src=\"/tmp/private.png\""));
+    assert!(clean.contains("`![Keep](/Users/victim/example.png)`"));
+    assert!(clean.contains("![InFence](/Users/victim/fenced.png)"));
+    assert!(clean.contains("\\[badref]: /Users/victim/ref.png"));
+}

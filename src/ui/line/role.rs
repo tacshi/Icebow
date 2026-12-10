@@ -98,17 +98,15 @@ where
                                     .text_color(|| theme().foreground)
                                     .child(icon(logo, 15.0)),
                             )
-                            .child(
-                                label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
-                                    move |s| {
-                                        if chosen() {
-                                            s.font_weight(STRONG).text_color(|| theme().foreground)
-                                        } else {
-                                            s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
-                                        }
-                                    },
-                                ),
-                            )
+                            .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
+                                move |s| {
+                                    if chosen() {
+                                        s.font_weight(STRONG).text_color(|| theme().foreground)
+                                    } else {
+                                        s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                                    }
+                                },
+                            ))
                             .child(when(
                                 move || !note().is_empty(),
                                 move || {
@@ -119,10 +117,11 @@ where
                     };
                     let list = move || {
                         let title = move || SharedString::from(format!("Agent for @{}", handle()));
-                        let rows = scroll()
-                            .max_h(px(LIST_MAX_H))
-                            .label(title)
-                            .child(view().gap_0p5().child(each(choices, |c: &RoleAgentChoice| c.key.clone(), choice_row)));
+                        let rows = scroll().max_h(px(LIST_MAX_H)).label(title).child(view().gap_0p5().child(each(
+                            choices,
+                            |c: &RoleAgentChoice| c.key.clone(),
+                            choice_row,
+                        )));
                         card(CARD_W)
                             .test_id("role-agent-picker")
                             .child(view().gap_0p5().child(heading(title)).child(rows))
@@ -165,7 +164,11 @@ where
                     .min_w(px(0.0))
                     .items_center()
                     .gap_1()
-                    .child(label("\u{00b7}", Type::Meta).flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.65)))
+                    .child(
+                        label("\u{00b7}", Type::Meta)
+                            .flex_shrink_0()
+                            .text_color(|| theme().muted_foreground.opacity(0.65)),
+                    )
                     .child(
                         label("Right pane", Type::Meta)
                             .number_of_lines(1)
@@ -250,10 +253,7 @@ mod tests {
         let [section] = role_agent_items("reviewer", &choices).try_into().expect("one section");
         assert_eq!(section.label, "Agent for @reviewer");
         assert!(section.inline && section.single_selection);
-        assert_eq!(
-            section.items.iter().map(|i| i.checked).collect::<Vec<_>>(),
-            [Some(true), Some(false), Some(false)]
-        );
+        assert_eq!(section.items.iter().map(|i| i.checked).collect::<Vec<_>>(), [Some(true), Some(false), Some(false)]);
         assert_eq!(section.items[0].subtitle.as_deref(), Some("Auto"));
         assert_eq!(section.items[1].subtitle.as_deref(), Some("Main"));
         assert_eq!(section.items[2].subtitle.as_deref(), None);

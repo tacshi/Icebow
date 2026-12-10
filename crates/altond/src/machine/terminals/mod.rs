@@ -115,7 +115,7 @@ struct Process {
     used_from: Mutex<Option<DeviceId>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    tree: Option<Tree>,
+    tree: Mutex<Option<Tree>>,
 }
 
 impl Process {
@@ -145,9 +145,19 @@ impl Process {
 
     fn end(&self) {
         let _ = held(&self.killer).kill();
-        if let Some(tree) = &self.tree {
+        if let Some(tree) = held(&self.tree).take() {
             tree.end();
         }
+        self.finish_io();
+    }
+
+    fn reaped(&self) {
+        if let Some(tree) = held(&self.tree).take() {
+            tree.end_after_reap();
+        }
+    }
+
+    fn finish_io(&self) {
         held(&self.input).take();
         held(&self.master).take();
     }
@@ -156,6 +166,7 @@ impl Process {
 struct Pty {
     shell: Mutex<Shell>,
     process: Option<Process>,
+    pinned_port: Option<u16>,
     tail: Mutex<Tail>,
     out: broadcast::Sender<Out>,
     closed: AtomicBool,
@@ -164,9 +175,11 @@ struct Pty {
 
 impl Pty {
     fn new(shell: Shell, process: Option<Process>) -> Arc<Self> {
+        let pinned_port = shell.dev_server.as_ref().and_then(|s| s.port);
         Arc::new(Self {
             shell: Mutex::new(shell),
             process,
+            pinned_port,
             tail: Mutex::new(Tail::default()),
             out: broadcast::channel(1024).0,
             closed: AtomicBool::new(false),
@@ -450,6 +463,12 @@ impl Terminals {
     fn sync_detected_url(&self, id: &TerminalId, text: &str) -> Option<Shell> {
         let (port, url) = dev_server::detect_loopback_url(text)?;
         let pty = self.pty(id).ok()?;
+        if let Some(want) = pty.pinned_port
+            && port != want
+            && !dev_server::has_explicit_loopback_url(text, port)
+        {
+            return Some(held(&pty.shell).clone());
+        }
         let (changed, updated) = {
             let mut shell = held(&pty.shell);
             let Some(server) = shell.dev_server.as_mut() else { return Some(shell.clone()) };
@@ -482,8 +501,7 @@ impl Terminals {
                     let matches = match target {
                         None => true,
                         Some(want) => {
-                            id.0 == want
-                                || server.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(want))
+                            id.0 == want || server.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(want))
                         }
                     };
                     matches.then(|| id.clone())
@@ -573,11 +591,8 @@ impl Terminals {
             .name(format!("terminal {} input", id.0))
             .spawn(move || type_into(writer, &typed))
             .context("could not type into the terminal")?;
-        let title = dev_server
-            .as_ref()
-            .and_then(|s| s.name.clone())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| named(&shell));
+        let title =
+            dev_server.as_ref().and_then(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| named(&shell));
         let listed = Shell {
             id: id.clone(),
             title,
@@ -596,7 +611,7 @@ impl Terminals {
             used_from: Mutex::new(None),
             master: Mutex::new(Some(pair.master)),
             killer: Mutex::new(child.clone_killer()),
-            tree: Tree::of(child.process_id()),
+            tree: Mutex::new(Tree::of(child.process_id())),
         };
         let pty = Pty::new(listed.clone(), Some(process));
         held(&self.all).insert(id.clone(), pty.clone());
@@ -630,9 +645,12 @@ impl Terminals {
         keep_on_exit: bool,
     ) {
         let code = child.wait().map_or(1, |status| status.exit_code());
+        if let Some(process) = &pty.process {
+            process.reaped();
+        }
         let _ = drained.recv_timeout(DRAINS);
         if let Some(process) = &pty.process {
-            process.end();
+            process.finish_io();
         }
         let id = {
             let mut shell = held(&pty.shell);
@@ -766,10 +784,22 @@ impl Terminals {
         let max_lines = tail_lines.unwrap_or(READ_DEFAULT_LINES).clamp(1, READ_MAX_LINES) as usize;
         let entries: Vec<(Arc<Pty>, Shell, u64)> = held(&self.all)
             .values()
-            .map(|pty| (pty.clone(), held(&pty.shell).clone(), pty.touched.load(Ordering::Relaxed)))
+            .filter_map(|pty| {
+                let shell = held(&pty.shell).clone();
+                if let Some(s) = session
+                    && shell.session.as_ref() != Some(s)
+                {
+                    return None;
+                }
+                Some((pty.clone(), shell, pty.touched.load(Ordering::Relaxed)))
+            })
             .collect();
         if entries.is_empty() {
-            return Ok("No terminals are open on this computer.".to_owned());
+            return Ok(if session.is_some() {
+                "No terminals are open for this session.".to_owned()
+            } else {
+                "No terminals are open on this computer.".to_owned()
+            });
         }
         let chosen = match id {
             Some(target) => entries.iter().find(|(_, shell, _)| shell.id == *target).ok_or_else(|| {
@@ -1145,7 +1175,7 @@ mod tests {
                 id: TerminalId("t1".into()),
                 title: "pwsh".into(),
                 folder: "/other".into(),
-                session: None,
+                session: Some(session.clone()),
                 ended: None,
                 cols: 80,
                 rows: 24,
@@ -1156,6 +1186,23 @@ mod tests {
             None,
         );
         other.show(b"other shell\r\n");
+
+        let unrelated = Pty::new(
+            Shell {
+                id: TerminalId("t-signin".into()),
+                title: "Sign in".into(),
+                folder: "/".into(),
+                session: None,
+                ended: None,
+                cols: 80,
+                rows: 24,
+                agent: false,
+                command: None,
+                dev_server: None,
+            },
+            None,
+        );
+        unrelated.show(b"oauth-secret-code\r\n");
 
         let mine = Pty::new(
             Shell {
@@ -1177,6 +1224,7 @@ mod tests {
         {
             let mut all = held(&terminals.all);
             all.insert(TerminalId("t1".into()), other);
+            all.insert(TerminalId("t-signin".into()), unrelated);
             all.insert(TerminalId("t2".into()), mine);
         }
 
@@ -1184,12 +1232,17 @@ mod tests {
         assert!(got.starts_with("Terminal t2 (pwsh, /repo, running)"), "{got}");
         assert!(got.contains("error[E0499]: borrow\nline 2"), "{got}");
         assert!(got.contains("Other open terminals: t1 (pwsh, /other, running)"), "{got}");
+        assert!(!got.contains("t-signin"), "unowned host terminals must not leak into session reads: {got}");
 
         let explicit = terminals.read(Some(&session), Some(&TerminalId("t1".into())), Some(10)).unwrap();
         assert!(explicit.starts_with("Terminal t1 (pwsh, /other, running)"), "{explicit}");
         assert!(explicit.contains("other shell"), "{explicit}");
         assert!(!explicit.contains("Other open terminals:"), "{explicit}");
 
+        assert!(
+            terminals.read(Some(&session), Some(&TerminalId("t-signin".into())), None).is_err(),
+            "session-scoped read must refuse unowned host/sign-in terminals"
+        );
         assert!(terminals.read(Some(&session), Some(&TerminalId("missing".into())), None).is_err());
     }
 
@@ -1235,15 +1288,7 @@ mod tests {
 
         // Starting again and calling forget(session) cleans up all session dev servers automatically.
         let again = terminals
-            .start_dev_server(
-                session.clone(),
-                dir,
-                cmd,
-                Some("api".into()),
-                None,
-                Some("127.0.0.1:45123".into()),
-                10,
-            )
+            .start_dev_server(session.clone(), dir, cmd, Some("api".into()), None, Some("127.0.0.1:45123".into()), 10)
             .await
             .unwrap();
         assert!(terminals.list().iter().any(|s| s.id == again.shell.id));

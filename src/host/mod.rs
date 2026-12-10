@@ -4,11 +4,10 @@ use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
-    CanvasShareResult,
-    Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
-    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary,
-    SharedConfig, ShownFile,
+    CanvasShareResult, Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
+    HandedFile, HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions,
+    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState,
+    SessionSummary, SharedConfig, ShownFile,
 };
 use nsh_core::{
     element::create_root,
@@ -1225,12 +1224,10 @@ impl Host {
         let folder = downloads();
         self.task(async move {
             let saved = off_thread(move || {
-                std::fs::create_dir_all(&folder)
-                    .map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+                std::fs::create_dir_all(&folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
                 let file_name = unique_file_name(&folder, &picture_file_name(&preferred_name, "html"));
                 let place = folder.join(&file_name);
-                std::fs::write(&place, html.as_bytes())
-                    .map_err(|why| format!("Could not save canvas HTML: {why}"))?;
+                std::fs::write(&place, html.as_bytes()).map_err(|why| format!("Could not save canvas HTML: {why}"))?;
                 Ok::<(PathBuf, String), String>((place, file_name))
             })
             .await;
