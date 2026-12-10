@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     future::Future,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     path::Path,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -15,22 +15,16 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-};
 
 use crate::{
     Code, Ticket,
-    carrier::{self, ALPN, Open},
-    dial::{Line, line_from_quic_streams},
-    local::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
+    bridge::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
+    carrier::{self, ALPN, Hears, Open, Says},
+    doors::connect_loopback,
+    line::{Line, line_from_quic_streams},
     pairing::Offers,
     relays::{self, Relays},
 };
-
-pub type Hears = Box<dyn AsyncRead + Unpin + Send>;
-pub type Says = Box<dyn AsyncWrite + Unpin + Send>;
 
 pub trait Gate: Send + Sync + 'static {
     fn trusts(&self, device: &DeviceId) -> bool;
@@ -76,7 +70,6 @@ const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
 const PROBE_CONNECT_WAIT: Duration = Duration::from_secs(3);
 const SELF_PROBE_ONLINE: Duration = Duration::from_secs(15);
 const SELF_PROBE_WAIT: Duration = Duration::from_secs(15);
-const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
 const TRUSTED_STREAMS: usize = 128;
@@ -564,30 +557,6 @@ impl Door {
                 Ok(())
             }
         }
-    }
-}
-
-/// Connects to a local server listening on `port`, preferring IPv4 loopback (`127.0.0.1`) and
-/// falling back to IPv6 loopback (`::1`) after a brief head start (or immediately if IPv4 refuses).
-pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
-    let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
-    tokio::pin!(v4);
-    match tokio::time::timeout(LOOPBACK_IPV4_HEAD_START, &mut v4).await {
-        Ok(Ok(stream)) => return Ok(stream),
-        Ok(Err(v4_err)) => return TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.map_err(|_| v4_err),
-        Err(_) => {}
-    }
-    let v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port));
-    tokio::pin!(v6);
-    tokio::select! {
-        res = &mut v4 => match res {
-            Ok(stream) => Ok(stream),
-            Err(v4_err) => v6.await.map_err(|_| v4_err),
-        },
-        res = &mut v6 => match res {
-            Ok(stream) => Ok(stream),
-            Err(_) => v4.await,
-        },
     }
 }
 

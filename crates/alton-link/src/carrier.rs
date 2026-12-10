@@ -681,6 +681,53 @@ pub(crate) fn default_public_relay_urls() -> Vec<RelayUrl> {
 /// Public discovery and alternate default n0 relay addresses to try when cached addresses fail:
 /// includes an empty-addrs [`EndpointAddr`] (so `iroh` awaits `PkarrResolver` + `DnsAddressLookup`
 /// instead of short-circuiting on stale cached addresses) plus all other default n0 relays.
+/// The two halves of a byte stream as the link hands them around: what a far side says, and where
+/// to say things to it.
+pub type Hears = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
+pub type Says = Box<dyn tokio::io::AsyncWrite + Unpin + Send>;
+
+/// How this computer's local doors (the host's control door and its peer bridge) open: on a Unix
+/// socket, or on loopback behind a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Local {
+    #[cfg(unix)]
+    Socket,
+    Loopback,
+}
+
+impl Local {
+    pub fn of_this_machine() -> Local {
+        #[cfg(unix)]
+        if std::env::var_os("ALTON_LOCAL").is_none_or(|asked| asked != "loopback") {
+            return Local::Socket;
+        }
+        Local::Loopback
+    }
+}
+
+/// How long a client waits for a local door on loopback to accept it.
+pub(crate) const LOCAL_CONNECT_WAIT: Duration = Duration::from_millis(500);
+/// How long either side of a loopback door waits for the other to say its part of the handshake.
+pub(crate) const SAYS_SECRET: Duration = Duration::from_secs(5);
+
+/// Where a loopback door listens and the secret that opens it: the host's control door and its
+/// peer bridge each keep one in a private file beside the host.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Loopback {
+    pub(crate) port: u16,
+    pub(crate) secret: String,
+}
+
+/// Writes where a loopback door listens and its secret, privately and atomically, so a reader never
+/// sees a partial file.
+pub(crate) fn write_loopback(file: &Path, kept: &Loopback) -> Result<()> {
+    write_private(file, &serde_json::to_vec(kept)?)
+}
+
+pub(crate) fn same(given: &[u8], kept: &[u8]) -> bool {
+    given.len() == kept.len() && given.iter().zip(kept).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
+}
+
 #[cfg(test)]
 pub(crate) fn public_fallback_addrs(base: &EndpointAddr) -> Vec<EndpointAddr> {
     let mut addrs = vec![EndpointAddr::new(base.id)];

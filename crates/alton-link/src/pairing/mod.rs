@@ -17,12 +17,18 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    Code, Given, Relays,
+    Relays,
     carrier::{self, ALPN, Open, endpoint, identity, name_of, resolve_address, runtime, send_open},
-    dial::keep,
+    kept::keep,
     nearby::{self, Heard},
     relays::relays_of,
 };
+
+mod code;
+mod ticket;
+
+pub use code::Code;
+pub use ticket::{Given, NotACode, Ticket};
 
 const LASTS: Duration = Duration::from_secs(5 * 60);
 const TRIES: u8 = 3;
