@@ -198,6 +198,12 @@ impl Speaking {
             did(turn, did_of(shown));
         }
     }
+
+    fn tasks_changed(&mut self, turn: u64, waiting: Option<String>, did: &impl Fn(u64, Did)) {
+        if let Some(shown) = self.seen.set_tasks_waiting(waiting) {
+            did(turn, did_of(shown));
+        }
+    }
 }
 
 enum Doing {
@@ -644,8 +650,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.plan_answered = false;
         self.tool_calls.clear();
         self.start.words.clear();
-        self.doing =
-            Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::new(self.start.words.clone()) };
+        let mut speaking = Speaking::new(self.start.words.clone());
+        let _ = speaking.seen.set_tasks_waiting(self.tasks.waiting_label());
+        self.doing = Doing::Prompted { turn: said.turn, asked: Some(asked), speaking };
         Ok(())
     }
 
@@ -718,11 +725,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(self.last, Did::Ran(shown));
         }
         match self.tasks.hear(update, now_ms()) {
-            Noticed::Listed => (self.did)(self.last, Did::Tasks(self.tasks.listed())),
+            Noticed::Listed => {
+                (self.did)(self.last, Did::Tasks(self.tasks.listed()));
+                if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                    speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
+                }
+            }
             Noticed::Woke(why) if can_wake => {
                 self.abandon_guess().await;
                 self.start.words.clear();
-                self.doing = Doing::OnItsOwn { turn: self.last, speaking: Speaking::new(self.start.words.clone()) };
+                let mut speaking = Speaking::new(self.start.words.clone());
+                let _ = speaking.seen.set_tasks_waiting(self.tasks.waiting_label());
+                self.doing = Doing::OnItsOwn { turn: self.last, speaking };
                 (self.did)(self.last, Did::Woke(why));
             }
             Noticed::Rested => {
