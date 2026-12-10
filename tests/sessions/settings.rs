@@ -260,7 +260,7 @@ fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quo
     // Opening Command Palette and blurring its input (clicking mode pill) still closes on Escape.
     app.press_key("mod+shift+p")?;
     app.wait_for("id:command-palette")?;
-    app.press("id:command-palette >> text:/^All$/")?;
+    app.press("id:palette-mode")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:command-palette", GONE)?;
     app.wait_for(quote_field)?;
@@ -488,5 +488,64 @@ fn role_model_picker_appears_when_provider_pinned_and_hides_on_auto() -> Result<
     app.press("text:/^Auto \\(another agent\\)$/")?;
     app.wait_for_gone("text:/^Model$/", GONE)?;
     app.wait_for("text:/^Auto \u{00b7} Read-only$/")?;
+    Ok(())
+}
+
+#[test]
+fn command_palette_scrolls_to_keep_keyboard_selection_in_view() -> Result<(), String> {
+    let bench = Bench::new("palette-scroll");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+
+    app.press_key("mod+shift+p")?;
+    app.wait_for("id:command-palette")?;
+    app.wait_for("id:command-palette >> text:/^New session$/")?;
+
+    // Commands mode lists all commands uncapped (11 without GitHub or 12 with GitHub), overflowing the 360pt viewport.
+    let list_bounds = app.screen().layout("id:palette-list")?.ok_or("palette list missing")?.bounds;
+    let list_top = list_bounds.origin.y.0;
+    let list_bottom = list_top + list_bounds.size.height.0;
+    let assert_fully_in_view = |app: &Headless, sel: &str, label: &str| -> Result<(), String> {
+        let layout = app.screen().layout(sel)?.ok_or_else(|| format!("{label} missing"))?;
+        let top = layout.bounds.origin.y.0;
+        let bottom = top + layout.bounds.size.height.0;
+        assert!(
+            !layout.clipped && top >= list_top - 0.5 && bottom <= list_bottom + 0.5,
+            "{label} should be fully inside palette viewport [{list_top}, {list_bottom}]: {layout:?}"
+        );
+        Ok(())
+    };
+
+    let mut total_rows = 0_usize;
+    while app.screen().count(&format!("id:palette-row-{total_rows}"))? > 0 {
+        total_rows += 1;
+    }
+    assert!(total_rows >= 11, "expected all commands uncapped in Commands mode, got {total_rows}");
+    let last_index = total_rows - 1;
+    let last_sel = format!("id:palette-row-{last_index}");
+
+    let initial_last = app.screen().layout(&last_sel)?.ok_or("last row missing")?;
+    assert!(initial_last.clipped, "last row should start clipped below the palette viewport: {initial_last:?}");
+
+    // ArrowDown through every command to the last row.
+    for _ in 0..last_index {
+        app.press_key("down")?;
+    }
+    assert_fully_in_view(&app, &last_sel, "last command after ArrowDown")?;
+
+    // ArrowDown one more time wraps back to index 0 and scrolls back to the top (Commands header + first row visible).
+    app.press_key("down")?;
+    assert_fully_in_view(&app, "id:palette-list >> text:/^Commands$/", "Commands header after wrap to top")?;
+    assert_fully_in_view(&app, "id:palette-row-0", "first row after wrap to top")?;
+
+    // ArrowUp from index 0 wraps to the last row and scrolls to the bottom.
+    app.press_key("up")?;
+    assert_fully_in_view(&app, &last_sel, "last command after ArrowUp wrap")?;
+
+    // Filtering resets the scroll position to the top so matching commands are visible.
+    app.type_text("id:palette-input", "new")?;
+    assert_fully_in_view(&app, "id:palette-row-0", "first matching row after typing a query")?;
+
     Ok(())
 }
