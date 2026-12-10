@@ -194,7 +194,10 @@ impl Surface for HandedFilesSurface {
                         })
                     };
                     let kept = move || matches!(state.get(), Some(Saved::At(_)));
-                    let glyph = if attached { Icon::Attach } else { Icon::File };
+                    let glyph = match Icon::of_file(&name.get()) {
+                        Icon::File if attached => Icon::Attach,
+                        glyph => glyph,
+                    };
                     let named = named_row(glyph, move || SharedString::from(name.get()), under, kept, end);
                     let shown = when(
                         move || is_picture(&name.get()) && open().is_some_and(|open| open.from.is_some()),

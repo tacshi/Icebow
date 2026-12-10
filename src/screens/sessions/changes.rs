@@ -16,7 +16,7 @@ use crate::{
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Corner, Icon, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant, button, corner,
-        icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed, waiting,
+        icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed, waiting,
     },
 };
 
@@ -511,11 +511,12 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                         });
                         let stats = diffstat_text(file.added, file.removed);
                         let kind = file.kind;
+                        let file_icon = Icon::of_file(&path);
                         crate::ui::pressable()
                             .on_press(move || choose_file(Some(path_click.clone())))
                             .flex_row()
                             .items_start()
-                            .gap_2()
+                            .gap_1p5()
                             .px_2p5()
                             .py_1p5()
                             .rounded(|| corner(Corner::Small))
@@ -523,12 +524,11 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                             .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
                             .accessibility_label(path)
                             .child(
-                                text(kind_letter(kind))
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(move || kind_color(kind))
-                                    .w(px(12.0))
-                                    .pt(px(2.0)),
+                                view()
+                                    .flex_shrink_0()
+                                    .pt(px(2.0))
+                                    .text_color(|| theme().muted_foreground)
+                                    .child(icon(file_icon, 14.0)),
                             )
                             .child(
                                 view()
@@ -553,6 +553,13 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                                     .flex_shrink_0()
                                     .pt(px(2.0))
                                     .child(label(stats, Type::Meta).text_color(|| theme().muted_foreground))
+                                    .child(
+                                        text(kind_letter(kind))
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(move || kind_color(kind))
+                                            .w(px(12.0)),
+                                    )
                                     .child(when(
                                         move || is_viewed,
                                         || text("\u{2713}").text_size(px(11.0)).text_color(|| ink(Ink::Live)),
@@ -747,6 +754,12 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 .border_b_1()
                 .border_color(|| theme().border.opacity(0.6))
                 .bg(|| theme().card)
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon_of(move || Icon::of_file(&title()), 14.0)),
+                )
                 .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).flex_1().number_of_lines(1))
                 .child(label(stats, Type::Meta).text_color(|| theme().muted_foreground))
                 .child(prev)

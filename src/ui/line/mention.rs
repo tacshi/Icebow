@@ -141,7 +141,7 @@ pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>)
     let spoken = SharedString::from(format!("File {path}"));
     chip(fill, move || spoken.clone(), open)
         .copy_text(SharedString::from(format!("@{path}")))
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::File, GLYPH)))
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::of_file(path), GLYPH)))
         .child(
             label(SharedString::from(name.to_owned()), Type::Step)
                 .font_weight(STRONG)

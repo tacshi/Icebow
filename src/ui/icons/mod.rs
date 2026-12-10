@@ -1,4 +1,8 @@
+mod files;
+
 use nsh_core::prelude::*;
+
+use self::files::FileIcon;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -7,6 +11,7 @@ pub enum Icon {
     Folder,
     Branch,
     File,
+    FileKind(FileIcon),
     Changes,
     Check,
     Settle,
@@ -104,6 +109,11 @@ pub enum Icon {
 nsh_core::static_reactive!(Icon: Icon);
 
 impl Icon {
+    /// Maps a file path or filename to a colorful file-type icon, falling back to [`Icon::File`].
+    pub fn of_file(path: &str) -> Icon {
+        FileIcon::from_path(path).map_or(Icon::File, Icon::FileKind)
+    }
+
     pub fn of_agent(called: &str) -> Icon {
         let called = called.to_lowercase();
         let has_word = |needle: &str| called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == needle);
@@ -147,6 +157,7 @@ impl Icon {
             Icon::File => {
                 r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>"#
             }
+            Icon::FileKind(kind) => kind.body(),
             Icon::Changes => r#"<path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/>"#,
             Icon::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
             Icon::Settle => r#"<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>"#,
