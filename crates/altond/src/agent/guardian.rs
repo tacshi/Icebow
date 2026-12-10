@@ -982,7 +982,14 @@ fn is_hard_gated_command(command: &[String]) -> bool {
                     | (Some("issue"), Some("close" | "delete"))
             ) || (sub == Some("api") && is_mutating_gh_api(args))
         }
-        "cargo" => matches!(sub, Some("publish" | "owner" | "yank" | "login" | "logout" | "install")),
+        // `--config` can name any program for cargo to run (`build.rustc-wrapper`, `target.*.runner`).
+        "cargo" => {
+            matches!(sub, Some("publish" | "owner" | "yank" | "login" | "logout" | "install"))
+                || command.iter().skip(1).any(|a| a == "--config" || a.starts_with("--config="))
+        }
+        "flutter" | "dart" => sub == Some("pub") && action == Some("publish"),
+        // `go env -w`/`-u` rewrite the person's Go settings for every project on the machine.
+        "go" => sub == Some("env") && args.iter().any(|a| matches!(a.as_str(), "-w" | "-u")),
         "npm" | "pnpm" | "yarn" | "bun" => {
             matches!(sub, Some("publish" | "unpublish" | "login" | "adduser" | "token" | "deprecate"))
                 || (matches!(sub, Some("install" | "i" | "add"))
@@ -1098,6 +1105,24 @@ fn is_safe_package_script_name(script: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+/// Whether an `npm|pnpm|yarn|bun install` installs only what the project already declares: any
+/// package named on the line would be fetched from a registry and run its install scripts.
+fn installs_only_the_lockfile(args: &[String]) -> bool {
+    args.iter().all(|a| {
+        matches!(
+            a.as_str(),
+            "--frozen-lockfile"
+                | "--immutable"
+                | "--prefer-offline"
+                | "--offline"
+                | "--no-audit"
+                | "--no-fund"
+                | "--ignore-scripts"
+                | "--silent"
+        )
+    })
+}
+
 fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let Some(raw_prog) = command.first() else { return false };
     if !is_trusted_program_token(raw_prog, effective_cwd, roots, true) {
@@ -1144,9 +1169,10 @@ fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[Pa
         "rustc" => matches!(sub, Some("--version" | "-V" | "--print")),
         "npm" | "pnpm" | "yarn" | "bun" => match sub {
             Some("run") => command.get(2).is_some_and(|script| is_safe_package_script_name(script)),
+            Some("install" | "i") => installs_only_the_lockfile(&command[2..]),
             Some(
-                "test" | "lint" | "fmt" | "format" | "check" | "typecheck" | "build" | "ci" | "install" | "i" | "ls"
-                | "list" | "--version" | "-v",
+                "test" | "lint" | "fmt" | "format" | "check" | "typecheck" | "build" | "ci" | "ls" | "list"
+                | "--version" | "-v",
             ) => true,
             _ => false,
         },
@@ -1198,7 +1224,10 @@ fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[Pa
         "just" => matches!(sub, Some("test" | "check" | "lint" | "fmt" | "format" | "build" | "--list")),
         "swift" => matches!(sub, Some("test" | "build" | "--version")),
         "xcodebuild" => args.iter().any(|a| matches!(a.as_str(), "test" | "build" | "-version" | "-list")),
-        "flutter" => matches!(sub, Some("test" | "analyze" | "pub" | "--version")),
+        "flutter" => {
+            matches!(sub, Some("test" | "analyze" | "--version"))
+                || (sub == Some("pub") && command.get(2).map(String::as_str) == Some("get"))
+        }
         "gradle" | "gradlew" => matches!(sub, Some("test" | "check" | "build" | "assembleDebug" | "tasks")),
         _ => false,
     }
@@ -1326,6 +1355,12 @@ mod tests {
             "go test ./...",
             "git status && git diff --stat",
             "gh pr checks",
+            "npm install",
+            "pnpm install --frozen-lockfile",
+            "yarn install --immutable",
+            "npm ci",
+            "flutter pub get",
+            "go env GOPATH",
         ] {
             assert!(matches!(classify(&exec_req(cmd), &roots), Classification::Safe(_)), "expected Safe for `{cmd}`");
         }
@@ -1375,6 +1410,12 @@ mod tests {
             "git -ccore.sshCommand=sh status",
             "grep -rnIf/etc/passwd needle",
             "gh pr create --title x --body-file /etc/passwd",
+            "flutter pub publish --force",
+            "dart pub publish",
+            "go env -w GOPROXY=https://evil.example",
+            "go env -u GOFLAGS",
+            "cargo build --config build.rustc-wrapper='/tmp/x'",
+            "cargo test --config=target.x86_64-unknown-linux-gnu.runner='/tmp/x'",
         ] {
             assert_eq!(classify(&exec_req(cmd), &roots), Classification::HardGate, "expected HardGate for `{cmd}`");
         }
@@ -1397,6 +1438,13 @@ mod tests {
             "bun run /tmp/evil.ts",
             "npm run pwn.js",
             "sed -n '1e id' src/lib.rs",
+            "npm install left-pad-evil",
+            "npm i --save-dev some-pkg",
+            "pnpm i some-pkg",
+            "yarn install some-pkg",
+            "bun install some-pkg",
+            "flutter pub add http",
+            "flutter pub run build_runner",
         ] {
             assert!(
                 !matches!(classify(&exec_req(not_safe), &roots), Classification::Safe(_)),

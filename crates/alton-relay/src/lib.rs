@@ -26,11 +26,7 @@ pub enum Listens {
 
 impl Relay {
     pub fn home() -> PathBuf {
-        if let Some(home) = std::env::var_os("ALTON_RELAY_HOME") {
-            return PathBuf::from(home);
-        }
-        let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        user.join(".alton-relay")
+        home_in(std::env::var_os("ALTON_RELAY_HOME"), std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
     }
 
     async fn spawn(&self) -> Result<(Server, String)> {
@@ -74,6 +70,21 @@ impl Relay {
         };
         Ok((server, address))
     }
+}
+
+/// Where a relay keeps its token and certificates. Windows names the person's folder `USERPROFILE`
+/// and seldom sets `HOME`; falling back to the working folder would make a new token, locking every
+/// host out, whenever the relay is started from somewhere else.
+fn home_in(
+    named: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    profile: Option<std::ffi::OsString>,
+) -> PathBuf {
+    if let Some(named) = named {
+        return PathBuf::from(named);
+    }
+    let user = home.filter(|h| !h.is_empty()).or(profile.filter(|p| !p.is_empty()));
+    user.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join(".alton-relay")
 }
 
 #[cfg(unix)]
@@ -150,4 +161,18 @@ pub fn start(relay: Relay) -> Result<Running> {
     });
     let address = is_ready.recv().context("the relay's thread ended before it served")??;
     Ok(Running { address, stop: Some(stop), thread: Some(thread) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relay_keeps_its_things_in_the_persons_own_folder_on_every_platform() {
+        let some = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(home_in(some("/srv/relay"), some("/home/ada"), None), PathBuf::from("/srv/relay"));
+        assert_eq!(home_in(None, some("/home/ada"), some("C:/Users/Ada")), PathBuf::from("/home/ada/.alton-relay"));
+        assert_eq!(home_in(None, None, some("C:/Users/Ada")), PathBuf::from("C:/Users/Ada/.alton-relay"));
+        assert_eq!(home_in(None, some(""), some("C:/Users/Ada")), PathBuf::from("C:/Users/Ada/.alton-relay"));
+    }
 }
