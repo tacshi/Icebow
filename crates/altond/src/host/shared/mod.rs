@@ -14,7 +14,10 @@ use tokio::sync::broadcast;
 
 pub(super) use settings::{NAME, Settings};
 
-use crate::store::{Store, Timed};
+use crate::{
+    machine::screen,
+    store::{Store, Timed},
+};
 
 /// Where a call comes from: the host's own screen, or a device elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,7 +33,7 @@ pub(crate) enum Change {
     Settings,
     Saying { session: SessionId, text: String },
     Busy { session: SessionId, text: Option<String> },
-    Asking(bool),
+    Asking(screen::Asking),
     Activity,
     Simulators,
     Canvas(Box<Canvas>),

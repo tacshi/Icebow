@@ -194,9 +194,9 @@ impl Pushes {
                             handle.abort();
                         }
                     }
-                    Ok(Change::Asking(true)) => {
+                    Ok(Change::Asking(asking)) if asking.is_asking() => {
                         let name = Settings::host_name(&pushes.shared).unwrap_or_else(|| "Your computer".to_owned());
-                        pushes.tell(notice::asking(&name), |host| Opens::Screen { host });
+                        pushes.tell(notice::asking_for(&name, asking.at_computer()), |host| Opens::Screen { host });
                     }
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => {
@@ -527,6 +527,10 @@ mod tests {
         assert!(!unkeyed.to_string().contains("Deployed"), "a phone with no key is told only that there is news");
         let screen = Opens::Screen { host };
         assert_eq!(opened(&KEY, &payload(&notice::asking("Studio"), &screen, Some(&KEY)))["title"], "Studio is asking");
+        assert_eq!(
+            opened(&KEY, &payload(&notice::asking_for("Workstation", true), &screen, Some(&KEY)))["body"],
+            "Its system asks to allow something, and keeps it for a person at the computer."
+        );
         assert!(collapse(&screen).len() <= 64 && collapse(&screen).starts_with("screen@"));
     }
 
@@ -754,5 +758,36 @@ Content-Length: {}
         assert!(requests.recv().await.unwrap().contains("authorization: bearer own-token"));
         post_once(&client, &url, None, &json!({"ok": true})).await.unwrap();
         assert!(!requests.recv().await.unwrap().contains("authorization"));
+    }
+
+    #[tokio::test]
+    async fn system_asking_pushes_distinguish_remote_and_at_computer_prompts() {
+        use crate::machine::screen::Asking;
+
+        let home = std::env::temp_dir().join(format!("alton-pushed-asking-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone".into());
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        pushes.watch();
+
+        shared.tell(Change::Asking(Asking::AtComputer));
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
+        let body = opened(&KEY, &pushed["payload"])["body"].as_str().unwrap().to_owned();
+        assert!(body.contains("at the computer"), "{body}");
+        assert_eq!(pushed["payload"]["opens"].as_str(), Some("screen"));
+
+        shared.tell(Change::Asking(Asking::No));
+        shared.tell(Change::Asking(Asking::Remote));
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
+        let body = opened(&KEY, &pushed["payload"])["body"].as_str().unwrap().to_owned();
+        assert!(body.contains("answer from here"), "{body}");
+
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

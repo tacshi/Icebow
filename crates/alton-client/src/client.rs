@@ -933,7 +933,7 @@ impl Keeper {
                 Frame::Res { id, answer } => self.answered(id, answer),
                 Frame::Settings(settings) => emit(&self.hear, Update::Settings(settings)),
                 Frame::Reach { reach } => self.moved(&reach),
-                Frame::Asking { asking } => emit(&self.hear, Update::Asking(asking)),
+                Frame::Asking { asking, at_computer } => emit(&self.hear, Update::Asking { asking, at_computer }),
                 Frame::Activity(activity) => emit(&self.hear, Update::Activity(activity)),
                 Frame::Output { terminal, data, fresh } => {
                     emit(&self.hear, Update::Output { terminal, data: data.0, fresh })

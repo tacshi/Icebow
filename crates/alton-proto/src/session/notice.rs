@@ -174,7 +174,17 @@ fn notice(news: News, session: &SessionSummary) -> Notice {
 
 /// The notice that the computer called `name` asks to allow something on its screen.
 pub fn asking(name: &str) -> Notice {
-    let says = "Its system asks to allow something. Open Alton to see its screen and answer from here.";
+    asking_for(name, false)
+}
+
+/// The notice that the computer called `name` asks to allow something; when `at_computer` is true,
+/// the system keeps the prompt for a person at the computer rather than a remote device.
+pub fn asking_for(name: &str, at_computer: bool) -> Notice {
+    let says = if at_computer {
+        "Its system asks to allow something, and keeps it for a person at the computer."
+    } else {
+        "Its system asks to allow something. Open Alton to see its screen and answer from here."
+    };
     Notice { title: format!("{name} is asking"), body: says.to_owned(), answers: None }
 }
 
@@ -384,5 +394,18 @@ mod tests {
         assert_eq!(Opens::read(&wire), Some(asks));
         assert_eq!(Opens::read(&json!({"opens": "screen", "host": "h1", "aps": {}})), Some(Opens::Screen { host }));
         assert_eq!(Opens::read(&json!({"home": "/Users/ada/.alton", "session": "w1"})), None, "shown here");
+    }
+
+    #[test]
+    fn asking_notice_distinguishes_remote_and_at_computer_prompts() {
+        let remote = asking("Studio");
+        assert_eq!(remote.title, "Studio is asking");
+        assert!(remote.body.contains("answer from here"));
+        assert_eq!(remote, asking_for("Studio", false));
+
+        let local = asking_for("Workstation", true);
+        assert_eq!(local.title, "Workstation is asking");
+        assert!(local.body.contains("at the computer"));
+        assert!(!local.body.contains("answer from here"));
     }
 }

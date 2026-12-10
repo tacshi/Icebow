@@ -163,8 +163,8 @@ fn asking_naming(id: &str) -> Option<PathBuf> {
     id.strip_prefix("screen:").map(PathBuf::from)
 }
 
-fn asking_notice(name: &str, home: &std::path::Path) -> Notification {
-    let words = notice::asking(name);
+fn asking_notice(name: &str, home: &std::path::Path, at_computer: bool) -> Notification {
+    let words = notice::asking_for(name, at_computer);
     Notification::new(asking_named(home), words.title, words.body)
 }
 
@@ -344,7 +344,8 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             let before = asked.with(|asked| asked.insert(home.clone(), asking)).unwrap_or(false);
             if asking && !before && away && !untracked(|| host.pushes() || !prefs.notifications()) {
                 let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
-                show(asking_notice(&name, &home), None);
+                let at_computer = untracked(|| host.asking_at_computer());
+                show(asking_notice(&name, &home, at_computer), None);
             }
         }
     });

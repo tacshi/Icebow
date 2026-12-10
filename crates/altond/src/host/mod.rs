@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     time::Duration,
 };
@@ -222,7 +222,7 @@ pub(crate) struct Host {
     activity: Arc<Activity>,
     pushes: Arc<Pushes>,
     preview: PreviewHub,
-    asking: AtomicBool,
+    asking: AtomicU8,
 }
 
 fn own_screen(screen: Screen, what: &str) -> Result<()> {
@@ -268,7 +268,7 @@ impl Host {
         let _ = plugin_bridge.sessions.set(Arc::downgrade(&sessions));
         let claims = Claims::new(shared.clone(), sessions.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
-        let asking = AtomicBool::new(false);
+        let asking = AtomicU8::new(screen::Asking::No.as_u8());
         Ok(Arc::new(Self {
             shared,
             sessions,
@@ -388,7 +388,7 @@ impl Host {
         let host = Arc::downgrade(self);
         screen::watch(move |asking| {
             let Some(host) = host.upgrade() else { return false };
-            if host.asking.swap(asking, Ordering::AcqRel) != asking {
+            if host.asking.swap(asking.as_u8(), Ordering::AcqRel) != asking.as_u8() {
                 host.shared.tell(Change::Asking(asking));
             }
             true
@@ -952,8 +952,8 @@ impl Host {
         Settings::host_name(&self.shared)
     }
 
-    pub(crate) fn asking(&self) -> bool {
-        self.asking.load(Ordering::Acquire)
+    pub(crate) fn asking(&self) -> screen::Asking {
+        screen::Asking::from_u8(self.asking.load(Ordering::Acquire))
     }
 
     pub(crate) fn simulators(&self) -> Vec<Simulator> {

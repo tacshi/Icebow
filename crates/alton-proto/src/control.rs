@@ -70,6 +70,8 @@ pub enum Frame {
     },
     Asking {
         asking: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        at_computer: bool,
     },
     Activity(HostActivity),
     Output {
@@ -1776,5 +1778,19 @@ mod tests {
         assert_eq!(encoded["method"], "errands.computers");
         assert_eq!(encoded["params"]["computer"], "Studio PC");
         assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), targeted_survey);
+    }
+
+    #[test]
+    fn asking_frame_defaults_at_computer_and_omits_when_false() {
+        let legacy = json!({ "frame": "asking", "asking": true });
+        assert_eq!(
+            serde_json::from_value::<Frame>(legacy.clone()).unwrap(),
+            Frame::Asking { asking: true, at_computer: false }
+        );
+        assert_eq!(wire(&Frame::Asking { asking: true, at_computer: false }), legacy);
+        let at_computer = Frame::Asking { asking: true, at_computer: true };
+        let encoded = wire(&at_computer);
+        assert_eq!(encoded, json!({ "frame": "asking", "asking": true, "at_computer": true }));
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), at_computer);
     }
 }

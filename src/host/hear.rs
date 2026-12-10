@@ -40,7 +40,10 @@ impl Host {
             Update::Settings(settings) => self.hear_settings(*settings),
             Update::Permissions(stand) => self.hear_permissions(stand),
             Update::Picture(picture) => self.hear_picture(*picture),
-            Update::Asking(asking) => self.asking.set(asking),
+            Update::Asking { asking, at_computer } => {
+                self.asking.set(asking);
+                self.asking_at_computer.set(asking && at_computer);
+            }
             Update::Activity(activity) => self.activity.set(activity),
             Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
                 self.shells.hear(update)
@@ -110,6 +113,7 @@ impl Host {
     fn reset_transient_on_disconnect(&self) {
         // Whatever the computer's system was asking may be answered before the link is back.
         self.asking.set(false);
+        self.asking_at_computer.set(false);
         self.activity.set(HostActivity::default());
         self.fleeting.set(HashMap::new());
         if self.pending_sends.with_untracked(|pending| !pending.is_empty()) {

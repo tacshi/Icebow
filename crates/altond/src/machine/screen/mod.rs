@@ -18,6 +18,44 @@ use windows as system;
 
 const PROMPTS: Duration = Duration::from_secs(2);
 
+/// Whether this computer's system is asking to allow something, and whether it keeps the prompt
+/// for a person at the computer (as Windows does for UAC and elevated prompts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Asking {
+    #[default]
+    No,
+    /// Visible and answerable from a remote device (e.g. macOS TCC, Windows SmartScreen).
+    Remote,
+    /// Must be answered by a person at the computer (e.g. Windows UAC or elevated prompts).
+    AtComputer,
+}
+
+impl Asking {
+    pub(crate) fn is_asking(self) -> bool {
+        self != Self::No
+    }
+
+    pub(crate) fn at_computer(self) -> bool {
+        self == Self::AtComputer
+    }
+
+    pub(crate) fn as_u8(self) -> u8 {
+        match self {
+            Self::No => 0,
+            Self::Remote => 1,
+            Self::AtComputer => 2,
+        }
+    }
+
+    pub(crate) fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Remote,
+            2 => Self::AtComputer,
+            _ => Self::No,
+        }
+    }
+}
+
 /// Whether this host can show its computer's screen to a device elsewhere, and act on it.
 pub(crate) fn shown() -> bool {
     system::shown()
@@ -102,14 +140,14 @@ fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
     (right - x >= 1.0 && bottom - y >= 1.0).then_some(Area { x, y, width: right - x, height: bottom - y })
 }
 
-pub(crate) fn watch(heard: impl Fn(bool) -> bool + Send + 'static) {
-    if !cfg!(target_os = "macos") || !shown() {
+pub(crate) fn watch(heard: impl Fn(Asking) -> bool + Send + 'static) {
+    if !cfg!(any(target_os = "macos", windows)) || !shown() {
         return;
     }
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(PROMPTS).await;
-            let asking = tokio::task::spawn_blocking(|| system::prompt().is_some()).await.unwrap_or(false);
+            let asking = tokio::task::spawn_blocking(system::asking).await.unwrap_or(Asking::No);
             if !heard(asking) {
                 return;
             }
@@ -119,8 +157,10 @@ pub(crate) fn watch(heard: impl Fn(bool) -> bool + Send + 'static) {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod system {
-    use alton_proto::{Area, Key, Picture, Prompt};
+    use alton_proto::{Area, Key, Picture};
     use anyhow::{Result, bail};
+
+    use super::Asking;
 
     const NOT_YET: &str = "Alton shows the screen of a Mac or a Windows PC, and not yet this computer\u{2019}s.";
 
@@ -144,8 +184,8 @@ mod system {
         bail!(NOT_YET)
     }
 
-    pub(super) fn prompt() -> Option<Prompt> {
-        None
+    pub(super) fn asking() -> Asking {
+        Asking::No
     }
 }
 
