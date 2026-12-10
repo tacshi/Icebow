@@ -41,6 +41,7 @@ pub(super) struct Call {
     status: StepStatus,
     last_emitted: Option<(String, Option<StepDetail>)>,
     pictured: usize,
+    is_proposal: bool,
     proposed: bool,
     /// Its place among the turn's calls, first 0.
     order: usize,
@@ -71,17 +72,63 @@ impl Call {
         !std::mem::replace(&mut self.proposed, true)
     }
 
-    /// If this call is an in-flight command not owned by Alton, returns `(order, waiting_label)`.
-    pub(super) fn waiting_label(&self) -> Option<(usize, String)> {
-        if self.kind != "execute" || self.ended || self.own.is_some() {
+    /// If this call is an in-flight call not owned by Alton, returns `(order, solo_label, short_label)`.
+    /// `solo_label` is shown when this is the only running call; `short_label` is used when several
+    /// calls run in parallel (e.g. `2 running · cargo test`).
+    pub(super) fn waiting_label(&self) -> Option<(usize, String, String)> {
+        if self.ended || self.own.is_some() {
             return None;
         }
-        let label = match (&self.purpose, self.title.trim()) {
-            (Some(purpose), _) => line(purpose, STEP),
-            (None, "") => return Some((self.order, String::new())),
-            (None, command) => line(&format!("Waiting for {command} to finish"), STEP),
-        };
-        Some((self.order, label))
+        if self.kind == "execute" {
+            let (solo, short) = match (&self.purpose, self.title.trim()) {
+                (Some(purpose), _) => {
+                    let text = line(purpose, STEP);
+                    (text.clone(), text)
+                }
+                (None, "") => return Some((self.order, String::new(), String::new())),
+                (None, command) => (line(&format!("Waiting for {command} to finish"), STEP), line(command, STEP)),
+            };
+            return Some((self.order, solo, short));
+        }
+        if !self.shown || self.is_proposal {
+            return None;
+        }
+        let label = step(self)?;
+        Some((self.order, label.clone(), label))
+    }
+
+    /// Concise ongoing label for a tool call that has been announced before its arguments arrive,
+    /// or that does not emit a step of its own (such as writing a plan or searching tools).
+    pub(super) fn pending_busy(&self) -> Option<&'static str> {
+        if self.is_proposal {
+            return Some("Writing a plan\u{2026}");
+        }
+        if self.name == "ask_question" {
+            return None;
+        }
+        if self.title.trim() == "ToolSearch" || self.name == "ToolSearch" {
+            return Some("Searching tools\u{2026}");
+        }
+        match self.name.as_str() {
+            "invoke_subagent" | "Agent" | "Task" | "spawn_agent" => return Some("Starting a subagent\u{2026}"),
+            "run_workflow" => return Some("Starting a workflow\u{2026}"),
+            "manage_subagents" => return Some("Checking on subagents\u{2026}"),
+            _ => {}
+        }
+        match file_verb(&self.name, &self.kind, self.append, self.writes, self.patches) {
+            Some("Read") => Some("Reading\u{2026}"),
+            Some("Edit") => Some("Editing\u{2026}"),
+            Some("Write" | "Append") => Some("Writing a file\u{2026}"),
+            Some("Delete") => Some("Deleting a file\u{2026}"),
+            Some("Move") => Some("Moving a file\u{2026}"),
+            Some("Search") => Some("Searching\u{2026}"),
+            _ => match self.kind.as_str() {
+                "execute" => Some("Running a command\u{2026}"),
+                "fetch" => Some("Fetching\u{2026}"),
+                "think" => Some("Thinking\u{2026}"),
+                _ => None,
+            },
+        }
     }
 
     /// Yields pictures newly returned by this call, passing the file path it read from if known.
@@ -124,12 +171,13 @@ impl Call {
         if let Some(changes) = diff_changes(update, &self.name, &self.kind) {
             self.changes = Some(changes);
         }
-        let described = ["description", "toolSummary"].into_iter().find_map(|key| update["rawInput"][key].as_str());
+        let described =
+            ["description", "Description", "toolSummary"].into_iter().find_map(|key| update["rawInput"][key].as_str());
         if let Some(purpose) = described.filter(|said| !said.trim().is_empty()) {
             self.purpose = Some(purpose.to_owned());
         }
         match antigravity_purpose(update) {
-            Some(Some(purpose)) => self.purpose = Some(purpose.to_owned()),
+            Some(Some(purpose)) => self.purpose = Some(purpose),
             Some(None) => self.shown = true,
             None => {}
         }
@@ -194,6 +242,7 @@ impl Call {
         let waits = kind == "tool_call_update" && self.kind == "execute" && self.purpose.is_none();
         let going = matches!(status_str, Some("in_progress" | "completed" | "failed"));
         // A plan written for the person to review shows as itself, not as the file written.
+        self.is_proposal |= is_proposed;
         self.shown |= is_proposed;
         if self.shown {
             if !ended_now || self.last_emitted.is_none() {
@@ -219,14 +268,49 @@ impl Call {
     }
 }
 
-/// What Antigravity's tools for its own work come to as steps: one that checks on a command it
-/// runs in the background says so, and its questions are none, since the person answers them.
-fn antigravity_purpose(update: &Value) -> Option<Option<&'static str>> {
+/// What Antigravity's tools for its own work come to as steps: background task checks, subagent
+/// delegation, swarm coordination, and its questions (which are no step, since the person answers).
+fn antigravity_purpose(update: &Value) -> Option<Option<String>> {
     match update["name"].as_str()? {
-        "manage_task" => Some(Some(match update["rawInput"]["Action"].as_str() {
-            Some("kill") => "Stopped a command it ran in the background",
-            _ => "Checked on a command it runs in the background",
-        })),
+        "manage_task" => Some(Some(
+            match update["rawInput"]["Action"].as_str() {
+                Some("kill") => "Stopped a command it ran in the background",
+                _ => "Checked on a command it runs in the background",
+            }
+            .to_owned(),
+        )),
+        "invoke_subagent" => {
+            let role = update["rawInput"]["Role"].as_str().map(str::trim).filter(|role| !role.is_empty())?;
+            Some(Some(format!("Subagent: {role}")))
+        }
+        "manage_subagents" => Some(Some(
+            match update["rawInput"]["Action"].as_str() {
+                Some("kill" | "kill_all") => "Stopped subagents",
+                _ => "Checked on subagents",
+            }
+            .to_owned(),
+        )),
+        "swarm" => match update["rawInput"]["action"].as_str()? {
+            "add" => {
+                let name = update["rawInput"]["name"].as_str().map(str::trim).filter(|name| !name.is_empty())?;
+                let count = update["rawInput"]["tasks"]
+                    .as_array()
+                    .map(Vec::len)
+                    .or_else(|| update["rawInput"]["n"].as_u64().map(|n| n as usize))
+                    .unwrap_or(1);
+                Some(Some(if count > 1 {
+                    format!("Start {count} {name} workers")
+                } else {
+                    format!("Start worker {name}")
+                }))
+            }
+            "status" => Some(Some("Checked on the swarm".to_owned())),
+            "kill" => {
+                let name = update["rawInput"]["name"].as_str().map(str::trim).filter(|name| !name.is_empty())?;
+                Some(Some(format!("Stopped worker {name}")))
+            }
+            _ => None,
+        },
         "ask_question" => Some(None),
         _ => None,
     }

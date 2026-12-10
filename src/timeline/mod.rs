@@ -369,8 +369,26 @@ impl Work {
     }
 
     pub(crate) fn doing(&self) -> Option<SharedString> {
-        let busy = self.busy.clone().filter(|_| self.stands == Stands::Live);
-        busy.or_else(|| self.going())
+        if self.stands != Stands::Live {
+            return None;
+        }
+        self.busy.clone().or_else(|| self.going()).or_else(|| self.going_todos())
+    }
+
+    fn going_todos(&self) -> Option<SharedString> {
+        let items = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Todos(items) => Some(items.as_slice()),
+            _ => None,
+        })?;
+        let mut going =
+            items.iter().filter(|item| item.state == alton_proto::TodoState::Going && !item.text.trim().is_empty());
+        let first = going.next()?;
+        let rest = going.count();
+        if rest == 0 {
+            Some(first.text.clone().into())
+        } else {
+            Some(format!("{} in progress \u{00b7} {}", rest + 1, first.text).into())
+        }
     }
 
     pub(crate) fn doing_detail(&self) -> Option<(usize, StepDetail)> {
@@ -1209,6 +1227,32 @@ mod tests {
         assert_eq!(work.doing(), None, "the agent is thinking");
         assert_eq!(work.steps(), 2);
         assert_eq!(work.shown(true).last(), Some(&(1, Entry::Moment("Attached tide.png".into()))));
+    }
+
+    #[test]
+    fn live_work_falls_back_to_in_progress_todos_when_busy_and_last_step_are_absent() {
+        let item = |text: &str, state| alton_proto::Todo { text: text.to_owned(), state };
+        let many = vec![
+            item("Split src/desk/mod.rs", TodoState::Going),
+            item("Split src/screens/github/mod.rs", TodoState::Going),
+            item("Split src/screens/settings/mod.rs", TodoState::Waiting),
+        ];
+        let work = Work {
+            entries: vec![Entry::Todos(many), note("Working in parallel.")],
+            from_ms: 1_000,
+            to_ms: 0,
+            stands: Stands::Live,
+            busy: None,
+        };
+        assert_eq!(work.doing().as_deref(), Some("2 in progress \u{00b7} Split src/desk/mod.rs"));
+        assert_eq!(work.shown(true).len(), 1, "active todos fallback does not hide the trailing note");
+        let one = Work {
+            entries: vec![Entry::Todos(vec![item("Split src/desk/mod.rs", TodoState::Going)])],
+            ..work.clone()
+        };
+        assert_eq!(one.doing().as_deref(), Some("Split src/desk/mod.rs"));
+        let done = Work { stands: Stands::Done, ..work };
+        assert_eq!(done.doing(), None);
     }
 
     #[test]

@@ -61,8 +61,12 @@ pub(super) struct Turn {
     thinking: String,
     titled: bool,
     busy: Option<String>,
-    /// Whether `busy` is what the turn waits for, to be told again as each command ends.
+    /// Whether `busy` is what the turn waits for, to be told again as each command, task, or to-do ends.
     waits: bool,
+    /// Tool call whose `pending_busy` label is currently shown (so ending it refreshes `busy`).
+    pending_call: Option<String>,
+    /// Summary of live background async tasks reported by the agent (`async_task_*`).
+    tasks_waiting: Option<String>,
 }
 
 fn picture_kind(said: Option<&str>, path: Option<&std::path::Path>) -> Option<&'static str> {
@@ -153,6 +157,17 @@ fn line(text: &str, most: usize) -> String {
     let cut: String = one.chars().take(most).collect();
     let kept = cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept);
     format!("{}…", kept.trim_end_matches([',', ';', ':', '.']))
+}
+
+fn going_todos(items: &[Todo]) -> Option<String> {
+    let mut going = items.iter().filter(|item| item.state == TodoState::Going && !item.text.trim().is_empty());
+    let first = going.next()?;
+    let rest = going.count();
+    if rest == 0 {
+        Some(line(&first.text, STEP))
+    } else {
+        Some(line(&format!("{} in progress \u{00b7} {}", rest + 1, first.text), STEP))
+    }
 }
 
 /// What the agent's adapter tells of its own, such as a plugin it could not update, as a moment of
@@ -265,16 +280,40 @@ impl Turn {
             }
             "tool_call" | "tool_call_update" => {
                 self.titled &= kind != "tool_call";
-                let call = update["toolCallId"].as_str().and_then(|id| self.calls.get(id));
+                let call_id = update["toolCallId"].as_str();
+                let call = call_id.and_then(|id| self.calls.get(id));
                 let own = call.and_then(Call::own_busy).map(str::to_owned);
-                let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+                let ended = matches!(update["status"].as_str(), Some("completed" | "failed"))
+                    || update["_meta"]["terminal_exit"].is_object();
                 match own {
                     Some(own) if !ended => Some(own),
                     Some(_) => return self.wait(),
                     None if stepped => None,
-                    None if kind == "tool_call" => Some(WORKING.to_owned()),
-                    None if ended && self.waits => return self.wait(),
+                    None if kind == "tool_call" => match call.and_then(Call::pending_busy) {
+                        Some(pending) => {
+                            let shown = self.become_busy(Some(pending.to_owned()));
+                            self.pending_call = call_id.map(str::to_owned);
+                            return shown;
+                        }
+                        None => return self.wait(),
+                    },
+                    None if ended
+                        && (self.waits
+                            || self.has_waiting_call()
+                            || (call_id.is_some() && self.pending_call.as_deref() == call_id)) =>
+                    {
+                        return self.wait();
+                    }
                     None => return None,
+                }
+            }
+            "plan" => {
+                if stepped {
+                    None
+                } else if self.waits || self.busy.as_deref() == Some(WORKING) {
+                    return self.wait();
+                } else {
+                    return None;
                 }
             }
             "compaction_update" => match update["status"].as_str() {
@@ -297,7 +336,18 @@ impl Turn {
         self.wait()
     }
 
-    /// Says the turn is busy with what it waits for, and says it again as each command ends.
+    /// Updates the summary of live background async tasks. If the turn is waiting (or showing the
+    /// generic `Working…` label), refreshes the busy label right away.
+    pub(super) fn set_tasks_waiting(&mut self, label: Option<String>) -> Option<Shown> {
+        self.tasks_waiting = label.map(|text| line(&text, STEP)).filter(|text| !text.is_empty());
+        if self.waits || self.busy.as_deref() == Some(WORKING) { self.wait() } else { None }
+    }
+
+    fn has_waiting_call(&self) -> bool {
+        self.calls.values().any(|call| call.waiting_label().is_some_and(|(_, solo, _)| !solo.is_empty()))
+    }
+
+    /// Says the turn is busy with what it waits for, and says it again as each command, task, or to-do ends.
     fn wait(&mut self) -> Option<Shown> {
         let waiting = self.waiting();
         let shown = self.become_busy(Some(waiting));
@@ -305,19 +355,41 @@ impl Turn {
         shown
     }
 
-    /// What the turn waits for while nothing newer says what it does: the first of its commands
-    /// that still runs, by what it is for where the agent said so, as its step reads, else by the
-    /// command itself; Working… while none runs.
+    /// What the turn waits for while nothing newer says what it does:
+    /// 1. In-flight tool calls (commands, subagents, workflows, fetches, etc.),
+    /// 2. Live background async tasks,
+    /// 3. Active (`in_progress`) to-dos from the plan,
+    /// 4. `Working…` while nothing more specific is known.
     fn waiting(&self) -> String {
-        let Some((_, label)) = self.calls.values().filter_map(Call::waiting_label).min_by_key(|(order, _)| *order)
-        else {
-            return WORKING.to_owned();
-        };
-        if label.is_empty() { WORKING.to_owned() } else { label }
+        let mut active: Vec<(usize, String, String)> = self.calls.values().filter_map(Call::waiting_label).collect();
+        active.sort_by_key(|(order, _, _)| *order);
+        match active.as_slice() {
+            [] => {}
+            [(_, solo, _)] => {
+                if !solo.is_empty() {
+                    return solo.clone();
+                }
+            }
+            many => {
+                let first = many.iter().find(|(_, _, short)| !short.is_empty()).map(|(_, _, short)| short.as_str());
+                return match first {
+                    Some(first) => line(&format!("{} running \u{00b7} {first}", many.len()), STEP),
+                    None => format!("{} running\u{2026}", many.len()),
+                };
+            }
+        }
+        if let Some(tasks) = self.tasks_waiting.as_deref().filter(|text| !text.is_empty()) {
+            return tasks.to_owned();
+        }
+        if let Some(todos) = going_todos(&self.listed) {
+            return todos;
+        }
+        WORKING.to_owned()
     }
 
     fn become_busy(&mut self, busy: Option<String>) -> Option<Shown> {
         self.waits = false;
+        self.pending_call = None;
         (busy != self.busy).then(|| {
             self.busy.clone_from(&busy);
             Shown::Busy(busy)

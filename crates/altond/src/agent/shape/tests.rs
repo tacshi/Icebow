@@ -365,7 +365,7 @@ fn what_the_agent_is_busy_with_between_steps_is_told_once_as_it_changes() {
     turn.shown(&says);
     let read =
         json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read", "kind": "read", "rawInput": {} });
-    assert_eq!(turn.shown(&read)[1..], [Shown::Busy(Some(WORKING.into()))]);
+    assert_eq!(turn.shown(&read)[1..], [Shown::Busy(Some("Reading\u{2026}".into()))]);
 }
 
 #[test]
@@ -425,13 +425,129 @@ fn an_agent_gone_quiet_while_a_command_of_its_turn_runs_is_waiting_for_that_comm
     turn.shown(&run("t2", "cargo test -p altond"));
     turn.shown(&says);
     let waiting = |command: &str| Some(Shown::Busy(Some(format!("Waiting for {command} to finish"))));
-    assert_eq!(turn.quiet(), waiting("bash tests/shots.sh github"), "the first that still runs");
+    assert_eq!(
+        turn.quiet(),
+        Some(Shown::Busy(Some("2 running \u{00b7} bash tests/shots.sh github".into()))),
+        "several commands running name how many and the first"
+    );
     turn.shown(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }));
     turn.shown(&says);
     assert_eq!(turn.quiet(), waiting("cargo test -p altond"));
     turn.shown(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "failed" }));
     turn.shown(&says);
     assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
+}
+
+#[test]
+fn parallel_in_flight_non_execute_calls_and_subagents_show_what_is_running() {
+    let mut turn = Turn::default();
+    let agent_call = |id: &str, desc: &str| {
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "name": "Agent",
+            "title": "Agent",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": { "description": desc }
+        })
+    };
+    let ended = |id: &str| json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" });
+    turn.shown(&agent_call("a1", "Split src/desk/mod.rs"));
+    turn.shown(&agent_call("a2", "Split src/screens/github/mod.rs"));
+    turn.shown(&agent_call("a3", "Split src/screens/settings/mod.rs"));
+    // When one finishes while others are still in flight (even without going quiet first), busy
+    // immediately switches to what is still running.
+    assert!(turn.shown(&ended("a3")).contains(&Shown::Busy(Some("2 running \u{00b7} Split src/desk/mod.rs".into()))));
+    assert!(turn.shown(&ended("a1")).contains(&Shown::Busy(Some("Split src/screens/github/mod.rs".into()))));
+    assert!(turn.shown(&ended("a2")).contains(&Shown::Busy(Some(WORKING.into()))));
+}
+
+#[test]
+fn active_todos_are_shown_while_quiet_and_update_as_items_finish() {
+    let mut turn = Turn::default();
+    let steps = |items: &[(&str, &str)]| {
+        let list: Vec<Value> = items.iter().map(|(title, status)| json!({ "title": title, "status": status })).collect();
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "u1",
+            "name": "update_steps",
+            "kind": "other",
+            "status": "in_progress",
+            "title": "Run update_steps",
+            "rawInput": { "steps": list }
+        })
+    };
+    turn.shown(&steps(&[
+        ("Split src/desk/mod.rs", "in_progress"),
+        ("Split src/screens/github/mod.rs", "in_progress"),
+        ("Split src/screens/settings/mod.rs", "in_progress"),
+    ]));
+    turn.shown(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Splitting in parallel." } }));
+    assert_eq!(turn.quiet(), Some(Shown::Busy(Some("3 in progress \u{00b7} Split src/desk/mod.rs".into()))));
+    // Marking the second item done keeps the first item unchanged, yet refreshes the count.
+    let updated = turn.shown(&steps(&[
+        ("Split src/desk/mod.rs", "in_progress"),
+        ("Split src/screens/github/mod.rs", "done"),
+        ("Split src/screens/settings/mod.rs", "in_progress"),
+    ]));
+    assert!(updated.contains(&Shown::Busy(Some("2 in progress \u{00b7} Split src/desk/mod.rs".into()))));
+    let one_left = turn.shown(&steps(&[
+        ("Split src/desk/mod.rs", "in_progress"),
+        ("Split src/screens/github/mod.rs", "done"),
+        ("Split src/screens/settings/mod.rs", "done"),
+    ]));
+    assert!(one_left.contains(&Shown::Busy(Some("Split src/desk/mod.rs".into()))));
+    let all_done = turn.shown(&steps(&[
+        ("Split src/desk/mod.rs", "done"),
+        ("Split src/screens/github/mod.rs", "done"),
+        ("Split src/screens/settings/mod.rs", "done"),
+    ]));
+    assert!(all_done.contains(&Shown::Busy(Some(WORKING.into()))));
+}
+
+#[test]
+fn live_background_tasks_take_precedence_over_active_todos_when_waiting() {
+    let mut turn = Turn::default();
+    turn.shown(&json!({
+        "sessionUpdate": "plan",
+        "entries": [{ "content": "Split src/desk/mod.rs", "status": "in_progress" }]
+    }));
+    turn.shown(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Running." } }));
+    assert_eq!(turn.set_tasks_waiting(Some("2 running \u{00b7} Build app".into())), None);
+    assert_eq!(turn.quiet(), Some(Shown::Busy(Some("2 running \u{00b7} Build app".into()))));
+    assert_eq!(turn.set_tasks_waiting(None), Some(Shown::Busy(Some("Split src/desk/mod.rs".into()))));
+}
+
+#[test]
+fn pending_tool_calls_and_antigravity_subagent_purposes_are_specific() {
+    let mut turn = Turn::default();
+    let search = json!({ "sessionUpdate": "tool_call", "toolCallId": "s1", "title": "ToolSearch", "kind": "other", "rawInput": {} });
+    assert_eq!(turn.shown(&search), [Shown::Busy(Some("Searching tools\u{2026}".into()))]);
+    let search_done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "s1", "status": "completed" });
+    assert_eq!(turn.shown(&search_done), [Shown::Busy(Some(WORKING.into()))]);
+
+    let subagent = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub1",
+        "name": "invoke_subagent",
+        "title": "invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": { "Role": "Desk Splitter", "TypeName": "self", "Prompt": "Split it" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&subagent)), ["Subagent: Desk Splitter"]);
+
+    let workflow = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "wf1",
+        "name": "run_workflow",
+        "title": "run_workflow",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": { "Description": "Refactor 5 modules" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&workflow)), ["Refactor 5 modules"]);
 }
 
 #[test]

@@ -134,6 +134,55 @@ impl Tasks {
         let live = self.all.iter().filter(|known| live(known.task.state) && known.task.can_stop);
         live.map(|known| known.task.id.clone()).chain(self.own_turn.clone()).collect()
     }
+
+    /// Concise summary of live background tasks for the turn's busy line, oldest first.
+    pub(super) fn waiting_label(&self) -> Option<String> {
+        let mut running: Vec<&Task> = self.all.iter().map(|known| &known.task).filter(|task| live(task.state)).collect();
+        if running.is_empty() {
+            return None;
+        }
+        running.sort_by_key(|task| task.since_ms);
+        let is_subagent = |task: &Task| matches!(task.kind.as_str(), "agent" | "subagent" | "local_agent");
+        let described = |task: &Task| -> Option<String> {
+            let name = task.name.trim();
+            let says = task.says.trim();
+            match (!name.is_empty(), !says.is_empty() && says != name) {
+                (true, true) => Some(format!("{name} \u{00b7} {says}")),
+                (true, false) => Some(name.to_owned()),
+                (false, true) => Some(says.to_owned()),
+                (false, false) => None,
+            }
+        };
+        match running.as_slice() {
+            [one] => Some(described(one).unwrap_or_else(|| {
+                if is_subagent(one) {
+                    "Running a subagent\u{2026}".to_owned()
+                } else {
+                    "Running a background task\u{2026}".to_owned()
+                }
+            })),
+            many => {
+                let first = many.iter().find_map(|task| {
+                    let name = task.name.trim();
+                    let says = task.says.trim();
+                    if !name.is_empty() {
+                        Some(name)
+                    } else if !says.is_empty() {
+                        Some(says)
+                    } else {
+                        None
+                    }
+                });
+                Some(match first {
+                    Some(first) => format!("{} running \u{00b7} {first}", many.len()),
+                    None if many.iter().all(|task| is_subagent(task)) => {
+                        format!("{} subagents running\u{2026}", many.len())
+                    }
+                    None => format!("{} background tasks running\u{2026}", many.len()),
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -196,5 +245,36 @@ mod tests {
         assert_eq!(listed[0].task.id, "b11");
         assert_eq!(listed[1].task.id, "b10");
         assert!(listed[2..].iter().all(|known| known.task.state == TaskState::Failed));
+    }
+
+    #[test]
+    fn waiting_label_summarizes_one_or_many_live_background_tasks() {
+        let mut tasks = Tasks::default();
+        assert_eq!(tasks.waiting_label(), None);
+        tasks.hear(
+            &json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": "a1", "name": "Split desk", "taskType": "subagent" }),
+            10,
+        );
+        assert_eq!(tasks.waiting_label().as_deref(), Some("Split desk"));
+        tasks.hear(
+            &json!({ "sessionUpdate": "async_task_progress", "asyncTaskId": "a1", "description": "Running tests" }),
+            15,
+        );
+        assert_eq!(tasks.waiting_label().as_deref(), Some("Split desk \u{00b7} Running tests"));
+        tasks.hear(
+            &json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": "a2", "name": "Split github", "taskType": "subagent" }),
+            20,
+        );
+        assert_eq!(tasks.waiting_label().as_deref(), Some("2 running \u{00b7} Split desk"));
+        tasks.hear(
+            &json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "a1", "state": "completed" }),
+            30,
+        );
+        assert_eq!(tasks.waiting_label().as_deref(), Some("Split github"));
+        tasks.hear(
+            &json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "a2", "state": "completed" }),
+            40,
+        );
+        assert_eq!(tasks.waiting_label(), None);
     }
 }
