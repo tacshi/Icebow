@@ -4,7 +4,7 @@ use alton_link::{Gate, Hears, Listening, Relays, Says};
 use alton_proto::DeviceId;
 use anyhow::Result;
 
-use crate::{host::Host, machine::terminals::Terminals, server};
+use crate::{host::Host, machine::terminals::Terminals};
 
 struct OnLink(Arc<Host>, Arc<Terminals>);
 
@@ -19,7 +19,7 @@ impl Gate for OnLink {
 
     fn speak(&self, device: DeviceId, hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let (host, terminals) = (self.0.clone(), self.1.clone());
-        Box::pin(async move { drop(server::serve(host, terminals, hears, says, device).await) })
+        Box::pin(async move { drop(super::serve(host, terminals, hears, says, device).await) })
     }
 
     fn opens(&self, device: &DeviceId, port: u16) -> bool {

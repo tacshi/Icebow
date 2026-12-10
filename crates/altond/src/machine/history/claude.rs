@@ -175,7 +175,7 @@ mod tests {
         let past = &found[0];
         assert_eq!((past.id.as_str(), past.title.as_str()), ("abc", "Fix the flaky test"));
         assert_eq!(past.folder, Path::new("/code/api"));
-        assert_eq!(past.begun_ms, crate::agent::parse_rfc3339_ms("2026-12-01T10:00:00.000Z").unwrap());
+        assert_eq!(past.begun_ms, crate::time::parse_rfc3339_ms("2026-12-01T10:00:00.000Z").unwrap());
         assert_eq!(past.app.agent(), "claude-agent-acp");
     }
 

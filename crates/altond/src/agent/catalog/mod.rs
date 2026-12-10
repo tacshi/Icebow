@@ -9,4 +9,3 @@ pub use install::Listing;
 pub(super) use install::on_path;
 pub use known::KnownAgent;
 pub(crate) use known::{AgentPrefs, Agents, command_line};
-pub(crate) use quota::parse_rfc3339_ms;

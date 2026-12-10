@@ -67,7 +67,7 @@ fn glance(file: &Path, touched_ms: u64, named: &HashMap<String, String>) -> Opti
     let meta = meta.filter(|_| !passed)?;
     let id = meta["id"].as_str()?.to_owned();
     let title = named.get(&id).cloned().or_else(|| first.as_deref().map(titled))?;
-    let begun_ms = meta["timestamp"].as_str().and_then(crate::agent::parse_rfc3339_ms).unwrap_or(touched_ms);
+    let begun_ms = meta["timestamp"].as_str().and_then(crate::time::parse_rfc3339_ms).unwrap_or(touched_ms);
     Some(Past {
         app: App::Codex,
         id,

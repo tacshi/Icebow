@@ -23,8 +23,13 @@ use crate::{
         permissions,
         screen::{self, Act, Input as ScreenInput},
     },
-    permit, projects,
+    projects,
 };
+
+mod link;
+mod permit;
+
+pub(crate) use link::listen;
 
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;

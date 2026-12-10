@@ -24,7 +24,7 @@ use super::{
     account::{AGY, CLAUDE, CODEX, claude_cli_candidates, codex_cli},
     install::on_path,
 };
-use crate::projects::home_dir;
+use crate::{projects::home_dir, time::parse_rfc3339_ms};
 
 const ASKED_FOR: Duration = Duration::from_secs(20);
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -1102,66 +1102,6 @@ pub(crate) fn parse_antigravity_cli_usage(text: &str, now_ms: u64) -> Option<Age
     Some(AgentQuota { checked_ms: now_ms, windows, reset_tickets: None, credits: None, spent: false })
 }
 
-/// Parses an RFC 3339 / ISO 8601 UTC or offset timestamp into Unix milliseconds.
-pub(crate) fn parse_rfc3339_ms(input: &str) -> Option<u64> {
-    let s = input.trim();
-    if s.len() < 20 {
-        return None;
-    }
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    let month: u32 = s.get(5..7)?.parse().ok()?;
-    let day: u32 = s.get(8..10)?.parse().ok()?;
-    let hour: i64 = s.get(11..13)?.parse().ok()?;
-    let minute: i64 = s.get(14..16)?.parse().ok()?;
-    let second: i64 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-
-    let rest = s.get(19..)?;
-    let (frac_ms, tz) = if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits_end = after_dot.find(|c: char| !c.is_ascii_digit()).unwrap_or(after_dot.len());
-        let digits = &after_dot[..digits_end];
-        let mut ms: u64 = 0;
-        let mut scale = 100;
-        for ch in digits.chars().take(3) {
-            ms += (ch as u64 - '0' as u64) * scale;
-            scale /= 10;
-        }
-        (ms as i64, &after_dot[digits_end..])
-    } else {
-        (0_i64, rest)
-    };
-
-    let offset_secs: i64 = if tz == "Z" || tz == "z" {
-        0
-    } else if tz.len() >= 6 && (tz.starts_with('+') || tz.starts_with('-')) {
-        let sign = if tz.starts_with('+') { 1 } else { -1 };
-        let off_h: i64 = tz.get(1..3)?.parse().ok()?;
-        let off_m: i64 = tz.get(4..6)?.parse().ok()?;
-        sign * (off_h * 3600 + off_m * 60)
-    } else {
-        return None;
-    };
-
-    let days = days_from_civil(year, month, day);
-    let secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
-    let total_ms = secs.checked_mul(1000)?.checked_add(frac_ms)?;
-    u64::try_from(total_ms).ok()
-}
-
-/// Howard Hinnant's civil-from-days inverse: days since 1970-01-01.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = u64::from(month);
-    let d = u64::from(day);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i64 - 719_468
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1230,7 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_claude_oauth_usage_and_rfc3339_timestamps() {
+    fn parses_claude_oauth_usage() {
         let payload = json!({
             "five_hour": { "utilization": 28.4, "resets_at": "2026-04-11T07:00:00.528743+00:00" },
             "seven_day": { "utilization": 13.0, "resets_at": "2026-04-17T00:59:59Z" },
@@ -1248,8 +1188,6 @@ mod tests {
         assert_eq!(quota.windows[2].label, "Sonnet weekly");
         assert_eq!(quota.windows[2].remaining_pct, 99);
         assert!(quota.credits.is_none());
-        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339_ms("1970-01-01T01:00:00+01:00"), Some(0));
     }
 
     #[test]
