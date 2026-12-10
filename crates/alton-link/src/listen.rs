@@ -22,10 +22,11 @@ use tokio::{
 
 use crate::{
     Code, Ticket,
-    carrier::{self, ALPN, Open, Relays},
+    carrier::{self, ALPN, Open},
     dial::{Line, line_from_quic_streams},
     local::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
     pairing::Offers,
+    relays::{self, Relays},
 };
 
 pub type Hears = Box<dyn AsyncRead + Unpin + Send>;
@@ -349,7 +350,7 @@ impl Linked {
     }
 
     pub async fn invite(&self) -> Invitation {
-        let reach = carrier::invite_reach(&self.reach().await);
+        let reach = relays::invite_reach(&self.reach().await);
         let (code, secret) = self.offers.make(&self.host, &carrier::near(&self.endpoint));
         Invitation { code, long: Ticket { host: self.host.clone(), reach, secret } }
     }

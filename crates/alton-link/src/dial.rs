@@ -10,13 +10,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     carrier::{
-        ALPN, Open, Relays, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
-        cached_client_endpoint, default_public_relay_urls, id_of, identity, recover_client_endpoint, relays_of,
-        resolve_address, runtime, send_open,
+        ALPN, Open, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
+        cached_client_endpoint, default_public_relay_urls, id_of, identity, recover_client_endpoint, resolve_address,
+        runtime, send_open,
     },
     doors::Way,
     local::reach_peer_via_local_daemon,
-    nearby, tailscale,
+    nearby,
+    relays::{Relays, relays_of},
+    tailscale,
 };
 
 const PRIMARY_HEAD_START: Duration = Duration::from_secs(3);
@@ -943,7 +945,7 @@ mod tests {
             "100.77.132.90:55399".to_owned(),
             "ts:rockypc.tail1234.ts.net:55399".to_owned(),
             stale_url.to_string(),
-            crate::carrier::PUBLIC_RELAY_HINT.to_owned(),
+            crate::relays::PUBLIC_RELAY_HINT.to_owned(),
         ];
         let relay_map = RelayMap::from_iter([stale_url.clone(), live_url.clone()]);
 
@@ -1074,7 +1076,7 @@ mod tests {
         let host_id = listening.linked().host.clone();
 
         let _ = device_of(&client_dir).unwrap();
-        keep(&client_dir, &host_id, &[blackhole_urls[0].to_string(), crate::carrier::PUBLIC_RELAY_HINT.to_owned()])
+        keep(&client_dir, &host_id, &[blackhole_urls[0].to_string(), crate::relays::PUBLIC_RELAY_HINT.to_owned()])
             .unwrap();
 
         let mut all_relays = blackhole_urls.clone();
@@ -1213,7 +1215,7 @@ mod tests {
         let host_id = listening.linked().host.clone();
 
         let _ = device_of(&client_dir).unwrap();
-        keep(&client_dir, &host_id, &[home_url.to_string(), crate::carrier::PUBLIC_RELAY_HINT.to_owned()]).unwrap();
+        keep(&client_dir, &host_id, &[home_url.to_string(), crate::relays::PUBLIC_RELAY_HINT.to_owned()]).unwrap();
 
         let relay_map = RelayMap::from_iter([home_url.clone(), other_url.clone()]);
         let mut line = dial_with_options(

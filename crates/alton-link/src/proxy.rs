@@ -12,7 +12,7 @@ use std::{
 use alton_proto::{ProxyMode, ProxySettings};
 use url::Url;
 
-use crate::carrier::{Relays, relay_host_of};
+use crate::relays::{Relays, relay_host_of};
 
 /// Standard proxy environment variables cleared/managed across subprocesses.
 pub const PROXY_ENV_KEYS: [&str; 8] =
@@ -108,9 +108,8 @@ pub fn proxy() -> ProxySettings {
     ACTIVE_PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Updates the active process-wide proxy settings. Returns `true` if the settings changed, and
-/// clears cached `iroh` client endpoints when they do so subsequent dials pick up the change.
-pub fn set_proxy(settings: ProxySettings) -> bool {
+/// Records the active process-wide proxy settings. Returns `true` if they changed.
+pub(crate) fn choose(settings: ProxySettings) -> bool {
     let next = settings.normalized().unwrap_or(settings);
     let changed = {
         let mut guard = ACTIVE_PROXY.write().unwrap_or_else(|e| e.into_inner());
@@ -122,9 +121,6 @@ pub fn set_proxy(settings: ProxySettings) -> bool {
         }
     };
     invalidate_system_proxy_cache();
-    if changed {
-        crate::carrier::clear_client_endpoints();
-    }
     changed
 }
 

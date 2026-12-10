@@ -18,9 +18,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     Code, Given, Relays,
-    carrier::{self, ALPN, Open, endpoint, identity, name_of, relays_of, resolve_address, runtime, send_open},
+    carrier::{self, ALPN, Open, endpoint, identity, name_of, resolve_address, runtime, send_open},
     dial::keep,
     nearby::{self, Heard},
+    relays::relays_of,
 };
 
 const LASTS: Duration = Duration::from_secs(5 * 60);
