@@ -64,18 +64,17 @@ use crate::{
 
 struct HostPluginBridge {
     shared: Arc<Shared>,
+    stage: sessions::Stage,
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
 }
 
 impl HostBridge for HostPluginBridge {
     fn canvas_open(&self, req: CanvasUpsert<'_>) -> Result<alton_proto::Canvas> {
-        let mut store = self.shared.store();
-        let (canvas, created) =
-            store.upsert_canvas(req.scope, req.producer, req.id, req.title, req.html, req.state, req.focus)?;
+        let (canvas, created) = self.stage.open(req)?;
         if created
-            && let alton_proto::CanvasScope::Session { session } = req.scope
-            && let Ok(Some((timed, event))) = store.append_any(
+            && let alton_proto::CanvasScope::Session { session } = &canvas.scope
+            && let Ok(Some((timed, event))) = self.shared.store().append_any(
                 session,
                 &alton_proto::Item::Canvas {
                     producer: canvas.producer.clone(),
@@ -85,28 +84,14 @@ impl HostBridge for HostPluginBridge {
                 },
             )
         {
-            drop(store);
             self.shared.tell(Change::Item { session: session.clone(), timed });
             self.shared.tell(Change::Shell(event));
-        } else {
-            drop(store);
         }
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
         Ok(canvas)
     }
 
     fn canvas_update(&self, req: CanvasMutation<'_>) -> Result<alton_proto::Canvas> {
-        let canvas = self.shared.store().update_canvas(
-            req.scope,
-            req.producer,
-            req.id,
-            req.title,
-            req.html,
-            req.patches,
-            req.state,
-        )?;
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
-        Ok(canvas)
+        self.stage.update(req)
     }
 
     fn canvas_read(
@@ -116,36 +101,11 @@ impl HostBridge for HostPluginBridge {
         id: &str,
         include_html: bool,
     ) -> Result<Value> {
-        let store = self.shared.store();
-        let canvas = store
-            .canvas(scope, producer, id)?
-            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
-        let events = store.canvas_events(scope, &canvas.producer, &canvas.id, 50)?;
-        let mut out = json!({
-            "id": canvas.id,
-            "producer": canvas.producer,
-            "title": canvas.title,
-            "rev": canvas.rev,
-            "state": canvas.state,
-            "events": events,
-            "updated_at": canvas.updated_at,
-        });
-        if include_html {
-            out["html"] = Value::String(canvas.html);
-        }
-        Ok(out)
+        self.stage.read(scope, producer, id, include_html)
     }
 
     fn canvas_close(&self, scope: &alton_proto::CanvasScope, producer: &str, id: &str) -> Result<bool> {
-        let removed = self.shared.store().delete_canvas(scope, producer, id)?;
-        if removed {
-            self.shared.tell(Change::CanvasRemoved {
-                scope: scope.clone(),
-                producer: producer.to_owned(),
-                id: id.to_owned(),
-            });
-        }
-        Ok(removed)
+        self.stage.close(scope, producer, id)
     }
 
     fn sessions_list(&self) -> Result<Vec<SessionSummary>> {
@@ -235,6 +195,7 @@ impl HostBridge for HostPluginBridge {
 fn open_plugins_with_bridge(home: &Path, shared: &Arc<Shared>) -> Result<(Arc<PluginManager>, Arc<HostPluginBridge>)> {
     let bridge = Arc::new(HostPluginBridge {
         shared: shared.clone(),
+        stage: sessions::Stage::new(shared.clone()),
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
     });

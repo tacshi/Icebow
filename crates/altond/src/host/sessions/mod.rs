@@ -4,6 +4,9 @@
 mod brought;
 mod canvas_share;
 mod canvases;
+mod stage;
+
+pub(in crate::host) use stage::Stage;
 mod compact;
 mod dev_servers;
 #[cfg(test)]
@@ -177,6 +180,7 @@ pub(super) struct Sessions {
     plugins: Arc<PluginManager>,
     activity: Arc<Activity>,
     landings: Arc<Landings>,
+    stage: Stage,
     live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
     pace: Duration,
@@ -211,6 +215,7 @@ impl Sessions {
         Ok(Arc::new(Self {
             asking: Asking::new(shared.clone()),
             landings: Landings::new(shared.clone()),
+            stage: Stage::new(shared.clone()),
             shared,
             setup,
             results,

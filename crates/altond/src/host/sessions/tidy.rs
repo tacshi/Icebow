@@ -353,7 +353,7 @@ impl Sessions {
             self.tell(Change::Shell(event));
         }
         if archived {
-            let _ = self.store().delete_session_canvases(session);
+            let _ = self.stage.clear(session);
             self.clear_worktrees(session);
             let session_id = session.0.clone();
             std::thread::spawn(move || {

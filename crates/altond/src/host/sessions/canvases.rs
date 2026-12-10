@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use super::Sessions;
 use crate::{
     files,
-    host::shared::{Change, Screen},
+    host::{
+        plugins::{CanvasMutation, CanvasUpsert},
+        shared::Screen,
+    },
 };
 
 const FOUND: usize = 6;
@@ -81,7 +84,8 @@ impl Sessions {
         }
         let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(id).to_owned();
         let scope = alton_proto::CanvasScope::session(session.clone());
-        let (canvas, created) = self.store().upsert_canvas(&scope, producer, id, &title, html, &state, focus)?;
+        let (canvas, created) =
+            self.stage.open(CanvasUpsert { scope: &scope, producer, id, title: &title, html, state: &state, focus })?;
         if created {
             self.record(
                 session,
@@ -94,7 +98,6 @@ impl Sessions {
                 None,
             )?;
         }
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
         Ok(json!({
             "canvas": {
                 "id": canvas.id,
@@ -127,8 +130,7 @@ impl Sessions {
             );
         }
         let scope = alton_proto::CanvasScope::session(session.clone());
-        let canvas = self.store().update_canvas(&scope, producer, id, title, html, patches, state)?;
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        let canvas = self.stage.update(CanvasMutation { scope: &scope, producer, id, title, html, patches, state })?;
         Ok(json!({
             "canvas": {
                 "id": canvas.id,
@@ -148,24 +150,7 @@ impl Sessions {
         include_html: bool,
     ) -> Result<Value> {
         let scope = alton_proto::CanvasScope::session(session.clone());
-        let store = self.store();
-        let canvas = store
-            .canvas(&scope, producer.trim(), id.trim())?
-            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this session."))?;
-        let events = store.canvas_events(&scope, &canvas.producer, &canvas.id, 50)?;
-        let mut out = json!({
-            "id": canvas.id,
-            "producer": canvas.producer,
-            "title": canvas.title,
-            "rev": canvas.rev,
-            "state": canvas.state,
-            "events": events,
-            "updated_at": canvas.updated_at,
-        });
-        if include_html {
-            out["html"] = Value::String(canvas.html);
-        }
-        Ok(out)
+        self.stage.read(&scope, producer.trim(), id.trim(), include_html)
     }
 
     pub(in crate::host) fn canvas_set_state(
@@ -179,8 +164,15 @@ impl Sessions {
             Some(session) => alton_proto::CanvasScope::session(session.clone()),
             None => alton_proto::CanvasScope::Host,
         };
-        let canvas = self.store().update_canvas(&scope, producer.trim(), id.trim(), None, None, &[], Some(patch))?;
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
+        let canvas = self.stage.update(CanvasMutation {
+            scope: &scope,
+            producer: producer.trim(),
+            id: id.trim(),
+            title: None,
+            html: None,
+            patches: &[],
+            state: Some(patch),
+        })?;
         Ok(json!({ "rev": canvas.rev }))
     }
 
@@ -199,7 +191,7 @@ impl Sessions {
         };
         let producer = producer.trim();
         let id = id.trim();
-        let event = self.store().record_canvas_event(&scope, producer, id, action, &payload)?;
+        let event = self.stage.heard(&scope, producer, id, action, &payload)?;
         if action == "send"
             && let Some(session) = session
         {
@@ -220,17 +212,12 @@ impl Sessions {
             Some(session) => alton_proto::CanvasScope::session(session.clone()),
             None => alton_proto::CanvasScope::Host,
         };
-        let producer = producer.trim().to_owned();
-        let id = id.trim().to_owned();
-        let removed = self.store().delete_canvas(&scope, &producer, &id)?;
-        if removed {
-            self.shared.tell(Change::CanvasRemoved { scope, producer, id });
-        }
+        let removed = self.stage.close(&scope, producer.trim(), id.trim())?;
         Ok(json!({ "removed": removed }))
     }
 
     pub(in crate::host) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<alton_proto::Canvas>> {
-        self.store().canvases(session)
+        self.stage.list(session)
     }
 
     pub(in crate::host) async fn canvas_share(
@@ -250,8 +237,8 @@ impl Sessions {
             None => alton_proto::CanvasScope::Host,
         };
         let canvas = self
-            .store()
-            .canvas(&scope, producer, id)?
+            .stage
+            .get(&scope, producer, id)?
             .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
         let shared = super::canvas_share::publish_canvas(&canvas, theme.as_ref()).await?;
         Ok(serde_json::to_value(shared)?)

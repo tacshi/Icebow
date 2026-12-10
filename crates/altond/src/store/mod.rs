@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use crate::{files::Worktree, projects::Folder};
 
-mod canvases;
 mod ci;
 pub(crate) mod github;
 pub(crate) mod plugins;
