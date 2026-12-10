@@ -7,17 +7,16 @@ use std::{
 
 use alton_proto::{Canvas, CanvasShareResult, build_standalone_canvas_html};
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::process::Command;
 
 const SHARE_TIMEOUT: Duration = Duration::from_secs(90);
 const TEMPORARY_TTL_MS: u64 = 60 * 60 * 1000;
-const COMPATIBILITY_DATE: &str = "2026-01-01";
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Cloudflare/Wrangler environment variables that must be stripped so `wrangler deploy --temporary`
-/// always runs unauthenticated against Cloudflare Drop instead of failing against a logged-in
-/// account or reading a user's unrelated Wrangler config.
+/// Cloudflare CLI environment variables that must be stripped so `cf deploy ./public
+/// --temporary-account` always runs unauthenticated against Cloudflare Drop instead of failing
+/// against a logged-in account or reading unrelated user configuration.
 const STRIPPED_CLOUDFLARE_ENV_VARS: &[&str] = &[
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_API_KEY",
@@ -27,6 +26,9 @@ const STRIPPED_CLOUDFLARE_ENV_VARS: &[&str] = &[
     "CLOUDFLARE_API_HEADERS",
     "CLOUDFLARE_ACCESS_CLIENT_ID",
     "CLOUDFLARE_ACCESS_CLIENT_SECRET",
+    "CLOUDFLARE_AUTH_PROFILE",
+    "CLOUDFLARE_COMPLIANCE_REGION",
+    "CLOUDFLARE_CI_OVERRIDE_WORKER_NAME",
     "CF_API_TOKEN",
     "CF_API_KEY",
     "CF_EMAIL",
@@ -41,8 +43,8 @@ enum AuthIsolation {
     /// while leaving `HOME` intact so package manager caches, registries, and shims work natively.
     XdgOnly,
     /// Additionally points `HOME` (and `USERPROFILE`/`APPDATA` on Windows) at an empty staging
-    /// directory while preserving package manager caches and tool-manager paths. Required when a
-    /// legacy `~/.wrangler` directory exists or Wrangler ignores `XDG_CONFIG_HOME` on the host OS.
+    /// directory while preserving package manager caches and tool-manager paths. Used as a fallback
+    /// if the CLI still detects existing credentials outside `XDG_CONFIG_HOME`.
     FullHome,
 }
 
@@ -53,11 +55,14 @@ struct Runner {
     args: &'static [&'static str],
 }
 
-struct TempDirGuard(PathBuf);
+struct StagingDir {
+    root: PathBuf,
+    project_dir: PathBuf,
+}
 
-impl Drop for TempDirGuard {
+impl Drop for StagingDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -67,7 +72,7 @@ pub(super) async fn publish_canvas(canvas: &Canvas, theme: Option<&Value>) -> Re
     let runners = discover_runners();
     if runners.is_empty() {
         bail!(
-            "Cloudflare Wrangler is not installed and no package runner (npx, bunx, pnpm) was found. \
+            "Cloudflare CLI (cf) is not installed and no package runner (npx, bunx, pnpm) was found. \
              Export the standalone HTML instead and drop it onto cloudflare.com/drop."
         );
     }
@@ -77,28 +82,24 @@ pub(super) async fn publish_canvas(canvas: &Canvas, theme: Option<&Value>) -> Re
     let staging = create_staging_dir(&worker_name, &standalone_html)?;
     let real_home = real_home_dir();
 
-    let (url, claim_url, runner) = deploy_with_runners(&runners, &staging.0, real_home.as_deref()).await?;
+    let (url, claim_url, runner) =
+        deploy_with_runners(&runners, &staging.root, &staging.project_dir, real_home.as_deref()).await?;
     let expires_at = now_ms().saturating_add(TEMPORARY_TTL_MS);
     Ok(CanvasShareResult { url, claim_url, expires_at: Some(expires_at), runner: runner.to_owned() })
 }
 
 async fn deploy_with_runners(
     runners: &[Runner],
-    staging_dir: &Path,
+    staging_root: &Path,
+    project_dir: &Path,
     real_home: Option<&Path>,
 ) -> Result<(String, Option<String>, &'static str)> {
-    let initial_isolation =
-        if has_legacy_wrangler_home(real_home) { AuthIsolation::FullHome } else { AuthIsolation::XdgOnly };
-
     let mut last_err: Option<anyhow::Error> = None;
     for (idx, runner) in runners.iter().enumerate() {
-        let attempt = match run_deploy(runner, staging_dir, initial_isolation, real_home).await {
+        let attempt = match run_deploy(runner, staging_root, project_dir, AuthIsolation::XdgOnly, real_home).await {
             Ok(urls) => Ok(urls),
-            Err(err)
-                if initial_isolation == AuthIsolation::XdgOnly
-                    && looks_like_already_authenticated(&err.to_string()) =>
-            {
-                run_deploy(runner, staging_dir, AuthIsolation::FullHome, real_home).await
+            Err(err) if looks_like_already_authenticated(&err.to_string()) => {
+                run_deploy(runner, staging_root, project_dir, AuthIsolation::FullHome, real_home).await
             }
             Err(err) => Err(err),
         };
@@ -107,15 +108,16 @@ async fn deploy_with_runners(
             Ok((url, claim_url)) => return Ok((url, claim_url, runner.name)),
             Err(err) => {
                 let has_next = idx + 1 < runners.len();
-                let is_old_global_wrangler =
-                    runner.name == "wrangler" && has_next && looks_like_unsupported_temporary_flag(&err.to_string());
+                let is_incompatible_global_cf = matches!(runner.name, "cloudflare" | "cf")
+                    && has_next
+                    && looks_like_incompatible_cf_cli(&err.to_string());
                 let is_missing_runner = has_next
                     && err.chain().any(|cause| {
                         cause.downcast_ref::<std::io::Error>().is_some_and(|io_err| {
                             matches!(io_err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
                         })
                     });
-                if is_old_global_wrangler || is_missing_runner {
+                if is_incompatible_global_cf || is_missing_runner {
                     last_err = Some(err);
                     continue;
                 }
@@ -128,11 +130,14 @@ async fn deploy_with_runners(
 }
 
 fn discover_runners() -> Vec<Runner> {
+    // Prefer the unambiguous `cloudflare` bin alias bundled with the `cf` package before `cf` so a
+    // colliding `cf` binary (such as Cloud Foundry CLI) is skipped when `cloudflare` is installed.
     let specs: &[(&'static str, &'static [&'static str])] = &[
-        ("wrangler", &["deploy", "--temporary"]),
-        ("bunx", &["wrangler@latest", "deploy", "--temporary"]),
-        ("npx", &["--yes", "wrangler@latest", "deploy", "--temporary"]),
-        ("pnpm", &["dlx", "wrangler@latest", "deploy", "--temporary"]),
+        ("cloudflare", &["deploy", "./public", "--temporary-account"]),
+        ("cf", &["deploy", "./public", "--temporary-account"]),
+        ("bunx", &["cf@latest", "deploy", "./public", "--temporary-account"]),
+        ("npx", &["--yes", "cf@latest", "deploy", "./public", "--temporary-account"]),
+        ("pnpm", &["dlx", "cf@latest", "deploy", "./public", "--temporary-account"]),
     ];
     let mut found = Vec::new();
     for (name, args) in specs {
@@ -151,33 +156,27 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn create_staging_dir(worker_name: &str, html: &str) -> Result<TempDirGuard> {
+fn create_staging_dir(worker_name: &str, html: &str) -> Result<StagingDir> {
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("alton-canvas-share-{}-{}-{}", std::process::id(), now_ms(), seq));
-    std::fs::create_dir_all(&dir).context("Could not prepare temporary folder for canvas publish")?;
-    let guard = TempDirGuard(dir.clone());
+    let root = std::env::temp_dir().join(format!("alton-canvas-share-{}-{}-{}", std::process::id(), now_ms(), seq));
+    std::fs::create_dir_all(&root).context("Could not prepare temporary folder for canvas publish")?;
+    // `cf deploy ./public` derives the Worker name from the working directory basename when no
+    // `cloudflare.config.ts` or `package.json` is present.
+    let project_dir = root.join(worker_name);
+    let guard = StagingDir { root: root.clone(), project_dir: project_dir.clone() };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
             .context("Could not restrict permissions on temporary canvas publish folder")?;
     }
-    let public = dir.join("public");
+    let public = project_dir.join("public");
     std::fs::create_dir_all(&public).context("Could not prepare temporary public folder for canvas publish")?;
-    std::fs::create_dir_all(dir.join("xdg-config")).context("Could not prepare isolated Wrangler config folder")?;
-    std::fs::create_dir_all(dir.join("home")).context("Could not prepare isolated home folder")?;
+    std::fs::create_dir_all(root.join("xdg-config")).context("Could not prepare isolated Cloudflare config folder")?;
+    std::fs::create_dir_all(root.join("home")).context("Could not prepare isolated home folder")?;
     #[cfg(windows)]
-    std::fs::create_dir_all(dir.join("appdata")).context("Could not prepare isolated AppData folder")?;
+    std::fs::create_dir_all(root.join("appdata")).context("Could not prepare isolated AppData folder")?;
     std::fs::write(public.join("index.html"), html).context("Could not write standalone canvas HTML")?;
-    let config = json!({
-        "name": worker_name,
-        "compatibility_date": COMPATIBILITY_DATE,
-        "assets": {
-            "directory": "./public"
-        }
-    });
-    std::fs::write(dir.join("wrangler.jsonc"), serde_json::to_string_pretty(&config)?)
-        .context("Could not write temporary Wrangler configuration")?;
     Ok(guard)
 }
 
@@ -195,10 +194,6 @@ fn real_home_dir() -> Option<PathBuf> {
     }
 }
 
-fn has_legacy_wrangler_home(real_home: Option<&Path>) -> bool {
-    real_home.is_some_and(|dir| dir.join(".wrangler").is_dir())
-}
-
 fn env_is_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
@@ -209,12 +204,13 @@ fn preserve_path_if_exists(cmd: &mut Command, var: &str, path: PathBuf) {
     }
 }
 
-fn apply_isolated_auth_env(cmd: &mut Command, staging_dir: &Path, isolation: AuthIsolation, real_home: Option<&Path>) {
+fn apply_isolated_auth_env(cmd: &mut Command, staging_root: &Path, isolation: AuthIsolation, real_home: Option<&Path>) {
     for var in STRIPPED_CLOUDFLARE_ENV_VARS {
         cmd.env_remove(var);
     }
     cmd.env("NO_COLOR", "1")
         .env("CI", "1")
+        .env("CF_SEND_TELEMETRY", "false")
         .env("WRANGLER_SEND_METRICS", "false")
         .env("WRANGLER_SEND_ERROR_REPORTS", "false")
         .env("CLOUDFLARE_AUTH_USE_KEYRING", "false");
@@ -229,7 +225,7 @@ fn apply_isolated_auth_env(cmd: &mut Command, staging_dir: &Path, isolation: Aut
             cmd.env("MISE_CONFIG_DIR", mise_cfg);
         }
     }
-    cmd.env("XDG_CONFIG_HOME", staging_dir.join("xdg-config"));
+    cmd.env("XDG_CONFIG_HOME", staging_root.join("xdg-config"));
 
     if isolation == AuthIsolation::FullHome {
         if let Some(home) = real_home {
@@ -257,30 +253,31 @@ fn apply_isolated_auth_env(cmd: &mut Command, staging_dir: &Path, isolation: Aut
             preserve_path_if_exists(cmd, "PNPM_HOME", home.join(".local").join("share").join("pnpm"));
         }
 
-        let isolated_home = staging_dir.join("home");
+        let isolated_home = staging_root.join("home");
         cmd.env("HOME", &isolated_home);
         #[cfg(windows)]
         {
             cmd.env("USERPROFILE", &isolated_home);
-            cmd.env("APPDATA", staging_dir.join("appdata"));
+            cmd.env("APPDATA", staging_root.join("appdata"));
         }
     }
 }
 
 async fn run_deploy(
     runner: &Runner,
-    staging_dir: &Path,
+    staging_root: &Path,
+    project_dir: &Path,
     isolation: AuthIsolation,
     real_home: Option<&Path>,
 ) -> Result<(String, Option<String>)> {
     let mut cmd = Command::new(&runner.program);
     cmd.args(runner.args)
-        .current_dir(staging_dir)
+        .current_dir(project_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    apply_isolated_auth_env(&mut cmd, staging_dir, isolation, real_home);
+    apply_isolated_auth_env(&mut cmd, staging_root, isolation, real_home);
     crate::http::apply_proxy_env(&mut cmd);
     #[cfg(windows)]
     {
@@ -302,7 +299,7 @@ async fn run_deploy(
         bail!("Cloudflare publish failed via {}: {detail}", runner.name);
     }
 
-    parse_wrangler_output(&combined).ok_or_else(|| {
+    parse_cf_output(&combined).ok_or_else(|| {
         let detail = summarize_error(&combined);
         anyhow::anyhow!("Published via {}, but could not read the live workers.dev URL ({detail}).", runner.name)
     })
@@ -370,7 +367,7 @@ fn is_claim_url(url: &str) -> bool {
         && (lower.contains("claim") || lower.contains("temporary") || lower.contains("token="))
 }
 
-fn parse_wrangler_output(raw: &str) -> Option<(String, Option<String>)> {
+fn parse_cf_output(raw: &str) -> Option<(String, Option<String>)> {
     let cleaned = strip_ansi(raw);
     let mut workers_url: Option<String> = None;
     let mut claim_url: Option<String> = None;
@@ -399,19 +396,23 @@ fn parse_wrangler_output(raw: &str) -> Option<(String, Option<String>)> {
     workers_url.map(|url| (url, claim_url.or(fallback_dash_url)))
 }
 
-fn looks_like_unsupported_temporary_flag(msg: &str) -> bool {
+fn looks_like_incompatible_cf_cli(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("unknown argument: temporary")
-        || lower.contains("unknown arguments: temporary")
-        || lower.contains("unknown option '--temporary'")
-        || lower.contains("unexpected argument '--temporary'")
+    lower.contains("unknown argument: temporary-account")
+        || lower.contains("unknown arguments: temporary-account")
+        || lower.contains("unknown option '--temporary-account'")
+        || lower.contains("unexpected argument '--temporary-account'")
+        || lower.contains("not a registered command")
+        || lower.contains("unknown command")
+        || lower.contains("flag provided but not defined")
 }
 
 fn looks_like_already_authenticated(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("already authenticated with cloudflare")
         || lower.contains("temporary preview accounts are only for unauthenticated use")
-        || (lower.contains("already authenticated") && lower.contains("--temporary"))
+        || (lower.contains("already authenticated")
+            && (lower.contains("--temporary-account") || lower.contains("--temporary")))
 }
 
 fn summarize_error(raw: &str) -> String {
@@ -422,11 +423,16 @@ fn summarize_error(raw: &str) -> String {
         .rev()
         .find(|line| {
             let l = line.to_ascii_lowercase();
-            l.contains("error") || l.contains("unknown argument") || l.contains("failed") || l.contains("not found")
+            l.contains("error")
+                || l.contains("unknown argument")
+                || l.contains("unknown command")
+                || l.contains("not a registered command")
+                || l.contains("failed")
+                || l.contains("not found")
         })
         .or_else(|| lines.last())
         .copied()
-        .unwrap_or("unexpected Wrangler output");
+        .unwrap_or("unexpected cf output");
     let mut summary = best.to_owned();
     if summary.len() > 220 {
         let mut cut = 217;
@@ -448,21 +454,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_wrangler_temporary_output_with_ansi_and_claim_url() {
-        let sample = "\x1b[32mTotal Upload:\x1b[0m 12.40 KiB / gzip: 4.10 KiB\n\
-                      Uploaded alton-pricing-calc (1.23 sec)\n\
-                      Deployed alton-pricing-calc triggers (0.45 sec)\n\
-                        \x1b[4mhttps://alton-pricing-calc.temp-abc123.workers.dev\x1b[0m\n\
-                        Claim URL: https://dash.cloudflare.com/claim?token=secret_tok_99\n";
-        let (url, claim) = parse_wrangler_output(sample).expect("parsed urls");
+    fn parses_cf_temporary_output_with_ansi_box_drawing_and_claim_url() {
+        let sample = "├  Deploy\n\
+                      │  Temporary account ready:\n\
+                      │    Account: temp-abc123 (created)\n\
+                      │    Claim within: 60 minutes\n\
+                      │    Claim URL: https://dash.cloudflare.com/claim-preview?claimToken=secret_tok_99\n\
+                      │  \x1b[32mTotal Upload:\x1b[0m 12.40 KiB / gzip: 4.10 KiB\n\
+                      │  Deployed alton-pricing-calc triggers (0.45 sec)\n\
+                      │    \x1b[4mhttps://alton-pricing-calc.temp-abc123.workers.dev\x1b[0m\n";
+        let (url, claim) = parse_cf_output(sample).expect("parsed urls");
         assert_eq!(url, "https://alton-pricing-calc.temp-abc123.workers.dev");
-        assert_eq!(claim.as_deref(), Some("https://dash.cloudflare.com/claim?token=secret_tok_99"));
+        assert_eq!(claim.as_deref(), Some("https://dash.cloudflare.com/claim-preview?claimToken=secret_tok_99"));
     }
 
     #[test]
     fn parses_workers_url_even_without_claim_url() {
         let sample = "Published my-site\n  https://alton-demo.xyz.workers.dev.\n";
-        let (url, claim) = parse_wrangler_output(sample).expect("parsed workers url");
+        let (url, claim) = parse_cf_output(sample).expect("parsed workers url");
         assert_eq!(url, "https://alton-demo.xyz.workers.dev");
         assert_eq!(claim, None);
     }
@@ -476,15 +485,17 @@ mod tests {
     }
 
     #[test]
-    fn detects_older_wrangler_missing_temporary_flag() {
-        assert!(looks_like_unsupported_temporary_flag("ERROR: Unknown argument: temporary"));
-        assert!(!looks_like_unsupported_temporary_flag("network unreachable"));
+    fn detects_incompatible_global_cf_binaries() {
+        assert!(looks_like_incompatible_cf_cli("ERROR: Unknown argument: temporary-account"));
+        assert!(looks_like_incompatible_cf_cli("FAILED\n'deploy' is not a registered command. See 'cf help -a'"));
+        assert!(looks_like_incompatible_cf_cli("Incorrect Usage: flag provided but not defined: -temporary-account"));
+        assert!(!looks_like_incompatible_cf_cli("network unreachable"));
     }
 
     #[test]
     fn detects_already_authenticated_temporary_error() {
         assert!(looks_like_already_authenticated(
-            "Cloudflare publish failed via bunx: ✘ [ERROR] You're already authenticated with Cloudflare, so `--temporary` can't be used. Temporary preview accounts are only for unauthenticated use."
+            "Cloudflare publish failed via bunx: You're already authenticated with Cloudflare, so `--temporary-account` can't be used. Temporary preview accounts are only for unauthenticated use."
         ));
         assert!(looks_like_already_authenticated("Temporary preview accounts are only for unauthenticated use."));
         assert!(!looks_like_already_authenticated("network unreachable"));
@@ -500,86 +511,88 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn retries_with_isolated_home_when_wrangler_sees_existing_auth() {
+    async fn retries_with_isolated_home_when_cf_sees_existing_auth() {
         use std::os::unix::fs::PermissionsExt;
 
         let staging = create_staging_dir("alton-test", "<h1>hi</h1>").expect("staging dir");
-        let fake_home = staging.0.join("real-home");
+        assert_eq!(staging.project_dir.file_name().and_then(|n| n.to_str()), Some("alton-test"));
+        assert!(staging.project_dir.join("public").join("index.html").is_file());
+        let mode = std::fs::metadata(&staging.root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "staging root must be mode 0700");
+
+        let fake_home = staging.root.join("real-home");
         std::fs::create_dir_all(fake_home.join(".bun").join("install").join("cache")).unwrap();
         std::fs::write(fake_home.join(".npmrc"), "registry=https://example.invalid\n").unwrap();
 
-        let script = staging.0.join("fake-wrangler.sh");
+        let script = staging.root.join("fake-cf.sh");
         let body = format!(
             "#!/bin/sh\n\
-             if [ -n \"$CLOUDFLARE_API_TOKEN\" ] || [ \"$CLOUDFLARE_AUTH_USE_KEYRING\" != \"false\" ]; then\n\
-               echo '✘ [ERROR] leaked cloudflare auth env' >&2\n\
+             if [ -n \"$CLOUDFLARE_API_TOKEN\" ] || [ -n \"$CLOUDFLARE_AUTH_PROFILE\" ] || [ \"$CF_SEND_TELEMETRY\" != \"false\" ] || [ \"$CLOUDFLARE_AUTH_USE_KEYRING\" != \"false\" ]; then\n\
+               echo 'Error: leaked cloudflare auth or telemetry env' >&2\n\
                exit 1\n\
              fi\n\
              if [ \"$XDG_CONFIG_HOME\" != \"{xdg}\" ]; then\n\
-               echo '✘ [ERROR] XDG_CONFIG_HOME not isolated' >&2\n\
+               echo 'Error: XDG_CONFIG_HOME not isolated' >&2\n\
                exit 1\n\
              fi\n\
              if [ \"$HOME\" != \"{iso_home}\" ]; then\n\
-               echo \"✘ [ERROR] You're already authenticated with Cloudflare, so \\`--temporary\\` can't be used. Temporary preview accounts are only for unauthenticated use.\" >&2\n\
+               echo \"You're already authenticated with Cloudflare, so \\`--temporary-account\\` can't be used. Temporary preview accounts are only for unauthenticated use.\" >&2\n\
                exit 1\n\
              fi\n\
              if [ -z \"$BUN_INSTALL\" ] || [ -z \"$npm_config_userconfig\" ]; then\n\
-               echo '✘ [ERROR] expected preserved package manager paths' >&2\n\
+               echo 'Error: expected preserved package manager paths' >&2\n\
                exit 1\n\
              fi\n\
-             echo 'https://alton-test.temp-abc.workers.dev'\n\
-             echo 'Claim URL: https://dash.cloudflare.com/claim?token=ok'\n",
-            xdg = staging.0.join("xdg-config").display(),
-            iso_home = staging.0.join("home").display(),
+             echo '│  https://alton-test.temp-abc.workers.dev'\n\
+             echo '│  Claim URL: https://dash.cloudflare.com/claim-preview?claimToken=ok'\n",
+            xdg = staging.root.join("xdg-config").display(),
+            iso_home = staging.root.join("home").display(),
         );
         std::fs::write(&script, body).unwrap();
         let mut perms = std::fs::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&script, perms).unwrap();
 
-        let runner = Runner { name: "bunx", program: script, args: &["wrangler@latest", "deploy", "--temporary"] };
-        let (url, claim, name) =
-            deploy_with_runners(&[runner], &staging.0, Some(&fake_home)).await.expect("fallback succeeds");
+        let runner =
+            Runner { name: "bunx", program: script, args: &["cf@latest", "deploy", "./public", "--temporary-account"] };
+        let (url, claim, name) = deploy_with_runners(&[runner], &staging.root, &staging.project_dir, Some(&fake_home))
+            .await
+            .expect("fallback succeeds");
         assert_eq!(name, "bunx");
         assert_eq!(url, "https://alton-test.temp-abc.workers.dev");
-        assert_eq!(claim.as_deref(), Some("https://dash.cloudflare.com/claim?token=ok"));
+        assert_eq!(claim.as_deref(), Some("https://dash.cloudflare.com/claim-preview?claimToken=ok"));
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn uses_isolated_home_immediately_when_legacy_wrangler_dir_exists() {
+    async fn falls_back_when_global_cf_is_not_cloudflare_cli() {
         use std::os::unix::fs::PermissionsExt;
 
-        let staging = create_staging_dir("alton-legacy", "<h1>hi</h1>").expect("staging dir");
-        let fake_home = staging.0.join("real-home");
-        std::fs::create_dir_all(fake_home.join(".wrangler").join("config")).unwrap();
-
-        let script = staging.0.join("fake-wrangler-legacy.sh");
-        let calls_file = staging.0.join("calls.log");
-        let body = format!(
-            "#!/bin/sh\n\
-             echo call >> \"{calls}\"\n\
-             if [ \"$HOME\" != \"{iso_home}\" ]; then\n\
-               echo '✘ [ERROR] expected FullHome on first attempt' >&2\n\
-               exit 1\n\
-             fi\n\
-             echo 'https://alton-legacy.temp-xyz.workers.dev'\n",
-            calls = calls_file.display(),
-            iso_home = staging.0.join("home").display(),
-        );
-        std::fs::write(&script, body).unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        let staging = create_staging_dir("alton-collide", "<h1>hi</h1>").expect("staging dir");
+        let cloud_foundry = staging.root.join("fake-cloudfoundry-cf.sh");
+        std::fs::write(&cloud_foundry, "#!/bin/sh\necho \"'deploy' is not a registered command.\" >&2\nexit 1\n")
+            .unwrap();
+        let mut perms = std::fs::metadata(&cloud_foundry).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        std::fs::set_permissions(&cloud_foundry, perms).unwrap();
 
-        let runner = Runner { name: "wrangler", program: script, args: &["deploy", "--temporary"] };
-        let (url, _, _) =
-            deploy_with_runners(&[runner], &staging.0, Some(&fake_home)).await.expect("legacy home isolated");
-        assert_eq!(url, "https://alton-legacy.temp-xyz.workers.dev");
-        let calls = std::fs::read_to_string(&calls_file).unwrap();
-        assert_eq!(calls.lines().count(), 1);
-        let mode = std::fs::metadata(&staging.0).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "staging dir must be mode 0700");
+        let fallback_script = staging.root.join("ok-npx.sh");
+        std::fs::write(&fallback_script, "#!/bin/sh\necho 'https://alton-collide.temp-ok.workers.dev'\n").unwrap();
+        let mut perms = std::fs::metadata(&fallback_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fallback_script, perms).unwrap();
+
+        let colliding =
+            Runner { name: "cf", program: cloud_foundry, args: &["deploy", "./public", "--temporary-account"] };
+        let fallback = Runner {
+            name: "npx",
+            program: fallback_script,
+            args: &["--yes", "cf@latest", "deploy", "./public", "--temporary-account"],
+        };
+        let (url, _, used) =
+            deploy_with_runners(&[colliding, fallback], &staging.root, &staging.project_dir, None).await.unwrap();
+        assert_eq!(used, "npx");
+        assert_eq!(url, "https://alton-collide.temp-ok.workers.dev");
     }
 
     #[cfg(unix)]
@@ -589,17 +602,22 @@ mod tests {
 
         let staging = create_staging_dir("alton-missing", "<h1>hi</h1>").expect("staging dir");
         let missing = Runner {
-            name: "wrangler",
-            program: staging.0.join("does-not-exist-wrangler"),
-            args: &["deploy", "--temporary"],
+            name: "cloudflare",
+            program: staging.root.join("does-not-exist-cloudflare"),
+            args: &["deploy", "./public", "--temporary-account"],
         };
-        let fallback_script = staging.0.join("ok-npx.sh");
+        let fallback_script = staging.root.join("ok-npx.sh");
         std::fs::write(&fallback_script, "#!/bin/sh\necho 'https://alton-missing.temp-ok.workers.dev'\n").unwrap();
         let mut perms = std::fs::metadata(&fallback_script).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&fallback_script, perms).unwrap();
-        let fallback = Runner { name: "npx", program: fallback_script, args: &["--yes", "wrangler@latest", "deploy"] };
-        let (url, _, used) = deploy_with_runners(&[missing, fallback], &staging.0, None).await.unwrap();
+        let fallback = Runner {
+            name: "npx",
+            program: fallback_script,
+            args: &["--yes", "cf@latest", "deploy", "./public", "--temporary-account"],
+        };
+        let (url, _, used) =
+            deploy_with_runners(&[missing, fallback], &staging.root, &staging.project_dir, None).await.unwrap();
         assert_eq!(used, "npx");
         assert_eq!(url, "https://alton-missing.temp-ok.workers.dev");
     }

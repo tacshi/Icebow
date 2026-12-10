@@ -108,7 +108,7 @@ fn write_canvas_html(folder: &Path, preferred_name: &str, html: &str) -> Result<
 }
 
 /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `altond`
-/// (`wrangler deploy --temporary`), invoking `on_done` on the UI thread when finished.
+/// (`cf deploy ./public --temporary-account`), invoking `on_done` on the UI thread when finished.
 fn share_canvas(
     host: Host,
     scope: CanvasScope,
@@ -779,7 +779,7 @@ impl Surface for CanvasSurface {
                                 )
                                 .child(
                                     label(
-                                        "Uses Cloudflare Drop via Wrangler (auto-runs via npx if not installed).",
+                                        "Uses Cloudflare Drop via the cf CLI (auto-runs via bunx/npx if not installed).",
                                         Type::Micro,
                                     )
                                     .text_color(|| theme().muted_foreground),
@@ -800,7 +800,7 @@ impl Surface for CanvasSurface {
                                 )
                                 .child(
                                     label(
-                                        "Uploading standalone snapshot. First publish may fetch Wrangler.",
+                                        "Uploading standalone snapshot. First publish may fetch the cf CLI.",
                                         Type::Micro,
                                     )
                                     .text_color(|| theme().muted_foreground),
@@ -927,7 +927,7 @@ impl Surface for CanvasSurface {
                             )
                             .child(
                                 label(
-                                    "No Wrangler or Node.js needed \u{2014} drag the exported HTML file onto cloudflare.com/drop.",
+                                    "No Cloudflare CLI or Node.js needed \u{2014} drag the exported HTML file onto cloudflare.com/drop.",
                                     Type::Micro,
                                 )
                                 .text_color(|| theme().muted_foreground),
