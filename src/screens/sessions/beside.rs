@@ -8,10 +8,10 @@ use alton_proto::{Call, RoleAccess, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
+use super::super::github;
 use super::{
-    github,
+    feed::opened_feed,
     inbox::{gone, shown_state},
-    opened_feed,
 };
 use crate::{
     desk::Desk,

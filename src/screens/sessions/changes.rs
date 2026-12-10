@@ -8,7 +8,8 @@ use alton_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
 use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, diff_view, input, theme};
 use nsh_core::prelude::*;
 
-use super::{diff_comment, tray};
+use super::diff_comment;
+use super::super::tray;
 use crate::{
     desk::Desk,
     host::Host,

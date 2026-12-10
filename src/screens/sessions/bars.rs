@@ -5,13 +5,11 @@ use std::rc::Rc;
 use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
-use super::{
-    super::{
-        github, looking,
-        settings::{self, Open},
-        simulator, terminal, tray,
-    },
-    away, bar_title, beside, new_session, quota_entries,
+use super::chrome::{away, bar_title, beside, list_away, new_session, quota_entries};
+use super::super::{
+    github, looking,
+    settings::{self, Open},
+    simulator, terminal, tray,
 };
 use crate::{
     desk::Desk,
@@ -26,13 +24,13 @@ static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| I
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
 pub(super) struct Bars {
-    pub desk: Desk,
-    pub field: LineField,
-    pub open: Open,
-    pub gh: github::Open,
-    pub composing: Signal<bool>,
-    pub quota: Signal<bool>,
-    pub terminal_host: Signal<Option<Host>>,
+    desk: Desk,
+    field: LineField,
+    open: Open,
+    gh: github::Open,
+    composing: Signal<bool>,
+    quota: Signal<bool>,
+    terminal_host: Signal<Option<Host>>,
 }
 
 fn screen_symbol(host: Host) -> &'static str {
@@ -46,6 +44,18 @@ fn screen_symbol(host: Host) -> &'static str {
 }
 
 impl Bars {
+    pub(super) fn new(
+        desk: Desk,
+        field: LineField,
+        open: Open,
+        gh: github::Open,
+        composing: Signal<bool>,
+        quota: Signal<bool>,
+        terminal_host: Signal<Option<Host>>,
+    ) -> Self {
+        Self { desk, field, open, gh, composing, quota, terminal_host }
+    }
+
     fn new_session(self) -> BarButton {
         let Self { desk, field, composing, .. } = self;
         BarButton::new(
@@ -199,7 +209,7 @@ impl Bars {
             if !desk.hosts().iter().any(Host::has_host) {
                 return SharedString::default();
             }
-            match super::list_away(desk) {
+            match list_away(desk) {
                 away if !away.is_empty() => away,
                 _ => "Sessions".into(),
             }

@@ -1,7 +1,16 @@
-use super::*;
+use alton_proto::{HandedFile, Quote, SessionId};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
 use crate::{
+    desk::Desk,
+    host::{Host, Saved},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::icon_of,
+    timeline::{self, is_picture},
+    ui::{
+        Icon, LineField, STRONG, Shot, Size, Type, Variant, button, file_size, icon_of, label, listed as named_row,
+        note, picture, pictures, waiting,
+    },
 };
 
 const COLUMN: f32 = 660.0;

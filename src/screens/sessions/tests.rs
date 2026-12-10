@@ -1,4 +1,13 @@
-use super::*;
+use alton_client::Link;
+use alton_proto::HostSettings;
+
+use super::{
+    chrome::{list_away_for, show_in_quota_strip, updates_of},
+    composer::{self, ways_on},
+    feed::{fallback_agents, paused_failover_note, projects_line},
+    pages::keep_order,
+};
+use crate::ui::{Adding, Updates, Updating};
 
 #[test]
 fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
