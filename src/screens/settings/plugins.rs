@@ -17,9 +17,9 @@ use crate::{
     desk::Desk,
     stage::SurfaceId,
     ui::{
-        Corner, Ink, Pick, STRONG, Size, Type, Variant, button, corner, danger_row_button, fingers, group_of, ink,
-        kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip, plugin_secret_field,
-        pressable, row_button, rule, segmented_words, setting, spaced, toggle,
+        Corner, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, group_of,
+        ink, kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip, plugin_secret_field,
+        pressable, row_button, rule, segmented, setting, spaced, toggle,
     },
 };
 
@@ -311,9 +311,10 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 host().command(Call::AddPlugin { path: raw });
             };
 
-            let switcher = segmented_words(
+            let switcher = segmented(
                 "Add plugin source",
-                vec![(ADD_MCP, "Connect MCP server"), (ADD_FOLDER, "From local folder")],
+                SegmentedStyle::Standard,
+                vec![(ADD_MCP, None, "Connect MCP server"), (ADD_FOLDER, None, "From local folder")],
                 move || add_mode.get(),
                 move |next| add_mode.set(next),
             );
@@ -664,9 +665,11 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                         })
                                     };
                                     pick(
+                                        PickStyle::Standard,
                                         lbl_reactive,
                                         choices,
                                         move || SharedString::from(cur_val().as_str().unwrap_or_default().to_owned()),
+                                        || false,
                                         move |chosen: &SharedString| {
                                             host().command(Call::SetPluginConfig {
                                                 plugin: p_id.get(),
@@ -693,7 +696,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                 .into_element(),
                                 PluginConfigKind::Unknown => note("Requires a newer Alton app.").into_element(),
                             };
-                            setting(lbl_reactive, about_reactive, control)
+                            setting(lbl_reactive, about_reactive, control, false)
                         };
                         view().gap_2p5().child(each(schema, |f: &PluginConfigField| f.key.clone(), one_field))
                     },
@@ -750,13 +753,13 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .justify_between()
                 .pt_1()
                 .child(
-                    row_button("Reload plugin")
+                    row_button("Reload plugin", false)
                         .on_press(move || host().command(Call::ReloadPlugin { plugin: pid_reload.get() })),
                 )
                 .child(when(
                     move || !host().elsewhere(),
                     move || {
-                        danger_row_button("Remove").on_press(move || {
+                        row_button("Remove", true).on_press(move || {
                             expanded.set(None);
                             host().command(Call::RemovePlugin { plugin: pid_remove.get() });
                         })

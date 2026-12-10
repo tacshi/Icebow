@@ -10,8 +10,8 @@ use super::workspace::{Open, offline_sync_note};
 use crate::{
     desk::Desk,
     ui::{
-        Corner, Pick, STRONG, Size, Type, Variant, button, corner, danger_row_button, group_of, kept_field, kept_words,
-        label, note, pick, row_button, rule, segmented_words, setting, spaced,
+        Corner, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, group_of, kept_field,
+        kept_words, label, note, pick, row_button, rule, segmented, setting, spaced,
     },
 };
 
@@ -213,9 +213,11 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 choices
             };
             let provider_control = pick(
+                PickStyle::Standard,
                 || "Provider".into(),
                 provider_choices,
                 move || role.with(|r| SharedString::from(r.agent.clone().unwrap_or_default())),
+                || false,
                 move |value: &SharedString| {
                     let next = (!value.is_empty()).then(|| value.to_string());
                     save_role_with(desk, role, |s| {
@@ -267,18 +269,20 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         })
                     };
                     let control = pick(
+                        PickStyle::Standard,
                         || "Model".into(),
                         choices,
                         move || {
                             let opt = pinned_model_option();
                             role.with(|r| canonical_option_key(opt.as_ref(), r.model.as_deref()))
                         },
+                        || false,
                         move |value: &SharedString| {
                             let next = (!value.is_empty()).then(|| value.to_string());
                             save_role_with(desk, role, |s| s.model = next);
                         },
                     );
-                    setting("Model", "Leave on Default to follow this provider\u{2019}s default model.", control)
+                    setting("Model", "Leave on Default to follow this provider\u{2019}s default model.", control, false)
                 },
             );
 
@@ -300,12 +304,14 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         })
                     };
                     let control = pick(
+                        PickStyle::Standard,
                         || "Effort".into(),
                         choices,
                         move || {
                             let opt = pinned_effort_option();
                             role.with(|r| canonical_option_key(opt.as_ref(), r.effort.as_deref()))
                         },
+                        || false,
                         move |value: &SharedString| {
                             let next = (!value.is_empty()).then(|| value.to_string());
                             save_role_with(desk, role, |s| s.effort = next);
@@ -315,6 +321,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         "Effort",
                         "Reasoning effort for this role. Leave on Default to follow the provider.",
                         control,
+                        false,
                     )
                 },
             );
@@ -333,9 +340,10 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 || note("Model and effort choices appear here once Alton has heard from this provider."),
             );
 
-            let access_control = segmented_words(
+            let access_control = segmented(
                 "Role access",
-                vec![("read_only", "Read-only"), ("workspace", "Workspace")],
+                SegmentedStyle::Standard,
+                vec![("read_only", None, "Read-only"), ("workspace", None, "Workspace")],
                 move || role.with(|r| r.access.as_str()),
                 move |choice| {
                     if let Some(access) = RoleAccess::parse(choice) {
@@ -344,9 +352,14 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 },
             );
 
-            let context_control = segmented_words(
+            let context_control = segmented(
                 "Role context",
-                vec![("diff_and_goal", "Diff & goal"), ("repo_only", "Repo only"), ("recent_summary", "Recent chat")],
+                SegmentedStyle::Standard,
+                vec![
+                    ("diff_and_goal", None, "Diff & goal"),
+                    ("repo_only", None, "Repo only"),
+                    ("recent_summary", None, "Recent chat"),
+                ],
                 move || role.with(|r| r.context_mode.as_str()),
                 move |choice| {
                     if let Some(mode) = RoleContextMode::parse(choice) {
@@ -356,9 +369,10 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             );
 
             let hook_control = move |event: RoleHookEvent, name: &'static str| {
-                segmented_words(
+                segmented(
                     name,
-                    vec![("off", "Off"), ("offer", "Offer"), ("auto", "Run")],
+                    SegmentedStyle::Standard,
+                    vec![("off", None, "Off"), ("offer", None, "Offer"), ("auto", None, "Run")],
                     move || {
                         let mode = role.with(|r| r.to_spec().hook_mode(event));
                         match mode {
@@ -380,9 +394,10 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             let min_diff = when(
                 move || role.with(|r| r.to_spec().hook_mode(RoleHookEvent::AfterTurnWithChanges) != RoleHookMode::Off),
                 move || {
-                    let control = segmented_words(
+                    let control = segmented(
                         "Minimum changed lines",
-                        vec![("0", "Any"), ("10", "10+ lines"), ("50", "50+ lines")],
+                        SegmentedStyle::Standard,
+                        vec![("0", None, "Any"), ("10", None, "10+ lines"), ("50", None, "50+ lines")],
                         move || {
                             let n =
                                 role.with(|r| r.to_spec().hook_min_changed_lines(RoleHookEvent::AfterTurnWithChanges));
@@ -402,7 +417,12 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                             }
                         },
                     );
-                    setting("Minimum diff", "Skip tiny edits so the role only triggers on meaningful changes.", control)
+                    setting(
+                        "Minimum diff",
+                        "Skip tiny edits so the role only triggers on meaningful changes.",
+                        control,
+                        false,
+                    )
                 },
             );
 
@@ -422,7 +442,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 move |text| save_role_with(desk, role, |s| s.default_ask = text),
             );
 
-            let delete_btn = danger_row_button("Delete role").on_press(move || {
+            let delete_btn = row_button("Delete role", true).on_press(move || {
                 let h = handle_key.get();
                 expanded.set(None);
                 desk.save_synced_role(&h, None);
@@ -436,27 +456,31 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     "Provider",
                     "Auto picks another installed agent for a second opinion. Falls back to Auto if a pinned provider isn\u{2019}t installed on a computer.",
                     provider_control,
+                    false,
                 ))
                 .child(model_row)
                 .child(effort_row)
                 .child(unprobed_note)
-                .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control))
-                .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control))
+                .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control, false))
+                .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control, false))
                 .child(setting(
                     "After changes",
                     "When a turn of the session changes files: offer a one-tap run, or run it at once.",
                     after_changes,
+                    false,
                 ))
                 .child(min_diff)
                 .child(setting(
                     "On a plan",
                     "When the session's agent puts forward a plan, before you approve it.",
                     on_plan,
+                    false,
                 ))
                 .child(setting(
                     "On CI fail",
                     "When PR Watch sees a check fail on the session's pull request.",
                     on_ci_fail,
+                    false,
                 ))
                 .child(
                     view().gap_1p5().child(label("Default prompt", Type::Meta).font_weight(STRONG)).child(default_ask),
@@ -551,7 +575,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .pt_1()
-                    .child(row_button("Restore defaults").on_press(move || desk.restore_default_synced_roles())),
+                    .child(row_button("Restore defaults", false).on_press(move || desk.restore_default_synced_roles())),
             )
     };
 

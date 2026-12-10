@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use super::{
     choices::PICK_LIST,
     fields::kept_words_with,
-    rows::{danger_row_button, note, pill, quiet_pill, row_button, rule, toggle},
+    rows::{note, pill, row_button, rule, toggle},
 };
 use crate::ui::{
     button::{Size, focus_ring, system_menu},
@@ -93,9 +93,9 @@ fn habit(
                 .number_of_lines(1)
                 .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
         )
-        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours")))
-        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated")))
-        .child(when(off, || quiet_pill("Off")));
+        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours", false)))
+        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated", false)))
+        .child(when(off, || pill("Off", true)));
     let meta =
         label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
     let fold = nsh_base::button()
@@ -154,12 +154,12 @@ fn habit(
                                 .text_color(|| theme().muted_foreground),
                         )
                         .child(
-                            view().flex_row().child(row_button("Keep mine").on_press(move || on_keep(&id.get(), mine()))),
+                            view().flex_row().child(row_button("Keep mine", false).on_press(move || on_keep(&id.get(), mine()))),
                         )
                 },
             );
             let altons = text(|piece| piece.altons.clone());
-            let delete = danger_row_button("Delete").on_press(move || {
+            let delete = row_button("Delete", true).on_press(move || {
                 open.set(None);
                 on_delete(&id.get());
             });

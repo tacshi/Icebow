@@ -58,10 +58,10 @@ pub(crate) use session::{
     turn::{Unfolded, history, reading, reading_document},
 };
 pub(crate) use settings::{
-    Allowance, FolderBrowser, HostStatus, Kept, Listing, Part, Pick, Projects, Way, allowances, danger_row_button,
-    group_of, grouped_page, habits, kept_field, kept_words, listed, note, pick, pick_sm, quiet_pick, row_button, rule,
-    scope_pick, segmented, segmented_fill, segmented_icons, segmented_words, setting, setting_actions, settings_frame,
-    settings_list, spaced, status_note, swatches, toggle, unlock_password_field, ways, workings,
+    Allowance, FolderBrowser, HostStatus, Kept, Listing, MaskedFieldCopy, Part, Pick, PickStyle, Projects,
+    SegmentedStyle, Way, allowances, group_of, grouped_page, habits, kept_field, kept_words, listed,
+    masked_secret_field, note, pick, row_button, rule, scope_pick, segmented, setting, settings_frame, settings_list,
+    spaced, status_note, swatches, toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};

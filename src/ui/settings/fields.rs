@@ -1,9 +1,9 @@
 //! Text and masked credential input fields with local draft buffers and Save/Cancel/Clear flows.
 
-use nsh_base::{input, theme};
+use nsh_base::{Input, input, theme};
 use nsh_core::{AutoFill, element::IntoChild, prelude::*};
 
-use super::rows::{danger_row_button, note, row_button};
+use super::rows::{note, row_button};
 use crate::ui::{
     button::{Size, Variant, button},
     tokens::{self, Corner, Ink},
@@ -52,22 +52,12 @@ where
     }
 }
 
-pub fn kept_field(
-    name: impl Into<SharedString>,
-    kept: impl Fn() -> SharedString + Copy + 'static,
-    invites: &'static str,
-    plain: bool,
-    on_keep: impl Fn(String) + Copy + 'static,
-) -> View {
-    let typing = Typing::new(kept, on_keep);
-    let field = input()
-        .value(move || typing.shown())
-        .on_change(move |text: &str| typing.type_in(text))
-        .on_submit(move |_: &str| typing.keep())
-        .placeholder(invites)
+fn styled_input(placeholder: &'static str, field_label: SharedString) -> Input {
+    input()
+        .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(name.into())
+        .label(field_label)
         .flex_1()
         .min_w(px(0.0))
         .h(px(tokens::control()))
@@ -76,7 +66,21 @@ pub fn kept_field(
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
-        .bg(|| theme().card);
+        .bg(|| theme().card)
+}
+
+pub fn kept_field(
+    name: impl Into<SharedString>,
+    kept: impl Fn() -> SharedString + Copy + 'static,
+    invites: &'static str,
+    plain: bool,
+    on_keep: impl Fn(String) + Copy + 'static,
+) -> View {
+    let typing = Typing::new(kept, on_keep);
+    let field = styled_input(invites, name.into())
+        .value(move || typing.shown())
+        .on_change(move |text: &str| typing.type_in(text))
+        .on_submit(move |_: &str| typing.keep());
     let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
     let save =
         button(Variant::Default, Size::Md, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
@@ -128,8 +132,8 @@ pub(crate) fn masked_secret_field(
                 row = row.child(view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Success)));
             }
             row.child(note(saved_note).flex_1().min_w(px(0.0)))
-                .child(row_button(change_lbl).on_press(move || editing.set(true)))
-                .child(danger_row_button(clear_lbl).on_press(move || {
+                .child(row_button(change_lbl, false).on_press(move || editing.set(true)))
+                .child(row_button(clear_lbl, true).on_press(move || {
                     editing.set(false);
                     typed.set(String::new());
                     on_clear();
@@ -141,26 +145,13 @@ pub(crate) fn masked_secret_field(
     let entry = when(
         move || !kept() || editing.get(),
         move || {
-            let mut field = input()
+            let mut field = styled_input(placeholder, field_label())
                 .value(move || typed.get())
                 .on_change(move |text: &str| typed.set(text.to_owned()))
                 .on_submit(move |_: &str| commit())
                 .masked(true)
                 .auto_capitalize(AutoCapitalize::None)
-                .auto_correct(false)
-                .placeholder(placeholder)
-                .placeholder_color(|| color(theme().muted_foreground))
-                .caret_color(|| color(theme().ring))
-                .label(field_label())
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(tokens::control()))
-                .px_3()
-                .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
-                .rounded(|| tokens::corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card);
+                .auto_correct(false);
             if autofill {
                 field = field.auto_fill(AutoFill::Password);
             }
@@ -170,7 +161,7 @@ pub(crate) fn masked_secret_field(
             let cancel = when(
                 move || editing.get(),
                 move || {
-                    row_button("Cancel").on_press(move || {
+                    row_button("Cancel", false).on_press(move || {
                         typed.set(String::new());
                         editing.set(false);
                         dismiss_keyboard();
@@ -181,32 +172,6 @@ pub(crate) fn masked_secret_field(
         },
     );
     view().gap_1p5().child(saved).child(entry)
-}
-
-/// A masked password control for pre-saving, changing, or forgetting a computer's Face ID unlock
-/// password in Settings.
-pub fn unlock_password_field(
-    kept: Signal<bool>,
-    saving: Signal<bool>,
-    on_save: impl Fn(String) + Copy + 'static,
-    on_forget: impl Fn() + Copy + 'static,
-) -> View {
-    masked_secret_field(
-        || SharedString::from("Face ID unlock password"),
-        move || kept.get(),
-        move || saving.get(),
-        MaskedFieldCopy {
-            saved_note: "Password saved for Face ID unlock.",
-            show_dot: false,
-            change_label: "Change",
-            clear_label: "Forget",
-            placeholder: "Computer password for Face ID unlock",
-            password_autofill: true,
-            trim_input: false,
-        },
-        on_save,
-        on_forget,
-    )
 }
 
 /// How tall a field of words starts, and how tall it grows before it scrolls.
@@ -254,9 +219,9 @@ pub(super) fn kept_words_with<E>(
     let theirs = move || !altons().is_empty() && kept().trim() != altons().trim();
     let back = when(
         move || theirs() && !typing.differs(),
-        move || row_button("Use Alton\u{2019}s words").on_press(move || on_keep(altons().to_string())),
+        move || row_button("Use Alton\u{2019}s words", false).on_press(move || on_keep(altons().to_string())),
     );
-    let cancel = when(move || typing.differs(), move || row_button("Cancel").on_press(move || typing.let_go()));
+    let cancel = when(move || typing.differs(), move || row_button("Cancel", false).on_press(move || typing.let_go()));
     let save =
         button(Variant::Default, Size::Sm, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
     let acts = view()

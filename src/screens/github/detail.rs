@@ -15,10 +15,11 @@ use crate::{
     stage::Presentation,
     timeline,
     ui::{
-        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, STRONG, Size, SwipeRule, Type, Variant,
-        button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot,
-        gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_merge_summary, gh_meta_pill, gh_review_thread_card,
-        gh_section_toggle, gh_session_link, gh_state, gh_status, label, pick_sm, swipe_committed, words_rise,
+        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, PickStyle, STRONG, Size, SwipeRule, Type,
+        Variant, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
+        gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_merge_summary, gh_meta_pill,
+        gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label, pick, swipe_committed,
+        words_rise,
     },
 };
 
@@ -963,7 +964,14 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 });
             };
             let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
-                pick_sm(|| "Merge method".into(), method_picks, chosen_key, move || asked().is_some(), pick_method)
+                pick(
+                    PickStyle::Compact,
+                    || "Merge method".into(),
+                    method_picks,
+                    chosen_key,
+                    move || asked().is_some(),
+                    pick_method,
+                )
             });
             let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
             let confirm =

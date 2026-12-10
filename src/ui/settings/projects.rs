@@ -3,7 +3,7 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::rows::{danger_row_button, named_row, note};
+use super::rows::{named_row, note, row_button};
 use crate::ui::{
     button::{Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
@@ -172,7 +172,7 @@ where
         let project = move |kept: ReadSignal<Kept>, _| {
             let key = kept.with_untracked(|kept| kept.key.clone());
             let name = move || kept.with(|kept| kept.name.clone());
-            let remove = danger_row_button("Remove")
+            let remove = row_button("Remove", true)
                 .disabled(move || !here())
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                 .on_press(move || on_remove(&key));

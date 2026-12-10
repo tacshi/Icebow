@@ -45,11 +45,26 @@ pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M
     view().mb_8().gap_1().child(label(name, Type::Title).font_weight(STRONG)).child(card(rows))
 }
 
+/// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
+/// `stacked` is `true` so multi-button or wide-button controls never crowd the explanatory note.
 pub fn setting<C>(
     name: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
     control: impl IntoChild<C>,
+    stacked: bool,
 ) -> View {
+    if stacked {
+        let words = if grouped() {
+            view().gap_1().child(label(name, Type::Body)).child(described(about))
+        } else {
+            view().gap_0p5().child(label(name, Type::Body).font_weight(FontWeight::MEDIUM)).child(described(about))
+        };
+        return if grouped() {
+            view().py_2().gap_3().child(words).child(control)
+        } else {
+            view().py_3().gap_3().child(words).child(control)
+        };
+    }
     if grouped() {
         // A row of the system's lists: the name, the control at its end,
         // and what it does under both.
@@ -71,25 +86,6 @@ pub fn setting<C>(
         view().py_3().gap_2().child(words).child(view().child(control))
     } else {
         view().py_3().flex_row().items_center().gap_6().child(words).child(view().flex_shrink_0().child(control))
-    }
-}
-
-/// A setting block whose action buttons sit below its heading and description, so
-/// multi-button or wide-button controls never crowd the explanatory note.
-pub fn setting_actions<C>(
-    name: impl IntoReactive<SharedString>,
-    about: impl IntoReactive<SharedString>,
-    actions: impl IntoChild<C>,
-) -> View {
-    let words = if grouped() {
-        view().gap_1().child(label(name, Type::Body)).child(described(about))
-    } else {
-        view().gap_0p5().child(label(name, Type::Body).font_weight(FontWeight::MEDIUM)).child(described(about))
-    };
-    if grouped() {
-        view().py_2().gap_3().child(words).child(actions)
-    } else {
-        view().py_3().gap_3().child(words).child(actions)
     }
 }
 
@@ -155,26 +151,16 @@ pub fn status_note(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReac
         .child(label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground))
 }
 
-/// A word or two marking a row: the agent new sessions start with, words the person changed.
-pub(in crate::ui) fn pill(says: &'static str) -> View {
+/// A word or two marking a row: the agent new sessions start with, words the person changed,
+/// or a muted tag (`quiet = true`) when disabled.
+pub(in crate::ui) fn pill(says: &'static str, quiet: bool) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
         .py(px(1.0))
         .rounded_full()
-        .bg(|| tokens::ink(Ink::LiveWash))
-        .text_color(|| tokens::ink(Ink::Live))
-        .child(label(says, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-}
-
-pub(in crate::ui) fn quiet_pill(says: &'static str) -> View {
-    view()
-        .flex_shrink_0()
-        .px_1p5()
-        .py(px(1.0))
-        .rounded_full()
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
+        .bg(move || if quiet { theme().muted } else { tokens::ink(Ink::LiveWash) })
+        .text_color(move || if quiet { theme().muted_foreground } else { tokens::ink(Ink::Live) })
         .child(label(says, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
@@ -208,7 +194,7 @@ pub fn allowances(
                 (_, false) => {
                     let key = one.with_untracked(|one| one.key.clone());
                     let spoken = SharedString::from(format!("{} {called}", act.trim_end_matches('\u{2026}')));
-                    row_button(act)
+                    row_button(act, false)
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || on_act(&key))
                         .into_element()
@@ -224,7 +210,7 @@ pub fn allowances(
         );
         view()
             .child(when(move || at.get() > 0, rule))
-            .child(setting(move || words().0, move || words().1, end))
+            .child(setting(move || words().0, move || words().1, end, false))
             .child(how)
     };
     view().accessible(true).label(name).child(each(all, |one: &Allowance| one.key.clone(), row))
@@ -261,10 +247,7 @@ pub fn listed<E>(
     named_row(glyph_tile(glyph), name, state, end)
 }
 
-pub fn row_button(says: impl IntoReactive<SharedString>) -> ButtonElement {
-    button(Variant::Default, Size::Sm, says)
-}
-
-pub fn danger_row_button(says: impl IntoReactive<SharedString>) -> ButtonElement {
-    button(Variant::Danger, Size::Sm, says)
+pub fn row_button(says: impl IntoReactive<SharedString>, danger: bool) -> ButtonElement {
+    let variant = if danger { Variant::Danger } else { Variant::Default };
+    button(variant, Size::Sm, says)
 }

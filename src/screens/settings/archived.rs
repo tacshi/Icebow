@@ -71,9 +71,12 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
     let app_for_copy = app.clone();
     let copied_info = signal(false);
-    let copy_info = row_button(move || -> SharedString {
-        if copied_info.get() { "Copied".into() } else { "Copy debug info".into() }
-    })
+    let copy_info = row_button(
+        move || -> SharedString {
+            if copied_info.get() { "Copied".into() } else { "Copy debug info".into() }
+        },
+        false,
+    )
     .on_press(move || {
         let info = untracked(|| format_debug_info(&app_for_copy, host, &desk.hosts()));
         drop(set_clipboard_text(info));
@@ -101,11 +104,12 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let kept = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {
-            let show = row_button("Show the folder").on_press(move || drop(open_path(folder())));
+            let show = row_button("Show the folder", false).on_press(move || drop(open_path(folder())));
             view().child(rule()).child(setting(
                 "Where the host keeps its files",
                 move || SharedString::from(folder()),
                 show,
+                false,
             ))
         },
     );
@@ -128,9 +132,12 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .child(
-                    row_button(move || -> SharedString {
-                        if paused.get() { "Resume".into() } else { "Pause".into() }
-                    })
+                    row_button(
+                        move || -> SharedString {
+                            if paused.get() { "Resume".into() } else { "Pause".into() }
+                        },
+                        false,
+                    )
                     .on_press(move || {
                         let next = !paused.get_untracked();
                         paused.set(next);
@@ -140,9 +147,12 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                     }),
                 )
                 .child(
-                    row_button(move || -> SharedString {
-                        if copied_log.get() { "Copied".into() } else { "Copy logs".into() }
-                    })
+                    row_button(
+                        move || -> SharedString {
+                            if copied_log.get() { "Copied".into() } else { "Copy logs".into() }
+                        },
+                        false,
+                    )
                     .on_press(move || {
                         if let Some(text) = log_text.get_untracked() {
                             drop(set_clipboard_text(text));
@@ -151,7 +161,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                         }
                     }),
                 )
-                .child(row_button("Open file").on_press(move || {
+                .child(row_button("Open file", false).on_press(move || {
                     let path = untracked(log_path);
                     drop(open_path(path.to_string_lossy().into_owned()));
                 }));
@@ -185,14 +195,18 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                             }
                         },
                         controls,
+                        false,
                     ))
                     .child(spaced(log_view)),
             )
         },
     );
     view()
-        .child(group_of("This device", setting("Alton", SharedString::from(format!("Version {app}.")), copy_info)))
-        .child(group_of("The host", view().child(setting("Host", host_says, None::<View>)).child(kept)))
+        .child(group_of(
+            "This device",
+            setting("Alton", SharedString::from(format!("Version {app}.")), copy_info, false),
+        ))
+        .child(group_of("The host", view().child(setting("Host", host_says, None::<View>, false)).child(kept)))
         .child(diagnostics)
 }
 
@@ -241,7 +255,7 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
                 open.set(None);
                 desk.open_on(&host, &id.get());
             });
-        let restore = row_button("Bring back")
+        let restore = row_button("Bring back", false)
             .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
             .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }));
         view()

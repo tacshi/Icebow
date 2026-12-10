@@ -15,8 +15,9 @@ use crate::{
     prefs::{AppIcon, RemoteEditor, custom_ssh_uri, detected_remote_editors, inspect_editor_app, quota_strip_hideable},
     presence, timeline,
     ui::{
-        Brand, Corner, Icon, Pick, STRONG, Size, Type, Variant, button, corner, group_of, kept_field, label, mono,
-        note, pick, row_button, rule, segmented, segmented_words, setting, spaced, status_note, swatches, toggle,
+        Brand, Corner, Icon, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, group_of,
+        kept_field, label, mono, note, pick, row_button, rule, segmented, setting, spaced, status_note, swatches,
+        toggle,
     },
 };
 
@@ -140,8 +141,9 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
         }
     };
 
-    let modes = vec![("system", "System"), ("none", "No proxy"), ("custom", "Custom")];
-    let mode_control = segmented_words("Proxy", modes, move || shown_mode().as_str(), choose_mode);
+    let modes = vec![("system", None, "System"), ("none", None, "No proxy"), ("custom", None, "Custom")];
+    let mode_control =
+        segmented("Proxy", SegmentedStyle::Standard, modes, move || shown_mode().as_str(), choose_mode);
 
     let about = move || SharedString::from(proxy_about(shown_mode(), desk.own().is_some()));
     let status = move || proxy_status(shown_mode(), &desk.proxy(), &system_proxy.get());
@@ -226,7 +228,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             let cancel_btn = when(
                 move || editing_custom.get() && desk.proxy().mode != ProxyMode::Custom,
                 move || {
-                    row_button("Cancel").on_press(move || {
+                    row_button("Cancel", false).on_press(move || {
                         let current = desk.proxy();
                         draft_url.set(current.url);
                         draft_no_proxy.set(current.no_proxy);
@@ -283,7 +285,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     group_of(
         "Proxy",
         view()
-            .child(setting("Outbound proxy", about, mode_control))
+            .child(setting("Outbound proxy", about, mode_control, false))
             .child(rule())
             .child(status_note(move || status().0, move || SharedString::from(status().1)))
             .child(custom_editor),
@@ -307,7 +309,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
             move || desk.own().is_some() && desk.start_failed().is_some(),
             move || {
                 view().pt_1p5().child(
-                    row_button("Try again")
+                    row_button("Try again", false)
                         .accessibility_label(|| Some("Try starting local host again".into()))
                         .on_press(move || desk.start_host()),
                 )
@@ -320,6 +322,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                     "Run local host",
                     about,
                     toggle("Run local host", move || desk.own().is_some(), move |on| desk.set_local_host(on)),
+                    false,
                 ))
                 .child(retry),
         )
@@ -370,15 +373,16 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 })
                 .count()
         };
-        let modes = vec![("off", "Off"), ("while_busy", "While busy"), ("always", "Always")];
-        let sleep_control = segmented_words(
+        let modes = vec![("off", None, "Off"), ("while_busy", None, "While busy"), ("always", None, "Always")];
+        let sleep_control = segmented(
             "Keep awake",
+            SegmentedStyle::Standard,
             modes,
             move || keep_awake().as_str(),
             move |mode| own.set("keep_awake", mode),
         );
         let sleep = view()
-            .child(setting("Keep awake", "Display may still sleep.", sleep_control))
+            .child(setting("Keep awake", "Display may still sleep.", sleep_control, false))
             .child(rule())
             .child(status_note(awake_now, move || wake_status(keep_awake(), awake_now(), active_sessions())));
         let allow_tunnels = move || own.settings().is_some_and(|settings| settings.allow_tunnels);
@@ -392,6 +396,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                     allow_tunnels,
                     move |on| own.set("allow_tunnels", if on { "true" } else { "false" }),
                 ),
+                false,
             ),
         );
         view()
@@ -629,7 +634,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                     .items_center()
                                     .gap_2()
                                     .child(name_input)
-                                    .child(row_button("Browse\u{2026}").on_press(browse_app)),
+                                    .child(row_button("Browse\u{2026}", false).on_press(browse_app)),
                             ),
                     )
                     .child(
@@ -653,7 +658,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .items_center()
                             .justify_end()
                             .gap_2()
-                            .child(row_button("Cancel").on_press(move || manual_open.set(false)))
+                            .child(row_button("Cancel", false).on_press(move || manual_open.set(false)))
                             .child(
                                 button(Variant::Primary, Size::Sm, "Save")
                                     .disabled(move || !save_valid())
@@ -686,7 +691,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .number_of_lines(1)
                             .text_color(|| theme().muted_foreground),
                     )
-                    .child(row_button("Edit\u{2026}").on_press(open_manual))
+                    .child(row_button("Edit\u{2026}", false).on_press(open_manual))
             },
         );
 
@@ -697,11 +702,14 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                     "Local editor",
                     "Opens files from paired computers over SSH (configure SSH host under Computers), or as a local copy.",
                     pick(
+                        PickStyle::Standard,
                         || "Local editor".into(),
                         choices,
                         move || SharedString::from(prefs.remote_editor().key()),
+                        || false,
                         choose,
                     ),
+                    false,
                 ))
                 .child(custom_summary)
                 .child(manual_panel)
@@ -714,6 +722,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         move || prefs.preview_tunnels(),
                         move |on| prefs.set_preview_tunnels(on),
                     ),
+                    false,
                 )),
         )
     });
@@ -727,6 +736,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 row_name,
                 "Session status, quota, and Keep awake.",
                 toggle(row_name, move || prefs.tray_icon(), move |shown| prefs.set_tray_icon(shown)),
+                false,
             ),
         )
     });
@@ -738,11 +748,12 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 "Check spelling and grammar",
                 "Underline spelling and grammar issues while typing in the composer.",
                 toggle("Check spelling and grammar", move || prefs.spell_check(), move |on| prefs.set_spell_check(on)),
+                false,
             ),
         )
     });
 
-    let downloads = row_button("Show the folder").on_press(|| drop(open_path(crate::host::downloads())));
+    let downloads = row_button("Show the folder", false).on_press(|| drop(open_path(crate::host::downloads())));
     view()
         .child(local_host)
         .child(host_groups)
@@ -750,7 +761,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         .child(proxy_group(desk))
         .child(tray)
         .child(writing)
-        .child(group_of("Files", setting("Saved to Downloads", "", downloads)))
+        .child(group_of("Files", setting("Saved to Downloads", "", downloads, false)))
 }
 
 pub(super) fn appearance(desk: Desk) -> impl IntoElement {
@@ -767,9 +778,16 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
             _ => Appearance::System,
         });
     };
-    let looks = vec![("system", Icon::Contrast, "System"), ("light", Icon::Sun, "Light"), ("dark", Icon::Moon, "Dark")];
+    let looks = vec![
+        ("system", Some(Icon::Contrast), "System"),
+        ("light", Some(Icon::Sun), "Light"),
+        ("dark", Some(Icon::Moon), "Dark"),
+    ];
     view()
-        .child(group_of("Theme", setting("Light or dark", "", segmented("Theme", looks, chosen, choose))))
+        .child(group_of(
+            "Theme",
+            setting("Light or dark", "", segmented("Theme", SegmentedStyle::Standard, looks, chosen, choose), false),
+        ))
         .child(presence::can_change_icon().then(|| app_icons(desk)))
         .child(notifications(desk))
         .child(quota_strip_hideable().then(|| quota_strip(desk)))
@@ -783,6 +801,7 @@ fn notifications(desk: Desk) -> impl IntoElement {
             "Show notifications",
             "When a session finishes or needs you while Alton is in the background.",
             toggle("Show notifications", move || prefs.notifications(), move |on| prefs.set_notifications(on)),
+            false,
         ),
     )
 }
@@ -795,6 +814,7 @@ fn quota_strip(desk: Desk) -> impl IntoElement {
             "Show quota strip",
             "Agents\u{2019} remaining quota under the sessions list.",
             toggle("Show quota strip", move || prefs.quota_strip(), move |shown| prefs.set_quota_strip(shown)),
+            false,
         ),
     )
 }

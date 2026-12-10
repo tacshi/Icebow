@@ -11,8 +11,8 @@ use crate::{
     host::{Host, off_thread},
     scanner::scans,
     ui::{
-        Devices, Icon, Paired, Type, Way, danger_row_button, glyph_tile, group_of, kept_field, label, listed, note,
-        pairing, row_button, segmented_words, setting, spaced, tile_row, unlock_password_field, ways,
+        Devices, Icon, MaskedFieldCopy, Paired, SegmentedStyle, Type, Way, glyph_tile, group_of, kept_field, label,
+        listed, masked_secret_field, note, pairing, row_button, segmented, setting, spaced, tile_row, ways,
     },
     unlock,
 };
@@ -166,7 +166,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         };
         let end = if host.elsewhere() {
             Some(
-                danger_row_button("Remove")
+                row_button("Remove", true)
                     .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                     .on_press(move || desk.forget(&host))
                     .into_element(),
@@ -176,7 +176,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 when(
                     move || !host.connected() && desk.start_failed().is_some(),
                     move || {
-                        row_button("Try again")
+                        row_button("Try again", false)
                             .accessibility_label(move || Some(SharedString::from(format!("Start {}", name()))))
                             .on_press(move || desk.start_host())
                     },
@@ -202,7 +202,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             false => desk.own().zip(id.get()).is_some_and(|(host, id)| host.unasked(&id)),
         };
         let asks = when(unasked, move || {
-            let first = row_button("Ask me first")
+            let first = row_button("Ask me first", false)
                 .accessibility_label(move || Some(SharedString::from(format!("Ask me first before asking {}", name()))))
                 .on_press(move || {
                     if let Some((host, id)) = desk.own().zip(id.get()) {
@@ -217,9 +217,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             });
             let guardrail = own.then(|| {
                 let defaults_only = move || host.settings().is_some_and(|s| s.errand_defaults_only);
-                let control = segmented_words(
+                let control = segmented(
                     "Agent model choice",
-                    vec![("any", "Any enabled"), ("defaults", "My defaults only")],
+                    SegmentedStyle::Standard,
+                    vec![("any", None, "Any enabled"), ("defaults", None, "My defaults only")],
                     move || if defaults_only() { "defaults" } else { "any" },
                     move |mode| host.set("errand-defaults-only", if mode == "defaults" { "true" } else { "false" }),
                 );
@@ -227,6 +228,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     "Agent model choice",
                     "Pause for approval when an agent requests a non-default model or effort.",
                     control,
+                    false,
                 ))
             });
             view()
@@ -294,7 +296,22 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                             });
                         }
                     };
-                    view().pl(px(40.0)).pb_2().child(unlock_password_field(kept, saving, on_save, on_forget))
+                    view().pl(px(40.0)).pb_2().child(masked_secret_field(
+                        || SharedString::from("Face ID unlock password"),
+                        move || kept.get(),
+                        move || saving.get(),
+                        MaskedFieldCopy {
+                            saved_note: "Password saved for Face ID unlock.",
+                            show_dot: false,
+                            change_label: "Change",
+                            clear_label: "Forget",
+                            placeholder: "Computer password for Face ID unlock",
+                            password_autofill: true,
+                            trim_input: false,
+                        },
+                        on_save,
+                        on_forget,
+                    ))
                 },
             )
         });

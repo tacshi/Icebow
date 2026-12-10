@@ -13,9 +13,9 @@ use crate::{
     host::Host,
     timeline,
     ui::{
-        AgentRow, Corner, Icon, Pick, STRONG, Type, UseTicketAction, agent_split, corner, danger_row_button, file_size,
+        AgentRow, Corner, Icon, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, corner, file_size,
         group_of, kept_field, label, listed, note, pick, quota_details_with, row_button, rule, setting,
-        setting_actions, small_icon_button,
+        small_icon_button,
     },
 };
 
@@ -206,7 +206,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(view().flex_1().min_w(px(0.0)).child(note(checked).number_of_lines(1)))
-        .child(row_button("Check again").on_press(move || host.check_agents()));
+        .child(row_button("Check again", false).on_press(move || host.check_agents()));
     let act = move |key: &SharedString| {
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
@@ -232,11 +232,14 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         "Guardian",
         "Auto-approve low-risk local dev commands on new sessions so mobile runs stay unblocked, while keeping hard gates on merges, force-pushes, and deletions.",
         pick(
+            PickStyle::Standard,
             || "Guardian".into(),
             guardian_choices,
             move || SharedString::from(if settings().guardian { "true" } else { "false" }),
+            || false,
             move |value: &SharedString| host.set("guardian", value),
         ),
+        false,
     );
     let failover_choices = move || {
         vec![
@@ -256,11 +259,14 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         "Quota failover",
         "Automatically continue on another installed agent when the current one hits a usage limit or stops working. Short resets under 5 minutes wait instead.",
         pick(
+            PickStyle::Standard,
             || "Quota failover".into(),
             failover_choices,
             move || SharedString::from(if settings().auto_failover { "true" } else { "false" }),
+            || false,
             move |value: &SharedString| host.set("auto_failover", value),
         ),
+        false,
     );
     let show_order = computed(move || {
         let s = settings();
@@ -312,7 +318,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                         .map(|agent| {
                             let ids = current_ids.clone();
                             let id = agent.id.clone();
-                            row_button(format!("Include {}", agent.name))
+                            row_button(format!("Include {}", agent.name), false)
                                 .on_press(move || host.set("failover_order", &add_to_order(&ids, &id)))
                                 .into_element()
                         })
@@ -345,11 +351,14 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                 "Install priority",
                 "When an agent is installed both globally on PATH and by Alton, choose which copy Automatic uses first.",
                 pick(
+                    PickStyle::Standard,
                     || "Install priority".into(),
                     priority_choices,
                     move || SharedString::from(if settings().prefers_global_agents() { "true" } else { "false" }),
+                    || false,
                     move |value: &SharedString| host.set("prefer_global_agents", value),
                 ),
+                false,
             )
         },
     );
@@ -476,7 +485,8 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             _ if startable => setting(
                 "New sessions",
                 "For one session, pick another in the line.",
-                row_button("Make default").on_press(move || host.set("agent", &key.get())),
+                row_button("Make default", false).on_press(move || host.set("agent", &key.get())),
+                false,
             )
             .into_element(),
             _ if custom => note("Give the command that starts it, and new sessions can start with it.").into_element(),
@@ -505,11 +515,11 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 |way: &alton_proto::SignIn| way.id.clone(),
                 move |way, _| {
                     let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
-                    row_button(name).on_press(move || sign_in(host, open, &key.get(), &id))
+                    row_button(name, false).on_press(move || sign_in(host, open, &key.get(), &id))
                 },
             );
             let sign_out = when(can_sign_out, move || {
-                danger_row_button("Sign out")
+                row_button("Sign out", true)
                     .accessibility_label(move || Some(SharedString::from(format!("Sign out of {}", named()))))
                     .on_press(move || host.command(Call::SignOutAgent { agent: key.get().to_string() }))
             });
@@ -520,7 +530,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     SIGN_IN.into()
                 }
             };
-            view().gap_3().child(rule()).child(setting_actions(heading, about, account_actions(buttons, sign_out)))
+            view().gap_3().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out), true))
         },
     );
     let has_install_source = move || {
@@ -602,11 +612,14 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     "Install source",
                     source_about,
                     pick(
+                        PickStyle::Standard,
                         || "Install source".into(),
                         source_choices,
                         move || SharedString::from(offer().map_or(AgentSource::Auto, |a| a.source).as_str()),
+                        || false,
                         move |value: &SharedString| host.set(&format!("agent-source:{}", key.get()), value),
                     ),
+                    false,
                 )
             },
         );
@@ -657,33 +670,33 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(when(is_missing, move || row_button("Install").on_press(move || host.install(&key.get()))))
+            .child(when(is_missing, move || row_button("Install", false).on_press(move || host.install(&key.get()))))
             .child(when(
                 move || has_update() && !confirming_uninstall.get(),
-                move || row_button("Update").on_press(move || host.install(&key.get())),
+                move || row_button("Update", false).on_press(move || host.install(&key.get())),
             ))
             .child(when(
                 move || has_installed() && !confirming_uninstall.get(),
                 move || {
-                    danger_row_button("Uninstall")
+                    row_button("Uninstall", true)
                         .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
                         .on_press(move || confirming_uninstall.set(true))
                 },
             ))
             .child(when(
                 move || has_installed() && confirming_uninstall.get(),
-                move || row_button("Cancel").on_press(move || confirming_uninstall.set(false)),
+                move || row_button("Cancel", false).on_press(move || confirming_uninstall.set(false)),
             ))
             .child(when(
                 move || has_installed() && confirming_uninstall.get(),
                 move || {
-                    danger_row_button("Confirm uninstall").on_press(move || {
+                    row_button("Confirm uninstall", true).on_press(move || {
                         confirming_uninstall.set(false);
                         host.command(Call::UninstallAgent { agent: key.get().to_string() });
                     })
                 },
             ));
-        view().gap_3().child(rule()).child(setting_actions("Alton\u{2019}s copy", about, controls))
+        view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls, true))
     });
     let options = move || {
         let settings = settings();
@@ -708,7 +721,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             let of = if usual() { id.get() } else { format!("{}:{}", key.get(), id.get()) };
             host.set(&format!("option:{of}"), value);
         };
-        setting(name, about, pick(name, all, chosen, choose))
+        setting(name, about, pick(PickStyle::Standard, name, all, chosen, || false, choose), false)
     };
     let unheard_yet = when(
         move || options().is_empty() && (startable() || usual()),

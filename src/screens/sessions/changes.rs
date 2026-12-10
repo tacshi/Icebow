@@ -15,9 +15,8 @@ use crate::{
     host::Host,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, Pick, STRONG, Size, SwipeRule, Type, Variant, button, corner, icon_of, ink, label, note,
-        open_in, panes, quiet_pick, segmented, segmented_icons, segmented_words, small_icon_button, swipe_committed,
-        waiting,
+        Corner, Icon, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant, button, corner,
+        icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed, waiting,
     },
 };
 
@@ -350,9 +349,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             let scope_pick = when(
                 move || turns().len() > 1,
                 move || {
-                    segmented_words(
+                    segmented(
                         "Diff scope",
-                        vec![(ALL_TURNS, "All turns"), (ONE_TURN, "One turn")],
+                        SegmentedStyle::Standard,
+                        vec![(ALL_TURNS, None, "All turns"), (ONE_TURN, None, "One turn")],
                         move || if all_turns() { ALL_TURNS } else { ONE_TURN },
                         move |scope| {
                             let want_all = scope == ALL_TURNS;
@@ -365,10 +365,12 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             let turn_pick = when(
                 move || !all_turns() && turns().len() > 1,
                 move || {
-                    quiet_pick(
+                    pick(
+                        PickStyle::Quiet,
                         || "Turn".into(),
                         turns,
                         move || current_turn().map(|t| t.to_string()).unwrap_or_default().into(),
+                        || false,
                         move |key: &SharedString| {
                             let chosen = key.parse().ok();
                             selected_file.set(None);
@@ -391,7 +393,8 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             let project_pick = when(
                 move || projects().len() > 1,
                 move || {
-                    quiet_pick(
+                    pick(
+                        PickStyle::Quiet,
                         || "Project".into(),
                         named_projects,
                         move || {
@@ -399,6 +402,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                             let current = if at.get() < count { at.get() } else { 0 };
                             current.to_string().into()
                         },
+                        || false,
                         move |key: &SharedString| {
                             let next = key.parse().unwrap_or_default();
                             at.set(next);
@@ -429,7 +433,11 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 .child(when(wide_view, move || {
                     let laid = segmented(
                         "How the changes are laid out",
-                        vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")],
+                        SegmentedStyle::Standard,
+                        vec![
+                            (BESIDE, Some(Icon::SideBySide), "Side by side"),
+                            (INLINE, Some(Icon::Stacked), "Inline"),
+                        ],
                         move || if beside() { BESIDE } else { INLINE },
                         move |way| side_pref.set(Some(way == BESIDE)),
                     );
@@ -614,10 +622,12 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     choose_file(Some(next));
                 }
             });
-            let picker = quiet_pick(
+            let picker = pick(
+                PickStyle::Quiet,
                 || "File".into(),
                 file_picks,
                 current_key,
+                || false,
                 move |key: &SharedString| {
                     if key.as_ref() == ALL_FILES_KEY {
                         choose_file(None);
@@ -643,9 +653,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     })
                 },
             );
-            let compact_laid = segmented_icons(
+            let compact_laid = segmented(
                 "How the changes are laid out",
-                vec![(BESIDE, Icon::SideBySide, "Side by side"), (INLINE, Icon::Stacked, "Inline")],
+                SegmentedStyle::Icons,
+                vec![(BESIDE, Some(Icon::SideBySide), "Side by side"), (INLINE, Some(Icon::Stacked), "Inline")],
                 move || if beside() { BESIDE } else { INLINE },
                 move |way| side_pref.set(Some(way == BESIDE)),
             );

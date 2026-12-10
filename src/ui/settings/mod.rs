@@ -4,18 +4,14 @@ mod instructions;
 mod projects;
 mod rows;
 
-pub use choices::{
-    Pick, Way, pick, pick_sm, quiet_pick, scope_pick, segmented, segmented_fill, segmented_icons, segmented_words,
-    swatches, ways,
-};
+pub use choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways};
 pub(crate) use fields::{MaskedFieldCopy, masked_secret_field};
-pub use fields::{kept_field, kept_words, unlock_password_field};
+pub use fields::{kept_field, kept_words};
 pub use instructions::{habits, workings};
 pub use projects::{FolderBrowser, Kept, Listing, Projects};
-pub(super) use rows::{pill, quiet_pill};
+pub(super) use rows::pill;
 pub use rows::{
-    Allowance, allowances, danger_row_button, group_of, listed, note, row_button, rule, setting, setting_actions,
-    spaced, status_note, toggle,
+    Allowance, allowances, group_of, listed, note, row_button, rule, setting, spaced, status_note, toggle,
 };
 
 use nsh_base::{tab, tabs, theme};

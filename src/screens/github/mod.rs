@@ -10,10 +10,10 @@ use crate::{
     host::Host,
     timeline,
     ui::{
-        BarButton, GH_READING, GitHubTone, Icon, PageBar, Pick, SwipeRule, Type, for_form, gh_badge, gh_item_row,
-        gh_meta_pill, gh_search_input, glides, label, note, panes, pick as pick_one, result_frame_with,
-        result_sheet_stack, segmented, segmented_fill, segmented_words, sheet_page_body, small_icon_button, stacked,
-        swipe_committed, swipe_spring,
+        BarButton, GH_READING, GitHubTone, Icon, PageBar, Pick, PickStyle, SegmentedStyle, SwipeRule, Type, for_form,
+        gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides, label, note, panes, pick as pick_one,
+        result_frame_with, result_sheet_stack, segmented, sheet_page_body, small_icon_button, stacked, swipe_committed,
+        swipe_spring,
     },
 };
 
@@ -99,9 +99,10 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
     let kind = computed(move || open.kind());
     let all = computed(move || open.is_all_projects());
 
-    let state_toggle = segmented_words(
+    let state_toggle = segmented(
         "Item state",
-        vec![("open", "Open"), ("all", "All")],
+        SegmentedStyle::Standard,
+        vec![("open", None, "Open"), ("all", None, "All")],
         move || if open.is_all_states() { "all" } else { "open" },
         move |picked| open.set_state_and_query(host, picked, query.get_untracked()),
     );
@@ -302,17 +303,14 @@ fn heads_in_bar() -> bool {
 /// project names truncate inside the picker.
 fn heads(host: Host, open: Open, fill: bool) -> View {
     let kind = computed(move || open.kind());
-    let ways = vec![("pr", Icon::PullRequest, "Pull requests"), ("issue", Icon::Issue, "Issues")];
+    let ways = vec![("pr", Some(Icon::PullRequest), "Pull requests"), ("issue", Some(Icon::Issue), "Issues")];
     let chosen = move || if kind.get() == GitHubKind::Issue { "issue" } else { "pr" };
     let on_choose = move |picked: &'static str| {
         let next = if picked == "issue" { GitHubKind::Issue } else { GitHubKind::PullRequest };
         open.set_kind(host, next);
     };
-    let tabs = if fill {
-        segmented_fill("GitHub kind", ways, chosen, on_choose)
-    } else {
-        segmented("GitHub kind", ways, chosen, on_choose)
-    };
+    let style = if fill { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
+    let tabs = segmented("GitHub kind", style, ways, chosen, on_choose);
     view()
         .flex_row()
         .when(!fill, |v| v.flex_wrap())
@@ -342,9 +340,11 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
         move || many.get(),
         move || {
             view().min_w(px(0.0)).flex_shrink(1.0).child(pick_one(
+                PickStyle::Standard,
                 || "Project".into(),
                 move || projects.get(),
                 chosen,
+                || false,
                 choose,
             ))
         },

@@ -228,6 +228,7 @@ fn projects_on(host: Host) -> impl IntoElement {
             "GitHub integration",
             "Show GitHub pull requests, issues, and CI status for repositories with a GitHub remote.",
             toggle("GitHub integration", github_on, move |on| host.set("github", if on { "true" } else { "false" })),
+            false,
         );
         view().child(group_of("GitHub", github_toggle)).child(group_of("Folders", spaced(listed.rows())))
     };

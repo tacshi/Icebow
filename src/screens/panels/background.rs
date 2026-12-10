@@ -109,7 +109,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                         move || task.with(|task| timeline::live(task) && task.can_stop),
                         move || {
                             let key = key.clone();
-                            view().pr_2().child(row_button("Stop").on_press(move || {
+                            view().pr_2().child(row_button("Stop", false).on_press(move || {
                                 if let Some(session) = id() {
                                     host.command(Call::StopTask { session, task: key.clone() });
                                 }

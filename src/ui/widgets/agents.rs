@@ -11,7 +11,7 @@ use crate::ui::{
     button::{TILE, focus_ring, glyph_tile, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
-    settings::{pill, quiet_pill, row_button, toggle},
+    settings::{pill, row_button, toggle},
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner},
     widgets::quota::{glance_text_for, quota_glance_for},
@@ -74,8 +74,8 @@ fn named(agent: impl Fn() -> AgentRow + Copy + 'static, size: Type) -> View {
             move || !agent().version.is_empty(),
             move || mono(version, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
         ))
-        .child(when(move || agent().usual, || pill("Default")))
-        .child(when(move || agent().disabled, || quiet_pill("Off")))
+        .child(when(move || agent().usual, || pill("Default", false)))
+        .child(when(move || agent().disabled, || pill("Off", true)))
 }
 
 /// A computer's agents, a row each: its name and version, where it comes from, what it waits to
@@ -134,7 +134,7 @@ pub fn agent_list<B: IntoElement + 'static>(
             move || {
                 let spoken = move || agent.with(|agent| SharedString::from(format!("{} {}", agent.act, agent.name)));
                 view().pr_3().child(
-                    row_button(move || row().act)
+                    row_button(move || row().act, false)
                         .accessibility_label(move || Some(spoken()))
                         .on_press(move || on_act(&key.get())),
                 )
@@ -252,8 +252,8 @@ pub fn agent_split<B: IntoElement + 'static>(
                     .number_of_lines(1)
                     .style_when(off(agent), |s| s.text_color(|| theme().muted_foreground)),
             )
-            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
-            .child(when(off(agent), || quiet_pill("Off")))
+            .child(when(move || agent.with(|agent| agent.usual), || pill("Default", false)))
+            .child(when(off(agent), || pill("Off", true)))
     };
     let rail_item = move |agent: ReadSignal<AgentRow>, _| {
         let marks = view()
@@ -262,8 +262,8 @@ pub fn agent_split<B: IntoElement + 'static>(
             .min_w(px(0.0))
             .overflow_hidden()
             .gap_1p5()
-            .child(when(move || agent.with(|agent| agent.usual), || pill("Default")))
-            .child(when(off(agent), || quiet_pill("Off")))
+            .child(when(move || agent.with(|agent| agent.usual), || pill("Default", false)))
+            .child(when(off(agent), || pill("Off", true)))
             .child(dynamic(move || untracked(move || agent.with(AgentRow::glance))))
             .child(when(
                 move || agent.with(|agent| !agent.usual && !agent.disabled && agent.quota.is_none()),
@@ -400,7 +400,7 @@ pub fn agent_split<B: IntoElement + 'static>(
             move || !row().act.is_empty(),
             move || {
                 let spoken = move || row().act.to_string() + " " + &row().name;
-                row_button(move || row().act)
+                row_button(move || row().act, false)
                     .accessibility_label(move || Some(SharedString::from(spoken())))
                     .on_press(move || on_act(&chosen_key.get()))
             },

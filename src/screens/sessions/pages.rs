@@ -141,7 +141,7 @@ fn nothing(
                     .gap_2()
                     .items_start()
                     .child(note(hint))
-                    .child(row_button(label).on_press(move || desk.set_local_host(true)))
+                    .child(row_button(label, false).on_press(move || desk.set_local_host(true)))
             });
             notice(
                 title,

@@ -22,8 +22,8 @@ use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Corner, Devices, Icon, Paired, Pick, Size, Type, Variant, agent_list, button, compact, corner, group_of, icon,
-        label, note, pick, row_button, rule, setting, spaced, toggle,
+        Corner, Devices, Icon, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact, corner,
+        group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
     },
 };
 
@@ -137,11 +137,20 @@ fn import_body(host: Host) -> impl IntoElement {
         toggle("Keep bringing in new ones", new_ones, move |on| {
             host.set("bring_in_new", if on { "true" } else { "false" })
         }),
+        false,
     );
     let when_from = setting(
         "Time range",
         "",
-        pick(|| "Time range".into(), window_picks, move || days.get(), move |key: &SharedString| days.set(key.clone())),
+        pick(
+            PickStyle::Standard,
+            || "Time range".into(),
+            window_picks,
+            move || days.get(),
+            || false,
+            move |key: &SharedString| days.set(key.clone()),
+        ),
+        false,
     );
     let status = move || {
         if let Some(now) = bringing() {
@@ -192,7 +201,7 @@ fn import_body(host: Host) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(
-            row_button("Refresh")
+            row_button("Refresh", false)
                 .test_id("settings-import-refresh")
                 .disabled(move || kept().is_none() || busy())
                 .on_press(move || {
@@ -206,7 +215,7 @@ fn import_body(host: Host) -> impl IntoElement {
                 .disabled(move || count() == 0 || busy())
                 .on_press(do_import),
         );
-    let action_row = setting("Selected sessions", status, controls);
+    let action_row = setting("Selected sessions", status, controls, false);
     view()
         .child(view().mb_6().child(note(about)))
         .child(group_of("Automatic", keep))
@@ -417,7 +426,7 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
             move || {
                 view()
                     .items_start()
-                    .child(row_button("Start new sessions with it").on_press(move || host.set("agent", &key.get())))
+                    .child(row_button("Start new sessions with it", false).on_press(move || host.set("agent", &key.get())))
             },
         );
         view().gap_2().child(path_note).child(make_default)
@@ -490,7 +499,9 @@ fn folder_group(
                 SharedString::from(format!("{} \u{b7} {} \u{b7} last {ago}", folder.sessions(), kept_by(folder)))
             })
         };
-        view().child(when(move || index.get() > 0, rule)).child(setting(shown, says, toggle(toggle_name, on, flip)))
+        view()
+            .child(when(move || index.get() > 0, rule))
+            .child(setting(shown, says, toggle(toggle_name, on, flip), false))
     };
     when(
         move || kept().is_some_and(|all| !all.is_empty()),
@@ -535,12 +546,21 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
         "Keep bringing in new ones",
         "Sessions you start in a terminal or in those apps show up here once they go quiet there.",
         toggle("Keep bringing in new ones", move || keep_new.get(), move |on| keep_new.set(on)),
+        false,
     );
     let folders = folder_group(host, kept, passed);
     let when_from = setting(
         "Bring in",
         "",
-        pick(|| "Bring in".into(), window_picks, move || days.get(), move |key: &SharedString| days.set(key.clone())),
+        pick(
+            PickStyle::Standard,
+            || "Bring in".into(),
+            window_picks,
+            move || days.get(),
+            || false,
+            move |key: &SharedString| days.set(key.clone()),
+        ),
+        false,
     );
     let progress = when(
         move || bringing().is_some(),
