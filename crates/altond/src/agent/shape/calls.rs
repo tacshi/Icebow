@@ -35,6 +35,8 @@ pub(super) struct Call {
     file: Option<StepFile>,
     command: Option<String>,
     cwd: Option<String>,
+    brief: Option<String>,
+    subagent: bool,
     output: String,
     output_cut: bool,
     exit_code: Option<i32>,
@@ -103,7 +105,7 @@ impl Call {
         if self.own.is_none() {
             self.own = tool::own(update).map(str::to_owned);
         }
-        if let Some(name) = update["name"].as_str() {
+        if let Some(name) = update["name"].as_str().or_else(|| update["_meta"]["claudeCode"]["toolName"].as_str()) {
             name.clone_into(&mut self.name);
         }
         if let Some(of) = update["kind"].as_str() {
@@ -132,6 +134,17 @@ impl Call {
             Some(Some(purpose)) => self.purpose = Some(purpose.to_owned()),
             Some(None) => self.shown = true,
             None => {}
+        }
+        if let Some(sub) = super::subagent::describe(update, &self.name, &self.title) {
+            self.subagent = true;
+            if let Some(label) = sub.label {
+                self.purpose = Some(label);
+            } else if self.purpose.is_none() {
+                self.purpose = Some(sub.fallback.to_owned());
+            }
+            if let Some(brief) = sub.brief {
+                self.brief = Some(brief);
+            }
         }
         if let Some(read) = call_path(update) {
             self.read = Some(read.to_owned());
@@ -196,10 +209,11 @@ impl Call {
         // A plan written for the person to review shows as itself, not as the file written.
         self.shown |= is_proposed;
         if self.shown {
-            if !ended_now || self.last_emitted.is_none() {
+            let text = step(self)?;
+            let label_changed = self.last_emitted.as_ref().is_some_and(|(prev, _)| prev != &text);
+            if (!ended_now && !label_changed) || self.last_emitted.is_none() {
                 return None;
             }
-            let text = step(self)?;
             let detail = call_detail(self);
             let next = (text.clone(), detail.clone());
             if self.last_emitted.as_ref() == Some(&next) {
@@ -354,6 +368,9 @@ fn format_file_title(
 /// (`Read`, `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`) and replacing climbing `../`
 /// paths with the call's path (or `fallback_path`), home as `~`.
 pub(in crate::agent) fn call_title(call: &Value, fallback_path: Option<&str>) -> Option<String> {
+    if let Some(sub) = super::subagent::title(call) {
+        return Some(sub);
+    }
     let name = call["name"].as_str().unwrap_or_default();
     let kind = call["kind"].as_str().unwrap_or_default();
     let append = call["rawInput"]["Append"] == true || call["rawInput"]["append"] == true;
@@ -842,20 +859,30 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
 }
 
 fn call_detail(call: &Call) -> Option<StepDetail> {
-    let command = call.command.clone().or_else(|| {
-        if call.kind != "execute" {
-            return None;
-        }
-        let title = call.title.trim();
-        let generic = title.is_empty()
-            || title.eq_ignore_ascii_case("terminal")
-            || title.eq_ignore_ascii_case("bash")
-            || title.eq_ignore_ascii_case("run_command")
-            || title.eq_ignore_ascii_case("manage_task");
-        (!generic).then(|| title.to_owned())
-    });
+    let command = if call.subagent {
+        None
+    } else {
+        call.command.clone().or_else(|| {
+            if call.kind != "execute" {
+                return None;
+            }
+            let title = call.title.trim();
+            let generic = title.is_empty()
+                || title.eq_ignore_ascii_case("terminal")
+                || title.eq_ignore_ascii_case("bash")
+                || title.eq_ignore_ascii_case("run_command")
+                || title.eq_ignore_ascii_case("manage_task");
+            (!generic).then(|| title.to_owned())
+        })
+    };
     let (output, cut) = if call.output.trim().is_empty() {
-        (None, false)
+        match call.brief.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            Some(brief) => {
+                let (capped, was_cut) = cap_output(brief);
+                (Some(capped), was_cut)
+            }
+            None => (None, false),
+        }
     } else {
         let (capped, was_cut) = cap_output(&call.output);
         (Some(capped), call.output_cut || was_cut)

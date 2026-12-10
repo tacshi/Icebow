@@ -1021,3 +1021,126 @@ fn legacy_modes_models_and_current_mode_update_parse_cleanly() {
     );
     assert_eq!(current_mode_update(&json!({ "sessionUpdate": "config_option_update" })), None);
 }
+
+#[test]
+fn subagent_tool_calls_show_distinct_roles_and_briefs_across_providers() {
+    let mut turn = Turn::default();
+
+    // Antigravity invoke_subagent with Role, Model, Workspace, and Prompt.
+    let agy_start = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_1",
+        "name": "invoke_subagent",
+        "kind": "execute",
+        "status": "in_progress",
+        "title": "Run invoke_subagent",
+        "rawInput": {
+            "TypeName": "self",
+            "Role": "Split src/desk/mod.rs",
+            "Model": "flash",
+            "Workspace": "branch",
+            "Prompt": "Split src/desk/mod.rs into focused submodules."
+        }
+    });
+    let shown = turn.shown(&agy_start);
+    let Shown::Step { text, detail: Some(detail), update } = &shown[0] else { panic!("subagent step") };
+    assert_eq!(text, "Subagent \u{00b7} Split src/desk/mod.rs");
+    assert!(!update);
+    assert_eq!(detail.command, None, "subagents should not render with a shell $ prefix");
+    assert_eq!(detail.status, StepStatus::Running);
+    assert_eq!(
+        detail.output.as_deref(),
+        Some("Model: flash \u{00b7} Workspace: branch\n\nSplit src/desk/mod.rs into focused submodules.")
+    );
+
+    // Follow-up completion without rawInput keeps the role label intact.
+    let agy_done = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_1",
+        "status": "completed",
+        "rawOutput": "Launched subagent conversationId=abc"
+    });
+    let finished = turn.shown(&agy_done);
+    let Shown::Step { text, detail: Some(detail), update } = &finished[0] else { panic!("completed subagent") };
+    assert_eq!(text, "Subagent \u{00b7} Split src/desk/mod.rs");
+    assert!(update);
+    assert_eq!(detail.status, StepStatus::Done);
+    assert_eq!(detail.output.as_deref(), Some("Launched subagent conversationId=abc"));
+
+    // Deferred rawInput updates an in-progress fallback label immediately.
+    let deferred_open = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_2",
+        "name": "invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "Run invoke_subagent",
+        "rawInput": {}
+    });
+    assert_eq!(new_step_texts(&turn.shown(&deferred_open)), ["Start subagent"]);
+    let deferred_named = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_2",
+        "status": "in_progress",
+        "rawInput": { "Role": "Split src/ui/settings/mod.rs", "TypeName": "self", "Prompt": "Split it." }
+    });
+    let updated = turn.shown(&deferred_named);
+    assert!(
+        matches!(&updated[0], Shown::Step { text, update: true, .. } if text == "Subagent \u{00b7} Split src/ui/settings/mod.rs")
+    );
+
+    // Claude Code Agent tool via _meta.claudeCode.toolName.
+    let claude_agent = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_3",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "Agent",
+        "_meta": { "claudeCode": { "toolName": "Agent" } },
+        "rawInput": {
+            "description": "Explore auth middleware",
+            "subagent_type": "Explore",
+            "model": "haiku",
+            "prompt": "Find every auth middleware entrypoint."
+        }
+    });
+    let claude_shown = turn.shown(&claude_agent);
+    let Shown::Step { text, detail: Some(detail), .. } = &claude_shown[0] else { panic!("claude agent step") };
+    assert_eq!(text, "Subagent \u{00b7} Explore auth middleware");
+    assert_eq!(
+        detail.output.as_deref(),
+        Some("Model: haiku \u{00b7} Type: Explore\n\nFind every auth middleware entrypoint.")
+    );
+
+    // Subagent management, messaging, workflow, swarm, and Codex tools.
+    let msg_uuid = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "sub_4", "name": "send_message",
+        "kind": "other", "status": "completed", "title": "Run send_message",
+        "rawInput": { "Recipient": "eca7c39c-947b-4caf-b0b3-484e5a617619", "Message": "Also run clippy." }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&msg_uuid)), ["Message subagent"]);
+
+    let kill_subs = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "sub_5", "name": "manage_subagents",
+        "kind": "other", "status": "completed", "title": "Run manage_subagents",
+        "rawInput": { "Action": "kill_all" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&kill_subs)), ["Stop subagents"]);
+
+    let codex_spawn = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "sub_6", "name": "spawn_agent",
+        "kind": "other", "status": "in_progress", "title": "spawn_agent",
+        "rawInput": { "agent_type": "explorer", "message": "Map the workspace crates\nInclude tests." }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&codex_spawn)), ["Subagent \u{00b7} explorer"]);
+
+    let swarm_add = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "sub_7", "name": "swarm",
+        "kind": "other", "status": "in_progress", "title": "Run swarm",
+        "rawInput": { "action": "add", "name": "splitter", "n": 3, "brief": "Split modules" }
+    });
+    assert_eq!(new_step_texts(&turn.shown(&swarm_add)), ["Swarm \u{00b7} Start splitter \u{00d7}3"]);
+
+    // Permission approval title also uses the shaped subagent label.
+    assert_eq!(call_title(&agy_start, None).as_deref(), Some("Subagent \u{00b7} Split src/desk/mod.rs"));
+}

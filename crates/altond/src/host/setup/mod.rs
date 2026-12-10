@@ -1670,7 +1670,6 @@ mod tests {
         let has = Has {
             tools: true,
             git: false,
-            github: false,
             handed: Path::new("/alton/handed/w1"),
             received: Path::new("/alton/received/w1"),
         };

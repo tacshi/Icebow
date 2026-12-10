@@ -15,7 +15,6 @@ pub struct HostActivity {
     /// Remote screen activity is purely informational and does not claim the screen resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_device: Option<String>,
-    /// Sessions currently running an active `agent-browser` instance on this host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browser_sessions: Vec<SessionId>,
 }

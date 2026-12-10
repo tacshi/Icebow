@@ -4,6 +4,7 @@
 mod calls;
 mod requests;
 mod session;
+mod subagent;
 #[cfg(test)]
 mod tests;
 

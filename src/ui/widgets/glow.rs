@@ -1,6 +1,3 @@
-//! Compact status pill when an agent or remote device is driving the computer's screen
-//! or an `agent-browser` instance.
-
 use std::path::PathBuf;
 
 use alton_proto::{HostActivity, SessionId};
@@ -21,7 +18,6 @@ use crate::ui::{
 pub(crate) enum GlowKind {
     /// The computer's screen, mouse, or keyboard is actively being driven.
     Computer,
-    /// One or more sessions are running an active `agent-browser` instance.
     Browser,
 }
 
@@ -103,8 +99,6 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
     None
 }
 
-/// Compact top status pill when an agent or remote device is driving the computer's screen
-/// or an `agent-browser` instance.
 pub(crate) fn border_glow(
     active: impl Fn() -> Option<ActiveGlow> + Copy + 'static,
     on_open: impl Fn(PathBuf, SessionId) + Copy + 'static,

@@ -860,7 +860,7 @@ impl Sessions {
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
-        let has = Has { tools: tool.is_some(), git, github, handed: &outbox, received: &inbox };
+        let has = Has { tools: tool.is_some(), git, handed: &outbox, received: &inbox };
         let mut told = self.setup.told(&has);
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
         let read_only = role_meta.as_ref().is_some_and(|r| r.access == alton_proto::RoleAccess::ReadOnly);
@@ -987,7 +987,7 @@ impl Sessions {
         }
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
-        let has = Has { tools: start.tool.is_some(), git, github, handed: &start.outbox, received: &start.inbox };
+        let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
         start.told = self.setup.told(&has);
         let mut disabled_tools = self.setup.profile_for(session).map(|p| p.disabled_tools).unwrap_or_default();
         if let Some(role) = summary.as_ref().and_then(|s| s.role.as_ref()) {
