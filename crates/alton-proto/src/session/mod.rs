@@ -549,7 +549,7 @@ pub struct SessionRole {
     pub label: String,
     pub parent: SessionId,
     #[serde(default)]
-    pub access: crate::settings::RoleAccess,
+    pub access: crate::roles::RoleAccess,
 }
 
 #[cfg(test)]

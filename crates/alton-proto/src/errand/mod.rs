@@ -1,8 +1,11 @@
+mod job;
+
 use serde::{Deserialize, Serialize};
+
+pub use job::{JobId, JobShell, JobState, JobStatus, JobSummary, JobSync};
 
 use crate::{
     id::{HostId, SessionId},
-    job::{JobId, JobSummary},
     session::{Project, SessionSummary},
     settings::{AgentOption, AgentQuota, KeepAwake, MachineInfo},
 };

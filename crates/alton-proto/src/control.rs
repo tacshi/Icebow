@@ -9,7 +9,7 @@ use crate::{
     files::HandedFile,
     git::{Branching, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
-    job::{JobId, JobShell, JobSync},
+    errand::{JobId, JobShell, JobSync},
     plugin::PluginProposal,
     preview::PreviewCommand,
     session::{Asker, Event},

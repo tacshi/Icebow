@@ -5,9 +5,9 @@ mod errand;
 mod files;
 mod git;
 mod id;
-mod job;
 mod plugin;
 mod preview;
+mod roles;
 mod session;
 mod settings;
 mod terminal;
@@ -26,7 +26,10 @@ pub use device::{
     Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,
     SimulatorId, SimulatorPicture, Spot, System, Touch,
 };
-pub use errand::{Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, RemoteJob, THIS_COMPUTER};
+pub use errand::{
+    Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobId, JobShell, JobState, JobStatus,
+    JobSummary, JobSync, RemoteJob, THIS_COMPUTER,
+};
 pub use files::{
     FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
@@ -36,7 +39,6 @@ pub use git::{
     PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
-pub use job::{JobId, JobShell, JobState, JobStatus, JobSummary, JobSync};
 pub use plugin::{
     MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
     PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec,
@@ -55,14 +57,17 @@ pub use session::{
     PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, RequestDetail,
     SessionRole, SessionState, SessionSummary, Task, TaskState,
 };
+pub use roles::{
+    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
+    RoleHookMode, RoleOffer, RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SyncedPiece, SyncedText,
+    built_in_role_templates, optional_role_templates, valid_role_handle,
+};
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
     Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice,
-    ProxyMode, ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, RoleAccess, RoleAgentChoice,
-    RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOffer,
-    RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SignIn, SyncedPiece, SyncedText, TailscaleStatus,
-    active_option_name, built_in_role_templates, default_model_name, is_effort_option, is_model_option,
-    match_option_choice, optional_role_templates, resolve_option_display_name, valid_role_handle,
+    ProxyMode, ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn, TailscaleStatus,
+    active_option_name, default_model_name, is_effort_option, is_model_option, match_option_choice,
+    resolve_option_display_name,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{Bytes, FrameError, Hello, MAX_FRAME, Reader, agree, encode, try_encode};
