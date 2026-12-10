@@ -1,16 +1,15 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use alton_proto::{
-    Changes, Chosen, Device, DeviceId, Event, HandedFile, HostId, Item, Point, Request, Seq, SessionId, SessionState,
-    SessionSummary, Task,
+    Changes, Chosen, Event, HandedFile, HostId, Item, Point, Request, Seq, SessionId, SessionState, SessionSummary,
+    Task,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Brought, Claimed, Grown, HOLDING, Holding, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add,
-    as_it_stands, bump, changed, claim_name, holding, now_ms, push_agent, put, put_said, row, seq, state_name,
-    state_named, summary, summed,
+    Brought, Grown, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, as_it_stands, bump, changed,
+    now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed,
 };
 use crate::{attached, files::Worktree};
 
@@ -52,47 +51,11 @@ impl Store {
         Ok(told)
     }
 
-    pub(crate) fn devices(&self) -> Result<Vec<Device>> {
-        query_devices(&self.db)
-    }
-
-    pub(crate) fn device_name(&self, device: &DeviceId) -> Result<Option<String>> {
-        query_device_name(&self.db, &device.0)
-    }
-
-    pub(crate) fn trusts(&self, device: &DeviceId) -> Result<bool> {
-        query_trusts(&self.db, &device.0)
-    }
-
-    pub(crate) fn trust(&mut self, device: &DeviceId, name: &str) -> Result<()> {
-        upsert_device(&self.db, &device.0, name)
-    }
-
-    pub(crate) fn name_device(&mut self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
-        update_device_name(&self.db, &device.0, name)
-    }
-
-    pub(crate) fn untrust(&mut self, device: &DeviceId) -> Result<bool> {
-        delete_device(&self.db, &device.0)
-    }
-
     pub(crate) fn place(&mut self) -> Result<Seq> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let place = bump(&tx)?;
         tx.commit()?;
         Ok(place)
-    }
-
-    pub(crate) fn setting(&self, key: &str) -> Result<Option<String>> {
-        query_setting(&self.db, key)
-    }
-
-    pub(crate) fn settings_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        query_settings_under(&self.db, prefix)
-    }
-
-    pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        upsert_setting(&self.db, key, value)
     }
 
     pub(crate) fn turn(&self, session: &SessionId) -> Result<u64> {
@@ -171,10 +134,6 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))
-    }
-
-    pub(crate) fn unset(&mut self, key: &str) -> Result<()> {
-        delete_setting(&self.db, key)
     }
 
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
@@ -473,6 +432,14 @@ impl Store {
         Ok(Some(event))
     }
 
+    pub(crate) fn set_role_hooks_muted(&mut self, session: &SessionId, muted: bool) -> Result<Event> {
+        let id = row(session)?;
+        self.write(|tx| {
+            tx.execute("UPDATE sessions SET role_hooks_muted = ?2 WHERE id = ?1", params![id, muted])?;
+            changed(tx, id)
+        })
+    }
+
     pub(crate) fn settled(&mut self, session: &SessionId) -> Result<Option<Event>> {
         let id = row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -550,32 +517,6 @@ impl Store {
     pub(crate) fn keep_tasks(&mut self, session: &SessionId, tasks: &[Task]) -> Result<Option<Event>> {
         let kept = (!tasks.is_empty()).then(|| serde_json::to_string(tasks)).transpose()?;
         update_session_column_if_changed(&mut self.db, row(session)?, "tasks", kept.as_deref())
-    }
-
-    pub(crate) fn claim(&mut self, session: &SessionId, what: &str, why: &str) -> Result<Claimed> {
-        let id = row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let outcome = acquire_claim_in_tx(&tx, id, session, what, why)?;
-        if matches!(outcome, Claimed::Taken(_)) {
-            tx.commit()?;
-        }
-        Ok(outcome)
-    }
-
-    pub(crate) fn release(&mut self, session: &SessionId, what: Option<&str>) -> Result<(Vec<String>, Option<Event>)> {
-        let id = row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let gone = delete_session_claims(&tx, id, what)?;
-        if gone.is_empty() {
-            return Ok((gone, None));
-        }
-        let event = changed(&tx, id)?;
-        tx.commit()?;
-        Ok((gone, Some(event)))
-    }
-
-    pub(crate) fn claims(&self) -> Result<Vec<Holding>> {
-        query_all_claims(&self.db)
     }
 
     pub(crate) fn interrupt(&mut self, says: &str) -> Result<()> {
@@ -717,66 +658,6 @@ fn apply_cleared_worktree(tx: &Transaction<'_>, at: &str, origin: &str, branch_g
         params![at, origin],
     )?;
     sessions.into_iter().map(|id| changed(tx, id)).collect()
-}
-
-fn query_devices(db: &Connection) -> Result<Vec<Device>> {
-    let mut all = db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
-    let devices = all.query_map([], parse_device_row)?;
-    Ok(devices.collect::<rusqlite::Result<_>>()?)
-}
-
-fn query_device_name(db: &Connection, id: &str) -> Result<Option<String>> {
-    let name: Option<String> =
-        db.query_row("SELECT coalesce(given, name) FROM devices WHERE id = ?1", [id], |row| row.get(0)).optional()?;
-    Ok(name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()))
-}
-
-fn parse_device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
-    Ok(Device { id: DeviceId(row.get(0)?), name: row.get(1)?, added_ms: row.get::<_, i64>(2)? as u64, here: false })
-}
-
-fn query_trusts(db: &Connection, id: &str) -> Result<bool> {
-    let known: i64 = db.query_row("SELECT count(*) FROM devices WHERE id = ?1", [id], |row| row.get(0))?;
-    Ok(known > 0)
-}
-
-fn upsert_device(db: &Connection, id: &str, name: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO devices (id, name, added_ms) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2",
-        params![id, name, now_ms()],
-    )?;
-    Ok(())
-}
-
-fn update_device_name(db: &Connection, id: &str, name: Option<&str>) -> Result<bool> {
-    Ok(db.execute("UPDATE devices SET given = ?2 WHERE id = ?1", params![id, name])? > 0)
-}
-
-fn delete_device(db: &Connection, id: &str) -> Result<bool> {
-    Ok(db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
-}
-
-fn query_setting(db: &Connection, key: &str) -> Result<Option<String>> {
-    Ok(db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()?)
-}
-
-fn query_settings_under(db: &Connection, prefix: &str) -> Result<Vec<(String, String)>> {
-    let mut kept = db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
-    let rows = kept.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-fn upsert_setting(db: &Connection, key: &str, value: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-        params![key, value],
-    )?;
-    Ok(())
-}
-
-fn delete_setting(db: &Connection, key: &str) -> Result<()> {
-    db.execute("DELETE FROM settings WHERE key = ?1", [key])?;
-    Ok(())
 }
 
 fn query_session_turns(db: &Connection, id: i64) -> Result<u64> {
@@ -1400,40 +1281,6 @@ fn wake_done_session(tx: &Transaction<'_>, id: i64, says: &str) -> Result<bool> 
         params![id, says, now_ms()],
     )?;
     Ok(now > 0)
-}
-
-fn acquire_claim_in_tx(tx: &Transaction<'_>, id: i64, session: &SessionId, what: &str, why: &str) -> Result<Claimed> {
-    let name = claim_name(what);
-    let held = tx.query_row(&format!("{HOLDING} WHERE claims.name = ?1"), [&name], holding).optional()?;
-    match held {
-        Some(held) if held.session == *session => return Ok(Claimed::Kept),
-        Some(held) => return Ok(Claimed::By(held)),
-        None => {}
-    }
-    let working = tx
-        .query_row("SELECT state IN ('running', 'waiting') FROM sessions WHERE id = ?1", [id], |row| row.get(0))
-        .optional()?
-        .unwrap_or(false);
-    if !working {
-        bail!("Only a session that is working holds a claim, and this one is not.")
-    }
-    tx.execute(
-        "INSERT INTO claims (name, session_id, what, why, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![name, id, what.split_whitespace().collect::<Vec<_>>().join(" "), why.trim(), now_ms()],
-    )?;
-    Ok(Claimed::Taken(changed(tx, id)?))
-}
-
-fn delete_session_claims(tx: &Transaction<'_>, id: i64, what: Option<&str>) -> Result<Vec<String>> {
-    Ok(tx
-        .prepare("DELETE FROM claims WHERE session_id = ?1 AND (?2 IS NULL OR name = ?2) RETURNING what")?
-        .query_map(params![id, what.map(claim_name)], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?)
-}
-
-fn query_all_claims(db: &Connection) -> Result<Vec<Holding>> {
-    let mut all = db.prepare(&format!("{HOLDING} ORDER BY claims.since_ms, claims.name"))?;
-    Ok(all.query_map([], holding)?.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<bool> {

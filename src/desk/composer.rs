@@ -1,0 +1,669 @@
+//! Composer attachments, pasted files, file/photo pickers, @-mentions, / commands, and
+//! sending messages with @role routing.
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use alton_proto::{AgentCommand, FoundFile, RoleOffer, SessionId, SessionSummary};
+#[cfg(not(target_os = "ios"))]
+use nsh_core::file_dialog::FileFilter;
+use nsh_core::{file_dialog::OpenDialog, prelude::*};
+
+use super::{Desk, Listed};
+use crate::{
+    host::{Host, Pointed, off_thread},
+    timeline::naming,
+};
+
+const OFFERED: usize = 6;
+pub(super) const PASTED: &str = "pasted";
+const PASTED_LASTS: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn numbered(name: String, taken: &[String]) -> String {
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ending)) if !stem.is_empty() => (stem, format!(".{ending}")),
+        _ => (name.as_str(), String::new()),
+    };
+    let mut count = 2;
+    let mut made = name.clone();
+    while taken.contains(&made) {
+        made = format!("{stem} {count}{ending}");
+        count += 1;
+    }
+    made
+}
+
+fn clean_piece(raw: &str) -> Option<&str> {
+    let piece = raw.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    (!piece.is_empty() && piece != "." && piece != "..").then_some(piece)
+}
+
+pub(super) fn pasted_name(file: &PastedFile, taken: &[String]) -> String {
+    let picture = file.mime.starts_with("image/");
+    let video = file.mime.starts_with("video/");
+    let own = clean_piece(&file.name).map(str::to_owned);
+    let unnamed = |name: &str, default_stem: &str| {
+        name.rsplit_once('.').map_or(name, |(stem, _)| stem).eq_ignore_ascii_case(default_stem)
+    };
+    let generated = picture && own.as_deref().is_some_and(|own| unnamed(own, "image"))
+        || video && own.as_deref().is_some_and(|own| unnamed(own, "video"));
+    let name = match own {
+        Some(own) if !generated => own,
+        own => {
+            let ending = own.as_deref().and_then(|own| own.rsplit_once('.')).map(|(_, ending)| format!(".{ending}"));
+            let kind = if picture {
+                "image"
+            } else if video {
+                "video"
+            } else {
+                "file"
+            };
+            format!("Pasted {kind}{}", ending.unwrap_or_default())
+        }
+    };
+    numbered(name, taken)
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
+}
+
+pub(super) fn fresh_slot(folder: &Path, stamp: u128, count: &mut usize, name: &str) -> Result<PathBuf, String> {
+    let unkept = |why: std::io::Error| format!("{name} could not be kept to attach it: {why}");
+    std::fs::create_dir_all(folder).map_err(unkept)?;
+    loop {
+        *count += 1;
+        let made = folder.join(format!("{stamp}-{count}"));
+        match std::fs::create_dir(&made) {
+            Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            done => return done.map(|()| made).map_err(unkept),
+        }
+    }
+}
+
+fn keep_pasted(folder: &Path, named: Vec<(String, Vec<u8>)>) -> Result<Vec<PathBuf>, String> {
+    let stamp = now_nanos();
+    let mut count = 0;
+    let mut kept = Vec::new();
+    for (name, data) in named {
+        let made = fresh_slot(folder, stamp, &mut count, &name)?;
+        let file = made.join(&name);
+        std::fs::write(&file, data).map_err(|why| format!("{name} could not be kept to attach it: {why}"))?;
+        kept.push(file);
+    }
+    Ok(kept)
+}
+
+pub(super) fn clear_pasted(folder: &Path) {
+    let Ok(all) = std::fs::read_dir(folder) else { return };
+    for made in all.flatten() {
+        let old = made
+            .metadata()
+            .and_then(|made| made.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > PASTED_LASTS));
+        if old {
+            let _ = std::fs::remove_dir_all(made.path());
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(super) fn picked_name(suggested: &str, url_path: &str, fallback: &str) -> String {
+    let from_url = clean_piece(url_path);
+    let ext = from_url
+        .and_then(|name| name.rsplit_once('.'))
+        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+        .map(|(_, ext)| ext);
+    match clean_piece(suggested) {
+        Some(own) => match ext {
+            Some(ext) => {
+                let has_ext =
+                    own.rsplit_once('.').is_some_and(|(stem, cur)| !stem.is_empty() && cur.eq_ignore_ascii_case(ext));
+                if has_ext { own.to_owned() } else { format!("{own}.{ext}") }
+            }
+            None => own.to_owned(),
+        },
+        None => match (from_url, ext) {
+            (Some(name), _) => name.to_owned(),
+            (None, Some(ext)) => format!("{fallback}.{ext}"),
+            (None, None) => fallback.to_owned(),
+        },
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(super) fn finish_staged(staged: Vec<(PathBuf, String)>, mut taken: Vec<String>) -> Result<Vec<PathBuf>, String> {
+    let mut kept = Vec::with_capacity(staged.len());
+    for (slot, raw_name) in staged {
+        let name = numbered(raw_name, &taken);
+        let temp = slot.join(".picked");
+        let dest = slot.join(&name);
+        if let Err(why) = std::fs::rename(&temp, &dest) {
+            let _ = std::fs::remove_dir_all(&slot);
+            return Err(format!("{name} could not be kept to attach it: {why}"));
+        }
+        taken.push(name);
+        kept.push(dest);
+    }
+    Ok(kept)
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn choose_gallery(
+    _folder: PathBuf,
+    _taken: Vec<String>,
+    _look: Appearance,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    const TYPES: [&str; 10] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "m4v", "webm"];
+    let asks = OpenDialog::files()
+        .multiple(true)
+        .title("Attach photos and videos")
+        .button_label("Attach")
+        .filter(FileFilter::new("Photos and videos", TYPES));
+    pick_paths(asks).await.map_err(|why| format!("The photo library could not open: {why}"))
+}
+
+#[cfg(target_os = "ios")]
+use self::ios::choose as choose_gallery;
+
+fn command_asked(draft: &str) -> Option<&str> {
+    draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
+}
+
+pub(super) fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
+    let name = command.name.to_lowercase();
+    if name.starts_with(asked) {
+        Some(0)
+    } else if name.contains(asked) {
+        Some(1)
+    } else {
+        command.about.to_lowercase().contains(asked).then_some(2)
+    }
+}
+
+pub(super) fn session_offer_tier(session: &SessionSummary) -> u8 {
+    let working = matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
+        || crate::timeline::in_background(session) > 0;
+    if working {
+        0
+    } else if !session.settled {
+        1
+    } else {
+        2
+    }
+}
+
+/// Match rank for a `@role` handle or `@prefix:` plugin source against `asked`: prefix matches rank
+/// ahead of substring/label matches.
+pub(super) fn named_offer_rank(primary: &str, label: &str, asked: &str) -> Option<u8> {
+    if asked.is_empty() {
+        return Some(1);
+    }
+    let primary = primary.to_lowercase();
+    if primary.starts_with(asked) {
+        Some(0)
+    } else if primary.contains(asked) || label.to_lowercase().contains(asked) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Selects up to `limit` items from three priority-ordered buckets (`extras` = roles/plugins,
+/// `files`, `sessions`) for an empty `@` popup: keeps priority order (`roles/plugins` -> `files`
+/// -> `sessions`) while ensuring no single bucket starves the others when all have candidates.
+pub(super) fn pick_empty_offers<T>(extras: Vec<T>, files: Vec<T>, sessions: Vec<T>, limit: usize) -> Vec<T> {
+    let counts = [extras.len(), files.len(), sessions.len()];
+    let mut take = [0usize; 3];
+    let mut left = limit;
+    let active = counts.iter().filter(|&&n| n > 0).count();
+    let fair = limit.checked_div(active).map_or(0, |q| q.max(1));
+    for i in 0..3 {
+        let give = counts[i].min(fair).min(left);
+        take[i] = give;
+        left -= give;
+    }
+    for i in 0..3 {
+        if left == 0 {
+            break;
+        }
+        let more = (counts[i] - take[i]).min(left);
+        take[i] += more;
+        left -= more;
+    }
+    let mut out = Vec::with_capacity(limit);
+    out.extend(extras.into_iter().take(take[0]));
+    out.extend(files.into_iter().take(take[1]));
+    out.extend(sessions.into_iter().take(take[2]));
+    out
+}
+
+/// Matches an `@` query against a session's id (`w1208`) only — never its title, since titles
+/// often look alike. Accepts empty queries (listing recent sessions), `w` / `w<digits>`
+/// (`@w1208`), and numeric shorthand (`@1208`). Exact matches rank ahead of prefix matches.
+pub(super) fn session_mention_rank(id: &str, asked: &str) -> Option<u8> {
+    let id = id.to_ascii_lowercase();
+    let digits = id.strip_prefix('w').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?;
+    let asked = asked.trim().to_ascii_lowercase();
+    if asked.is_empty() || asked == "w" {
+        return Some(1);
+    }
+    let wanted = asked.strip_prefix('w').unwrap_or(&asked);
+    if wanted.is_empty() || !wanted.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits == wanted {
+        Some(0)
+    } else if digits.starts_with(wanted) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// `draft` with `named` in place of the `@` that asks for something at its end, or after it, and
+/// a space to go on from.
+pub(super) fn written_in(draft: &str, named: &str) -> String {
+    let kept = match asked_for(draft) {
+        Some(asked) => &draft[..draft.len() - asked.len() - 1],
+        None => draft,
+    };
+    let space = if kept.is_empty() || kept.ends_with(char::is_whitespace) { "" } else { " " };
+    format!("{kept}{space}{named} ")
+}
+
+pub(super) fn asked_for(draft: &str) -> Option<&str> {
+    let at = draft.rfind('@')?;
+    let (before, after) = (&draft[..at], &draft[at + 1..]);
+    let begins = before.chars().next_back().is_none_or(char::is_whitespace);
+    (begins && !after.contains(char::is_whitespace)).then_some(after)
+}
+
+/// Strips whitespace-bounded `@<typed>` autocomplete tokens from `draft` so an in-progress `@w1`
+/// query does not mark session `w1` as already taken before the person picks from the `@` menu.
+pub(super) fn without_active_at_query(draft: &str, typed: &str) -> String {
+    if typed.is_empty() {
+        return draft.to_owned();
+    }
+    let token = format!("@{typed}");
+    let mut out = String::with_capacity(draft.len());
+    let mut rest = draft;
+    while let Some(pos) = rest.find(&token) {
+        let before_ok = rest[..pos].chars().next_back().is_none_or(char::is_whitespace);
+        let after = &rest[pos + token.len()..];
+        let after_ok = after.chars().next().is_none_or(char::is_whitespace);
+        if before_ok && after_ok {
+            out.push_str(&rest[..pos]);
+            rest = after;
+        } else {
+            out.push_str(&rest[..pos + token.len()]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Projects as their computers list them, put in the order they were added, the first first. Those
+/// added before hosts kept when come before the rest, as listed: computer by computer, each in the
+pub(crate) enum Offered {
+    Role(RoleOffer),
+    SourceTrigger(alton_proto::PluginSourceSpec),
+    SourceItem(alton_proto::PluginSourceItem),
+    Session(Box<Listed>),
+    File(FoundFile),
+}
+
+/// Picks the best available agent for a role in Auto mode, preferring a signed-in agent different
+/// from `main_agent` with healthy remaining quota.
+pub(super) fn auto_pick_role_agent(
+    available: &[alton_proto::AgentOffer],
+    main_agent: &str,
+) -> Option<alton_proto::AgentOffer> {
+    let mut ranked: Vec<&alton_proto::AgentOffer> = available.iter().collect();
+    ranked.sort_by_key(|a| {
+        let signed_out = usize::from(a.signed_in == Some(false));
+        let same_as_main = usize::from(
+            !main_agent.is_empty()
+                && (a.name.eq_ignore_ascii_case(main_agent) || a.id.eq_ignore_ascii_case(main_agent)),
+        );
+        let spent = usize::from(a.quota.as_ref().is_some_and(|q| q.is_spent()));
+        let used_pct = a.quota.as_ref().and_then(|q| q.binding_window().map(|w| 100 - w.remaining_pct)).unwrap_or(50);
+        (signed_out, same_as_main, spent, used_pct)
+    });
+    ranked.into_iter().next().cloned()
+}
+
+/// Kind of attachment picker to open for the composer Line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachKind {
+    Files,
+    Folder,
+    Photos,
+}
+
+/// A file attached to go along with what is sent next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Along(pub PathBuf);
+
+impl Along {
+    pub(crate) fn key(&self) -> String {
+        format!("file {}", self.0.display())
+    }
+
+    pub(crate) fn name(&self) -> SharedString {
+        let file = &self.0;
+        file.file_name().map_or_else(|| file.to_string_lossy(), |name| name.to_string_lossy()).into_owned().into()
+    }
+}
+
+impl Desk {
+    /// The sessions `words` written on `own` name by their ids (`w4`, `w7 on The studio PC`), each
+    /// once, but the session open there: those its agent is told about with them.
+    fn pointed_in(&self, words: &str, own: Host) -> Vec<Pointed> {
+        let mut pointed: Vec<Pointed> = Vec::new();
+        for name in naming::names_in(words, &self.computers()) {
+            let Some(host) = name.on.as_deref().map_or(Some(own), |on| self.host_called(on)) else { continue };
+            let session = SessionId(name.id);
+            let itself = host.place().home() == own.place().home() && own.is_open(&session);
+            if itself || host.session(&session).is_none() {
+                continue;
+            }
+            let place = host.place();
+            let at = Pointed { home: place.home().clone(), session, host: place.host(), on: host.called() };
+            if !pointed.contains(&at) {
+                pointed.push(at);
+            }
+        }
+        pointed
+    }
+
+    /// Sends what the Line says to the computer it speaks to, routing leading `@role` directly to
+    /// its Right Stage sidecar (auto-picking another installed agent when the role has none pinned)
+    /// and injecting inline `@role` references into Main.
+    pub(crate) fn send(&self, text: String) {
+        let host = self.current();
+        let roles = untracked(|| host.roles());
+        let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
+        if let Some((handle, body)) = naming::leading_role(&text, &handles)
+            && let Some(offer) = roles.iter().find(|r| r.handle == handle).cloned()
+        {
+            let chosen = untracked(|| self.resolved_role_agent(&offer)).map(|(agent, _)| agent.id);
+            self.role_agent_override.set(None);
+            host.invoke_role(&offer.handle, body.to_owned(), chosen);
+            return;
+        }
+        let inline = naming::inline_roles(&text, &handles);
+        let pointed = untracked(|| self.pointed_in(&text, host));
+        host.send(text, pointed, inline);
+    }
+
+    /// Overrides the agent for the leading `@role` in the current draft (or clears back to its
+    /// configured/auto provider when `agent_id` is `None`).
+    pub(crate) fn set_role_agent_override(&self, handle: &str, agent_id: Option<&str>) {
+        match agent_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => self.role_agent_override.set(Some((handle.to_owned(), id.to_owned()))),
+            None => self.role_agent_override.set(None),
+        }
+    }
+
+    /// Resolves which installed agent will power `role` right now, returning `(agent, is_auto)`.
+    /// Prefers an explicit composer override, then the role's configured agent, then auto-picks a
+    /// different signed-in agent than the main session for a second opinion.
+    pub(crate) fn resolved_role_agent(&self, role: &RoleOffer) -> Option<(alton_proto::AgentOffer, bool)> {
+        let host = self.current();
+        let available: Vec<alton_proto::AgentOffer> =
+            host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
+        if available.is_empty() {
+            return None;
+        }
+        if let Some((h, id)) = self.role_agent_override.get()
+            && h == role.handle
+            && let Some(agent) = available.iter().find(|a| a.id == id)
+        {
+            return Some((agent.clone(), false));
+        }
+        if let Some(id) = role.agent.as_deref().map(str::trim).filter(|id| !id.is_empty())
+            && let Some(agent) = available.iter().find(|a| a.id == id)
+        {
+            return Some((agent.clone(), false));
+        }
+        let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
+        auto_pick_role_agent(&available, &main_agent).map(|agent| (agent, true))
+    }
+
+    pub(crate) fn along(&self) -> Vec<Along> {
+        self.drafts.attached().into_iter().map(Along).collect()
+    }
+
+    pub(crate) fn take_off(&self, key: &str) {
+        for Along(file) in self.along().into_iter().filter(|thing| thing.key() == key) {
+            self.drafts.detach(&file);
+            self.forget_pasted(&file);
+        }
+    }
+
+    fn forget_pasted(&self, file: &Path) {
+        let folder = self.home.with(|home| home.join(PASTED));
+        if let Some(made) = file.parent().filter(|made| made.parent() == Some(folder.as_path())) {
+            let _ = std::fs::remove_dir_all(made);
+        }
+    }
+
+    fn names_taken(&self) -> Vec<String> {
+        let named = |file: &PathBuf| file.file_name().map(|name| name.to_string_lossy().into_owned());
+        self.drafts.attached().iter().filter_map(named).collect()
+    }
+
+    pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {
+        if let Some(file) = too_large.first() {
+            let name = pasted_name(file, &self.names_taken());
+            self.current().say(format!("{name} is too large to paste. Attach it as a file from +."));
+        }
+        self.keep(made);
+    }
+
+    fn keep(&self, made: Vec<PastedFile>) {
+        if made.is_empty() {
+            return;
+        }
+        let mut taken = self.names_taken();
+        let mut named = Vec::new();
+        for file in made {
+            let name = pasted_name(&file, &taken);
+            taken.push(name.clone());
+            named.push((name, file.data));
+        }
+        let (desk, folder) = (*self, self.home.with(|home| home.join(PASTED)));
+        let keeps = async move {
+            match off_thread(move || keep_pasted(&folder, named)).await {
+                Some(Ok(files)) => desk.drafts.attach(files),
+                Some(Err(why)) => desk.current().say(why),
+                None => desk.current().say("What was added could not be kept to attach it."),
+            }
+        };
+        self.owner.run(|| drop(spawn(keeps)));
+    }
+
+    fn choose(&self, asks: OpenDialog) {
+        let desk = *self;
+        let chooses = async move {
+            match pick_paths(asks.multiple(true).button_label("Attach")).await {
+                Ok(Some(files)) => desk.drafts.attach(files),
+                Ok(None) => {}
+                Err(why) => desk.current().say(format!("The file chooser could not open: {why}")),
+            }
+        };
+        self.owner.run(|| drop(spawn(chooses)));
+    }
+
+    pub(crate) fn choose_attachment(&self, kind: AttachKind) {
+        match kind {
+            AttachKind::Files => self.choose(OpenDialog::files().title("Attach files")),
+            AttachKind::Folder => self.choose(OpenDialog::folders().title("Attach folders")),
+            AttachKind::Photos => {
+                let desk = *self;
+                let folder = self.home.with(|home| home.join(PASTED));
+                let taken = self.names_taken();
+                let look = self.prefs.look();
+                let chooses = async move {
+                    match choose_gallery(folder, taken, look).await {
+                        Ok(Some(files)) => desk.drafts.attach(files),
+                        Ok(None) => {}
+                        Err(why) => desk.current().say(why),
+                    }
+                };
+                self.owner.run(|| drop(spawn(chooses)));
+            }
+        }
+    }
+
+    pub(crate) fn set_asked(&self, asked: Option<String>) {
+        if self.asked.get_untracked() != asked {
+            self.asked.set(asked.clone());
+            if let Some(typed) = asked
+                && let Some((prefix, sub_query)) = typed.split_once(':')
+            {
+                self.current().query_plugin_source(prefix, sub_query);
+            }
+        }
+    }
+
+    pub(crate) fn offers(&self) -> Vec<Offered> {
+        let Some(typed) = self.asked.get() else { return Vec::new() };
+        if let Some((prefix, sub_query)) = typed.split_once(':')
+            && let Some(items) = self.current().read_plugin_source(prefix, sub_query)
+        {
+            return items.into_iter().take(OFFERED).map(Offered::SourceItem).collect();
+        }
+        let draft = self.drafts.draft().get();
+        let asked = typed.to_lowercase();
+        let roles = self
+            .current()
+            .roles()
+            .into_iter()
+            .filter_map(|role| Some((named_offer_rank(&role.handle, &role.label, &asked)?, Offered::Role(role))));
+        let source_triggers = self
+            .current()
+            .settings()
+            .into_iter()
+            .flat_map(|s| s.plugins)
+            .filter(|p| p.enabled)
+            .flat_map(|p| p.sources)
+            .filter_map(|src| Some((named_offer_rank(&src.prefix, &src.label, &asked)?, Offered::SourceTrigger(src))));
+        let extras: Vec<(u8, Offered)> = roles.chain(source_triggers).collect();
+        let current_home = self.current().place().home().clone();
+        let committed_draft = without_active_at_query(&draft, &typed);
+        let pointed = self.pointed_in(&committed_draft, self.current());
+        let offered = |listed: &Listed| {
+            let home = listed.host.place().home().clone();
+            let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
+            let shown =
+                !listed.session.archived && listed.session.role.is_none() && !listed.host.is_open(&listed.session.id);
+            if taken || !shown {
+                return None;
+            }
+            session_mention_rank(&listed.session.id.0, &asked)
+        };
+        // Order sessions by lifecycle tier (working -> done -> settled), preferring the current
+        // computer when filtering by id, and most recently started first within each tier.
+        let mut sessions = self.sessions();
+        sessions.sort_by_key(|listed| {
+            let tier = session_offer_tier(&listed.session);
+            let elsewhere = !asked.is_empty() && listed.host.place().home() != &current_home;
+            (tier, elsewhere, std::cmp::Reverse(super::begun(&listed.session)))
+        });
+        let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
+        let files = self.current().found(&typed).into_iter();
+        if asked.is_empty() {
+            let extras: Vec<Offered> = extras.into_iter().map(|(_, offered)| offered).collect();
+            let files: Vec<Offered> = files.map(Offered::File).collect();
+            let sessions: Vec<Offered> = sessions.map(|(_, listed)| Offered::Session(Box::new(listed))).collect();
+            return pick_empty_offers(extras, files, sessions, OFFERED);
+        }
+        // Within equal match quality, priority is: @roles & plugins -> files -> working -> done -> settled.
+        let mut all: Vec<((u8, u8), Offered)> = extras
+            .into_iter()
+            .map(|(rank, offered)| ((rank, 0u8), offered))
+            .chain(files.map(|file| ((file.rank, 1u8), Offered::File(file))))
+            .chain(sessions.map(|(rank, listed)| {
+                let kind = 2u8 + session_offer_tier(&listed.session);
+                ((rank, kind), Offered::Session(Box::new(listed)))
+            }))
+            .collect();
+        all.sort_by_key(|(priority, _)| *priority);
+        all.into_iter().map(|(_, offered)| offered).take(OFFERED).collect()
+    }
+
+    pub(crate) fn take(&self, offered: &Offered) {
+        match offered {
+            Offered::Role(role) => self.write_in(&naming::role_written(&role.handle)),
+            Offered::SourceTrigger(src) => self.write_in(&format!("@{}:", src.prefix)),
+            Offered::SourceItem(item) => self.write_in(&naming::source_written(&item.prefix, &item.id)),
+            Offered::Session(listed) => self.point_at(listed),
+            Offered::File(file) => self.write_in(&naming::file_written(&file.name, &file.path)),
+        }
+    }
+
+    /// The computer name to qualify `offered` with when it runs on a different computer than the
+    /// Line speaks to.
+    fn session_on(&self, offered: &Listed) -> Option<SharedString> {
+        let elsewhere = offered.host.place().home() != self.current().place().home();
+        elsewhere.then(|| untracked(|| offered.host.called()))
+    }
+
+    /// Names session `offered` in the draft by its id, and its computer's name when that is not the
+    /// computer the Line speaks to.
+    fn point_at(&self, offered: &Listed) {
+        let on = self.session_on(offered);
+        self.write_in(&naming::session_written(&offered.session.id.0, on.as_deref()));
+    }
+
+    /// The draft with `named` written where its `@` asks for something, or at its end.
+    fn write_in(&self, named: &str) {
+        let draft = self.drafts.draft().get_untracked();
+        self.drafts.draft().set(written_in(&draft, named));
+    }
+
+    pub(crate) fn commands(&self) -> Vec<AgentCommand> {
+        let draft = self.drafts.draft().get();
+        let Some(asked) = command_asked(&draft).map(str::to_lowercase) else { return Vec::new() };
+        let mut found: Vec<(u8, AgentCommand)> = self
+            .current()
+            .agent_commands()
+            .into_iter()
+            .filter_map(|command| Some((found_by(&command, &asked)?, command)))
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found.into_iter().map(|(_, command)| command).take(OFFERED).collect()
+    }
+
+    fn use_command(&self, name: &str) {
+        self.drafts.draft().set(format!("/{name} "));
+    }
+
+    pub(crate) fn offered(&self) -> usize {
+        self.offered.get()
+    }
+
+    pub(crate) fn step_offered(&self, by: isize) {
+        let shown = untracked(|| self.commands().len().max(self.offers().len()));
+        if shown > 0 {
+            let at = self.offered.get_untracked() as isize + by;
+            self.offered.set(at.rem_euclid(shown as isize) as usize);
+        }
+    }
+
+    pub(crate) fn take_offered(&self, take: impl FnOnce(&Offered)) -> bool {
+        let at = self.offered.get_untracked();
+        let commands = untracked(|| self.commands());
+        if let Some(command) = commands.get(at).or(commands.first()) {
+            self.use_command(&command.name);
+            return true;
+        }
+        let offers = untracked(|| self.offers());
+        offers.get(at).or(offers.first()).map(take).is_some()
+    }
+}

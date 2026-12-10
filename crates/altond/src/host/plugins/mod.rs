@@ -36,6 +36,8 @@ use alton_proto::{
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use super::shared::Shared;
+
 pub(crate) use self::{
     extensions::{
         PluginOpenTarget, PluginProviderEntry, StagedPluginProposal, build_plugin_delete_request,
@@ -55,7 +57,7 @@ use self::{
     },
     manifest::{MANIFEST_FILE, PluginManifest, PluginsState, ResolvedSeedCanvas, read_plugin_asset},
     mcp_bridge::McpBridgeProcess,
-    outbox::OutboxSignal,
+    outbox::Outbox,
     scope::{BreakerToken, EffectScope, PluginStorage},
     secrets::SecretVault,
     sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
@@ -63,7 +65,7 @@ use self::{
         CALL_TIMEOUT, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess, RpcCallError, is_plugin_peer,
         sanitize_plugin_link,
     },
-    triggers::{ScheduleSpec, StoredSchedule, TriggerSignal, now_unix_ms},
+    triggers::{Schedules, StoredSchedule, now_unix_ms},
 };
 
 const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -219,8 +221,7 @@ impl PluginSlot {
         }
     }
 
-    fn build_host_context(&self, bridge: &Arc<dyn HostBridge>, triggers: &Arc<TriggerSignal>) -> Arc<HostContext> {
-        let sig = triggers.clone();
+    fn build_host_context(&self, bridge: &Arc<dyn HostBridge>, triggers: &Arc<Schedules>) -> Arc<HostContext> {
         let declared_tool_policies = self
             .manifest
             .tools
@@ -239,7 +240,7 @@ impl PluginSlot {
             storage: self.storage.clone(),
             secrets: self.secrets.clone(),
             bridge: bridge.clone(),
-            trigger_nudge: Arc::new(move || sig.nudge()),
+            schedules: triggers.clone(),
             pgids: self.pgids.clone(),
         })
     }
@@ -248,7 +249,7 @@ impl PluginSlot {
         &self,
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
-        triggers: &Arc<TriggerSignal>,
+        triggers: &Arc<Schedules>,
     ) -> std::result::Result<Arc<PluginProcess>, RpcCallError> {
         if !self.enabled || self.decommissioned.load(Ordering::SeqCst) {
             return Err(RpcCallError::App(format!("Plugin `{}` is disabled.", self.manifest.id)));
@@ -295,7 +296,7 @@ impl PluginSlot {
         &self,
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
-        triggers: &Arc<TriggerSignal>,
+        triggers: &Arc<Schedules>,
     ) -> std::result::Result<Arc<McpBridgeProcess>, RpcCallError> {
         if !self.enabled || self.decommissioned.load(Ordering::SeqCst) {
             return Err(RpcCallError::App(format!("Plugin `{}` is disabled.", self.manifest.id)));
@@ -340,7 +341,7 @@ impl PluginSlot {
         &self,
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
-        triggers: &Arc<TriggerSignal>,
+        triggers: &Arc<Schedules>,
         method: &str,
         params: Value,
         timeout: Duration,
@@ -384,7 +385,7 @@ impl PluginSlot {
         &self,
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
-        triggers: &Arc<TriggerSignal>,
+        triggers: &Arc<Schedules>,
     ) -> Result<()> {
         if !self.should_prewarm() {
             return Ok(());
@@ -421,7 +422,7 @@ impl PluginSlot {
         &self,
         alton_home: &Path,
         bridge: &Arc<dyn HostBridge>,
-        triggers: &Arc<TriggerSignal>,
+        triggers: &Arc<Schedules>,
         interceptor: &str,
         payload: &Value,
         timeout: Duration,
@@ -454,8 +455,8 @@ pub(crate) struct PluginManager {
     quotas: Arc<ProviderQuotaStore>,
     pgids: PgidRegistry,
     bridge: Arc<dyn HostBridge>,
-    outbox: Arc<OutboxSignal>,
-    triggers: Arc<TriggerSignal>,
+    outbox: Arc<Outbox>,
+    triggers: Arc<Schedules>,
     state: Mutex<PluginsState>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -463,7 +464,7 @@ pub(crate) struct PluginManager {
 }
 
 impl PluginManager {
-    pub(crate) fn open(home: &Path, bridge: Arc<dyn HostBridge>) -> Result<Arc<Self>> {
+    pub(crate) fn open(home: &Path, bridge: Arc<dyn HostBridge>, shared: Arc<Shared>) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
         let secrets = Arc::new(SecretVault::open(&plugins_root)?);
@@ -476,8 +477,8 @@ impl PluginManager {
             quotas: Arc::new(ProviderQuotaStore::default()),
             pgids: Arc::new(Mutex::new(HashSet::new())),
             bridge,
-            outbox: Arc::new(OutboxSignal::default()),
-            triggers: Arc::new(TriggerSignal::default()),
+            outbox: Arc::new(Outbox::new(shared.clone())),
+            triggers: Arc::new(Schedules::new(shared)),
             state: Mutex::new(state),
             slots: RwLock::new(BTreeMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
@@ -597,11 +598,7 @@ impl PluginManager {
     ) -> Option<Arc<PluginSlot>> {
         let plugin_id = fresh.manifest.id.clone();
         if fresh.enabled && !fresh.manifest.hooks.is_empty() {
-            if reseed_cursor {
-                let _ = self.bridge.reseed_outbox_cursor(&plugin_id);
-            } else {
-                let _ = self.bridge.ensure_outbox_cursor(&plugin_id);
-            }
+            self.outbox.follow(&plugin_id, reseed_cursor);
         }
 
         let mut new_canvases = HashSet::new();
@@ -621,16 +618,7 @@ impl PluginManager {
                     guard.track_canvas(CanvasScope::Host, created.id);
                 }
             }
-            let now = now_unix_ms();
-            let mut decl_schedules = Vec::with_capacity(fresh.manifest.schedules.len());
-            for sched in &fresh.manifest.schedules {
-                if let Some(next_ms) = sched.compute_next_ms(now)
-                    && let Ok(spec_json) = serde_json::to_string(sched)
-                {
-                    decl_schedules.push((sched.id.clone(), spec_json, next_ms));
-                }
-            }
-            let _ = self.bridge.schedule_sync_declarative(&plugin_id, &decl_schedules);
+            let _ = self.triggers.declare(&plugin_id, &fresh.manifest.schedules, now_unix_ms());
         }
 
         let prev = self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(plugin_id.clone(), fresh.clone());
@@ -663,25 +651,8 @@ impl PluginManager {
     }
 
     fn schedule_summaries_for(&self, plugin_id: &str) -> Vec<PluginScheduleSummary> {
-        let Ok(rows) = self.bridge.schedules_list(plugin_id) else {
-            return Vec::new();
-        };
-        rows.into_iter()
-            .filter_map(|row| {
-                let spec: ScheduleSpec = serde_json::from_str(&row.spec_json).ok()?;
-                Some(
-                    StoredSchedule {
-                        plugin: row.plugin,
-                        spec,
-                        declarative: row.declarative,
-                        next_run_ms: row.next_run_ms,
-                        last_run_ms: row.last_run_ms,
-                        last_status: row.last_status,
-                    }
-                    .summary(),
-                )
-            })
-            .collect()
+        let kept = self.triggers.of(plugin_id).unwrap_or_default();
+        kept.iter().filter_map(StoredSchedule::summary).collect()
     }
 
     fn slot_summary(&self, slot: &PluginSlot) -> PluginSummary {
@@ -877,8 +848,8 @@ impl PluginManager {
         self.unwind_removed_slot(&slot);
         slot.stop_process().await;
         self.secrets.forget_plugin(id);
-        let _ = self.bridge.delete_outbox_cursor(id);
-        let _ = self.bridge.schedule_delete_all(id);
+        self.outbox.forget(id);
+        self.triggers.forget(id);
         if slot.dir.exists() {
             let _ = std::fs::remove_dir_all(&slot.dir);
         }
@@ -1481,9 +1452,7 @@ impl PluginManager {
         }
         let active_hook_plugins: Vec<String> =
             self.hook_subscribed_slots().into_iter().map(|s| s.manifest.id.clone()).collect();
-        if self.bridge.enqueue_outbox_event(event, session, &payload, &active_hook_plugins).is_ok() {
-            self.outbox.nudge();
-        }
+        let _ = self.outbox.add(event, session, &payload, &active_hook_plugins);
     }
 
     pub(super) async fn drain_outbox_once(&self) {
@@ -1491,12 +1460,8 @@ impl PluginManager {
             let home = &self.alton_home;
             let bridge = &self.bridge;
             let triggers = &self.triggers;
-            outbox::drain_plugin(
-                &slot.manifest.id,
-                &slot.decommissioned,
-                &slot.scope,
-                bridge.as_ref(),
-                |rpc_payload| {
+            self.outbox
+                .drain(&slot.manifest.id, &slot.decommissioned, &slot.scope, |rpc_payload| {
                     let slot = slot.clone();
                     async move {
                         let fut = async {
@@ -1509,39 +1474,31 @@ impl PluginManager {
                             Err(_) => bail!("plugin `{}` hook timed out", slot.manifest.id),
                         }
                     }
-                },
-            )
-            .await;
+                })
+                .await;
         }
     }
 
     /// Executes any due durable schedules from `plugin_schedules` (`every_secs` or `cron`).
     pub(crate) async fn tick_due_schedules_once(&self) {
         let now = now_unix_ms();
-        let Ok(due) = self.bridge.schedules_due(now) else { return };
+        let Ok(due) = self.triggers.due(now) else { return };
         if due.is_empty() {
             return;
         }
         let mut changed_any = false;
         for row in due {
-            let Ok(spec) = serde_json::from_str::<ScheduleSpec>(&row.spec_json) else {
-                let _ = self.bridge.schedule_delete(&row.plugin, &row.schedule_id);
+            let Some(spec) = &row.spec else {
+                let _ = self.triggers.cancel(&row.plugin, &row.id);
                 continue;
             };
             let next_ms = spec.compute_next_ms(now).unwrap_or_else(|| now.saturating_add(60_000));
             let Ok(slot) = self.get_slot(&row.plugin) else {
-                let _ = self.bridge.schedule_delete(&row.plugin, &row.schedule_id);
+                let _ = self.triggers.cancel(&row.plugin, &row.id);
                 continue;
             };
             if !slot.enabled || slot.scope.lock().unwrap_or_else(|p| p.into_inner()).is_breaker_open_now() {
-                let _ = self.bridge.schedule_update_run(
-                    &row.plugin,
-                    &row.schedule_id,
-                    row.next_run_ms,
-                    row.last_run_ms,
-                    next_ms,
-                    "paused",
-                );
+                self.triggers.ran(&row, row.last_run_ms, next_ms, "paused");
                 continue;
             }
             let outcome: Result<String> = match slot.manifest.tier {
@@ -1587,8 +1544,7 @@ impl PluginManager {
                 Ok(msg) => msg,
                 Err(why) => format!("error: {why:#}"),
             };
-            let _ =
-                self.bridge.schedule_update_run(&row.plugin, &row.schedule_id, row.next_run_ms, now, next_ms, &status);
+            self.triggers.ran(&row, now, next_ms, &status);
             changed_any = true;
         }
         if changed_any {

@@ -3,18 +3,14 @@ use std::collections::HashMap;
 use alton_proto::{Canvas, PluginLink, PluginProposalAction};
 
 use super::*;
-use crate::store::plugins::{OutboxEvent, StoredScheduleRow};
+use crate::host::shared::Shared;
 
 #[derive(Default)]
 pub(super) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
-    pub(super) outbox: Mutex<Vec<OutboxEvent>>,
-    pub(super) cursors: Mutex<HashMap<String, u64>>,
-    pub(super) failures: Mutex<HashMap<(String, u64), u32>>,
     pub(super) session_origins: Mutex<HashMap<SessionId, String>>,
     pub(super) cards: Mutex<Vec<(SessionId, alton_proto::Item)>>,
     pub(super) links: Mutex<Vec<(SessionId, PluginLink)>>,
-    pub(super) schedules: Mutex<HashMap<(String, String), StoredScheduleRow>>,
     pub(super) wakes: Mutex<Vec<(String, String, String)>>,
     pub(super) quotas: Mutex<HashMap<String, alton_proto::AgentQuota>>,
 }
@@ -76,59 +72,6 @@ impl HostBridge for FakeBridge {
         Ok(None)
     }
 
-    fn enqueue_outbox_event(
-        &self,
-        event: &str,
-        session: Option<&SessionId>,
-        payload: &Value,
-        _active_plugins: &[String],
-    ) -> Result<u64> {
-        let mut list = self.outbox.lock().unwrap();
-        let seq = (list.len() + 1) as u64;
-        list.push(OutboxEvent {
-            seq,
-            event: event.to_owned(),
-            session: session.cloned(),
-            payload: payload.clone(),
-            at_ms: 100,
-        });
-        Ok(seq)
-    }
-
-    fn ensure_outbox_cursor(&self, plugin: &str) -> Result<u64> {
-        let head = self.outbox.lock().unwrap().len() as u64;
-        let mut map = self.cursors.lock().unwrap();
-        Ok(*map.entry(plugin.to_owned()).or_insert(head))
-    }
-
-    fn reseed_outbox_cursor(&self, plugin: &str) -> Result<u64> {
-        let head = self.outbox.lock().unwrap().len() as u64;
-        let mut map = self.cursors.lock().unwrap();
-        let cur = map.entry(plugin.to_owned()).or_insert(0);
-        *cur = (*cur).max(head);
-        Ok(*cur)
-    }
-
-    fn pending_outbox_events(&self, plugin: &str, limit: usize) -> Result<Vec<OutboxEvent>> {
-        let cur = self.cursors.lock().unwrap().get(plugin).copied().unwrap_or(0);
-        let list = self.outbox.lock().unwrap();
-        Ok(list.iter().filter(|e| e.seq > cur).take(limit).cloned().collect())
-    }
-
-    fn ack_outbox_event(&self, plugin: &str, seq: u64) -> Result<()> {
-        let mut map = self.cursors.lock().unwrap();
-        let entry = map.entry(plugin.to_owned()).or_insert(0);
-        *entry = (*entry).max(seq);
-        Ok(())
-    }
-
-    fn record_outbox_failure(&self, plugin: &str, seq: u64) -> Result<u32> {
-        let mut map = self.failures.lock().unwrap();
-        let count = map.entry((plugin.to_owned(), seq)).or_insert(0);
-        *count += 1;
-        Ok(*count)
-    }
-
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
         let mut map = self.session_origins.lock().unwrap();
         match plugin {
@@ -181,94 +124,18 @@ impl HostBridge for FakeBridge {
         Ok(session.clone())
     }
 
-    fn schedule_upsert(
-        &self,
-        plugin: &str,
-        schedule_id: &str,
-        spec_json: &str,
-        declarative: bool,
-        next_run_ms: u64,
-    ) -> Result<()> {
-        self.schedules.lock().unwrap().insert(
-            (plugin.to_owned(), schedule_id.to_owned()),
-            StoredScheduleRow {
-                plugin: plugin.to_owned(),
-                schedule_id: schedule_id.to_owned(),
-                spec_json: spec_json.to_owned(),
-                declarative,
-                next_run_ms,
-                last_run_ms: 0,
-                last_status: String::new(),
-            },
-        );
-        Ok(())
-    }
-
-    fn schedule_sync_declarative(&self, plugin: &str, entries: &[(String, String, u64)]) -> Result<()> {
-        let mut map = self.schedules.lock().unwrap();
-        map.retain(|(p, _), row| !(p == plugin && row.declarative));
-        for (id, spec_json, next_ms) in entries {
-            map.insert(
-                (plugin.to_owned(), id.clone()),
-                StoredScheduleRow {
-                    plugin: plugin.to_owned(),
-                    schedule_id: id.clone(),
-                    spec_json: spec_json.clone(),
-                    declarative: true,
-                    next_run_ms: *next_ms,
-                    last_run_ms: 0,
-                    last_status: String::new(),
-                },
-            );
-        }
-        Ok(())
-    }
-
-    fn schedule_update_run(
-        &self,
-        plugin: &str,
-        schedule_id: &str,
-        expected_scheduled_ms: u64,
-        last_run_ms: u64,
-        next_run_ms: u64,
-        status: &str,
-    ) -> Result<()> {
-        if let Some(row) = self.schedules.lock().unwrap().get_mut(&(plugin.to_owned(), schedule_id.to_owned())) {
-            row.last_run_ms = last_run_ms;
-            if row.next_run_ms == expected_scheduled_ms {
-                row.next_run_ms = next_run_ms;
-            }
-            row.last_status = status.to_owned();
-        }
-        Ok(())
-    }
-
-    fn schedule_delete(&self, plugin: &str, schedule_id: &str) -> Result<bool> {
-        Ok(self.schedules.lock().unwrap().remove(&(plugin.to_owned(), schedule_id.to_owned())).is_some())
-    }
-
-    fn schedule_delete_all(&self, plugin: &str) -> Result<()> {
-        self.schedules.lock().unwrap().retain(|(p, _), _| p != plugin);
-        Ok(())
-    }
-
-    fn schedules_list(&self, plugin: &str) -> Result<Vec<StoredScheduleRow>> {
-        let mut out: Vec<_> = self.schedules.lock().unwrap().values().filter(|r| r.plugin == plugin).cloned().collect();
-        out.sort_by(|a, b| a.schedule_id.cmp(&b.schedule_id));
-        Ok(out)
-    }
-
-    fn schedules_due(&self, now_ms: u64) -> Result<Vec<StoredScheduleRow>> {
-        let mut out: Vec<_> =
-            self.schedules.lock().unwrap().values().filter(|r| r.next_run_ms <= now_ms).cloned().collect();
-        out.sort_by_key(|r| r.next_run_ms);
-        Ok(out)
-    }
-
     fn report_quota(&self, _plugin: &str, agent_id: &str, quota: alton_proto::AgentQuota) -> Result<()> {
         self.quotas.lock().unwrap().insert(agent_id.to_owned(), quota);
         Ok(())
     }
+}
+
+/// A manager over a real store in `tmp/home`, with `bridge` standing in for the rest of the host.
+fn open_manager(tmp: &Path, bridge: Arc<FakeBridge>) -> (Arc<PluginManager>, Arc<Shared>) {
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    (PluginManager::open(&home, bridge, shared.clone()).unwrap(), shared)
 }
 
 fn allow_unsandboxed_plugins_on_unsupported_os() {
@@ -377,7 +244,7 @@ rl.on('line', async (line) => {
     .unwrap();
 
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp.join("home"), bridge.clone()).unwrap();
+    let (mgr, _) = open_manager(&tmp, bridge.clone());
     let added = mgr.add_from_dir(&src).await.unwrap();
     assert_eq!(added.interceptors, vec!["permission.classify", "session.turn.before"]);
 
@@ -410,7 +277,7 @@ rl.on('line', async (line) => {
 
     mgr.emit_hook("session.turn.after", Some(&SessionId("w1".into())), json!({ "turn": 1 }));
     mgr.drain_outbox_once().await;
-    assert_eq!(bridge.pending_outbox_events("demo-counter", 10).unwrap().len(), 0);
+    assert_eq!(mgr.outbox.pending("demo-counter", 10).unwrap().len(), 0);
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
@@ -428,7 +295,7 @@ async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_conte
         .join("plugins/repo-memory");
 
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp.join("home"), bridge.clone()).unwrap();
+    let (mgr, _) = open_manager(&tmp, bridge.clone());
     let summary = mgr.add_from_dir(&repo_mem_dir).await.unwrap();
     assert_eq!(summary.id, "repo-memory");
     assert_eq!(summary.interceptors, vec!["session.turn.before"]);
@@ -474,7 +341,7 @@ async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_conte
         }),
     );
     mgr.drain_outbox_once().await;
-    assert_eq!(bridge.pending_outbox_events("repo-memory", 10).unwrap().len(), 0);
+    assert_eq!(mgr.outbox.pending("repo-memory", 10).unwrap().len(), 0);
 
     let patch = mgr.intercept_turn_before(&w1, 3, "Check outbox cursor behavior", &[], None).await;
     let decorated = patch.apply_to_prompt("Check outbox cursor behavior".into());
@@ -573,7 +440,7 @@ rl.on('line', (line) => {
     .unwrap();
 
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp.join("home"), bridge).unwrap();
+    let (mgr, _) = open_manager(&tmp, bridge);
     mgr.add_from_dir(&src).await.unwrap();
 
     let w1 = SessionId("w1".into());
@@ -627,7 +494,7 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
         .join("plugins");
 
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp.join("home"), bridge.clone()).unwrap();
+    let (mgr, _) = open_manager(&tmp, bridge.clone());
 
     let rel_sum = mgr.add_from_dir(&root.join("release-checklist")).await.unwrap();
     assert_eq!(rel_sum.tier, PluginTier::Declarative);
@@ -707,7 +574,7 @@ async fn ops_pulse_schedules_scoped_quotas_openers_mcp_camel_case_and_toctou_sta
         .join("plugins");
 
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp.join("home"), bridge.clone()).unwrap();
+    let (mgr, shared) = open_manager(&tmp, bridge.clone());
 
     // 1. Install `ops-pulse`: verify schedule, provider `ops-runner`, opener, and quota scoping.
     let pulse_sum = mgr.add_from_dir(&root.join("ops-pulse")).await.unwrap();
@@ -752,7 +619,16 @@ async fn ops_pulse_schedules_scoped_quotas_openers_mcp_camel_case_and_toctou_sta
     assert_eq!(mgr.summary_of("ops-pulse").unwrap().schedules.len(), 2);
 
     // Force `heartbeat` due now and tick scheduler -> runs `plugin.trigger` and records status.
-    bridge.schedules.lock().unwrap().get_mut(&("ops-pulse".into(), "heartbeat".into())).unwrap().next_run_ms = 1;
+    shared
+        .store()
+        .write(|tx| {
+            tx.execute(
+                "UPDATE plugin_schedules SET next_run_ms = 1 WHERE plugin = 'ops-pulse' AND schedule_id = 'heartbeat'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     mgr.tick_due_schedules_once().await;
     let heartbeat_after =
         mgr.summary_of("ops-pulse").unwrap().schedules.into_iter().find(|s| s.id == "heartbeat").unwrap();

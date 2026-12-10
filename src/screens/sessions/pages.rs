@@ -1,0 +1,487 @@
+//! Session pages: the start page (recent projects and keyboard shortcuts), empty/offline/pairing
+//! states, the single-column navigation stack, and the split-pane content switcher.
+
+use alton_client::Link;
+use alton_proto::ProjectId;
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::super::{
+    github,
+    settings::{self, Open},
+};
+use super::{
+    bars::Bars,
+    chrome::{Showing, WhereListed, agents_quota, on_computer, showing},
+    feed::{opened, page_session_id},
+    inbox::inbox,
+};
+use crate::{
+    desk::Desk,
+    host::{Host, ShownPage, this_device},
+    prefs::LocalHost,
+    scanner::scans,
+    timeline,
+    ui::{
+        Icon, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, glyph_tile, home, home_around_line,
+        label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule,
+        search_field, side_search, stack, stacked, suggestion, waiting,
+    },
+};
+
+fn back_to_list(host: Host) {
+    if !is_desktop() {
+        dismiss_keyboard();
+    }
+    host.close_session();
+}
+
+fn stop_composing(composing: Signal<bool>) {
+    if !is_desktop() {
+        dismiss_keyboard();
+    }
+    composing.set(false);
+}
+
+/// True on a fresh desktop install before the user chooses client-only vs local host.
+fn asking_mode(desk: Desk) -> bool {
+    desk.prefs().local_host() == LocalHost::Ask && !desk.hosts().iter().any(Host::has_host)
+}
+
+/// Above the sessions in one column on a computer: the field, while they are searched.
+fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+    when(
+        move || desk.searching().is_some(),
+        move || {
+            let typed = move || desk.searching().unwrap_or_default();
+            let field =
+                search_field(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
+            view().mt_1().mb_1p5().child(field)
+        },
+    )
+}
+
+/// Above the sessions on a phone or a tablet: the quiet search field, always at the top.
+pub(super) fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+    let typed = move || desk.searching().unwrap_or_default();
+    let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
+    view().mt_1().mb_1p5().child(search)
+}
+
+const TRY: [&str; 3] = [
+    "What can you do for me here?",
+    "Find the largest files in my Downloads folder",
+    "Summarise the PDFs in my Documents folder",
+];
+
+fn nothing(
+    desk: Desk,
+    host: Host,
+    field: LineField,
+    composing: Signal<bool>,
+    settings_open: Open,
+    showing: Showing,
+) -> AnyElement {
+    match showing {
+        Showing::Sessions | Showing::Reaching => view().flex_1().into_element(),
+        Showing::Nothing => {
+            let offer = move |says: &'static str| {
+                suggestion(says).self_center().on_press(move || {
+                    desk.drafts().draft().set(says.to_owned());
+                    if !panes() && !is_desktop() {
+                        composing.set(true);
+                    }
+                    field.focus();
+                })
+            };
+            let tries = view().gap_2().child(TRY.into_iter().map(offer).collect::<Vec<_>>());
+            home("Nothing here yet", tries).into_element()
+        }
+        Showing::NoHost => dynamic(move || match desk.start_failed() {
+            Some(why) => untracked(|| {
+                let again = button(Variant::Primary, Size::Md, "Try again").on_press(move || desk.start_host());
+                notice("Alton\u{2019}s host did not start", why, again).into_element()
+            }),
+            None => untracked(|| view().flex_1().child(waiting("Starting Alton\u{2019}s host\u{2026}")).into_element()),
+        })
+        .into_element(),
+        Showing::Lost => notice(
+            "The host cannot be reached",
+            move || match host.link() {
+                Link::Lost(why) => SharedString::from(why),
+                _ => SharedString::default(),
+            },
+            None::<View>,
+        )
+        .into_element(),
+        Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
+        Showing::Unpaired => {
+            let asking = asking_mode(desk);
+            let title = if asking { "How will you use Alton here?" } else { "Pair with your computer" };
+            let about = if asking {
+                "Connect to a computer that already runs Alton, or start a local host on this one. You can change \
+                 this anytime in Settings \u{2192} General."
+                    .to_owned()
+            } else if scans() {
+                format!(
+                    "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                     code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
+                    this_device()
+                )
+            } else {
+                "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                 it shows. On another network, paste its long code instead."
+                    .to_owned()
+            };
+            let local_option = is_desktop().then(|| {
+                let label = if asking { "Start local host" } else { "Start local host instead" };
+                let hint = if asking {
+                    "Or run agents directly on this computer\u{2019}s folders."
+                } else {
+                    "You can also run a local host on this computer."
+                };
+                view()
+                    .mt_5()
+                    .pt_4()
+                    .border_t(px(1.0))
+                    .border_color(|| theme().border)
+                    .gap_2()
+                    .items_start()
+                    .child(note(hint))
+                    .child(row_button(label, false).on_press(move || desk.set_local_host(true)))
+            });
+            notice(
+                title,
+                SharedString::from(about),
+                view()
+                    .child(pairing(
+                        host.pairing(),
+                        move || host.pairing_now(),
+                        move || host.pair(),
+                        move |text: &str| host.given(text),
+                    ))
+                    .child(local_option),
+            )
+            .into_element()
+        }
+        Showing::Unreachable => notice(
+            "Your computer is out of reach",
+            "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
+             Alton keeps trying.",
+            button(Variant::Default, Size::Md, "Add another computer")
+                .on_press(move || settings_open.set(Some(settings::PAIRED))),
+        )
+        .into_element(),
+    }
+}
+
+fn filling(desk: Desk) -> Showing {
+    if desk.has_sessions() { Showing::Sessions } else { showing(desk.current()) }
+}
+
+pub(super) fn column(
+    desk: Desk,
+    field: LineField,
+    finder: ElementRef,
+    bars: Option<Bars>,
+    gh: github::Open,
+    composing: Signal<bool>,
+    settings_open: Open,
+) -> impl IntoElement {
+    let host = computed(move || desk.current());
+    let open = computed(move || desk.current().shown_page());
+    let filling = computed(move || filling(desk));
+    let welcoming = computed(move || settings::welcome_step(desk));
+    let list = dynamic(move || {
+        if let Some(step) = welcoming.get() {
+            return untracked(|| settings::welcome(desk, step, settings_open));
+        }
+        let now = filling.get();
+        if now == Showing::Sessions {
+            return untracked(|| {
+                let (groups, folds) = inbox(desk);
+                let head = if bars.is_some() {
+                    quiet_head(desk, finder).into_element()
+                } else {
+                    let search = search_head(desk, finder);
+                    let quota = when(
+                        move || desk.searching().is_none() && desk.prefs().quota_strip(),
+                        move || view().pb_1().child(agents_quota(desk, false)),
+                    );
+                    view().gap_1p5().child(search).child(quota).into_element()
+                };
+                column_list(head, groups, folds).into_element()
+            });
+        }
+        let host = host.get();
+        untracked(|| nothing(desk, host, field, composing, settings_open, now))
+    });
+    #[derive(Clone, PartialEq)]
+    #[allow(clippy::large_enum_variant)]
+    enum Page {
+        Opened(Host, ShownPage),
+        Composing,
+    }
+    let page = computed(move || match open.get() {
+        Some(shown) => Some(Page::Opened(host.get(), shown)),
+        None if bars.is_some() && composing.get() => Some(Page::Composing),
+        None => None,
+    });
+    let stage = desk.stage();
+    let collapse_sheet = move || {
+        if untracked(|| stage.is_open()) {
+            stage.close();
+            if !is_desktop() {
+                dismiss_keyboard();
+            }
+        }
+    };
+    let session = dynamic(move || {
+        let target = page.get();
+        untracked(|| match target {
+            Some(Page::Opened(host, shown)) => {
+                let key = shown.key(host);
+                let id = page_session_id(host, shown);
+                let bar = bars.map(|bars| bars.session(host, move || id.get()));
+                Some(
+                    stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
+                )
+            }
+            Some(Page::Composing) => {
+                let bar = bars.map(Bars::composing);
+                Some(
+                    stacked("new-session", bar, move || stop_composing(composing), start(desk, field))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
+                )
+            }
+            None => None,
+        })
+    });
+    stack(stacked("under", bars.map(Bars::list), || {}, list), session)
+}
+
+/// How many projects the start page offers, the latest used first: the rest are under All
+/// projects.
+const RECENT: usize = 5;
+
+/// How long the start page takes what comes in before its projects keep their places.
+const SETTLES: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `ranked` in the order `kept` already shows, so that using a project while the page shows moves
+/// none; one new comes after the one shown ranked just above it, or first. `kept` becomes what is
+/// shown.
+pub(super) fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
+    let (mut first, mut known) = (Vec::new(), Vec::<(usize, T, Vec<T>)>::new());
+    for one in ranked {
+        match (kept.iter().position(|seen| *seen == key(&one)), known.last_mut()) {
+            (Some(at), _) => known.push((at, one, Vec::new())),
+            (None, Some((_, _, after))) => after.push(one),
+            (None, None) => first.push(one),
+        }
+    }
+    known.sort_by_key(|(at, ..)| *at);
+    first.extend(known.into_iter().flat_map(|(_, one, after)| std::iter::once(one).chain(after)));
+    *kept = first.iter().map(&key).collect();
+    first
+}
+
+fn shortcut_hint() -> &'static str {
+    if os() == nsh_core::platform::Os::MacOs {
+        "\u{2318}0 for Just chat \u{00b7} \u{2318}1 to \u{2318}5 picks a project"
+    } else {
+        "Ctrl+0 for Just chat \u{00b7} Ctrl+1 to Ctrl+5 picks a project"
+    }
+}
+
+fn start(desk: Desk, field: LineField) -> impl IntoElement {
+    let kept = std::cell::RefCell::new(Vec::new());
+    // While what the computers know comes in, the projects go as ranked; then they keep their
+    // places, so that sessions working elsewhere move none under the pointer.
+    let settling = signal(true);
+    set_timeout(SETTLES, move || {
+        let _ = settling.try_set(false);
+    });
+    let recent = computed(move || {
+        let ranked = desk.recent_projects();
+        let unheard = desk.hosts().into_iter().any(|host| host.connected() && !host.sessions_heard());
+        if settling.get() || unheard {
+            kept.borrow_mut().clear();
+        }
+        let shown = keep_order(&mut kept.borrow_mut(), ranked, |(host, project, _)| (host.key(), project.id.clone()));
+        shown.into_iter().take(RECENT).collect::<Vec<_>>()
+    });
+    let pick = move |there: Host, project: &ProjectId| {
+        desk.start_in(&there, project);
+        field.focus();
+    };
+    let choose_chat = move || {
+        let here = desk.current();
+        if !here.connected()
+            && let Some(online) = desk.hosts().into_iter().find(Host::connected)
+        {
+            desk.work_on(&online);
+        } else {
+            here.work_in_no_folder();
+        }
+        field.focus();
+    };
+    let looked = std::cell::Cell::new(false);
+    effect(move || {
+        if looked.get() {
+            return;
+        }
+        let here = desk.current();
+        if !here.chose_none() && !here.chosen_used() {
+            return looked.set(true);
+        }
+        let list = recent.get();
+        if here.connected() {
+            if !here.sessions_heard() {
+                return;
+            }
+            if let Some((_, latest, _)) = list.iter().find(|(there, ..)| *there == here) {
+                looked.set(true);
+                let id = latest.id.clone();
+                untracked(|| here.work_in(&id));
+            }
+        } else if let Some((there, latest, _)) = list.into_iter().find(|(there, ..)| there.connected()) {
+            if !there.sessions_heard() {
+                return;
+            }
+            looked.set(true);
+            untracked(|| desk.start_in(&there, &latest.id));
+        }
+    });
+    let desktop = is_desktop();
+    if desktop {
+        let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
+        on_key_with("mod+0", first, move |_| choose_chat());
+        for at in 0..RECENT {
+            on_key_with(&format!("mod+{}", at + 1), first, move |_| {
+                if let Some((there, project, _)) = recent.get_untracked().get(at) {
+                    pick(*there, &project.id);
+                }
+            });
+        }
+    }
+    let project = move |known: ReadSignal<(Host, alton_proto::Project, u64)>| {
+        let (there, project, _) = known.get_untracked();
+        let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
+        let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
+        let path = path_line(there.written(&project.path)).flex_shrink(1.0);
+        let under = view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path);
+        let used = move || {
+            let at = known.with(|known| known.2);
+            if at == 0 { SharedString::from("") } else { SharedString::from(timeline::brief(there.now_ms(), at)) }
+        };
+        let ago = note(used).number_of_lines(1).tabular_nums();
+        let picked = {
+            let id = id.clone();
+            move || desk.current() == there && there.works_in(&id)
+        };
+        let picked = computed(picked);
+        picked_tile_row(project_mark(&name, TILE), name.clone(), under, ago, move || picked.get())
+            .accessibility_label(SharedString::from(format!("Work in {name}")))
+            .on_press(move || pick(there, &id))
+    };
+    let pinned = computed(move || {
+        let here = desk.current();
+        if here.chose_none() {
+            return None;
+        }
+        let active = here.projects().into_iter().find(|(_, ticked)| *ticked).map(|(p, _)| p)?;
+        let in_recent = recent.with(|list| list.iter().any(|(h, p, _)| *h == here && p.id == active.id));
+        if in_recent {
+            return None;
+        }
+        let used = desk
+            .recent_projects()
+            .into_iter()
+            .find(|(h, p, _)| *h == here && p.id == active.id)
+            .map(|(_, _, at)| at)
+            .unwrap_or(0);
+        Some((here, active, used))
+    });
+    let key = |(host, project, _): &(Host, alton_proto::Project, u64)| (host.key(), project.id.clone());
+    let all = move || desk.projects().len();
+    let more = move || SharedString::from(format!("All projects ({})", all()));
+    let where_listed = use_context::<WhereListed>();
+    let open_all = move || {
+        if let Some(listed) = where_listed {
+            listed.open();
+        }
+    };
+    let folderless = move || desk.current().chose_none();
+    let listed = move || {
+        let head = label("Where to run", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
+        let chat_under = note("General assistant, no folder").number_of_lines(1);
+        let chat_key = desktop.then(|| {
+            let shortcut = if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" };
+            note(shortcut).number_of_lines(1)
+        });
+        let just_chat =
+            picked_tile_row(glyph_tile(Icon::Chat), "Just chat", chat_under, view().child(chat_key), folderless)
+                .accessibility_label("Just chat, no folder")
+                .on_press(choose_chat);
+        let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));
+        let rows = view()
+            .gap_0p5()
+            .child(just_chat)
+            .child(view().px_2().py_0p5().child(rule()))
+            .child(each(move || recent.get(), key, move |known, _| project(known)))
+            .child(pinned_row);
+        let listed = listing_with(head, more, move || all() > RECENT, open_all, rows);
+        let hint = desktop.then(|| note(shortcut_hint()).text_center().px_2p5());
+        view().gap_3().child(listed).child(hint)
+    };
+    let listed = view().child(when(move || !recent.with(Vec::is_empty), listed));
+    if panes() {
+        home_around_line("Say what you want", listed).into_element()
+    } else {
+        home("Say what you want", listed).into_element()
+    }
+}
+
+pub(super) fn pane(
+    desk: Desk,
+    field: LineField,
+    gh: github::Open,
+    composing: Signal<bool>,
+    settings_open: Open,
+) -> impl IntoElement {
+    #[derive(Clone, PartialEq)]
+    enum Pane {
+        Opened(Host, ShownPage),
+        Welcome(&'static str),
+        Start,
+        Nothing(Host, Showing),
+    }
+    let shown = computed(move || {
+        let host = desk.current();
+        if let Some(page) = host.shown_page() {
+            return Pane::Opened(host, page);
+        }
+        if let Some(step) = settings::welcome_step(desk) {
+            return Pane::Welcome(step);
+        }
+        match showing(host) {
+            Showing::Sessions | Showing::Nothing if desk.has_sessions() || !desk.projects().is_empty() => Pane::Start,
+            other => Pane::Nothing(host, other),
+        }
+    });
+    dynamic(move || {
+        let shown = shown.get();
+        untracked(|| match shown {
+            Pane::Opened(host, page) => {
+                let id = page_session_id(host, page);
+                opened(desk, host, id, field, gh).into_element()
+            }
+            Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
+            Pane::Start => start(desk, field).into_element(),
+            Pane::Nothing(host, other) => nothing(desk, host, field, composing, settings_open, other),
+        })
+    })
+}

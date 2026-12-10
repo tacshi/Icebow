@@ -1,0 +1,472 @@
+//! Shaping raw ACP session notifications into Alton's user-facing timeline items: steps, busy
+//! labels, to-dos, pictures, proposals, compaction updates, permission requests, and session metadata.
+
+mod calls;
+mod requests;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+
+use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, Todo, TodoState};
+use serde_json::{Value, json};
+
+pub(super) use self::calls::call_title;
+use self::calls::{Call, EmittedStep};
+pub(crate) use self::requests::ALLOW_WHILE_PLANNING;
+#[cfg(test)]
+use self::requests::KEEP_PLANNING;
+pub(super) use self::{
+    requests::{allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, while_planning},
+    session::{
+        Replay, commands, context_usage, current_mode_update, extract_compaction_summary, legacy_option_kinds, options,
+        point, predicted, prompt_usage, session_name,
+    },
+};
+
+const STEP: usize = 140;
+const SENTENCE: usize = 240;
+const COMPACTING: &str = "Compacting context\u{2026}";
+const WRITING: &str = "Writing\u{2026}";
+const THINKING: &str = "Thinking\u{2026}";
+const WORKING: &str = "Working\u{2026}";
+const MOST_PICTURE: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Shown {
+    Step {
+        text: String,
+        detail: Option<StepDetail>,
+        update: bool,
+    },
+    Moment(String),
+    Said(String),
+    Picture(super::Picture),
+    Todos(Vec<Todo>),
+    /// A plan the agent wrote for the person to review.
+    Proposal(String),
+    Compaction(super::CompactionEvent),
+    Busy(Option<String>),
+}
+
+#[derive(Default)]
+pub(super) struct Turn {
+    calls: HashMap<String, Call>,
+    doing: String,
+    listed: Vec<Todo>,
+    message: super::Words,
+    compactions: HashMap<String, String>,
+    thought: String,
+    thinking: String,
+    titled: bool,
+    busy: Option<String>,
+    /// Whether `busy` is what the turn waits for, to be told again as each command ends.
+    waits: bool,
+}
+
+fn picture_kind(said: Option<&str>, path: Option<&std::path::Path>) -> Option<&'static str> {
+    let named = |kind: &str| match kind {
+        "image/png" | "png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" | "jpeg" | "jpg" => Some("image/jpeg"),
+        "image/gif" | "gif" => Some("image/gif"),
+        "image/webp" | "webp" => Some("image/webp"),
+        _ => None,
+    };
+    let ending = path.and_then(|path| path.extension()).map(|ending| ending.to_string_lossy().to_lowercase());
+    said.and_then(named).or_else(|| named(ending.as_deref()?))
+}
+
+fn linked_picture(block: &Value) -> Option<(&'static str, std::path::PathBuf)> {
+    let path = crate::attached::path_at(block["uri"].as_str()?)?;
+    Some((picture_kind(block["mimeType"].as_str(), Some(&path))?, path))
+}
+
+fn bytes_of(data: &Value) -> Option<Vec<u8>> {
+    serde_json::from_value::<alton_proto::Bytes>(data.clone()).ok().map(|bytes| bytes.0)
+}
+
+fn inline_picture(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("image") => true,
+        Some("resource") => picture_kind(block["resource"]["mimeType"].as_str(), None).is_some(),
+        _ => false,
+    }
+}
+
+fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
+    let (kind, bytes, read) = match block["type"].as_str()? {
+        "image" => {
+            let kind = picture_kind(block["mimeType"].as_str(), None)?;
+            let bytes = bytes_of(&block["data"])?;
+            if bytes.len() as u64 > MOST_PICTURE {
+                return None;
+            }
+            (kind.to_owned(), bytes, read.cloned())
+        }
+        "resource" => {
+            let resource = &block["resource"];
+            let kind = picture_kind(resource["mimeType"].as_str(), None)?;
+            let bytes = bytes_of(&resource["blob"])?;
+            if bytes.len() as u64 > MOST_PICTURE {
+                return None;
+            }
+            let named = resource["uri"].as_str().and_then(crate::attached::path_at);
+            let read = named.map(|path| path.to_string_lossy().into_owned()).or_else(|| read.cloned());
+            (kind.to_owned(), bytes, read)
+        }
+        "resource_link" => {
+            let (kind, path) = linked_picture(block)?;
+            std::fs::metadata(&path).ok().filter(|about| about.is_file() && about.len() <= MOST_PICTURE)?;
+            let bytes = std::fs::read(&path).ok()?;
+            if !crate::attached::looks_like_image(kind, &bytes) {
+                return None;
+            }
+            (kind.to_owned(), bytes, Some(path.to_string_lossy().into_owned()))
+        }
+        _ => return None,
+    };
+    (!bytes.is_empty()).then_some(super::Picture { kind, bytes, read })
+}
+
+fn named(thought: &str) -> Option<(String, usize)> {
+    let marks: Vec<usize> = thought.match_indices("**").map(|(at, _)| at).collect();
+    let (pairs, _) = marks.as_chunks::<2>();
+    let end = pairs.last()?[1] + 2;
+    let own_line = |start: usize| {
+        let before = thought[..start].trim_end_matches([' ', '\t']);
+        before.is_empty() || before.ends_with('\n')
+    };
+    let name = pairs
+        .iter()
+        .rev()
+        .find(|[start, _]| own_line(*start))
+        .map(|[start, end]| line(&thought[start + 2..*end], STEP));
+    Some((name.unwrap_or_default(), end))
+}
+
+fn line(text: &str, most: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= most {
+        return one;
+    }
+    let cut: String = one.chars().take(most).collect();
+    let kept = cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept);
+    format!("{}…", kept.trim_end_matches([',', ';', ':', '.']))
+}
+
+/// What the agent's adapter tells of its own, such as a plugin it could not update, as a moment of
+/// the work: it is not the agent's words, and it does not cut them where it lands among them.
+fn notice(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "notice" {
+        return None;
+    }
+    let text = |key: &str| update[key].as_str().map(str::trim).filter(|text| !text.is_empty());
+    let told = match (text("title"), text("description")) {
+        (Some(title), Some(about)) => format!("{}: {about}", title.trim_end_matches(':')),
+        (Some(told), None) | (None, Some(told)) => told.to_owned(),
+        (None, None) => return None,
+    };
+    Some(line(&told.replace("**", "").replace('`', ""), STEP))
+}
+
+/// Antigravity keeps its to-do list with a tool of its own, `update_steps`, each call of which
+/// carries the whole list: such a call is read as ACP's plan update, which carries to-dos, and is
+/// never a step.
+fn steps_as_todos(update: &Value) -> Option<Value> {
+    let call = matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update"));
+    (call && update["name"] == "update_steps").then(|| {
+        let entry = |step: &Value| json!({ "content": step["title"], "status": step["status"] });
+        let entries = update["rawInput"]["steps"].as_array().map(|steps| steps.iter().map(entry).collect::<Vec<_>>());
+        json!({ "sessionUpdate": "plan", "entries": entries })
+    })
+}
+
+/// The plan Antigravity writes for the person to review, its implementation plan: a file of its
+/// own it asks for their feedback on, before it asks in words for their approval.
+fn proposed(update: &Value) -> Option<String> {
+    let input = &update["rawInput"];
+    let asks = input["ArtifactMetadata"]["RequestFeedback"] == true && input["ArtifactMetadata"]["UserFacing"] == true;
+    let plan = input["Content"].as_str().map(str::trim).filter(|plan| asks && !plan.is_empty())?;
+    Some(plan.to_owned())
+}
+
+impl Turn {
+    pub(super) fn with_words(words: super::Words) -> Self {
+        Self { message: words, ..Self::default() }
+    }
+
+    /// The agent's words since its last step, kept as a note of their own: once it goes on to a
+    /// step, or once the person speaks into its turn.
+    pub(super) fn said(&mut self) -> Option<Shown> {
+        self.message.take().map(Shown::Said)
+    }
+
+    pub(super) fn saying(&self) -> Option<String> {
+        self.message.snapshot()
+    }
+
+    pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
+        let as_todos = steps_as_todos(update);
+        let update = as_todos.as_ref().unwrap_or(update);
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let step = self.step(update);
+        let new_step = step.as_ref().is_some_and(|s| !s.update);
+        let compaction = self.compaction(update);
+        let went_on = match kind {
+            "tool_call" => true,
+            "compaction_update" => update["status"] != "cancelled",
+            "plan" | "agent_thought_chunk" => new_step,
+            _ => false,
+        };
+        let said = if went_on { self.said() } else { None };
+        let todos = self.todos(update);
+        let proposal = self.proposal(update);
+        let pictures = self.pictures(update);
+        let busy = self.busy(update, new_step);
+        let noticed = notice(update).map(Shown::Moment);
+        let steps = step
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
+            .into_iter()
+            .chain(noticed);
+        said.into_iter()
+            .chain(todos)
+            .chain(proposal)
+            .chain(steps)
+            .chain(compaction.map(Shown::Compaction))
+            .chain(pictures)
+            .chain(busy)
+            .collect()
+    }
+
+    /// A plan the agent wrote for the person to review, once written, and once only.
+    fn proposal(&mut self, update: &Value) -> Option<Shown> {
+        let plan = proposed(update).filter(|_| update["status"] == "completed")?;
+        let call = self.calls.get_mut(update["toolCallId"].as_str()?)?;
+        call.mark_proposed().then_some(Shown::Proposal(plan))
+    }
+
+    fn busy(&mut self, update: &Value, stepped: bool) -> Option<Shown> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let words = update["content"]["text"].as_str().is_some_and(|text| !text.trim().is_empty());
+        let busy = match kind {
+            "agent_message_chunk" => {
+                self.titled = false;
+                self.saying()?;
+                Some(WRITING.to_owned())
+            }
+            "agent_thought_chunk" => {
+                self.titled |= stepped;
+                match (self.titled, words) {
+                    (true, _) => None,
+                    (false, true) => Some(THINKING.to_owned()),
+                    (false, false) => return None,
+                }
+            }
+            "tool_call" | "tool_call_update" => {
+                self.titled &= kind != "tool_call";
+                let call = update["toolCallId"].as_str().and_then(|id| self.calls.get(id));
+                let own = call.and_then(Call::own_busy).map(str::to_owned);
+                let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+                match own {
+                    Some(own) if !ended => Some(own),
+                    Some(_) => return self.wait(),
+                    None if stepped => None,
+                    None if kind == "tool_call" => Some(WORKING.to_owned()),
+                    None if ended && self.waits => return self.wait(),
+                    None => return None,
+                }
+            }
+            "compaction_update" => match update["status"].as_str() {
+                Some("in_progress") => Some(COMPACTING.to_owned()),
+                Some("completed" | "failed" | "cancelled") => None,
+                _ => return None,
+            },
+            _ if stepped => None,
+            _ => return None,
+        };
+        self.become_busy(busy)
+    }
+
+    /// What the agent is busy with once it has gone quiet after writing or thinking: waiting for
+    /// the first command of the turn that still runs, if one does.
+    pub(super) fn quiet(&mut self) -> Option<Shown> {
+        if !matches!(self.busy.as_deref(), Some(WRITING | THINKING)) {
+            return None;
+        }
+        self.wait()
+    }
+
+    /// Says the turn is busy with what it waits for, and says it again as each command ends.
+    fn wait(&mut self) -> Option<Shown> {
+        let waiting = self.waiting();
+        let shown = self.become_busy(Some(waiting));
+        self.waits = true;
+        shown
+    }
+
+    /// What the turn waits for while nothing newer says what it does: the first of its commands
+    /// that still runs, by what it is for where the agent said so, as its step reads, else by the
+    /// command itself; Working… while none runs.
+    fn waiting(&self) -> String {
+        let Some((_, label)) = self.calls.values().filter_map(Call::waiting_label).min_by_key(|(order, _)| *order)
+        else {
+            return WORKING.to_owned();
+        };
+        if label.is_empty() { WORKING.to_owned() } else { label }
+    }
+
+    fn become_busy(&mut self, busy: Option<String>) -> Option<Shown> {
+        self.waits = false;
+        (busy != self.busy).then(|| {
+            self.busy.clone_from(&busy);
+            Shown::Busy(busy)
+        })
+    }
+
+    pub(super) fn ours(&mut self, id: &str, busy: &str) -> Option<String> {
+        let announced = self.calls.contains_key(id);
+        let call = self.calls.entry(id.to_owned()).or_default();
+        call.claim_own(busy, announced)
+    }
+
+    fn todos(&mut self, update: &Value) -> Option<Shown> {
+        if update["sessionUpdate"] != "plan" {
+            return None;
+        }
+        // ACP's plan says a step is completed; Antigravity's steps say done, skipped or failed.
+        let item = |entry: &Value| {
+            let text = line(entry["content"].as_str()?, SENTENCE);
+            let state = match entry["status"].as_str() {
+                Some("completed" | "done") => TodoState::Done,
+                Some("in_progress") => TodoState::Going,
+                Some("skipped") => TodoState::Skipped,
+                Some("failed") => TodoState::Failed,
+                _ => TodoState::Waiting,
+            };
+            (!text.is_empty()).then_some(Todo { text, state })
+        };
+        let items: Vec<Todo> = update["entries"].as_array()?.iter().filter_map(item).collect();
+        (items != self.listed).then(|| {
+            self.listed.clone_from(&items);
+            Shown::Todos(items)
+        })
+    }
+
+    fn pictures(&mut self, update: &Value) -> Vec<Shown> {
+        let Some(call) = update["toolCallId"].as_str().and_then(|id| self.calls.get_mut(id)) else {
+            return Vec::new();
+        };
+        let blocks: Vec<&Value> =
+            update["content"].as_array().into_iter().flatten().map(|part| &part["content"]).collect();
+        let inline = blocks.iter().any(|block| inline_picture(block));
+        let shows = |block: &&Value| match inline {
+            true => inline_picture(block),
+            false => block["type"] == "resource_link" && linked_picture(block).is_some(),
+        };
+        let pictures: Vec<&Value> = blocks.into_iter().filter(shows).collect();
+        call.fresh_pictures(&pictures, |block, read| picture(block, read).map(Shown::Picture))
+    }
+
+    fn step(&mut self, update: &Value) -> Option<EmittedStep> {
+        match update["sessionUpdate"].as_str()? {
+            "agent_message_chunk" => {
+                self.message.push(update["content"]["text"].as_str().unwrap_or(""));
+                None
+            }
+            "agent_thought_chunk" => {
+                self.thought.push_str(update["content"]["text"].as_str().unwrap_or(""));
+                let Some((name, end)) = named(&self.thought) else {
+                    if !self.thought.contains("**") || self.thought.len() > 8192 {
+                        self.thought.clear();
+                    }
+                    return None;
+                };
+                self.thought.drain(..end);
+                (!name.is_empty() && name != self.thinking).then(|| {
+                    self.thinking.clone_from(&name);
+                    EmittedStep { text: name, detail: None, update: false }
+                })
+            }
+            "plan" => {
+                let doing = update["entries"].as_array()?.iter().find(|entry| entry["status"] == "in_progress")?;
+                let doing = line(doing["content"].as_str()?, STEP);
+                (doing != self.doing && !doing.is_empty()).then(|| {
+                    self.doing.clone_from(&doing);
+                    EmittedStep { text: doing, detail: None, update: false }
+                })
+            }
+            kind @ ("tool_call" | "tool_call_update") => {
+                let order = self.calls.len();
+                let id = update["toolCallId"].as_str()?;
+                let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call::new(id.to_owned(), order));
+                call.hear(kind, update, proposed(update).is_some())
+            }
+            _ => None,
+        }
+    }
+
+    fn compaction(&mut self, update: &Value) -> Option<super::CompactionEvent> {
+        let kind = update["sessionUpdate"].as_str()?;
+        match kind {
+            "compaction_summary_chunk" => {
+                let id = session::compaction_id(update);
+                if let Some(text) = update["content"]["text"].as_str().or_else(|| update["text"].as_str()) {
+                    self.compactions.entry(id).or_default().push_str(text);
+                }
+                None
+            }
+            "compaction_update" => {
+                let status = match update["status"].as_str()? {
+                    "in_progress" => CompactionStatus::InProgress,
+                    "completed" => CompactionStatus::Completed,
+                    "failed" => CompactionStatus::Failed,
+                    "cancelled" => CompactionStatus::Cancelled,
+                    _ => return None,
+                };
+                let id = session::compaction_id(update);
+                let buffered = match status {
+                    CompactionStatus::InProgress => String::new(),
+                    _ => self.compactions.remove(&id).unwrap_or_default(),
+                };
+                let summary = match status {
+                    CompactionStatus::Completed => {
+                        let explicit = extract_compaction_summary(&update["summary"]);
+                        if !explicit.is_empty() { explicit } else { buffered.trim().to_owned() }
+                    }
+                    _ => String::new(),
+                };
+                let error = match status {
+                    CompactionStatus::Failed => {
+                        update["error"].as_str().map(str::trim).filter(|why| !why.is_empty()).map(str::to_owned)
+                    }
+                    _ => None,
+                };
+                Some(super::CompactionEvent { id, status, trigger: CompactionTrigger::Auto, summary, error })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn message(&self) -> String {
+        self.message.snapshot().unwrap_or_default()
+    }
+
+    pub(super) fn take_message(&mut self) -> String {
+        self.message.take().unwrap_or_default()
+    }
+}
+
+pub(crate) fn opening(message: &str) -> String {
+    let parts = || message.split("\n\n").map(str::trim).filter(|part| !part.is_empty() && !part.starts_with("```"));
+    let Some(first) = parts().find(|part| !part.starts_with('#')).or_else(|| parts().next()) else {
+        return String::new();
+    };
+    let plain = first.trim_start_matches(['#', '>', '-', '*', ' ']).replace("**", "").replace('`', "");
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut ends = plain
+        .match_indices(['.', '!', '?'])
+        .filter(|(at, _)| plain[at + 1..].chars().next().is_none_or(char::is_whitespace));
+    let cut = ends.nth(1).map_or(plain.len(), |(at, _)| at + 1);
+    line(&plain[..cut], SENTENCE)
+}

@@ -8,10 +8,10 @@ use alton_proto::{Call, RoleAccess, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
+use super::super::github;
 use super::{
-    github,
+    feed::opened_feed,
     inbox::{gone, shown_state},
-    opened_feed,
 };
 use crate::{
     desk::Desk,
@@ -33,9 +33,30 @@ impl SessionSurface {
 }
 
 fn beside_summary(desk: Desk) -> Option<(Host, SessionSummary)> {
-    let (host, id) = desk.beside()?;
+    let (host, id) = desk.stage().beside()?;
     let summary = host.session(&id).unwrap_or_else(|| gone(&id));
     Some((host, summary))
+}
+
+/// Swaps the main open session and the Right Stage companion session. If no main session is open,
+/// promotes the companion session to main and closes the Session surface.
+fn swap_beside(desk: Desk) {
+    let stage = desk.stage();
+    let Some((right_host, right_id)) = untracked(|| stage.beside()) else {
+        return;
+    };
+    let left = untracked(|| {
+        let current = desk.current();
+        current.open_session().map(|s| (current, s.id))
+    });
+    batch(|| {
+        desk.open_on(&right_host, &right_id);
+        if let Some((left_host, left_id)) = left
+            && (left_host != right_host || left_id != right_id)
+        {
+            stage.open_beside(right_host, &left_host, &left_id);
+        }
+    });
 }
 
 fn origin_subtitle(desk: Desk, host: Host, session: &SessionSummary) -> SharedString {
@@ -101,7 +122,7 @@ impl Surface for SessionSurface {
             min_width: 360.0,
             can_split_bottom: false,
             keep_alive: false,
-            available: computed(move || desk.beside().is_some()),
+            available: computed(move || desk.stage().beside().is_some()),
             badge: computed(move || {
                 let (_, summary) = beside_summary(desk)?;
                 match shown_state(&summary) {
@@ -200,7 +221,7 @@ impl Surface for SessionSurface {
                         .hover(|s| s.bg(|| theme().muted))
                         .test_id("stage-session-swap")
                         .accessibility_label(|| Some(SharedString::from("Swap with main session")))
-                        .on_press(move || desk.swap_beside())
+                        .on_press(move || swap_beside(desk))
                         .child(icon_of(|| Icon::ChevronLeft, 12.0))
                         .child(label("Main", Type::Meta).font_weight(STRONG))
                         .into_element()
@@ -214,7 +235,7 @@ impl Surface for SessionSurface {
         let desk = self.desk;
         let gh = self.gh;
         let field = ctx.field;
-        let target = computed(move || desk.beside());
+        let target = computed(move || desk.stage().beside());
         dynamic(move || {
             let Some((host, id)) = target.get() else {
                 return view().flex_1().into_element();

@@ -9,7 +9,10 @@ use std::{
 use alton_proto::{DeviceId, HostActivity, SessionId};
 use tokio::sync::broadcast;
 
-use super::shared::{Change, Shared};
+use super::{
+    devices::Devices,
+    shared::{Change, Shared},
+};
 use crate::{agent::Browser, store::Holding};
 
 /// How long a remote screen/input call keeps the computer-use indicator alive after the call so
@@ -24,6 +27,7 @@ const POLL_IDLE: Duration = Duration::from_secs(3);
 
 pub(super) struct Activity {
     shared: Arc<Shared>,
+    devices: Devices,
     state: Mutex<State>,
 }
 
@@ -36,7 +40,7 @@ struct State {
 
 impl Activity {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { shared, state: Mutex::new(State::default()) })
+        Arc::new(Self { devices: Devices::new(shared.clone()), shared, state: Mutex::new(State::default()) })
     }
 
     /// Current live activity on this host.
@@ -85,7 +89,7 @@ impl Activity {
                 activity.refresh(Instant::now());
                 let active = {
                     let state = activity.state.lock().unwrap_or_else(|p| p.into_inner());
-                    state.current.is_active() || state.screen_until.is_some()
+                    is_active(&state.current) || state.screen_until.is_some()
                 };
                 next_poll = tokio::time::Instant::now() + if active { POLL_ACTIVE } else { POLL_IDLE };
             }
@@ -105,12 +109,8 @@ impl Activity {
                 None => None,
             }
         };
-        let (claims, resolved_device) = {
-            let store = self.shared.store();
-            let claims = store.claims().unwrap_or_default();
-            let device_name = device_id.as_ref().and_then(|id| store.device_name(id).ok().flatten());
-            (claims, device_name)
-        };
+        let claims = self.shared.store().claims().unwrap_or_default();
+        let resolved_device = device_id.as_ref().and_then(|id| self.devices.name_of(id));
         let browsers = Browser::active_sessions();
         let changed = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -142,6 +142,10 @@ impl Activity {
             self.shared.tell(Change::Activity);
         }
     }
+}
+
+fn is_active(activity: &HostActivity) -> bool {
+    activity.computer || !activity.browser_sessions.is_empty()
 }
 
 fn compute(
@@ -227,7 +231,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let shared = Shared::open(&dir).unwrap();
         let device = DeviceId("ipad-device-1".into());
-        shared.store().trust(&device, "iPad").unwrap();
+        Devices::new(shared.clone()).trust(&device, "iPad").unwrap();
 
         let activity = Activity::new(shared.clone());
         activity.note_screen(Some(&device));
@@ -238,7 +242,7 @@ mod tests {
         assert_eq!(current.computer_session, None);
         assert!(shared.store().claims().unwrap().is_empty(), "remote screen usage must not acquire a claim");
 
-        shared.store().name_device(&device, Some("Ada's iPad")).unwrap();
+        Devices::new(shared.clone()).rename(&device, Some("Ada's iPad")).unwrap();
         activity.refresh(Instant::now());
         assert_eq!(activity.current().computer_device.as_deref(), Some("Ada's iPad"));
 

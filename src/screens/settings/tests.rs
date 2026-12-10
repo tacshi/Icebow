@@ -1,4 +1,21 @@
-use super::*;
+use alton_proto::{
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, HostSettings, Permissions, ProxyMode, ProxySettings,
+    TailscaleStatus,
+};
+use nsh_core::{platform::Os, prelude::*};
+
+use super::{
+    agents::{
+        account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
+        resolved_failover_order, unheard, usual_agent,
+    },
+    archived::read_log_tail,
+    general::{proxy_about, proxy_status},
+    host_sidebar_detail,
+    paired::{computer_state, reach_ways, tailscale_says},
+    workspace::{allowances_of, standing},
+};
+use crate::ui::{grouped_here, row_button, setting};
 
 fn offered(name: &str, found: bool) -> AgentOffer {
     AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
@@ -302,10 +319,10 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
                 |way: &alton_proto::SignIn| way.id.clone(),
                 |way, _| {
                     let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
-                    row_button(name).test_id(&format!("way-{id}"))
+                    row_button(name, false).test_id(&format!("way-{id}"))
                 },
             );
-            let sign_out = danger_row_button("Sign out").test_id("way-sign-out");
+            let sign_out = row_button("Sign out", true).test_id("way-sign-out");
             let single_way = move || {
                 vec![alton_proto::SignIn {
                     id: "terminal".into(),
@@ -318,7 +335,7 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
                 |way: &alton_proto::SignIn| way.id.clone(),
                 |way, _| {
                     let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
-                    row_button(name).test_id(&format!("way-{id}"))
+                    row_button(name, false).test_id(&format!("way-{id}"))
                 },
             );
             let confirming_uninstall = signal(false);
@@ -330,7 +347,7 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
                 .child(when(
                     move || !confirming_uninstall.get(),
                     move || {
-                        danger_row_button("Uninstall")
+                        row_button("Uninstall", true)
                             .test_id("uninstall-btn")
                             .on_press(move || confirming_uninstall.set(true))
                     },
@@ -338,33 +355,36 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
                 .child(when(
                     move || confirming_uninstall.get(),
                     move || {
-                        row_button("Cancel")
+                        row_button("Cancel", false)
                             .test_id("uninstall-cancel")
                             .on_press(move || confirming_uninstall.set(false))
                     },
                 ))
                 .child(when(
                     move || confirming_uninstall.get(),
-                    move || danger_row_button("Confirm uninstall").test_id("uninstall-confirm"),
+                    move || row_button("Confirm uninstall", true).test_id("uninstall-confirm"),
                 ));
             view()
                 .w(px(340.0))
                 .p_4()
                 .gap_4()
-                .child(setting_actions(
+                .child(setting(
                     "Account",
                     "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
                     account_actions(buttons, sign_out),
+                    true,
                 ))
-                .child(setting_actions(
+                .child(setting(
                     "Sign in",
                     "Its own sign-in runs in Alton\u{2019}s terminal, so you can finish it from a phone.",
                     account_actions(single_button, None::<View>),
+                    true,
                 ))
-                .child(setting_actions(
+                .child(setting(
                     "Alton\u{2019}s copy",
                     "Version 0.115.0. Removes Alton\u{2019}s copy from this computer.",
                     uninstall_controls,
+                    true,
                 ))
         })
     }

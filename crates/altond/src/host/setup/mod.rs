@@ -25,8 +25,8 @@ mod told;
 pub(super) use told::Has;
 
 use super::{
-    pairing::Pairing,
-    shared::{Change, NAME, Screen, Shared},
+    devices::Pairing,
+    shared::{Change, NAME, Screen, Settings, Shared},
 };
 use crate::{
     agent::{self, Account, AgentPrefs, Agents, Login, TerminalLogin},
@@ -58,8 +58,8 @@ const MACHINE_NOTE_MAX: usize = 200;
 pub(super) const GITHUB: &str = "github";
 
 /// Whether GitHub integration is enabled on this host (on by default).
-pub(super) fn github_enabled(store: &Store) -> bool {
-    store.setting(GITHUB).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off")
+pub(super) fn github_enabled(shared: &Shared) -> bool {
+    Settings::read(shared, |s| s.get(GITHUB)).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off")
 }
 /// The person's words in place of a piece of what Alton tells agents, by its id.
 const INSTRUCTION: &str = "instruction:";
@@ -80,6 +80,18 @@ fn now_ms() -> u64 {
 
 fn bump_ms(prev: u64) -> u64 {
     now_ms().max(prev.saturating_add(1))
+}
+
+/// Clamps any future-skewed LWW timestamps to `max_ms` so a misconfigured device clock cannot
+/// permanently freeze future edits on other devices.
+fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
+    for entry in config.roles.values_mut() {
+        entry.updated_ms = entry.updated_ms.min(max_ms);
+    }
+    for piece in config.instructions.values_mut() {
+        piece.updated_ms = piece.updated_ms.min(max_ms);
+    }
+    config.own_words.updated_ms = config.own_words.updated_ms.min(max_ms);
 }
 
 const HOST_NAME: usize = 40;
@@ -160,35 +172,46 @@ impl Setup {
         let _ = self.plugins.set(plugins);
     }
 
+    fn setting(&self, key: &str) -> Option<String> {
+        Settings::read(&self.shared, |s| s.get(key)).ok().flatten()
+    }
+
+    fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        Settings::write(&self.shared, |s| s.set(key, value))
+    }
+
+    fn unset_setting(&self, key: &str) -> Result<()> {
+        Settings::write(&self.shared, |s| s.unset(key))
+    }
+
     fn prefer_global_agents(&self) -> bool {
-        self.store().setting(PREFER_GLOBAL_AGENTS).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off")
+        self.setting(PREFER_GLOBAL_AGENTS).is_none_or(|v| v != "false" && v != "0" && v != "off")
     }
 
     fn load_agent_prefs(&self) -> AgentPrefs {
-        let store = self.store();
-        let prefer_global =
-            store.setting(PREFER_GLOBAL_AGENTS).ok().flatten().is_none_or(|v| v != "false" && v != "0" && v != "off");
-        let sources = store
-            .settings_under(AGENT_SOURCE)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(key, val)| {
-                let id = key.strip_prefix(AGENT_SOURCE)?.to_owned();
-                let source = AgentSource::parse(&val)?;
-                (!source.is_auto()).then_some((id, source))
-            })
-            .collect();
-        let custom_paths = store
-            .settings_under(AGENT_PATH)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(key, val)| {
-                let id = key.strip_prefix(AGENT_PATH)?.to_owned();
-                let trimmed = val.trim();
-                (!trimmed.is_empty()).then(|| (id, trimmed.to_owned()))
-            })
-            .collect();
-        AgentPrefs { prefer_global, sources, custom_paths }
+        Settings::read(&self.shared, |s| {
+            let prefer_global = s.get(PREFER_GLOBAL_AGENTS)?.is_none_or(|v| v != "false" && v != "0" && v != "off");
+            let sources = s
+                .under(AGENT_SOURCE)?
+                .into_iter()
+                .filter_map(|(key, val)| {
+                    let id = key.strip_prefix(AGENT_SOURCE)?.to_owned();
+                    let source = AgentSource::parse(&val)?;
+                    (!source.is_auto()).then_some((id, source))
+                })
+                .collect();
+            let custom_paths = s
+                .under(AGENT_PATH)?
+                .into_iter()
+                .filter_map(|(key, val)| {
+                    let id = key.strip_prefix(AGENT_PATH)?.to_owned();
+                    let trimmed = val.trim();
+                    (!trimmed.is_empty()).then(|| (id, trimmed.to_owned()))
+                })
+                .collect();
+            Ok(AgentPrefs { prefer_global, sources, custom_paths })
+        })
+        .unwrap_or_default()
     }
 
     fn sync_agent_prefs(&self) {
@@ -204,23 +227,25 @@ impl Setup {
     }
 
     pub(super) fn relays(&self) -> Option<String> {
-        self.store().setting(RELAYS).ok().flatten()
+        self.setting(RELAYS)
     }
 
     pub(super) fn set_relays(&self, relays: &str) -> Result<()> {
         let chosen = alton_link::Relays::named(relays).map_err(anyhow::Error::msg)?;
-        self.store().set(RELAYS, chosen.name())?;
+        self.set_setting(RELAYS, chosen.name())?;
         self.pairing.notify_relays_changed();
         self.tell(Change::Settings);
         Ok(())
     }
 
     pub(super) fn proxy(&self) -> ProxySettings {
-        let store = self.store();
-        let mode = store.setting(PROXY_MODE).ok().flatten().and_then(|v| ProxyMode::parse(&v)).unwrap_or_default();
-        let url = store.setting(PROXY_URL).ok().flatten().unwrap_or_default();
-        let no_proxy = store.setting(PROXY_NO_PROXY).ok().flatten().unwrap_or_default();
-        ProxySettings { mode, url, no_proxy }
+        Settings::read(&self.shared, |s| {
+            let mode = s.get(PROXY_MODE)?.and_then(|v| ProxyMode::parse(&v)).unwrap_or_default();
+            let url = s.get(PROXY_URL)?.unwrap_or_default();
+            let no_proxy = s.get(PROXY_NO_PROXY)?.unwrap_or_default();
+            Ok(ProxySettings { mode, url, no_proxy })
+        })
+        .unwrap_or_default()
     }
 
     fn sync_proxy(&self) {
@@ -229,24 +254,24 @@ impl Setup {
 
     fn save_proxy(&self, next: ProxySettings) -> Result<()> {
         let clean = next.normalized().map_err(anyhow::Error::msg)?;
-        {
-            let mut store = self.store();
+        Settings::write(&self.shared, |s| {
             if clean.mode.is_system() {
-                store.unset(PROXY_MODE)?;
+                s.unset(PROXY_MODE)?;
             } else {
-                store.set(PROXY_MODE, clean.mode.as_str())?;
+                s.set(PROXY_MODE, clean.mode.as_str())?;
             }
             if clean.url.is_empty() {
-                store.unset(PROXY_URL)?;
+                s.unset(PROXY_URL)?;
             } else {
-                store.set(PROXY_URL, &clean.url)?;
+                s.set(PROXY_URL, &clean.url)?;
             }
             if clean.no_proxy.is_empty() {
-                store.unset(PROXY_NO_PROXY)?;
+                s.unset(PROXY_NO_PROXY)?;
             } else {
-                store.set(PROXY_NO_PROXY, &clean.no_proxy)?;
+                s.set(PROXY_NO_PROXY, &clean.no_proxy)?;
             }
-        }
+            Ok(())
+        })?;
         alton_link::set_proxy(clean);
         self.pairing.notify_relays_changed();
         self.tell(Change::Settings);
@@ -284,7 +309,7 @@ impl Setup {
     }
 
     fn choice(&self) -> String {
-        self.store().setting(AGENT).ok().flatten().unwrap_or_else(|| AGENT_AUTO.to_owned())
+        self.setting(AGENT).unwrap_or_else(|| AGENT_AUTO.to_owned())
     }
 
     fn taking(&self) -> Option<(String, Vec<String>)> {
@@ -312,8 +337,7 @@ impl Setup {
     }
 
     fn disabled_agents(&self) -> HashSet<String> {
-        self.store()
-            .settings_under(AGENT_DISABLED)
+        Settings::read(&self.shared, |s| s.under(AGENT_DISABLED))
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(key, val)| {
@@ -323,11 +347,7 @@ impl Setup {
     }
 
     fn is_disabled(&self, id: &str) -> bool {
-        self.store()
-            .setting(&format!("{AGENT_DISABLED}{id}"))
-            .ok()
-            .flatten()
-            .is_some_and(|val| val == "true" || val == "1")
+        self.setting(&format!("{AGENT_DISABLED}{id}")).is_some_and(|val| val == "true" || val == "1")
     }
 
     pub(super) fn profile(&self, id: &str) -> Option<agent::profiles::ResolvedProfile> {
@@ -406,33 +426,36 @@ impl Setup {
     /// Builds the full cross-device LWW snapshot for this host (roles + instructions).
     pub(super) fn shared_config(&self) -> SharedConfig {
         let roles = roles::to_sync_entries(self.shared.home()).unwrap_or_default();
-        let store = self.store();
-        let mut instructions = BTreeMap::new();
-        for id in told::changeable_ids() {
-            let raw_words = store.setting(&format!("{INSTRUCTION}{id}")).ok().flatten();
-            let raw_off = store.setting(&format!("{INSTRUCTION_OFF}{id}")).ok().flatten();
-            let raw_deleted = store.setting(&format!("{INSTRUCTION_DELETED}{id}")).ok().flatten();
-            let raw_at = store.setting(&format!("{INSTRUCTION_AT}{id}")).ok().flatten();
-            if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
-                continue;
+        let (instructions, own_words) = Settings::read(&self.shared, |s| {
+            let mut instructions = BTreeMap::new();
+            for id in told::changeable_ids() {
+                let raw_words = s.get(&format!("{INSTRUCTION}{id}"))?;
+                let raw_off = s.get(&format!("{INSTRUCTION_OFF}{id}"))?;
+                let raw_deleted = s.get(&format!("{INSTRUCTION_DELETED}{id}"))?;
+                let raw_at = s.get(&format!("{INSTRUCTION_AT}{id}"))?;
+                if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
+                    continue;
+                }
+                let (yours, from) = match raw_words.as_deref().and_then(told::decode_changed) {
+                    Some((w, f)) => (Some(w), f),
+                    None => (None, String::new()),
+                };
+                let off = raw_off.is_some();
+                let deleted = raw_deleted.is_some();
+                let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
+                instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });
             }
-            let (yours, from) = match raw_words.as_deref().and_then(told::decode_changed) {
-                Some((w, f)) => (Some(w), f),
-                None => (None, String::new()),
-            };
-            let off = raw_off.is_some();
-            let deleted = raw_deleted.is_some();
-            let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
-            instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });
-        }
 
-        let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
-        let own_at = store.setting(OWN_WORDS_AT).ok().flatten().and_then(|s| s.parse::<u64>().ok());
-        let own_words = match own_at {
-            Some(ts) => SyncedText { updated_ms: ts, text: own },
-            None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
-            None => SyncedText::default(),
-        };
+            let own = s.get(OWN_WORDS)?.unwrap_or_default();
+            let own_at = s.get(OWN_WORDS_AT)?.and_then(|s| s.parse::<u64>().ok());
+            let own_words = match own_at {
+                Some(ts) => SyncedText { updated_ms: ts, text: own },
+                None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
+                None => SyncedText::default(),
+            };
+            Ok((instructions, own_words))
+        })
+        .unwrap_or_default();
 
         SharedConfig { roles, instructions, own_words }
     }
@@ -444,7 +467,7 @@ impl Setup {
             .map_or(0, |d| d.as_millis() as u64)
             .saturating_add(60_000);
         let mut sanitized = incoming.clone();
-        sanitized.clamp_timestamps(max_ms);
+        clamp_timestamps(&mut sanitized, max_ms);
         let before = self.shared_config();
         let mut merged = before.clone();
         if !merged.merge(&sanitized) {
@@ -457,49 +480,52 @@ impl Setup {
         }
 
         if merged.instructions != before.instructions || merged.own_words != before.own_words {
-            let mut store = self.store();
-            for (id, piece) in &merged.instructions {
-                if before.instructions.get(id) == Some(piece) {
-                    continue;
+            any_applied |= Settings::write(&self.shared, |s| {
+                let mut wrote = false;
+                for (id, piece) in &merged.instructions {
+                    if before.instructions.get(id) == Some(piece) {
+                        continue;
+                    }
+                    if told::switchable(id).is_err() {
+                        continue;
+                    }
+                    let words_key = format!("{INSTRUCTION}{id}");
+                    let off_key = format!("{INSTRUCTION_OFF}{id}");
+                    let del_key = format!("{INSTRUCTION_DELETED}{id}");
+                    let at_key = format!("{INSTRUCTION_AT}{id}");
+                    match piece.yours.as_deref() {
+                        Some(words) => match told::encode_changed(id, words, &piece.from)? {
+                            Some(encoded) => s.set(&words_key, &encoded)?,
+                            None => s.unset(&words_key)?,
+                        },
+                        None => s.unset(&words_key)?,
+                    }
+                    if piece.off {
+                        s.set(&off_key, "true")?;
+                    } else {
+                        s.unset(&off_key)?;
+                    }
+                    if piece.deleted {
+                        s.set(&del_key, "true")?;
+                    } else {
+                        s.unset(&del_key)?;
+                    }
+                    s.set(&at_key, &piece.updated_ms.to_string())?;
+                    wrote = true;
                 }
-                if told::switchable(id).is_err() {
-                    continue;
-                }
-                let words_key = format!("{INSTRUCTION}{id}");
-                let off_key = format!("{INSTRUCTION_OFF}{id}");
-                let del_key = format!("{INSTRUCTION_DELETED}{id}");
-                let at_key = format!("{INSTRUCTION_AT}{id}");
-                match piece.yours.as_deref() {
-                    Some(words) => match told::encode_changed(id, words, &piece.from)? {
-                        Some(encoded) => store.set(&words_key, &encoded)?,
-                        None => store.unset(&words_key)?,
-                    },
-                    None => store.unset(&words_key)?,
-                }
-                if piece.off {
-                    store.set(&off_key, "true")?;
-                } else {
-                    store.unset(&off_key)?;
-                }
-                if piece.deleted {
-                    store.set(&del_key, "true")?;
-                } else {
-                    store.unset(&del_key)?;
-                }
-                store.set(&at_key, &piece.updated_ms.to_string())?;
-                any_applied = true;
-            }
 
-            if merged.own_words != before.own_words {
-                let checked = told::own(&merged.own_words.text)?;
-                if checked.is_empty() {
-                    store.unset(OWN_WORDS)?;
-                } else {
-                    store.set(OWN_WORDS, checked)?;
+                if merged.own_words != before.own_words {
+                    let checked = told::own(&merged.own_words.text)?;
+                    if checked.is_empty() {
+                        s.unset(OWN_WORDS)?;
+                    } else {
+                        s.set(OWN_WORDS, checked)?;
+                    }
+                    s.set(OWN_WORDS_AT, &merged.own_words.updated_ms.to_string())?;
+                    wrote = true;
                 }
-                store.set(OWN_WORDS_AT, &merged.own_words.updated_ms.to_string())?;
-                any_applied = true;
-            }
+                Ok(wrote)
+            })?;
         }
 
         if any_applied {
@@ -614,7 +640,7 @@ impl Setup {
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
         match choice {
             AGENT_CUSTOM => {
-                let written = self.store().setting(COMMAND).ok().flatten()?;
+                let written = self.setting(COMMAND)?;
                 agent::command_line(&written).map(|command| (self.called(&command), command))
             }
             AGENT_AUTO => {
@@ -662,28 +688,32 @@ impl Setup {
     }
 
     pub(super) fn options_of(&self, agent: &str) -> Vec<AgentOption> {
-        let store = self.store();
-        let said = store.setting(&format!("{OFFERS}{agent}")).ok().flatten();
-        let mut options: Vec<AgentOption> = said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default();
-        for option in &mut options {
-            let chosen = store.setting(&format!("{OPTION}{agent}:{}", option.id)).ok().flatten();
-            option.chosen =
-                chosen.filter(|value| option.choices.iter().any(|choice| choice.value == *value)).unwrap_or_default();
-        }
-        options
+        Settings::read(&self.shared, |s| {
+            let said = s.get(&format!("{OFFERS}{agent}"))?;
+            let mut options: Vec<AgentOption> =
+                said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default();
+            for option in &mut options {
+                let chosen = s.get(&format!("{OPTION}{agent}:{}", option.id))?;
+                option.chosen = chosen
+                    .filter(|value| option.choices.iter().any(|choice| choice.value == *value))
+                    .unwrap_or_default();
+            }
+            Ok(options)
+        })
+        .unwrap_or_default()
     }
 
     pub(super) fn keep_options(&self, agent: &str, said: &[AgentOption]) -> Result<()> {
-        self.store().set(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
+        self.set_setting(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
     }
 
     fn commands_of(&self, agent: &str) -> Vec<AgentCommand> {
-        let said = self.store().setting(&format!("{COMMANDS}{agent}")).ok().flatten();
+        let said = self.setting(&format!("{COMMANDS}{agent}"));
         said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default()
     }
 
     pub(super) fn keep_commands(&self, agent: &str, said: &[AgentCommand]) -> Result<()> {
-        self.store().set(&format!("{COMMANDS}{agent}"), &serde_json::to_string(said)?)
+        self.set_setting(&format!("{COMMANDS}{agent}"), &serde_json::to_string(said)?)
     }
 
     /// Chooses an option of the agent new sessions start with, given as `id`, or of another agent
@@ -706,12 +736,12 @@ impl Setup {
         };
         let key = format!("{OPTION}{agent}:{id}");
         if value.is_empty() {
-            return self.store().unset(&key);
+            return self.unset_setting(&key);
         }
         if !option.choices.iter().any(|choice| choice.value == value) {
             bail!("{} cannot be set to that.", option.name)
         }
-        self.store().set(&key, value)
+        self.set_setting(&key, value)
     }
 
     pub(super) fn offered(&self, agent: &str, option: &str, value: &str) -> Result<()> {
@@ -728,7 +758,7 @@ impl Setup {
     /// Cached static hardware, OS, and capability summary for this host, plus its user note.
     pub(super) fn machine(&self) -> MachineInfo {
         let mut info = self.machine.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        info.note = self.store().setting(MACHINE_NOTE).ok().flatten().unwrap_or_default();
+        info.note = self.setting(MACHINE_NOTE).unwrap_or_default();
         info
     }
 
@@ -752,7 +782,7 @@ impl Setup {
             details.push(format!("note: {}", info.note.trim()));
         }
         let body = details.join("; ");
-        let name = self.shared.name().unwrap_or_default();
+        let name = Settings::host_name(&self.shared).unwrap_or_default();
         if name.trim().is_empty() { body } else { format!("{} ({body})", name.trim()) }
     }
 
@@ -767,15 +797,20 @@ impl Setup {
 
     /// The person's words for what Alton tells the agents it starts here.
     fn theirs(&self) -> told::Theirs {
-        let store = self.store();
-        let under = |prefix: &str| {
-            let kept = store.settings_under(prefix).unwrap_or_default().into_iter();
-            kept.filter_map(|(key, kept)| Some((key.strip_prefix(prefix)?.to_owned(), kept))).collect::<Vec<_>>()
-        };
-        let off = under(INSTRUCTION_OFF).into_iter().map(|(id, _)| id);
-        let deleted = under(INSTRUCTION_DELETED).into_iter().map(|(id, _)| id);
-        let own = store.setting(OWN_WORDS).ok().flatten().unwrap_or_default();
-        told::Theirs::from_kept(under(INSTRUCTION), off, deleted, own, told::own_file(self.shared.home()))
+        let (changed, off, deleted, own) = Settings::read(&self.shared, |s| {
+            let under = |prefix: &str| -> Result<Vec<(String, String)>> {
+                Ok(s.under(prefix)?
+                    .into_iter()
+                    .filter_map(|(key, kept)| Some((key.strip_prefix(prefix)?.to_owned(), kept)))
+                    .collect())
+            };
+            let off = under(INSTRUCTION_OFF)?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+            let deleted = under(INSTRUCTION_DELETED)?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+            let own = s.get(OWN_WORDS)?.unwrap_or_default();
+            Ok((under(INSTRUCTION)?, off, deleted, own))
+        })
+        .unwrap_or_default();
+        told::Theirs::from_kept(changed, off, deleted, own, told::own_file(self.shared.home()))
     }
 
     /// Keeps the person's words in place of a piece of what Alton tells agents (`instruction:<id>`),
@@ -783,44 +818,41 @@ impl Setup {
     /// a template (`instruction-deleted:<id>`, `true` or empty, or `*` to restore all), or their
     /// own words: from any of their devices, as what they say to a session is.
     fn set_words(&self, key: &str, words: &str) -> Result<()> {
-        let stamp = |store: &mut Store, at_key: &str| -> Result<()> {
-            let prev = store.setting(at_key)?.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            store.set(at_key, &bump_ms(prev).to_string())
+        let stamp = |s: &mut Settings<'_>, at_key: &str| -> Result<()> {
+            let prev = s.get(at_key)?.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            s.set(at_key, &bump_ms(prev).to_string())
         };
         if let Some(id) = key.strip_prefix(INSTRUCTION_DELETED) {
             if id == "*" {
                 return match words {
-                    "false" | "0" | "off" | "" => {
-                        let mut store = self.store();
+                    "false" | "0" | "off" | "" => Settings::write(&self.shared, |s| {
                         for piece_id in told::changeable_ids() {
                             let del_key = format!("{INSTRUCTION_DELETED}{piece_id}");
-                            if store.setting(&del_key)?.is_some() {
-                                store.unset(&del_key)?;
-                                store.unset(&format!("{INSTRUCTION_OFF}{piece_id}"))?;
-                                store.unset(&format!("{INSTRUCTION}{piece_id}"))?;
-                                stamp(&mut store, &format!("{INSTRUCTION_AT}{piece_id}"))?;
+                            if s.get(&del_key)?.is_some() {
+                                s.unset(&del_key)?;
+                                s.unset(&format!("{INSTRUCTION_OFF}{piece_id}"))?;
+                                s.unset(&format!("{INSTRUCTION}{piece_id}"))?;
+                                stamp(s, &format!("{INSTRUCTION_AT}{piece_id}"))?;
                             }
                         }
                         Ok(())
-                    }
+                    }),
                     other => bail!("All removed templates are restored with empty or false, not {other}."),
                 };
             }
             told::switchable(id)?;
             let at_key = format!("{INSTRUCTION_AT}{id}");
             return match words {
-                "true" | "1" | "on" => {
-                    let mut store = self.store();
-                    store.set(key, "true")?;
-                    stamp(&mut store, &at_key)
-                }
-                "false" | "0" | "off" | "" => {
-                    let mut store = self.store();
-                    store.unset(key)?;
-                    store.unset(&format!("{INSTRUCTION_OFF}{id}"))?;
-                    store.unset(&format!("{INSTRUCTION}{id}"))?;
-                    stamp(&mut store, &at_key)
-                }
+                "true" | "1" | "on" => Settings::write(&self.shared, |s| {
+                    s.set(key, "true")?;
+                    stamp(s, &at_key)
+                }),
+                "false" | "0" | "off" | "" => Settings::write(&self.shared, |s| {
+                    s.unset(key)?;
+                    s.unset(&format!("{INSTRUCTION_OFF}{id}"))?;
+                    s.unset(&format!("{INSTRUCTION}{id}"))?;
+                    stamp(s, &at_key)
+                }),
                 other => bail!("A template is removed with true and restored with false, not {other}."),
             };
         }
@@ -828,16 +860,14 @@ impl Setup {
             told::switchable(id)?;
             let at_key = format!("{INSTRUCTION_AT}{id}");
             return match words {
-                "true" | "1" | "on" => {
-                    let mut store = self.store();
-                    store.set(key, "true")?;
-                    stamp(&mut store, &at_key)
-                }
-                "false" | "0" | "off" | "" => {
-                    let mut store = self.store();
-                    store.unset(key)?;
-                    stamp(&mut store, &at_key)
-                }
+                "true" | "1" | "on" => Settings::write(&self.shared, |s| {
+                    s.set(key, "true")?;
+                    stamp(s, &at_key)
+                }),
+                "false" | "0" | "off" | "" => Settings::write(&self.shared, |s| {
+                    s.unset(key)?;
+                    stamp(s, &at_key)
+                }),
                 other => bail!("A piece is turned off with true and back on with false, not {other}."),
             };
         }
@@ -845,35 +875,39 @@ impl Setup {
             let off = format!("{INSTRUCTION_OFF}{id}");
             let deleted = format!("{INSTRUCTION_DELETED}{id}");
             let at_key = format!("{INSTRUCTION_AT}{id}");
-            let mut store = self.store();
-            match told::kept(id, words)? {
-                told::Kept::Theirs(kept) => {
-                    store.set(key, &kept)?;
-                    store.unset(&off)?;
-                    store.unset(&deleted)?;
+            let kept = told::kept(id, words)?;
+            return Settings::write(&self.shared, |s| {
+                match kept {
+                    told::Kept::Theirs(kept) => {
+                        s.set(key, &kept)?;
+                        s.unset(&off)?;
+                        s.unset(&deleted)?;
+                    }
+                    told::Kept::Altons => {
+                        s.unset(key)?;
+                        s.unset(&off)?;
+                        s.unset(&deleted)?;
+                    }
+                    told::Kept::Off => {
+                        s.unset(key)?;
+                        s.set(&off, "true")?;
+                    }
                 }
-                told::Kept::Altons => {
-                    store.unset(key)?;
-                    store.unset(&off)?;
-                    store.unset(&deleted)?;
-                }
-                told::Kept::Off => {
-                    store.unset(key)?;
-                    store.set(&off, "true")?;
-                }
+                stamp(s, &at_key)
+            });
+        }
+        let own = told::own(words)?;
+        Settings::write(&self.shared, |s| {
+            match own {
+                "" => s.unset(OWN_WORDS)?,
+                own => s.set(OWN_WORDS, own)?,
             }
-            return stamp(&mut store, &at_key);
-        }
-        let mut store = self.store();
-        match told::own(words)? {
-            "" => store.unset(OWN_WORDS)?,
-            own => store.set(OWN_WORDS, own)?,
-        }
-        stamp(&mut store, OWN_WORDS_AT)
+            stamp(s, OWN_WORDS_AT)
+        })
     }
 
     pub(super) fn settings(&self) -> HostSettings {
-        let kept = |key: &str| self.store().setting(key).ok().flatten();
+        let kept = |key: &str| self.setting(key);
         let theirs = self.theirs();
         let probe = self.taking().and_then(|(name, _)| self.probes().get(&name).cloned());
         let system = Self::system_label();
@@ -904,7 +938,7 @@ impl Setup {
         all_agents.extend(self.profile_offers());
         let roles = self.role_offers(&all_agents);
         HostSettings {
-            name: self.shared.name().unwrap_or_default(),
+            name: Settings::host_name(&self.shared).unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
             agents: all_agents,
             updating: self.agents.updating(),
@@ -948,15 +982,15 @@ impl Setup {
     }
 
     pub(super) fn errand_defaults_only(&self) -> bool {
-        self.store().setting(ERRAND_DEFAULTS_ONLY).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+        self.setting(ERRAND_DEFAULTS_ONLY).is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn github(&self) -> bool {
-        github_enabled(&self.store())
+        github_enabled(&self.shared)
     }
 
     pub(super) fn bring_in_new(&self) -> bool {
-        self.store().setting(BRING_IN_NEW).ok().flatten().is_some_and(|v| v == "true")
+        self.setting(BRING_IN_NEW).is_some_and(|v| v == "true")
     }
 
     /// Marks bringing sessions in as begun, unless it is going on already.
@@ -982,15 +1016,15 @@ impl Setup {
     }
 
     pub(super) fn allow_tunnels(&self) -> bool {
-        self.store().setting(ALLOW_TUNNELS).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+        self.setting(ALLOW_TUNNELS).is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn auto_failover(&self) -> bool {
-        self.store().setting(AUTO_FAILOVER).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+        self.setting(AUTO_FAILOVER).is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn failover_order(&self) -> Vec<String> {
-        let Some(raw) = self.store().setting(FAILOVER_ORDER).ok().flatten() else {
+        let Some(raw) = self.setting(FAILOVER_ORDER) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -1034,11 +1068,11 @@ impl Setup {
     }
 
     pub(super) fn guardian(&self) -> bool {
-        self.store().setting(GUARDIAN).ok().flatten().is_some_and(|v| v == "true" || v == "1" || v == "on")
+        self.setting(GUARDIAN).is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
     pub(super) fn keep_awake(&self) -> KeepAwake {
-        self.store().setting(KEEP_AWAKE).ok().flatten().and_then(|v| KeepAwake::parse(&v)).unwrap_or_default()
+        self.setting(KEEP_AWAKE).and_then(|v| KeepAwake::parse(&v)).unwrap_or_default()
     }
 
     /// Re-evaluates whether this host should hold an OS idle-sleep assertion.
@@ -1163,8 +1197,10 @@ impl Setup {
 
     /// Whether the agent told Alton before what it offers to choose and how it signs in.
     fn heard(&self, name: &str) -> bool {
-        let store = self.store();
-        [OFFERS, LOGINS].iter().all(|kept| store.setting(&format!("{kept}{name}")).ok().flatten().is_some())
+        Settings::read(&self.shared, |s| {
+            Ok(s.get(&format!("{OFFERS}{name}"))?.is_some() && s.get(&format!("{LOGINS}{name}"))?.is_some())
+        })
+        .unwrap_or(false)
     }
 
     /// Probes all enabled installed agents (or the specific agent matching `only`) immediately,
@@ -1203,16 +1239,24 @@ impl Setup {
             let folder = host.shared.home().join("probe");
             let _ = tokio::fs::create_dir_all(&folder).await;
             let said = agent::probe(&command, &folder).await;
-            let keep = |key: &str, said: String| drop(host.store().set(&format!("{key}{name}"), &said));
             let probe = match said {
                 Ok(probed) => {
-                    keep(LOGINS, serde_json::to_string(&probed.logins).unwrap_or_default());
-                    if !probed.options.is_empty() {
-                        keep(OFFERS, serde_json::to_string(&probed.options).unwrap_or_default());
-                    }
-                    if !probed.commands.is_empty() {
-                        keep(COMMANDS, serde_json::to_string(&probed.commands).unwrap_or_default());
-                    }
+                    let _ = Settings::write(&host.shared, |s| {
+                        s.set(&format!("{LOGINS}{name}"), &serde_json::to_string(&probed.logins).unwrap_or_default())?;
+                        if !probed.options.is_empty() {
+                            s.set(
+                                &format!("{OFFERS}{name}"),
+                                &serde_json::to_string(&probed.options).unwrap_or_default(),
+                            )?;
+                        }
+                        if !probed.commands.is_empty() {
+                            s.set(
+                                &format!("{COMMANDS}{name}"),
+                                &serde_json::to_string(&probed.commands).unwrap_or_default(),
+                            )?;
+                        }
+                        Ok(())
+                    });
                     if probed.signed_in { Probe::Heard } else { Probe::SignedOut }
                 }
                 Err(why) => Probe::Failed(format!("{why:#}")),
@@ -1226,7 +1270,7 @@ impl Setup {
     /// it runs now, and one through a program of its own.
     fn logins(&self, id: &str) -> Vec<Login> {
         let Some((name, server, prefer_global)) = self.agents.start_with_cli_pref(id) else { return Vec::new() };
-        let kept = self.store().setting(&format!("{LOGINS}{name}")).ok().flatten();
+        let kept = self.setting(&format!("{LOGINS}{name}"));
         let offered: Vec<TerminalLogin> = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
         let run = |login: TerminalLogin| Login {
             way: login.way,
@@ -1289,7 +1333,7 @@ impl Setup {
         let name = self.agents.uninstall(id).await?;
         self.probes().remove(&name);
         if self.choice() == id && self.agents.start(id).is_none() {
-            let _ = self.store().unset(AGENT);
+            let _ = self.unset_setting(AGENT);
         }
         self.tell(Change::Settings);
         if let Some((name, command)) = self.agents.start(id) {
@@ -1333,31 +1377,31 @@ impl Setup {
                 bail!("That note is too long: a computer's note is {MACHINE_NOTE_MAX} characters at most.");
             }
             if clean.is_empty() {
-                self.store().unset(MACHINE_NOTE)?;
+                self.unset_setting(MACHINE_NOTE)?;
             } else {
-                self.store().set(MACHINE_NOTE, &clean)?;
+                self.set_setting(MACHINE_NOTE, &clean)?;
             }
             self.tell(Change::Settings);
             return Ok(());
         }
         if key == GUARDIAN {
             return match value {
-                "true" | "1" | "on" => self.store().set(GUARDIAN, "true"),
-                "false" | "0" | "off" | "" => self.store().unset(GUARDIAN),
+                "true" | "1" | "on" => self.set_setting(GUARDIAN, "true"),
+                "false" | "0" | "off" | "" => self.unset_setting(GUARDIAN),
                 other => bail!("Guardian must be on or off, not {other}."),
             };
         }
         if key == AUTO_FAILOVER {
             return match value {
-                "true" | "1" | "on" => self.store().set(AUTO_FAILOVER, "true"),
-                "false" | "0" | "off" | "" => self.store().unset(AUTO_FAILOVER),
+                "true" | "1" | "on" => self.set_setting(AUTO_FAILOVER, "true"),
+                "false" | "0" | "off" | "" => self.unset_setting(AUTO_FAILOVER),
                 other => bail!("Auto failover must be on or off, not {other}."),
             };
         }
         if key == GITHUB {
             match value {
-                "true" | "1" | "on" => self.store().unset(GITHUB)?,
-                "false" | "0" | "off" | "" => self.store().set(GITHUB, "false")?,
+                "true" | "1" | "on" => self.unset_setting(GITHUB)?,
+                "false" | "0" | "off" | "" => self.set_setting(GITHUB, "false")?,
                 other => bail!("GitHub integration must be on or off, not {other}."),
             }
             self.tell(Change::Settings);
@@ -1374,16 +1418,16 @@ impl Setup {
                 }
             }
             return if ids.is_empty() {
-                self.store().unset(FAILOVER_ORDER)
+                self.unset_setting(FAILOVER_ORDER)
             } else {
-                self.store().set(FAILOVER_ORDER, &ids.join(","))
+                self.set_setting(FAILOVER_ORDER, &ids.join(","))
             };
         }
         if key == KEEP_AWAKE {
             let Some(mode) = KeepAwake::parse(value) else {
                 bail!("Keep awake must be off, while_busy, or always, not {value}.");
             };
-            self.store().set(KEEP_AWAKE, mode.as_str())?;
+            self.set_setting(KEEP_AWAKE, mode.as_str())?;
             self.sync_wake();
             self.tell(Change::Settings);
             return Ok(());
@@ -1393,12 +1437,15 @@ impl Setup {
                 bail!("This host does not know an agent called {id}.");
             }
             if value == "true" || value == "1" {
-                self.store().set(key, "true")?;
-                if self.choice() == id {
-                    let _ = self.store().unset(AGENT);
-                }
+                Settings::write(&self.shared, |s| {
+                    s.set(key, "true")?;
+                    if s.get(AGENT)?.as_deref() == Some(id) {
+                        s.unset(AGENT)?;
+                    }
+                    Ok(())
+                })?;
             } else {
-                self.store().unset(key)?;
+                self.unset_setting(key)?;
             }
             return Ok(());
         }
@@ -1413,9 +1460,9 @@ impl Setup {
                 bail!("Install source must be auto, global, managed, or custom, not {value}.");
             };
             if source.is_auto() {
-                self.store().unset(key)?;
+                self.unset_setting(key)?;
             } else {
-                self.store().set(key, source.as_str())?;
+                self.set_setting(key, source.as_str())?;
             }
             self.sync_agent_prefs();
             self.agents.clear_runtime_state(Some(id));
@@ -1430,9 +1477,9 @@ impl Setup {
                 bail!("This host does not know an agent called {id}.");
             }
             if value.is_empty() {
-                self.store().unset(key)?;
+                self.unset_setting(key)?;
             } else {
-                self.store().set(key, value)?;
+                self.set_setting(key, value)?;
             }
             self.sync_agent_prefs();
             self.agents.clear_runtime_state(Some(id));
@@ -1443,23 +1490,23 @@ impl Setup {
             return Ok(());
         }
         match key {
-            NAME if value.is_empty() => self.store().unset(NAME),
+            NAME if value.is_empty() => self.unset_setting(NAME),
             NAME if value.chars().count() > HOST_NAME => {
                 bail!("That name is too long: a computer's name is {HOST_NAME} characters at most.")
             }
-            NAME => self.store().set(NAME, value),
+            NAME => self.set_setting(NAME, value),
             AGENT => {
                 let known = value == AGENT_AUTO || value == AGENT_CUSTOM;
                 if !known && !self.agents.knows(value) && self.profile(value).is_none() {
                     bail!("This host does not know an agent called {value}.")
                 }
-                self.store().set(AGENT, value)
+                self.set_setting(AGENT, value)
             }
-            COMMAND => self.store().set(COMMAND, value),
+            COMMAND => self.set_setting(COMMAND, value),
             PREFER_GLOBAL_AGENTS => {
                 match value {
-                    "true" | "1" | "on" => self.store().unset(PREFER_GLOBAL_AGENTS)?,
-                    "false" | "0" | "off" | "" => self.store().set(PREFER_GLOBAL_AGENTS, "false")?,
+                    "true" | "1" | "on" => self.unset_setting(PREFER_GLOBAL_AGENTS)?,
+                    "false" | "0" | "off" | "" => self.set_setting(PREFER_GLOBAL_AGENTS, "false")?,
                     other => bail!("Install priority must be on or off, not {other}."),
                 }
                 self.sync_agent_prefs();
@@ -1470,8 +1517,8 @@ impl Setup {
             }
             ALLOW_TUNNELS => {
                 match value {
-                    "true" | "1" | "on" => self.store().set(ALLOW_TUNNELS, "true")?,
-                    "false" | "0" | "off" | "" => self.store().unset(ALLOW_TUNNELS)?,
+                    "true" | "1" | "on" => self.set_setting(ALLOW_TUNNELS, "true")?,
+                    "false" | "0" | "off" | "" => self.unset_setting(ALLOW_TUNNELS)?,
                     other => bail!("Allow tunnels must be on or off, not {other}."),
                 }
                 self.tell(Change::Settings);
@@ -1499,16 +1546,16 @@ impl Setup {
             }
             ERRAND_DEFAULTS_ONLY => {
                 match value {
-                    "true" | "1" | "on" => self.store().set(ERRAND_DEFAULTS_ONLY, "true")?,
-                    "false" | "0" | "off" | "" => self.store().unset(ERRAND_DEFAULTS_ONLY)?,
+                    "true" | "1" | "on" => self.set_setting(ERRAND_DEFAULTS_ONLY, "true")?,
+                    "false" | "0" | "off" | "" => self.unset_setting(ERRAND_DEFAULTS_ONLY)?,
                     other => bail!("Agent model guardrail must be on or off, not {other}."),
                 }
                 self.tell(Change::Settings);
                 Ok(())
             }
             BRING_IN_NEW => match value {
-                "true" | "1" | "on" => self.store().set(BRING_IN_NEW, "true"),
-                "false" | "0" | "off" | "" => self.store().unset(BRING_IN_NEW),
+                "true" | "1" | "on" => self.set_setting(BRING_IN_NEW, "true"),
+                "false" | "0" | "off" | "" => self.unset_setting(BRING_IN_NEW),
                 other => bail!("Bringing in new sessions must be on or off, not {other}."),
             },
             _ => bail!("This host has no setting called {key}. It may need updating."),
@@ -1528,7 +1575,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let shared = Shared::open(&home).unwrap();
-        shared.store().set(AGENT, "quill-acp").unwrap();
+        Settings::write(&shared, |s| s.set(AGENT, "quill-acp")).unwrap();
         let pairing = Pairing::new(shared.clone());
         let agents = Agents::open(&home, Vec::new());
         let terminals = Arc::new(Terminals::default());

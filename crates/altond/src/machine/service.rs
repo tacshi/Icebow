@@ -16,6 +16,7 @@ const LOG: &str = "host.log";
 const PID: &str = "altond.pid";
 /// macOS launchd defaults to a 256-FD soft limit; raise it so concurrent sessions and git
 /// subprocesses do not hit `EMFILE`.
+#[cfg(unix)]
 const OPEN_FILES: u64 = 4096;
 
 /// Raises the process soft open-file limit to at least `OPEN_FILES` (capped at the hard limit).

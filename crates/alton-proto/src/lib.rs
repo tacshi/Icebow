@@ -5,9 +5,9 @@ mod errand;
 mod files;
 mod git;
 mod id;
-mod job;
 mod plugin;
 mod preview;
+mod roles;
 mod session;
 mod settings;
 mod terminal;
@@ -15,8 +15,8 @@ mod wire;
 
 pub use canvas::{
     CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
-    CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html, canvas_js_json,
-    default_canvas_theme, merge_json_state, prepare_canvas_html, valid_canvas_slug,
+    CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html, merge_json_state,
+    prepare_canvas_html, valid_canvas_slug,
 };
 pub use control::{
     Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
@@ -26,7 +26,10 @@ pub use device::{
     Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,
     SimulatorId, SimulatorPicture, Spot, System, Touch,
 };
-pub use errand::{Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, RemoteJob, THIS_COMPUTER};
+pub use errand::{
+    Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobId, JobShell, JobState, JobStatus,
+    JobSummary, JobSync, RemoteJob, THIS_COMPUTER,
+};
 pub use files::{
     FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
@@ -36,7 +39,6 @@ pub use git::{
     PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
-pub use job::{JobId, JobShell, JobState, JobStatus, JobSummary, JobSync};
 pub use plugin::{
     MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
     PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink, PluginOpenerSpec,
@@ -45,8 +47,12 @@ pub use plugin::{
     valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use preview::{
-    MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, is_loopback_preview_url, normalize_loopback_url,
-    parse_loopback_http_url,
+    MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url, parse_loopback_http_url,
+};
+pub use roles::{
+    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
+    RoleHookMode, RoleOffer, RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SyncedPiece, SyncedText,
+    built_in_role_templates, valid_role_handle,
 };
 pub use session::notice;
 pub use session::{
@@ -58,11 +64,9 @@ pub use session::{
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
     Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice,
-    ProxyMode, ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, RoleAccess, RoleAgentChoice,
-    RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode, RoleOffer,
-    RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SignIn, SyncedPiece, SyncedText, TailscaleStatus,
-    active_option_name, built_in_role_templates, default_model_name, is_effort_option, is_model_option,
-    match_option_choice, optional_role_templates, resolve_option_display_name, valid_role_handle,
+    ProxyMode, ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn, TailscaleStatus,
+    active_option_name, default_model_name, is_effort_option, is_model_option, match_option_choice,
+    resolve_option_display_name,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{Bytes, FrameError, Hello, MAX_FRAME, Reader, agree, encode, try_encode};

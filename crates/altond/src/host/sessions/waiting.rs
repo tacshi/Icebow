@@ -148,7 +148,7 @@ impl Sessions {
 
     /// Keeps what the session waits on, or that it waits no more, and says so.
     pub(super) fn keep_paused(&self, session: &SessionId, paused: Option<&Paused>) -> Result<()> {
-        let event = crate::store::roles::set_paused(&mut self.store(), session, paused)?;
+        let event = self.store().set_paused(session, paused)?;
         self.tell(Change::Shell(event));
         Ok(())
     }

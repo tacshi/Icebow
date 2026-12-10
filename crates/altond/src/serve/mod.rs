@@ -1,0 +1,992 @@
+use std::{collections::HashMap, sync::Arc};
+
+use alton_link::{Hears, LocalDoor, Says};
+use alton_proto::{
+    Answer, Bytes, Call, DeviceId, Event, Frame, Hello, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
+};
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{
+        broadcast::{self, error::RecvError},
+        mpsc,
+    },
+    task::JoinHandle,
+};
+
+use crate::{
+    errand::{self, Asked, AskedJob, Errands},
+    host::{Change, Host, Screen},
+    machine::terminals::{Out, Terminals},
+    machine::{
+        permissions,
+        screen::{self, Act, Input as ScreenInput},
+    },
+    projects,
+};
+
+mod link;
+mod permit;
+
+pub(crate) use link::listen;
+
+const SENT_AT_ONCE: usize = 256 * 1024;
+const OUTPUT_QUEUE: usize = 32;
+
+fn with_screen_feature(mut hello: Hello, shows: bool) -> Hello {
+    if shows && !hello.features.iter().any(|known| known == "screen") {
+        hello.features.push("screen".into());
+    }
+    hello
+}
+
+fn accepts_event_parts(hello: &Hello) -> bool {
+    hello.features.iter().any(|known| known == "event_parts")
+}
+
+fn accepts_response_parts(hello: &Hello) -> bool {
+    hello.features.iter().any(|known| known == "response_parts")
+}
+
+fn screen_input(call: &Call) -> Option<ScreenInput> {
+    match call {
+        Call::Click { display, x, y } => Some(ScreenInput::Click { display: *display, x: *x, y: *y }),
+        Call::Type { text } => Some(ScreenInput::Type(text.clone())),
+        Call::Press { key } => Some(ScreenInput::Press(*key)),
+        _ => None,
+    }
+}
+
+struct Following {
+    output: mpsc::Sender<Frame>,
+    heard: mpsc::Receiver<Frame>,
+    tasks: HashMap<TerminalId, JoinHandle<()>>,
+}
+
+impl Default for Following {
+    fn default() -> Self {
+        let (output, heard) = mpsc::channel(OUTPUT_QUEUE);
+        Self { output, heard, tasks: HashMap::new() }
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.tasks.values().for_each(JoinHandle::abort);
+    }
+}
+
+impl Following {
+    /// Follows terminal `id` for the connection from `device` (`None`: this computer's own screen):
+    /// its output, and what its programs copy for that device.
+    fn follow(&mut self, terminals: Arc<Terminals>, id: TerminalId, device: Option<DeviceId>) -> Result<()> {
+        let mut watch = terminals.watch(&id)?;
+        let output = self.output.clone();
+        let task = tokio::spawn({
+            let id = id.clone();
+            async move {
+                let frame = |data, fresh| Frame::Output { terminal: id.clone(), data: Bytes(data), fresh };
+                if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
+                    return;
+                }
+                let mut held = None;
+                loop {
+                    let heard = match held.take() {
+                        Some(out) => Ok(out),
+                        None => watch.heard.recv().await,
+                    };
+                    let mut data = match heard {
+                        Ok(Out::Data(data)) => data.to_vec(),
+                        Ok(Out::Copied { text, to }) => {
+                            let copied = Frame::Copied { terminal: id.clone(), text: text.to_string() };
+                            if to == device && output.send(copied).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        Ok(Out::Ended) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let Ok(again) = terminals.watch(&id) else { return };
+                            watch = again;
+                            if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    };
+                    while data.len() < SENT_AT_ONCE {
+                        match watch.heard.try_recv() {
+                            Ok(Out::Data(more)) => data.extend_from_slice(&more),
+                            Ok(other) => {
+                                held = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    match output.try_send(frame(data, false)) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            let Ok(again) = terminals.watch(&id) else { return };
+                            watch = again;
+                            if output.send(frame(std::mem::take(&mut watch.replay), true)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    }
+                }
+            }
+        });
+        if let Some(before) = self.tasks.insert(id, task) {
+            before.abort();
+        }
+        Ok(())
+    }
+
+    async fn next(&mut self) -> Option<Frame> {
+        self.heard.recv().await
+    }
+
+    fn stop(&mut self, id: &TerminalId) {
+        if let Some(task) = self.tasks.remove(id) {
+            task.abort();
+        }
+    }
+
+    fn forget_closed(&mut self, open: &[Shell]) {
+        self.tasks.retain(|id, task| {
+            let kept = open.iter().any(|shell| &shell.id == id);
+            if !kept {
+                task.abort();
+            }
+            kept
+        });
+    }
+}
+
+pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Terminals>) -> Result<()> {
+    let errands = Arc::new(Errands::default());
+    door.answer(move |read, write, peer_pid| {
+        let plugin_peer = peer_pid.is_some_and(|pid| host.is_plugin_peer_pid(pid));
+        if plugin_peer {
+            return;
+        }
+        let own = Connection {
+            host: host.clone(),
+            terminals: terminals.clone(),
+            read,
+            write,
+            device: None,
+            peer_pid,
+            plugin_peer,
+            errands: if plugin_peer { None } else { Some(errands.clone()) },
+            reader: Reader::default(),
+            event_parts: false,
+            response_parts: false,
+            shell: None,
+            ui_registered: false,
+            preview_open: false,
+            watching: HashMap::new(),
+            following: Following::default(),
+        };
+        tokio::spawn(async move { drop(own.run().await) });
+    })
+    .await
+}
+
+pub(crate) async fn serve(
+    host: Arc<Host>,
+    terminals: Arc<Terminals>,
+    read: Hears,
+    write: Says,
+    device: DeviceId,
+) -> Result<()> {
+    let connection = Connection {
+        host,
+        terminals,
+        read,
+        write,
+        device: Some(device),
+        peer_pid: None,
+        plugin_peer: false,
+        errands: None,
+        reader: Reader::default(),
+        event_parts: false,
+        response_parts: false,
+        shell: None,
+        ui_registered: false,
+        preview_open: false,
+        watching: HashMap::new(),
+        following: Following::default(),
+    };
+    connection.run().await
+}
+
+struct Present<'a>(&'a Host, &'a DeviceId);
+
+impl Drop for Present<'_> {
+    fn drop(&mut self) {
+        self.0.present(self.1, false);
+    }
+}
+
+enum Incoming {
+    Hello(Hello),
+    Asked { id: u64, call: Box<Call> },
+    Other,
+    Unknown(Value),
+    Closed,
+}
+
+struct Connection {
+    host: Arc<Host>,
+    terminals: Arc<Terminals>,
+    read: Hears,
+    write: Says,
+    device: Option<DeviceId>,
+    peer_pid: Option<u32>,
+    plugin_peer: bool,
+    errands: Option<Arc<Errands>>,
+    reader: Reader,
+    event_parts: bool,
+    response_parts: bool,
+    shell: Option<Seq>,
+    ui_registered: bool,
+    preview_open: bool,
+    watching: HashMap<SessionId, Seq>,
+    following: Following,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.ui_registered {
+            self.host.preview_ui_disconnected();
+        }
+        self.host.set_preview_open(&mut self.preview_open, false);
+    }
+}
+
+impl Connection {
+    async fn send(&mut self, frame: &Frame) -> Result<()> {
+        let mut wire = vec![0; 4];
+        serde_json::to_writer(&mut wire, frame)?;
+        let length = wire.len() - 4;
+        if length <= alton_proto::MAX_FRAME {
+            wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
+            self.write.write_all(&wire).await?;
+            return Ok(());
+        }
+        match frame {
+            Frame::Event(_) => {}
+            Frame::Res { .. } if self.response_parts && length <= 64 * 1024 * 1024 => {}
+            Frame::Res { id, .. } => {
+                let refused =
+                    Frame::Res { id: *id, answer: Answer::Error("This response is too large to send.".into()) };
+                self.write.write_all(&encode(&serde_json::to_value(refused)?)).await?;
+                return Ok(());
+            }
+            Frame::Item { session, seq, at, .. } => {
+                let fallback = Frame::Item {
+                    session: session.clone(),
+                    seq: *seq,
+                    at: *at,
+                    item: alton_proto::Item::Step {
+                        text: "An item in this session was too large to send.".into(),
+                        moment: true,
+                        detail: None,
+                    },
+                };
+                self.write.write_all(&encode(&serde_json::to_value(fallback)?)).await?;
+                return Ok(());
+            }
+            _ => bail!("This response exceeds the protocol frame limit."),
+        }
+        if matches!(frame, Frame::Event(_)) && !self.event_parts {
+            let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
+            self.write.write_all(&encode(&serde_json::to_value(bye)?)).await?;
+            bail!("The client cannot receive a paged event.")
+        }
+        let mut rest = std::str::from_utf8(&wire[4..])?;
+        while !rest.is_empty() {
+            // The serialized JSON has no literal control bytes. Quoting it can at most double its length.
+            let end = rest.floor_char_boundary((alton_proto::MAX_FRAME / 3).min(rest.len()));
+            let (text, remaining) = rest.split_at(end);
+            let last = remaining.is_empty();
+            let text = text.to_owned();
+            let part = if matches!(frame, Frame::Res { .. }) {
+                Frame::ResponsePart { text, last }
+            } else {
+                Frame::EventPart { text, last }
+            };
+            self.write.write_all(&encode(&serde_json::to_value(part)?)).await?;
+            rest = remaining;
+        }
+        Ok(())
+    }
+
+    async fn next(read: &mut Hears, reader: &mut Reader) -> Result<Incoming> {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(value) = reader.next_frame()? {
+                return Ok(match serde_json::from_value(value.clone()) {
+                    Ok(Frame::Hello(hello)) => Incoming::Hello(hello),
+                    Ok(Frame::Req { id, call }) => Incoming::Asked { id, call: Box::new(call) },
+                    Ok(_) => Incoming::Other,
+                    Err(_) => Incoming::Unknown(value),
+                });
+            }
+            let n = read.read(&mut chunk).await?;
+            if n == 0 {
+                return Ok(Incoming::Closed);
+            }
+            reader.feed(&chunk[..n]);
+        }
+    }
+
+    async fn run(mut self) -> Result<()> {
+        let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
+        let ours = with_screen_feature(
+            Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) },
+            screen::shown(),
+        )
+        .running_jobs(true);
+        let hello_wait =
+            tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
+                .await
+                .map_err(|_| anyhow::anyhow!("timed out waiting for client hello"))??;
+        let Incoming::Hello(theirs) = hello_wait else {
+            return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
+        };
+        self.send(&Frame::Hello(ours.clone())).await?;
+        if agree(&ours, &theirs).is_none() {
+            let reason = "This app and this host speak different versions of Alton. Update the older one.";
+            return self.send(&Frame::Bye { reason: reason.into() }).await;
+        }
+        self.event_parts = accepts_event_parts(&theirs);
+        self.response_parts = accepts_response_parts(&theirs);
+        let mut changes = self.host.listen();
+        let mut listing = self.terminals.listen();
+        let (host, device) = (self.host.clone(), self.device.clone());
+        let _present = device.as_ref().map(|device| {
+            host.present(device, true);
+            Present(&host, device)
+        });
+        if device.is_some() {
+            self.send(&Frame::Asking { asking: host.asking() }).await?;
+        }
+        self.send(&Frame::Activity(host.activity())).await?;
+        self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
+        let (tell, mut told) = tokio::sync::oneshot::channel();
+        let mut telling = false;
+        let mut reach_watch = if device.is_some() { host.watch_reach() } else { None };
+        let mut last_sent_reach: Option<Vec<String>> = None;
+        if device.is_some()
+            && let Some(whereabouts) = host.whereabouts()
+        {
+            telling = true;
+            tokio::spawn(async move {
+                if let Some(reach) = whereabouts.await {
+                    let _ = tell.send(reach);
+                }
+            });
+        }
+        let mut in_flight: tokio::task::JoinSet<(u64, Result<Value>)> = tokio::task::JoinSet::new();
+        let mut in_flight_ids: std::collections::HashMap<tokio::task::Id, u64> = std::collections::HashMap::new();
+        const MAX_IN_FLIGHT: usize = 64;
+        let mut listing_open = true;
+        loop {
+            tokio::select! {
+                reach = &mut told, if telling => {
+                    telling = false;
+                    if let Ok(reach) = reach
+                        && !reach.is_empty()
+                        && last_sent_reach.as_ref() != Some(&reach)
+                    {
+                        last_sent_reach = Some(reach.clone());
+                        self.send(&Frame::Reach { reach }).await?;
+                    }
+                }
+                changed = async {
+                    match reach_watch.as_mut() {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if reach_watch.is_some() => {
+                    match changed {
+                        Ok(()) => {
+                            let reach = reach_watch.as_ref().map(|rx| rx.borrow().clone()).unwrap_or_default();
+                            if !reach.is_empty() && last_sent_reach.as_ref() != Some(&reach) {
+                                last_sent_reach = Some(reach.clone());
+                                self.send(&Frame::Reach { reach }).await?;
+                            }
+                        }
+                        Err(_) => {
+                            reach_watch = None;
+                        }
+                    }
+                }
+                answered = in_flight.join_next(), if !in_flight.is_empty() => {
+                    match answered {
+                        Some(Ok((id, answered))) => {
+                            in_flight_ids.retain(|_, req_id| *req_id != id);
+                            let answer = match answered {
+                                Ok(value) => Answer::Ok(value),
+                                Err(why) => Answer::Error(why.to_string()),
+                            };
+                            self.send(&Frame::Res { id, answer }).await?;
+                        }
+                        Some(Err(err)) => {
+                            if let Some(id) = in_flight_ids.remove(&err.id()) {
+                                let answer = Answer::Error("The host stopped while handling that request.".into());
+                                self.send(&Frame::Res { id, answer }).await?;
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                incoming = Self::next(&mut self.read, &mut self.reader) => match incoming? {
+                    Incoming::Closed => return Ok(()),
+                    Incoming::Asked { id, call } => {
+                        self.check_access()?;
+                        if self.spawns(&call) {
+                            if in_flight.len() >= MAX_IN_FLIGHT {
+                                let answer = Answer::Error("Too many requests in flight; try again shortly.".into());
+                                self.send(&Frame::Res { id, answer }).await?;
+                            } else if let Some(input) = screen_input(&call) {
+                                // Enqueue screen input synchronously before reading the next frame
+                                // so back-to-back calls (e.g. Type then Press(Return)) never race.
+                                let screen = self.screen();
+                                if screen == Screen::Own {
+                                    let answer = Answer::Error(
+                                        "A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself."
+                                            .into(),
+                                    );
+                                    self.send(&Frame::Res { id, answer }).await?;
+                                } else {
+                                    self.host.note_screen(self.device.as_ref());
+                                    let done = screen::enqueue_input(input);
+                                    let handle = in_flight.spawn(async move {
+                                        let outcome = match done.await {
+                                            Ok(Ok(())) => Ok(Value::Null),
+                                            Ok(Err(why)) => Err(why),
+                                            Err(_) => Err(anyhow::anyhow!("Screen input worker stopped.")),
+                                        };
+                                        (id, outcome)
+                                    });
+                                    in_flight_ids.insert(handle.id(), id);
+                                }
+                            } else {
+                                let (host, device, errands, screen) =
+                                    (self.host.clone(), self.device.clone(), self.errands.clone(), self.screen());
+                                let handle = in_flight.spawn(async move {
+                                    (id, Self::answer_async(host, device, errands, screen, *call).await)
+                                });
+                                in_flight_ids.insert(handle.id(), id);
+                            }
+                        } else {
+                            let answer = match self.answer(*call).await {
+                                Ok(value) => Answer::Ok(value),
+                                Err(why) => Answer::Error(why.to_string()),
+                            };
+                            self.send(&Frame::Res { id, answer }).await?;
+                        }
+                    }
+                    Incoming::Unknown(value) => {
+                        if let (Some("req"), Some(id)) = (value["frame"].as_str(), value["id"].as_u64()) {
+                            let answer = Answer::Error("This host does not know that request. It may need updating.".into());
+                            self.send(&Frame::Res { id, answer }).await?;
+                        }
+                    }
+                    Incoming::Hello(_) | Incoming::Other => {}
+                },
+                output = self.following.next() => {
+                    if let Some(output) = output {
+                        self.send(&output).await?;
+                    }
+                }
+                listed = listing.recv(), if listing_open => match listed {
+                    Ok(terminals) => self.listed(terminals).await?,
+                    Err(RecvError::Lagged(_)) => self.listed(self.terminals.list()).await?,
+                    Err(RecvError::Closed) => listing_open = false,
+                },
+                change = changes.recv() => match change {
+                    Ok(change) => self.pass_on(change).await?,
+                    Err(RecvError::Lagged(_)) => self.catch_up().await?,
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+            }
+        }
+    }
+
+    fn is_plugin_peer(&self) -> bool {
+        self.plugin_peer || self.peer_pid.is_some_and(|pid| self.host.is_plugin_peer_pid(pid))
+    }
+
+    fn check_access(&self) -> Result<()> {
+        if self.is_plugin_peer() {
+            bail!("Plugin subprocesses cannot access the host control socket.")
+        }
+        if self.device.as_ref().is_some_and(|device| !self.host.trusts(device)) {
+            bail!("This device was removed from the host.")
+        }
+        Ok(())
+    }
+
+    fn spawns(&self, call: &Call) -> bool {
+        Self::call_spawns(call)
+    }
+
+    fn call_spawns(call: &Call) -> bool {
+        matches!(
+            call,
+            Call::Need { .. }
+                | Call::Permissions {}
+                | Call::Allow { .. }
+                | Call::Errand { .. }
+                | Call::Survey { .. }
+                | Call::ListAgents { .. }
+                | Call::AwaitErrand { .. }
+                | Call::RunOnComputer { .. }
+                | Call::AwaitRemoteJob { .. }
+                | Call::StopRemoteJob { .. }
+                | Call::Claim { .. }
+                | Call::Look { .. }
+                | Call::Click { .. }
+                | Call::Type { .. }
+                | Call::Press { .. }
+                | Call::Send(_)
+                | Call::Branches { .. }
+                | Call::OpenPr { .. }
+                | Call::InvokeRole(_)
+                | Call::ProbeAgents {}
+                | Call::Kept { .. }
+                | Call::Find { .. }
+                | Call::Fork { .. }
+                | Call::Rewind { .. }
+                | Call::Compact { .. }
+                | Call::Invite {}
+                | Call::Reach {}
+                | Call::Introduce { .. }
+                | Call::LookAtSimulator { .. }
+                | Call::TouchSimulator { .. }
+                | Call::Folders { .. }
+                | Call::OpenIn { .. }
+                | Call::OpenFile { .. }
+                | Call::ReadFile { .. }
+                | Call::Patch { .. }
+                | Call::StartJob { .. }
+                | Call::JobStatus { .. }
+                | Call::StopJob { .. }
+                | Call::Attach { .. }
+                | Call::GitHubList { .. }
+                | Call::GitHubDetail { .. }
+                | Call::GitHubLink { .. }
+                | Call::GitHubMerge { .. }
+                | Call::GitHubDeleteBranch { .. }
+                | Call::GitHubRevert { .. }
+                | Call::GitHubComment { .. }
+                | Call::GitHubCheckLog { .. }
+                | Call::GitHubPullFiles { .. }
+                | Call::GitHubReview { .. }
+                | Call::GitHubCiLogs { .. }
+                | Call::GitHubRequestApproval { .. }
+                | Call::StartDevServer { .. }
+                | Call::ConfigureRole { .. }
+                | Call::ProposePlugin { .. }
+                | Call::AddPlugin { .. }
+                | Call::AddMcpPlugin { .. }
+                | Call::RemovePlugin { .. }
+                | Call::ReloadPlugin { .. }
+                | Call::SetPluginEnabled { .. }
+                | Call::SetPluginConfig { .. }
+                | Call::QueryPluginSource { .. }
+                | Call::PluginCardAction { .. }
+                | Call::PluginCall { .. }
+                | Call::PluginToolCall { .. }
+                | Call::CanvasShare { .. }
+                | Call::PreviewCommand { .. }
+                | Call::UninstallAgent { .. }
+                | Call::SignOutAgent { .. }
+                | Call::UseResetTicket { .. }
+        )
+    }
+
+    async fn answer_async(
+        host: Arc<Host>,
+        device: Option<DeviceId>,
+        errands: Option<Arc<Errands>>,
+        screen: Screen,
+        call: Call,
+    ) -> Result<Value> {
+        let errands_only = || match &errands {
+            Some(errands) => Ok(errands.clone()),
+            None => bail!("An agent passes work to another session from the machine its host is on."),
+        };
+        let on_screen = |act: Act| async move {
+            if screen == Screen::Own {
+                bail!("A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.")
+            }
+            Ok(screen::act(act).await?.map_or(Value::Null, |picture| json!({ "picture": picture })))
+        };
+        match call {
+            Call::Need { session, permission, why, wait } => {
+                errands_only()?;
+                Ok(json!({ "told": permit::need(&host, &session, &permission, &why, wait).await? }))
+            }
+            Call::Permissions {} => Ok(json!({ "permissions": permissions::stand(host.program()).await })),
+            Call::Allow { permission } => {
+                if screen == Screen::Elsewhere {
+                    bail!("What the system allows is asked for on the host's own screen.")
+                }
+                permissions::ask(permission).await?;
+                Ok(json!({ "permissions": permissions::stand(host.program()).await }))
+            }
+            Call::Errand { session, computer, text, to, folders, agent, model, effort, chosen, wait } => {
+                let errands = errands_only()?;
+                host.reject_if_read_only_role(&session, "start_session")?;
+                let asked = Asked { computer, to, folders, agent, model, effort, chosen, text };
+                let errand = errands.ask(&host, &session, asked)?;
+                Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
+            }
+            Call::Survey { computer } => {
+                errands_only()?;
+                Ok(json!({ "computers": errand::survey(&host, computer.as_deref()).await? }))
+            }
+            Call::ListAgents { computer, agent, refresh } => {
+                errands_only()?;
+                Ok(errand::list_agents(&host, &computer, agent.as_deref(), refresh).await?)
+            }
+            Call::AwaitErrand { errand, wait } => {
+                Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
+            }
+            Call::RunOnComputer { session, computer, command, folder, shell, sync, artifacts, timeout_secs, wait } => {
+                let errands = errands_only()?;
+                host.reject_if_read_only_role(&session, "run_on_computer")?;
+                let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
+                let job = errands.ask_job(&host, &session, asked)?;
+                Ok(json!({ "remote_job": errands.job_standing(&job, wait, Some(&session)).await? }))
+            }
+            Call::AwaitRemoteJob { job, wait, session } => {
+                Ok(json!({ "remote_job": errands_only()?.job_standing(&job, wait, session.as_ref()).await? }))
+            }
+            Call::StopRemoteJob { job, session } => {
+                if let Some(ref s) = session {
+                    host.reject_if_read_only_role(s, "remote_job")?;
+                }
+                Ok(json!({ "remote_job": errands_only()?.stop_job(&job, session.as_ref()).await? }))
+            }
+            Call::Claim { session, what, why, wait } => {
+                let asking = errands_only()?.asking(&session);
+                Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
+            }
+            Call::Look { display, view, width } => {
+                if screen != Screen::Own {
+                    host.note_screen(device.as_ref());
+                }
+                on_screen(Act::Look { display, view, width }).await
+            }
+            call @ Call::PreviewCommand { .. } => {
+                errands_only()?;
+                host.answer_on(call, device.as_ref(), screen).await
+            }
+            call => host.answer_on(call, device.as_ref(), screen).await,
+        }
+    }
+
+    async fn answer(&mut self, call: Call) -> Result<Value> {
+        match call {
+            Call::Subscribe { cursor } => {
+                let snapshot = self.host.snapshot()?;
+                let seq = snapshot.seq();
+                self.shell = Some(seq);
+                if !self.ui_registered {
+                    self.ui_registered = true;
+                    self.host.preview_ui_connected();
+                }
+                if cursor != Some(seq) {
+                    self.send(&Frame::Event(snapshot)).await?;
+                }
+                self.host.in_front();
+                Ok(json!({ "seq": seq }))
+            }
+            Call::PreviewStatus { open, .. } => {
+                self.host.set_preview_open(&mut self.preview_open, open);
+                Ok(Value::Null)
+            }
+            Call::Watch { session, cursor } => {
+                self.host.look_handed(&session);
+                let last = self.replay(&session, cursor).await?;
+                self.send(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }).await?;
+                if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
+                    for canvas in canvases {
+                        self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
+                    }
+                }
+                if self.watching.len() >= 128
+                    && !self.watching.contains_key(&session)
+                    && let Some(evict) = self.watching.keys().next().cloned()
+                {
+                    self.watching.remove(&evict);
+                }
+                self.watching.insert(session, last);
+                Ok(json!({ "seq": last }))
+            }
+            call @ (Call::Draw { .. }
+            | Call::Busy { .. }
+            | Call::CanvasOpen { .. }
+            | Call::CanvasUpdate { .. }
+            | Call::CanvasRead { .. }) => {
+                self.errands()?;
+                self.host.answer_on(call, self.device.as_ref(), self.screen()).await
+            }
+            Call::ReleaseClaim { session, what } => {
+                self.errands()?;
+                Ok(json!({ "told": self.host.release_claim(&session, what.as_deref())? }))
+            }
+            Call::Terminals {} => Ok(json!({ "terminals": self.terminals.list() })),
+            Call::ReadTerminal { session, terminal, tail_lines } => {
+                if let Some(ref s) = session {
+                    self.host.reject_if_read_only_role(s, "read_terminal")?;
+                }
+                let told = self.terminals.read(session.as_ref(), terminal.as_ref(), tail_lines)?;
+                Ok(json!({ "told": told }))
+            }
+            Call::OpenTerminal { session, projects, size, tag } => {
+                let folder = self.host.shell_folder(session.as_ref(), &projects)?;
+                let terminals = self.terminals.clone();
+                let opened = tokio::task::spawn_blocking(move || terminals.open(&folder, session, size)).await??;
+                self.opened(&opened)?;
+                Ok(json!({ "terminal": opened, "tag": tag }))
+            }
+            Call::Run { session, command, size, tag } => {
+                let opened = self.host.run(&session, &command, size, self.screen()).await?;
+                self.opened(&opened)?;
+                Ok(json!({ "terminal": opened, "tag": tag }))
+            }
+            Call::SignIn { agent, way, size, tag } => {
+                let opened = self.host.sign_in(&agent, &way, size).await?;
+                self.opened(&opened)?;
+                Ok(json!({ "terminal": opened, "tag": tag }))
+            }
+            Call::AttachTerminal { terminal } => {
+                self.follow(terminal)?;
+                Ok(Value::Null)
+            }
+            Call::DetachTerminal { terminal } => {
+                self.following.stop(&terminal);
+                Ok(Value::Null)
+            }
+            Call::Input { terminal, data } => {
+                self.terminals.input(&terminal, &data.0, self.device.as_ref()).map(|()| Value::Null)
+            }
+            Call::Resize { terminal, size } => self.terminals.resize(&terminal, size).map(|()| Value::Null),
+            Call::CloseTerminal { terminal } => {
+                self.following.stop(&terminal);
+                self.terminals.close(&terminal).map(|()| Value::Null)
+            }
+            call => self.host.answer_on(call, self.device.as_ref(), self.screen()).await,
+        }
+    }
+
+    /// Follows terminal `id`: its output, and what its programs copy for this connection's device.
+    fn follow(&mut self, id: TerminalId) -> Result<()> {
+        self.following.follow(self.terminals.clone(), id, self.device.clone())
+    }
+
+    /// A terminal this connection opened: what its programs copy comes here until someone types
+    /// into it, and it is followed.
+    fn opened(&mut self, shell: &Shell) -> Result<()> {
+        self.terminals.opened_from(&shell.id, self.device.as_ref())?;
+        self.follow(shell.id.clone())
+    }
+
+    async fn listed(&mut self, terminals: Vec<Shell>) -> Result<()> {
+        self.following.forget_closed(&terminals);
+        self.send(&Frame::Terminals { terminals }).await
+    }
+
+    fn screen(&self) -> Screen {
+        if self.device.is_some() || self.is_plugin_peer() { Screen::Elsewhere } else { Screen::Own }
+    }
+
+    fn errands(&self) -> Result<Arc<Errands>> {
+        match &self.errands {
+            Some(errands) => Ok(errands.clone()),
+            None => bail!("An agent passes work to another session from the machine its host is on."),
+        }
+    }
+
+    async fn pass_on(&mut self, change: Change) -> Result<()> {
+        match change {
+            Change::Settings => {
+                let settings = self.host.settings_for(self.screen());
+                self.send(&Frame::Settings(Box::new(settings))).await?;
+            }
+            Change::Shell(event) => {
+                if self.shell.is_some_and(|heard| event.seq() > heard) {
+                    self.shell = Some(event.seq());
+                    self.send(&Frame::Event(event)).await?;
+                }
+            }
+            Change::Item { session, timed } => {
+                if let Some(&heard) = self.watching.get(&session) {
+                    if timed.seq == heard.next() {
+                        self.watching.insert(session.clone(), timed.seq);
+                        self.send(&timed.frame(session)).await?;
+                    } else if timed.seq > heard {
+                        let last = self.replay(&session, Some(heard)).await?;
+                        if self.watching.len() >= 128
+                            && !self.watching.contains_key(&session)
+                            && let Some(evict) = self.watching.keys().next().cloned()
+                        {
+                            self.watching.remove(&evict);
+                        }
+                        self.watching.insert(session, last);
+                    }
+                }
+            }
+            Change::Saying { session, text } => {
+                if self.watching.contains_key(&session) {
+                    self.send(&Frame::Saying { session, text }).await?;
+                }
+            }
+            Change::Busy { session, text } => {
+                if self.watching.contains_key(&session) {
+                    self.send(&Frame::Busy { session, text }).await?;
+                }
+            }
+            Change::Asking(asking) => {
+                if self.device.is_some() {
+                    self.send(&Frame::Asking { asking }).await?;
+                }
+            }
+            Change::Activity => {
+                self.send(&Frame::Activity(self.host.activity())).await?;
+            }
+            Change::Simulators => {
+                let simulators = self.host.simulators();
+                self.send(&Frame::Simulators { simulators }).await?;
+            }
+            Change::Canvas(canvas) => {
+                let send = match canvas.scope.session_id() {
+                    Some(session) => self.watching.contains_key(session),
+                    None => true,
+                };
+                if send {
+                    self.send(&Frame::Canvas { canvas }).await?;
+                }
+            }
+            Change::CanvasRemoved { scope, producer, id } => {
+                let send = match scope.session_id() {
+                    Some(session) => self.watching.contains_key(session),
+                    None => true,
+                };
+                if send {
+                    self.send(&Frame::CanvasRemoved { scope, producer, id }).await?;
+                }
+            }
+            Change::PreviewCommand { request_id, session, command } => {
+                if self.shell.is_some() {
+                    self.send(&Frame::PreviewCommand { request_id, session, command }).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn replay(&mut self, session: &SessionId, cursor: Option<Seq>) -> Result<Seq> {
+        let mut last = cursor.unwrap_or(Seq(0));
+        let items = self.host.items_after(session, cursor)?;
+        if !items.is_empty() {
+            self.send(&Frame::Replay { session: session.clone(), finished: false }).await?;
+            for timed in items {
+                last = timed.seq;
+                self.send(&timed.frame(session.clone())).await?;
+            }
+            self.send(&Frame::Replay { session: session.clone(), finished: true }).await?;
+        }
+        Ok(last)
+    }
+
+    async fn catch_up(&mut self) -> Result<()> {
+        self.check_access()?;
+        if self.shell.is_some() {
+            let snapshot: Event = self.host.snapshot()?;
+            self.shell = Some(snapshot.seq());
+            self.send(&Frame::Event(snapshot)).await?;
+        }
+        if self.device.is_some() {
+            self.send(&Frame::Asking { asking: self.host.asking() }).await?;
+        }
+        self.send(&Frame::Activity(self.host.activity())).await?;
+        for (session, heard) in self.watching.clone() {
+            let last = self.replay(&session, Some(heard)).await?;
+            if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
+                for canvas in canvases {
+                    self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
+                }
+            }
+            self.watching.insert(session, last);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The texts of the copies `following` is sent within `within`.
+    async fn copies(following: &mut Following, within: Duration) -> Vec<String> {
+        let (mut copied, until) = (Vec::new(), tokio::time::Instant::now() + within);
+        while let Ok(Some(frame)) = tokio::time::timeout_at(until, following.next()).await {
+            if let Frame::Copied { text, .. } = frame {
+                copied.push(text);
+            }
+        }
+        copied
+    }
+
+    #[tokio::test]
+    async fn what_a_program_copies_reaches_only_the_device_that_typed_into_its_terminal_last() {
+        let terminals = Arc::new(Terminals::default());
+        let shell = terminals.open(&std::env::temp_dir(), None, alton_proto::Cells { cols: 100, rows: 30 }).unwrap();
+        let (ipad, mac) = (DeviceId("ipad".into()), DeviceId("mac".into()));
+        let (mut on_ipad, mut on_mac) = (Following::default(), Following::default());
+        on_ipad.follow(terminals.clone(), shell.id.clone(), Some(ipad)).unwrap();
+        on_mac.follow(terminals.clone(), shell.id.clone(), Some(mac.clone())).unwrap();
+        let copy = match cfg!(windows) {
+            true => "[Console]::Write([char]27 + ']52;c;aGk=' + [char]7)\r",
+            false => "printf '\\033]52;c;aGk=\\007'\r",
+        };
+        terminals.input(&shell.id, copy.as_bytes(), Some(&mac)).unwrap();
+        let copied = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match on_mac.next().await {
+                    Some(Frame::Copied { text, .. }) => break text,
+                    Some(_) => {}
+                    None => panic!("the Mac's connection stopped following"),
+                }
+            }
+        });
+        assert_eq!(copied.await.expect("the Mac got the copy"), "hi");
+        assert_eq!(copies(&mut on_ipad, Duration::from_secs(1)).await, Vec::<String>::new(), "the iPad watched only");
+        terminals.close(&shell.id).unwrap();
+    }
+
+    #[test]
+    fn slow_git_and_worktree_calls_spawn_off_connection_loop_to_prevent_head_of_line_stalls() {
+        assert!(Connection::call_spawns(&Call::Branches { project: alton_proto::ProjectId("p1".into()) }));
+        assert!(Connection::call_spawns(&Call::Send(alton_proto::Saying::default())));
+        assert!(Connection::call_spawns(&Call::OpenPr { session: SessionId("w1".into()), open: true }));
+        assert!(Connection::call_spawns(&Call::ProbeAgents {}));
+        assert!(Connection::call_spawns(&Call::Kept { since_ms: 0 }));
+        assert!(Connection::call_spawns(&Call::Find { session: None, projects: Vec::new(), query: "q".into() }));
+        assert!(Connection::call_spawns(&Call::Fork { session: SessionId("w1".into()), before: Some(1) }));
+    }
+}

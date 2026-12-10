@@ -10,17 +10,21 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use alton_proto::{Call, DeviceId, KeptFolder};
+use alton_proto::{AGENT_CUSTOM, Call, DeviceId, KeptFolder};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
-use super::{Open, agent_rows, called, permissions, sign_in, signs_in, usual_agent};
+use super::{
+    agents::{agent_rows, sign_in, signs_in, usual_agent},
+    paired::copy_long,
+    workspace::{Open, called, permissions},
+};
 use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Corner, Devices, Icon, Paired, Pick, Size, Type, Variant, agent_list, button, compact, corner, group_of, icon,
-        label, note, pick, row_button, rule, setting, spaced, toggle,
+        Corner, Devices, Icon, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact, corner,
+        group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
     },
 };
 
@@ -134,11 +138,20 @@ fn import_body(host: Host) -> impl IntoElement {
         toggle("Keep bringing in new ones", new_ones, move |on| {
             host.set("bring_in_new", if on { "true" } else { "false" })
         }),
+        false,
     );
     let when_from = setting(
         "Time range",
         "",
-        pick(|| "Time range".into(), window_picks, move || days.get(), move |key: &SharedString| days.set(key.clone())),
+        pick(
+            PickStyle::Standard,
+            || "Time range".into(),
+            window_picks,
+            move || days.get(),
+            || false,
+            move |key: &SharedString| days.set(key.clone()),
+        ),
+        false,
     );
     let status = move || {
         if let Some(now) = bringing() {
@@ -189,7 +202,7 @@ fn import_body(host: Host) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(
-            row_button("Refresh")
+            row_button("Refresh", false)
                 .test_id("settings-import-refresh")
                 .disabled(move || kept().is_none() || busy())
                 .on_press(move || {
@@ -203,7 +216,7 @@ fn import_body(host: Host) -> impl IntoElement {
                 .disabled(move || count() == 0 || busy())
                 .on_press(do_import),
         );
-    let action_row = setting("Selected sessions", status, controls);
+    let action_row = setting("Selected sessions", status, controls, false);
     view()
         .child(view().mb_6().child(note(about)))
         .child(group_of("Automatic", keep))
@@ -385,13 +398,12 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
     host.look_settings();
     let settings = move || host.settings().unwrap_or_default();
     let changes = !host.elsewhere();
-    let rows =
-        move || agent_rows(&settings(), changes).into_iter().filter(|row| row.key != super::AGENT_CUSTOM).collect();
+    let rows = move || agent_rows(&settings(), changes).into_iter().filter(|row| row.key != AGENT_CUSTOM).collect();
     let act = move |key: &SharedString| {
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
             Some(way) => sign_in(host, open, key, &way.id),
-            None => host.install(key),
+            None => host.command(Call::InstallAgent { agent: key.to_string() }),
         }
     };
     let body = move |key: SharedString| {
@@ -412,9 +424,9 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
         let make_default = when(
             move || !usual(),
             move || {
-                view()
-                    .items_start()
-                    .child(row_button("Start new sessions with it").on_press(move || host.set("agent", &key.get())))
+                view().items_start().child(
+                    row_button("Start new sessions with it", false).on_press(move || host.set("agent", &key.get())),
+                )
             },
         );
         view().gap_2().child(path_note).child(make_default)
@@ -423,7 +435,7 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
     let go = move || SharedString::from(if working() { "Continue" } else { "Install Claude Code and continue" });
     let go_on = move || {
         if !working() {
-            host.install("claude-agent-acp");
+            host.command(Call::InstallAgent { agent: "claude-agent-acp".to_owned() });
         }
         done();
     };
@@ -487,7 +499,12 @@ fn folder_group(
                 SharedString::from(format!("{} \u{b7} {} \u{b7} last {ago}", folder.sessions(), kept_by(folder)))
             })
         };
-        view().child(when(move || index.get() > 0, rule)).child(setting(shown, says, toggle(toggle_name, on, flip)))
+        view().child(when(move || index.get() > 0, rule)).child(setting(
+            shown,
+            says,
+            toggle(toggle_name, on, flip),
+            false,
+        ))
     };
     when(
         move || kept().is_some_and(|all| !all.is_empty()),
@@ -532,12 +549,21 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
         "Keep bringing in new ones",
         "Sessions you start in a terminal or in those apps show up here once they go quiet there.",
         toggle("Keep bringing in new ones", move || keep_new.get(), move |on| keep_new.set(on)),
+        false,
     );
     let folders = folder_group(host, kept, passed);
     let when_from = setting(
         "Bring in",
         "",
-        pick(|| "Bring in".into(), window_picks, move || days.get(), move |key: &SharedString| days.set(key.clone())),
+        pick(
+            PickStyle::Standard,
+            || "Bring in".into(),
+            window_picks,
+            move || days.get(),
+            || false,
+            move |key: &SharedString| days.set(key.clone()),
+        ),
+        false,
     );
     let progress = when(
         move || bringing().is_some(),
@@ -596,7 +622,7 @@ fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'st
         on_name: move |device: &SharedString, name: String| {
             host.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
         },
-        on_copy: move |long: &alton_link::Ticket| host.copy_long(long),
+        on_copy: move |long: &alton_link::Ticket| copy_long(host, long),
     };
     page(
         counted,

@@ -1,79 +1,87 @@
-use alton_proto::{InvokeRole, RoleHookEvent, RoleHookMode, RoleOffer};
+//! PR Watch session offer banner and offer-action handlers (Fix CI, Resolve conflicts, Address
+//! review comments, Checks awaiting approval, Ready to merge, and offered `@role` diagnostics).
 
-use super::*;
+use alton_proto::{
+    Call, GitHubKind, GitHubLink, InvokeRole, PrOffer, RoleHookEvent, RoleHookMode, RoleOffer, SessionId,
+    SessionSummary,
+};
+use nsh_core::prelude::*;
 
-pub(super) fn issue_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: IssueDetail) -> View {
-    let s = detail.summary.clone();
-    let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
-    badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
+use crate::{
+    host::Host,
+    ui::{Size, Variant, button, is_safe_http_url, offer_card},
+};
 
-    let linked_bar = linked_sessions_bar(host, mode, &s.linked_sessions);
+use super::state::{Open, open_link};
 
-    let now_ms = host.now_ms();
-    let prose = gh_markdown(host, display_body(&detail.body));
+pub(in crate::screens) fn dismiss_offer(host: Host, session: &SessionId) {
+    let _ = host.dismiss_pr_offer(session);
+}
 
-    let comments_section = (!detail.comments.is_empty()).then(|| {
-        let heading = SharedString::from(format!("Comments ({})", detail.comments.len()));
-        let rows: Vec<View> = detail
-            .comments
-            .iter()
-            .map(|c| {
-                let age = if c.updated_ms > 0 { timeline::brief(now_ms, c.updated_ms) } else { String::new() };
-                gh_comment_card(c.author.clone(), age, gh_markdown(host, c.body.trim().to_owned()))
-            })
-            .collect();
-        view()
-            .gap_2()
-            .child(
-                label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
-            )
-            .children(rows)
-    });
-
-    let comment_composer = comment_box(host, project.clone(), GitHubKind::Issue, s.number);
-
-    let link_work = issue_link(&s);
-    let link_plan = issue_link(&s);
-    let work_prompt = issue_work_prompt(&detail);
-    let plan_prompt = issue_brainstorm_prompt(&detail);
-    let proj_work = project.clone();
-    let project_of = project.clone();
-    let proj_plan = project;
-
-    let work_btn = button(Variant::Primary, Size::Sm, "Work on issue").on_press(move || {
-        start_session(
-            host,
-            mode,
-            proj_work.clone(),
-            link_work.clone(),
-            Branching::New { from: Base::Trunk },
-            work_prompt.clone(),
-        );
-    });
-    let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan").on_press(move || {
-        start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
-    });
-
-    let foot = gh_detail_foot(view().flex_row().flex_wrap().items_center().gap_2().child(work_btn).child(plan_btn));
-
-    let title: SharedString = format!("#{} {}", s.number, s.title).into();
-    let of = item_of(host, &project_of, &s.author);
-    let head = (!mode.is_stage())
-        .then(|| gh_detail_head(Icon::Issue, issue_tone(&s.state), title.clone(), of.clone(), s.url.clone()));
-    let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
-    let body = detail_column(
-        mode,
-        view()
-            .gap_4()
-            .child(stage_title)
-            .child(view().flex_row().flex_wrap().gap_1p5().children(badges))
-            .child(linked_bar)
-            .child(prose)
-            .child(comments_section)
-            .child(comment_composer),
-    );
-    let page = scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(body);
-    view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
+/// Acts on what PR Watch offers: work it hands to the session's agent leaves the offer behind,
+/// while the pull request or its checks opened to look at keep it until it is done.
+pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &SessionSummary, offer: &PrOffer) {
+    let send_text = |text: String| {
+        if host.send_to(&session.id, text) {
+            dismiss_offer(host, &session.id);
+        }
+    };
+    match offer {
+        PrOffer::FixCi { failed, .. } => {
+            let what = if failed.is_empty() {
+                "Fix CI failures on this pull request.".to_owned()
+            } else {
+                format!("Fix the failing CI checks ({}) on this pull request.", failed.join(", "))
+            };
+            send_text(what);
+        }
+        PrOffer::ResolveConflicts { base } => send_text(format!(
+            "Merge `origin/{base}` into this branch (do not force-push), resolve all merge conflicts \
+             preserving intent, run the relevant tests, and push."
+        )),
+        PrOffer::AddressComments { count, preview } => {
+            let extra = if preview.is_empty() { String::new() } else { format!(" Latest: {preview}") };
+            send_text(format!(
+                "Review and address the {count} new review comment(s) on this pull request, verify tests, and \
+                 push.{extra}"
+            ));
+        }
+        PrOffer::ChecksAwaitingApproval { url, .. } => {
+            let fallback_url =
+                session.pr_watch.as_ref().map(|w| w.url.as_str()).filter(|u| !u.is_empty()).or_else(|| {
+                    session
+                        .links
+                        .iter()
+                        .find(|l| l.kind == GitHubKind::PullRequest && !l.url.is_empty())
+                        .map(|l| l.url.as_str())
+                });
+            let target = if !url.is_empty() { Some(url.as_str()) } else { fallback_url };
+            if let Some(target) = target.filter(|u| is_safe_http_url(u)) {
+                drop(open_url(target.to_owned()));
+            } else {
+                host.say("Could not find a GitHub URL for those checks.");
+            }
+        }
+        PrOffer::ReadyToMerge { pr, .. } => {
+            if let Some(link) = session.links.iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == *pr) {
+                open_link(host, open, link, &session.projects);
+            } else {
+                let url = session.pr_watch.as_ref().map(|w| w.url.clone()).unwrap_or_default();
+                let link = GitHubLink {
+                    kind: GitHubKind::PullRequest,
+                    number: *pr,
+                    title: String::new(),
+                    url,
+                    state: String::new(),
+                    repo: String::new(),
+                    head_sha: None,
+                    draft: false,
+                };
+                open_link(host, open, &link, &session.projects);
+            }
+        }
+        PrOffer::Unknown => {}
+    }
 }
 
 pub(super) fn offered_ci_roles(session: &SessionSummary, roles: &[RoleOffer]) -> Vec<RoleOffer> {
@@ -200,94 +208,4 @@ pub(in crate::screens) fn offer_banner(
             })
         },
     )
-}
-
-pub(super) fn no_repositories() -> View {
-    view().flex_1().items_center().justify_center().px_6().child(
-        label(
-            "No GitHub repositories in this host\u{2019}s projects yet. Add a folder with a GitHub remote in Settings.",
-            Type::Meta,
-        )
-        .text_pretty()
-        .text_color(|| theme().muted_foreground),
-    )
-}
-
-/// A pull request or an issue on its way, or that could not be loaded. When the list already
-/// carries a summary for it, shows its header right away above the loading line.
-pub(super) fn awaited_item(
-    host: Host,
-    project: &ProjectId,
-    kind: GitHubKind,
-    number: u64,
-    loading: Memo<bool>,
-    show_head: bool,
-) -> View {
-    let head = show_head
-        .then(|| {
-            host.github().with_untracked(|g| {
-                let list = g.list.as_ref()?;
-                match kind {
-                    GitHubKind::Issue => {
-                        let s = list
-                            .issues
-                            .iter()
-                            .find(|i| i.number == number && i.project.as_ref().is_none_or(|p| p == project))?;
-                        let title = format!("#{} {}", s.number, s.title).into();
-                        Some(gh_detail_head(
-                            Icon::Issue,
-                            issue_tone(&s.state),
-                            title,
-                            item_of(host, project, &s.author),
-                            s.url.clone(),
-                        ))
-                    }
-                    _ => {
-                        let s = list
-                            .pulls
-                            .iter()
-                            .find(|p| p.number == number && p.project.as_ref().is_none_or(|id| id == project))?;
-                        let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
-                        let title = format!("#{} {}", s.number, s.title).into();
-                        Some(gh_detail_head(glyph, tone, title, item_of(host, project, &s.author), s.url.clone()))
-                    }
-                }
-            })
-        })
-        .flatten();
-    let proj = project.clone();
-    match head {
-        Some(head) => view().flex_1().min_h(px(0.0)).child(head).child(awaited(host, proj, kind, number, loading)),
-        None => awaited(host, proj, kind, number, loading),
-    }
-}
-
-/// A pull request or an issue on its way, or that could not be loaded.
-fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loading: Memo<bool>) -> View {
-    let error = computed(move || host.github().with(|g| g.detail_error.clone()));
-    let says = move || -> SharedString {
-        if loading.get() {
-            "Loading details\u{2026}".into()
-        } else if let Some(why) = error.get().filter(|w| !w.trim().is_empty()) {
-            why.into()
-        } else {
-            "Could not load details.".into()
-        }
-    };
-    let retry = when(
-        move || !loading.get(),
-        move || {
-            let proj = project.clone();
-            button(Variant::Default, Size::Sm, "Try again")
-                .on_press(move || fetch_detail(host, proj.clone(), kind, number))
-        },
-    );
-    view()
-        .flex_1()
-        .gap_3()
-        .px_6()
-        .items_center()
-        .justify_center()
-        .child(label(says, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
-        .child(retry)
 }

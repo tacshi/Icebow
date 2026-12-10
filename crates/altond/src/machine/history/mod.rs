@@ -198,7 +198,7 @@ fn every(file: &Path, markers: &[&str]) -> Result<Vec<Value>> {
 }
 
 fn stamp(value: &Value) -> u64 {
-    value["timestamp"].as_str().and_then(crate::agent::parse_rfc3339_ms).unwrap_or_default()
+    value["timestamp"].as_str().and_then(crate::time::parse_rfc3339_ms).unwrap_or_default()
 }
 
 #[cfg(test)]

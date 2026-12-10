@@ -1,0 +1,734 @@
+//! Local host daemon lifecycle, peer computer discovery, pairing, reachability sync, and
+//! opening remote files in local editors.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use alton_client::Link;
+use alton_proto::{Call, Computer, HostId, SessionId};
+use nsh_core::prelude::*;
+
+use super::Desk;
+use crate::host::{Host, Place, device_name, off_thread};
+
+pub(super) fn keeps(phone: bool) -> PathBuf {
+    match data_dir() {
+        Some(own) if phone && std::env::var_os("ALTON_HOME").is_none() => own,
+        _ => alton_link::home(),
+    }
+}
+
+/// Where this device keeps its hosts, once a desk has started: what runs outside NSH's engine, as
+/// a notice's answer does, cannot ask NSH for its data folder.
+pub(super) static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The folder this device keeps the host `id` in, once a desk has started.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
+    let home = KEPT.get()?;
+    let kept = std::iter::once(home.clone()).chain(alton_link::others(home));
+    kept.into_iter().find(|folder| alton_link::host_of(folder).as_ref() == Some(id))
+}
+
+pub(super) fn dev_daemon_candidates(
+    manifest_dir: &Path,
+    cargo_target_dir: Option<&Path>,
+    own_exe: Option<&Path>,
+    name: &str,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push = |candidate: PathBuf| {
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    };
+    if let Some(target) = cargo_target_dir {
+        push(target.join("debug").join(name));
+        push(target.join("release").join(name));
+    }
+    push(manifest_dir.join("target").join("debug").join(name));
+    push(manifest_dir.join("target").join("release").join(name));
+    for arch in ["x64", "arm64", "x86_64", "aarch64"] {
+        push(manifest_dir.join("build").join(format!("Alton-{arch}-debug")).join(name));
+    }
+    if let Some(exe) = own_exe {
+        for ancestor in exe.ancestors().skip(1).take(4) {
+            push(ancestor.join(name));
+            push(ancestor.join("debug").join(name));
+            push(ancestor.join("release").join(name));
+        }
+    }
+    out
+}
+
+fn daemon() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "altond.exe" } else { "altond" };
+    let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
+    if let Some(named) = std::env::var_os("ALTON_DAEMON") {
+        return there(PathBuf::from(named));
+    }
+    let own = alton_link::own_program();
+    let beside = own.as_ref().and_then(|app| there(app.parent()?.join(name)));
+    let on_path = || std::env::split_paths(&std::env::var_os("PATH")?).find_map(|folder| there(folder.join(name)));
+    let built = || {
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+        dev_daemon_candidates(Path::new(env!("CARGO_MANIFEST_DIR")), target_dir.as_deref(), own.as_deref(), name)
+            .into_iter()
+            .find_map(there)
+    };
+    beside.or_else(on_path).or_else(built)
+}
+
+fn keep_host_running() -> Result<(), String> {
+    let Some(program) = daemon() else {
+        return Err("Alton could not find its host. Installing Alton again puts it back.".to_owned());
+    };
+    let mut start = std::process::Command::new(&program);
+    start.arg("start").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut start, CREATE_NO_WINDOW);
+    let told = start.output().map_err(|why| format!("Its program could not be run: {why}."))?;
+    if told.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&told.stderr);
+    let why = said.trim().trim_start_matches("altond: ");
+    Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
+}
+
+fn stop_host_running() {
+    let Some(program) = daemon() else { return };
+    let mut stop = std::process::Command::new(&program);
+    stop.arg("stop").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut stop, CREATE_NO_WINDOW);
+    let _ = stop.output();
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const HOST_ANSWERS: Duration = Duration::from_secs(30);
+const HOST_RETRY_INITIAL: Duration = Duration::from_secs(2);
+const HOST_RETRY_MAX: Duration = Duration::from_secs(30);
+
+pub(super) fn host_retry_delay(attempts: u32) -> Duration {
+    let factor = 1u32.checked_shl(attempts.min(4)).unwrap_or(16);
+    HOST_RETRY_INITIAL.saturating_mul(factor).min(HOST_RETRY_MAX)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Starting {
+    Idle,
+    Asked { attempts: u32 },
+    Failed { why: String, retry_at: Instant, attempts: u32 },
+}
+
+pub(super) const LOOKS: Duration = Duration::from_secs(2);
+const MEET_RETRY_INITIAL: Duration = Duration::from_secs(10);
+const MEET_RETRY_MAX: Duration = Duration::from_secs(300);
+const COMPUTERS_REFRESH_IDLE: Duration = Duration::from_secs(60);
+const COMPUTERS_REFRESH_OFFLINE: Duration = Duration::from_secs(15);
+
+/// Picks the index of an online paired computer to fail over to when a client-only/mobile device's
+/// current computer is offline and has no session open (unless the user explicitly selected it).
+pub(super) fn pick_failover_host_index(
+    own: bool,
+    current_idx: usize,
+    current_has_open_session: bool,
+    pinned_offline_idx: Option<usize>,
+    connected: &[bool],
+) -> Option<usize> {
+    if own || current_has_open_session || connected.get(current_idx).copied().unwrap_or(false) {
+        return None;
+    }
+    if pinned_offline_idx == Some(current_idx) {
+        return None;
+    }
+    connected.iter().position(|&online| online).filter(|&idx| idx != current_idx)
+}
+
+impl Desk {
+    pub(crate) fn start_host(&self) {
+        self.start_host_attempt(0);
+    }
+
+    pub(super) fn retry_host_if_due(&self) {
+        if !self.own().is_some_and(|own| own.link() == Link::NoHost) {
+            return;
+        }
+        let due_attempts = self.starting.with_untracked(|starting| match starting {
+            Starting::Failed { retry_at, attempts, .. } if Instant::now() >= *retry_at => Some(*attempts),
+            _ => None,
+        });
+        if let Some(attempts) = due_attempts {
+            self.start_host_attempt(attempts);
+        }
+    }
+
+    fn start_host_attempt(&self, attempts: u32) {
+        let Some(own) = self.own() else { return };
+        let starting = self.starting;
+        starting.set(Starting::Asked { attempts });
+        let asks = async move {
+            let cut_short = || Err("Starting it was cut short.".to_owned());
+            let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
+            if let Err(why) = started {
+                starting.set(Starting::Failed {
+                    why,
+                    retry_at: Instant::now() + host_retry_delay(attempts),
+                    attempts: attempts.saturating_add(1),
+                });
+                return;
+            }
+            timer(HOST_ANSWERS).await;
+            if starting.get_untracked() == (Starting::Asked { attempts }) && !own.connected() {
+                starting.set(Starting::Failed {
+                    why: "It was started, and has not answered.".to_owned(),
+                    retry_at: Instant::now() + host_retry_delay(attempts),
+                    attempts: attempts.saturating_add(1),
+                });
+            }
+        };
+        self.owner.run(|| drop(spawn(asks)));
+    }
+
+    pub(crate) fn start_failed(&self) -> Option<String> {
+        self.starting.with(|starting| match starting {
+            Starting::Failed { why, .. } => Some(why.clone()),
+            Starting::Idle | Starting::Asked { .. } => None,
+        })
+    }
+
+    /// Turns this computer's local `altond` host on or off at runtime.
+    pub(crate) fn set_local_host(&self, on: bool) {
+        self.prefs.set_local_host(on);
+        let was = self.own.get_untracked();
+        if on == was {
+            return;
+        }
+        let home = self.home.get();
+        if on {
+            let current_empty = untracked(|| !self.current().has_host());
+            let local = self.owner.run(|| Host::start(Place::Here(home.clone()), self.shared));
+            let mut dropped = Vec::new();
+            self.hosts.update(|all| {
+                all.retain(|host| {
+                    let placeholder = host.elsewhere() && !host.has_host();
+                    if placeholder {
+                        dropped.push(*host);
+                    }
+                    !placeholder
+                });
+                all.insert(0, local);
+            });
+            for host in dropped {
+                host.end();
+            }
+            self.own.set(true);
+            if current_empty {
+                self.shown.set(home);
+            }
+        } else {
+            let mut removed = Vec::new();
+            self.hosts.update(|all| {
+                all.retain(|host| {
+                    if !host.elsewhere() {
+                        removed.push(*host);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if all.is_empty() {
+                    all.push(
+                        self.owner
+                            .run(|| Host::start(Place::Elsewhere { home: home.clone(), code: None }, self.shared)),
+                    );
+                }
+            });
+            for host in removed {
+                host.end();
+            }
+            self.own.set(false);
+            self.starting.set(Starting::Idle);
+            let next = self.hosts.with_untracked(|all| all[0].place().home().clone());
+            if self.shown.get_untracked() == home {
+                self.shown.set(next);
+            }
+            self.owner.run(|| drop(spawn(async move { off_thread(stop_host_running).await })));
+        }
+    }
+
+    fn has(&self, folder: &PathBuf) -> bool {
+        self.hosts.with_untracked(|all| all.iter().any(|host| host.place().home() == folder))
+    }
+
+    pub(super) fn look(&self) {
+        let paired_folders: Vec<PathBuf> = self
+            .home
+            .with(|home| alton_link::others(home))
+            .into_iter()
+            .filter(|folder| alton_link::paired(folder))
+            .collect();
+        self.apply_looked(paired_folders);
+    }
+
+    pub(super) async fn look_async(&self) {
+        let home = self.home.get();
+        let Some(paired_folders) = off_thread(move || {
+            alton_link::others(&home).into_iter().filter(|folder| alton_link::paired(folder)).collect::<Vec<_>>()
+        })
+        .await
+        else {
+            return;
+        };
+        self.apply_looked(paired_folders);
+    }
+
+    fn apply_looked(&self, paired_folders: Vec<PathBuf>) {
+        let mut added_first = None;
+        for folder in paired_folders {
+            if !self.has(&folder) {
+                let shared = self.shared;
+                let host =
+                    self.owner.run(|| Host::start(Place::Elsewhere { home: folder.clone(), code: None }, shared));
+                self.hosts.update(|all| all.push(host));
+                if added_first.is_none() {
+                    added_first = Some(folder);
+                }
+            }
+        }
+        if let Some(first_added) = added_first {
+            let mut dropped = Vec::new();
+            self.hosts.update(|all| {
+                if all.len() > 1 {
+                    all.retain(|host| {
+                        let placeholder = host.elsewhere() && !host.has_host();
+                        if placeholder {
+                            dropped.push(*host);
+                        }
+                        !placeholder
+                    });
+                }
+            });
+            for host in dropped {
+                host.end();
+            }
+            if untracked(|| !self.current().has_host()) {
+                self.shown.set(first_added);
+            }
+        }
+        let let_go: Vec<Host> = self
+            .hosts
+            .with_untracked(|all| all.iter().skip(1).copied().filter(|host| host.paired() == Some(false)).collect());
+        for host in let_go {
+            let name = host.host_name_kept().unwrap_or_else(|| "A computer".into());
+            self.remove(&host);
+            self.current().say(format!("{name} no longer shares its sessions with this device."));
+        }
+    }
+
+    /// Re-queries `Call::Computers` on every connected host and clears introduction retry backoff
+    /// so newly paired or previously failed transitive peers are picked up immediately.
+    pub(crate) fn refresh_computers(&self) {
+        self.met.with(MeetTracker::reset_retries);
+        for host in self.hosts.get_untracked() {
+            if host.connected() {
+                host.ask(Call::Computers {});
+            }
+        }
+    }
+
+    pub(super) fn meet(&self) {
+        let now = Instant::now();
+        let hosts = self.hosts.get_untracked();
+        let own = self.own.get_untracked();
+        let peer_slots: Vec<PeerReachSlot> = hosts
+            .iter()
+            .filter(|h| matches!(h.place(), Place::Elsewhere { .. }))
+            .filter_map(|h| {
+                let folder = h.place().home().clone();
+                let connected = h.connected();
+                let awaiting_vouch = !connected && alton_link::awaiting_vouch(&folder);
+                Some(PeerReachSlot { folder, host: h.host_id()?, connected, awaiting_vouch })
+            })
+            .collect();
+        let any_peer_offline = peer_slots.iter().any(|peer| !peer.connected);
+        let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
+        seen.extend(self.home.with(|home| alton_link::own_host(home)));
+        let mut scheduled_this_tick: HashSet<HostId> = HashSet::new();
+        let mut reach_updates = Vec::new();
+        for host in hosts {
+            if !matches!(host.place(), Place::Elsewhere { .. }) {
+                continue;
+            }
+            let connected = host.connected();
+            let host_folder = host.place().home().clone();
+            self.met.with(|met| met.on_host_connectivity(&host_folder, connected));
+            if !connected {
+                continue;
+            }
+            if self.met.with(|met| met.due_computers_refresh(&host_folder, any_peer_offline, now)) {
+                host.ask(Call::Computers {});
+            }
+            let computers = host.computers();
+            self.synced_peer_reach.with(|last_synced| {
+                reach_updates.extend(stale_peer_reach_updates(&peer_slots, &computers, last_synced));
+            });
+            for computer in computers {
+                let revouch_pending = !own
+                    && peer_slots.iter().any(|peer| peer.host == computer.id && !peer.connected && peer.awaiting_vouch);
+                if (seen.contains(&computer.id) && !revouch_pending) || scheduled_this_tick.contains(&computer.id) {
+                    continue;
+                }
+                let first = self.met.with(|met| met.try_begin(&computer.id, now));
+                let Some(first) = first else { continue };
+                scheduled_this_tick.insert(computer.id.clone());
+                self.introduce(host, computer, first && !revouch_pending);
+            }
+        }
+        if !reach_updates.is_empty() {
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    let _ = off_thread(move || {
+                        for (folder, id, reach) in reach_updates {
+                            alton_link::keep_reach(&folder, &id, &reach);
+                        }
+                    })
+                    .await;
+                }));
+            });
+        }
+    }
+
+    fn introduce(&self, via: Host, computer: Computer, first: bool) {
+        let (desk, home, own, asker, called) =
+            (*self, self.home.get(), self.own.get_untracked(), via.asker(), device_name());
+        let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
+        let target_id = computer.id.clone();
+        let meets = async move {
+            let name = computer.name.clone();
+            let met = off_thread(move || alton_client::introduce_via(&home, &asker, &computer, &called, own)).await;
+            let (succeeded, pending) = match &met {
+                Some(Ok(joined)) => (true, joined.pending),
+                _ => (false, false),
+            };
+            desk.met.with(|tracker| tracker.finish(&target_id, succeeded, pending, Instant::now()));
+            match met {
+                Some(Ok(joined)) => {
+                    desk.look_async().await;
+                    if !joined.pending && first {
+                        desk.current().say(format!("This device now sees {name} too."));
+                    }
+                }
+                Some(Err(why)) if first => {
+                    desk.current().say(format!("{vouches} could not add {name} to this device: {why}"))
+                }
+                _ => {}
+            }
+        };
+        self.owner.run(|| drop(spawn(meets)));
+    }
+
+    fn remove(&self, host: &Host) {
+        let folder = host.place().home().clone();
+        if *self.first().place().home() == folder {
+            return;
+        }
+        if let Some(id) = host.host_id() {
+            self.met.with(|met| met.forget(&id));
+        }
+        if let (Some(own), Some(screen)) = (self.own(), host.screen()) {
+            own.command(Call::RemoveDevice { device: screen });
+        }
+        host.end();
+        self.hosts.update(|all| all.retain(|kept| *kept.place().home() != folder));
+        if self.home.with(|home| folder.starts_with(home.join("hosts"))) {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        if self.shown.get_untracked() == folder {
+            self.shown.set(self.first().place().home().clone());
+        }
+    }
+
+    pub(crate) fn forget(&self, host: &Host) {
+        if *host == self.first() {
+            host.unpair();
+            if let Some(other) = self.hosts.get_untracked().into_iter().skip(1).find(|kept| kept.has_host()) {
+                self.pinned_offline.replace(None);
+                self.show(&other);
+            }
+        } else {
+            self.remove(host);
+        }
+    }
+
+    pub(crate) fn add(&self, code: &str, joined: impl FnOnce() + 'static) {
+        let first = self.first();
+        let own = self.own.get_untracked();
+        if !own && !first.has_host() {
+            self.show(&first);
+            return first.try_code(code);
+        }
+        if self.pairing.get_untracked() {
+            return;
+        }
+        let (desk, code, home, hosts, called) = (*self, code.trim().to_owned(), self.home.get(), own, device_name());
+        self.pairing_error.set(None);
+        self.pairing.set(true);
+        let pairs = async move {
+            let answer = off_thread(move || alton_client::join(&home, &code, &called, hosts)).await;
+            desk.pairing.set(false);
+            match answer {
+                Some(Ok(paired)) => {
+                    desk.look();
+                    if !hosts && !untracked(|| desk.current().connected()) {
+                        desk.pinned_offline.replace(None);
+                        desk.shown.set(paired.folder.clone());
+                    }
+                    let name = paired.name.unwrap_or_else(|| "The other computer".to_owned());
+                    let says = if hosts {
+                        format!("{name} and this computer now see each other\u{2019}s sessions.")
+                    } else {
+                        format!("This device now sees {name}.")
+                    };
+                    desk.current().say(says);
+                    joined();
+                }
+                Some(Err(why)) => {
+                    desk.pairing_error.set(Some(why.clone()));
+                    desk.current().say(why);
+                }
+                None => {
+                    let why = "That computer could not be added.".to_owned();
+                    desk.pairing_error.set(Some(why.clone()));
+                    desk.current().say(why);
+                }
+            }
+        };
+        self.owner.run(|| drop(spawn(pairs)));
+    }
+
+    pub(crate) fn pairing(&self) -> bool {
+        self.pairing.get() || (!self.own.get() && !self.first().has_host() && self.first().trying())
+    }
+
+    pub(crate) fn pairing_error(&self) -> Option<String> {
+        self.pairing_error.get()
+    }
+
+    pub(crate) fn clear_pairing_error(&self) {
+        if self.pairing_error.with_untracked(Option::is_some) {
+            self.pairing_error.set(None);
+        }
+    }
+
+    /// Opens a file on a paired remote `host` using the desktop's configured local IDE over SSH,
+    /// falling back to a temporary local copy (when `fallback_text` is provided) or Alton's
+    /// in-app file viewer.
+    pub(crate) fn open_remote_path(
+        &self,
+        host: Host,
+        session: &SessionId,
+        raw_path: &str,
+        line: Option<u32>,
+        fallback_text: Option<&str>,
+    ) {
+        if !host.elsewhere() || !is_desktop() {
+            host.open_file(session, raw_path);
+            return;
+        }
+        let (path, parsed_line) = split_remote_target(raw_path);
+        let line = line.or(parsed_line);
+        let ssh = host.host_id().and_then(|id| self.prefs.ssh_host(&id.0));
+        if let Some(ssh) = ssh
+            && let Some(uri) = self.prefs.remote_editor_ssh_uri(&ssh, path, line)
+        {
+            drop(open_url(&uri));
+            return;
+        }
+        if let Some(text) = fallback_text {
+            let cache_root = self.home.with(|home| home.join("remote-cache"));
+            let computer = host.computer_name().to_string();
+            let path = path.to_owned();
+            let text = text.to_owned();
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    match off_thread(move || write_local_copy(&cache_root, &computer, &path, &text)).await {
+                        Some(Ok(local)) => drop(open_path(local)),
+                        Some(Err(why)) => host.say(format!("Could not save local copy: {why}")),
+                        None => {}
+                    }
+                }));
+            });
+            return;
+        }
+        self.stage.open_file_in_stage(host, session, raw_path);
+    }
+}
+
+fn split_remote_target(raw: &str) -> (&str, Option<u32>) {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let (path, frag) = match trimmed.split_once('#') {
+        Some((path, frag)) => (path, Some(frag)),
+        None => (trimmed, None),
+    };
+    let line = frag.and_then(|frag| {
+        let rest = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l'))?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok().filter(|&n| n > 0)
+    });
+    (path, line)
+}
+
+fn write_local_copy(
+    cache_root: &Path,
+    computer: &str,
+    remote_path: &str,
+    text: &str,
+) -> Result<PathBuf, std::io::Error> {
+    let host_dir: String =
+        computer.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect();
+    let host_dir = if host_dir.is_empty() { "remote".to_owned() } else { host_dir };
+    let name = remote_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("file.txt");
+    let safe_name: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    let safe_name = if matches!(safe_name.as_str(), "" | "." | "..") { "file.txt".to_owned() } else { safe_name };
+    let dir = cache_root.join(host_dir);
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(cache_root, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let target = dir.join(safe_name);
+    std::fs::write(&target, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(target)
+}
+
+#[derive(Debug, Default)]
+pub(super) struct MeetTracker {
+    in_flight: HashSet<HostId>,
+    attempts: HashMap<HostId, (Instant, u32)>,
+    computers_asked: HashMap<PathBuf, Instant>,
+    was_connected: HashMap<PathBuf, bool>,
+}
+
+pub(super) fn meet_retry_delay(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::ZERO;
+    }
+    let shift = failures.saturating_sub(1).min(5);
+    MEET_RETRY_INITIAL.saturating_mul(1u32 << shift).min(MEET_RETRY_MAX)
+}
+
+impl MeetTracker {
+    pub(super) fn on_host_connectivity(&mut self, folder: &PathBuf, connected: bool) {
+        let was = self.was_connected.insert(folder.clone(), connected).unwrap_or(false);
+        if connected && !was {
+            self.attempts.clear();
+            self.computers_asked.remove(folder);
+        }
+    }
+
+    pub(super) fn due_computers_refresh(&mut self, folder: &PathBuf, any_peer_offline: bool, now: Instant) -> bool {
+        let interval = if any_peer_offline { COMPUTERS_REFRESH_OFFLINE } else { COMPUTERS_REFRESH_IDLE };
+        match self.computers_asked.get_mut(folder) {
+            Some(last) if now.saturating_duration_since(*last) >= interval => {
+                *last = now;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.computers_asked.insert(folder.clone(), now);
+                false
+            }
+        }
+    }
+
+    /// Reserves an introduction attempt for `id`, returning `Some(is_first_attempt)` if eligible.
+    pub(super) fn try_begin(&mut self, id: &HostId, now: Instant) -> Option<bool> {
+        if self.in_flight.contains(id) {
+            return None;
+        }
+        if let Some(&(at, failures)) = self.attempts.get(id)
+            && now.saturating_duration_since(at) < meet_retry_delay(failures)
+        {
+            return None;
+        }
+        let first = !self.attempts.contains_key(id);
+        self.in_flight.insert(id.clone());
+        Some(first)
+    }
+
+    pub(super) fn finish(&mut self, id: &HostId, succeeded: bool, pending: bool, now: Instant) {
+        self.in_flight.remove(id);
+        if succeeded && !pending {
+            self.attempts.remove(id);
+        } else if succeeded && pending {
+            // Re-vouch gently while the peer remains offline and `awaiting_vouch == true`.
+            self.attempts.insert(id.clone(), (now, 2));
+        } else {
+            let next_failures = self.attempts.get(id).map_or(1, |&(_, prev)| prev.saturating_add(1));
+            self.attempts.insert(id.clone(), (now, next_failures));
+        }
+    }
+
+    fn forget(&mut self, id: &HostId) {
+        self.in_flight.remove(id);
+        self.attempts.remove(id);
+    }
+
+    fn reset_retries(&mut self) {
+        self.attempts.clear();
+        self.computers_asked.clear();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PeerReachSlot {
+    pub(super) folder: PathBuf,
+    pub(super) host: HostId,
+    pub(super) connected: bool,
+    pub(super) awaiting_vouch: bool,
+}
+
+pub(super) fn stale_peer_reach_updates(
+    peers: &[PeerReachSlot],
+    computers: &[Computer],
+    last_synced: &mut HashMap<HostId, Vec<String>>,
+) -> Vec<(PathBuf, HostId, Vec<String>)> {
+    let mut updates = Vec::new();
+    for computer in computers {
+        if computer.reach.is_empty() {
+            continue;
+        }
+        let Some(peer) = peers.iter().find(|peer| peer.host == computer.id) else {
+            continue;
+        };
+        if peer.connected {
+            last_synced.remove(&computer.id);
+            continue;
+        }
+        if last_synced.get(&computer.id) == Some(&computer.reach) {
+            continue;
+        }
+        last_synced.insert(computer.id.clone(), computer.reach.clone());
+        updates.push((peer.folder.clone(), computer.id.clone(), computer.reach.clone()));
+    }
+    updates
+}

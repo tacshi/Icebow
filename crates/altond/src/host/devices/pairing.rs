@@ -1,0 +1,782 @@
+//! Which devices may reach this host and which computers it is paired with: a device is trusted
+//! with a code or vouched for by a paired computer, and one removed here is disowned on the others.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, MachineInfo, TailscaleStatus};
+use anyhow::{Context, Result, bail};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    host::shared::{Change, Settings, Shared},
+    vouch,
+};
+
+const DEVICE_NAME: usize = 40;
+
+const UNASKED: &str = "unasked:";
+const PEER_INFO: &str = "peer-info:";
+const VOUCHED: &str = "vouched:";
+const VOUCHED_FOR: &str = "vouched-for:";
+const PENDING_VOUCH: &str = "vouch-pending:";
+const REFUSED: &str = "refused:";
+const DISOWN: &str = "disown:";
+const DISOWN_AGAIN: Duration = Duration::from_secs(60);
+const VOUCH_AGAIN: Duration = Duration::from_secs(15);
+const PEER_LINK_EVERY: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingVouch {
+    device: DeviceId,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct CachedPeerInfo {
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub machine: MachineInfo,
+    #[serde(default)]
+    pub last_seen_ms: u64,
+}
+const TAILSCALE_TTL: Duration = Duration::from_secs(15);
+const NETWORK_CHANGE_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct TailscaleCache {
+    status: TailscaleStatus,
+    checked_at: Option<Instant>,
+    probing: bool,
+    initialized: bool,
+}
+
+pub(in crate::host) struct Pairing {
+    shared: Arc<Shared>,
+    trusted: Devices,
+    linked: RwLock<Option<alton_link::Linked>>,
+    relays_changed: Arc<tokio::sync::Notify>,
+    tailscale: Mutex<TailscaleCache>,
+    last_network_change: Mutex<Option<Instant>>,
+    here: Mutex<HashMap<DeviceId, u32>>,
+    disowning: AtomicBool,
+    vouching: AtomicBool,
+    vouch_notify: Arc<tokio::sync::Notify>,
+    peer_linking: AtomicBool,
+    peer_notify: Arc<tokio::sync::Notify>,
+}
+
+/// The devices this host trusts, in `devices`: each by its key on the link, with the name it
+/// gave and the one a person gave it here.
+pub(in crate::host) struct Devices {
+    shared: Arc<Shared>,
+}
+
+impl Devices {
+    pub(in crate::host) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
+    }
+
+    /// Every trusted device, the first paired first. None of them is marked here.
+    fn all(&self) -> Result<Vec<Device>> {
+        self.shared.store().read(|db| {
+            let mut all =
+                db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
+            let devices = all.query_map([], |row| {
+                Ok(Device {
+                    id: DeviceId(row.get(0)?),
+                    name: row.get(1)?,
+                    added_ms: row.get::<_, i64>(2)? as u64,
+                    here: false,
+                })
+            })?;
+            Ok(devices.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// What a trusted device is called, if it is trusted and called anything.
+    pub(in crate::host) fn name_of(&self, device: &DeviceId) -> Option<String> {
+        let name: Option<String> = self
+            .shared
+            .store()
+            .read(|db| {
+                Ok(db
+                    .query_row("SELECT coalesce(given, name) FROM devices WHERE id = ?1", [&device.0], |row| row.get(0))
+                    .optional()?)
+            })
+            .ok()
+            .flatten();
+        name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
+    fn trusts(&self, device: &DeviceId) -> bool {
+        self.shared
+            .store()
+            .read(|db| {
+                let known: i64 =
+                    db.query_row("SELECT count(*) FROM devices WHERE id = ?1", [&device.0], |row| row.get(0))?;
+                Ok(known > 0)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Trusts `device` under the name it gave, keeping a name a person gave it here.
+    pub(in crate::host) fn trust(&self, device: &DeviceId, name: &str) -> Result<()> {
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        self.shared.store().write(|tx| {
+            tx.execute(
+                "INSERT INTO devices (id, name, added_ms) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2",
+                rusqlite::params![device.0, name, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Gives a trusted device a name here, or takes it back. Says whether the device is trusted.
+    pub(in crate::host) fn rename(&self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
+        self.shared.store().write(|tx| {
+            Ok(tx.execute("UPDATE devices SET given = ?2 WHERE id = ?1", rusqlite::params![device.0, name])? > 0)
+        })
+    }
+
+    /// Trusts `device` no more. Says whether it was trusted.
+    fn untrust(&self, device: &DeviceId) -> Result<bool> {
+        self.shared.store().write(|tx| Ok(tx.execute("DELETE FROM devices WHERE id = ?1", [&device.0])? > 0))
+    }
+}
+
+fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
+    status.running.then(|| status.dns_name.clone()).flatten()
+}
+
+impl Pairing {
+    pub(in crate::host) fn new(shared: Arc<Shared>) -> Arc<Self> {
+        Arc::new(Self {
+            trusted: Devices::new(shared.clone()),
+            shared,
+            linked: RwLock::new(None),
+            relays_changed: Arc::new(tokio::sync::Notify::new()),
+            tailscale: Mutex::new(TailscaleCache::default()),
+            last_network_change: Mutex::new(None),
+            here: Mutex::new(HashMap::new()),
+            disowning: AtomicBool::new(false),
+            vouching: AtomicBool::new(false),
+            vouch_notify: Arc::new(tokio::sync::Notify::new()),
+            peer_linking: AtomicBool::new(false),
+            peer_notify: Arc::new(tokio::sync::Notify::new()),
+        })
+    }
+
+    fn tell(&self, change: Change) {
+        self.shared.tell(change);
+    }
+
+    fn linked_ref(&self) -> Option<alton_link::Linked> {
+        self.linked.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(in crate::host) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
+        let cached_dns = {
+            let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            active_magic_dns(&cache.status)
+        };
+        linked.set_magic_dns(cached_dns);
+        *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
+        self.tell(Change::Settings);
+        self.refresh_tailscale(true);
+        self.vouch_later();
+        self.maintain_peer_links();
+        self.peer_notify.notify_one();
+    }
+
+    pub(in crate::host) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
+        self.relays_changed.clone()
+    }
+
+    pub(in crate::host) fn notify_relays_changed(&self) {
+        self.relays_changed.notify_one();
+    }
+
+    pub(in crate::host) fn watch_reach(&self) -> Option<tokio::sync::watch::Receiver<Vec<String>>> {
+        self.linked_ref().map(|linked| linked.watch_reach())
+    }
+
+    pub(in crate::host) fn network_change(&self) {
+        let Some(linked) = self.linked_ref() else { return };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let mut last = self.last_network_change.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < NETWORK_CHANGE_COOLDOWN) {
+            return;
+        }
+        *last = Some(Instant::now());
+        drop(last);
+        handle.spawn(async move {
+            linked.network_change().await;
+        });
+    }
+
+    fn refresh_tailscale(self: &Arc<Self>, force: bool) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
+        {
+            let mut cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.probing {
+                return;
+            }
+            if !force && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL) {
+                return;
+            }
+            cache.probing = true;
+        }
+        let this = self.clone();
+        handle.spawn(async move {
+            let detected = tokio::task::spawn_blocking(move || alton_link::detect_tailscale(&endpoint_ips))
+                .await
+                .unwrap_or_default();
+            let dns = active_magic_dns(&detected);
+            let (changed, routing_changed) = {
+                let mut cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = cache.status != detected;
+                let routing_changed =
+                    cache.initialized && (cache.status.running != detected.running || cache.status.ips != detected.ips);
+                cache.status = detected;
+                cache.checked_at = Some(Instant::now());
+                cache.probing = false;
+                cache.initialized = true;
+                (changed, routing_changed)
+            };
+            if let Some(linked) = this.linked_ref() {
+                linked.set_magic_dns(dns);
+                if routing_changed {
+                    linked.network_change().await;
+                }
+            }
+            if changed {
+                this.tell(Change::Settings);
+            }
+        });
+    }
+
+    pub(in crate::host) fn poll_tailscale(self: &Arc<Self>) {
+        self.refresh_tailscale(false);
+    }
+
+    pub(in crate::host) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
+        let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
+        let status = {
+            let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            alton_link::merge_tailscale_ips(cache.status.clone(), &endpoint_ips)
+        };
+        self.refresh_tailscale(false);
+        status
+    }
+
+    pub(in crate::host) fn tailnet(&self) -> Vec<String> {
+        let linked = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
+        linked.iter().map(ToString::to_string).collect()
+    }
+
+    pub(in crate::host) fn computers(&self) -> Vec<Computer> {
+        let computer = |folder: std::path::PathBuf| {
+            let id = alton_link::host_of(&folder)?;
+            let name = alton_link::host_name(&folder).unwrap_or_else(|| "Another computer".to_owned());
+            Some(Computer { unasked: self.unasked(&id), reach: alton_link::reach_of(&folder), id, name })
+        };
+        alton_link::others(self.shared.home()).into_iter().filter_map(computer).collect()
+    }
+
+    pub(in crate::host) fn unasked(&self, computer: &HostId) -> bool {
+        Settings::read(&self.shared, |s| s.get(&format!("{UNASKED}{}", computer.0))).ok().flatten().is_some()
+    }
+
+    pub(in crate::host) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
+        let key = format!("{UNASKED}{}", computer.0);
+        Settings::write(&self.shared, |s| if unasked { s.set(&key, "yes") } else { s.unset(&key) })
+    }
+
+    pub(in crate::host) fn remember_peer_info(
+        &self,
+        computer: &HostId,
+        system: &str,
+        machine: &MachineInfo,
+        last_seen_ms: u64,
+    ) {
+        let cached = CachedPeerInfo { system: system.to_owned(), machine: machine.clone(), last_seen_ms };
+        if let Ok(encoded) = serde_json::to_string(&cached) {
+            let key = format!("{PEER_INFO}{}", computer.0);
+            let _ = Settings::write(&self.shared, |s| s.set(&key, &encoded));
+        }
+    }
+
+    pub(in crate::host) fn cached_peer_info(&self, computer: &HostId) -> Option<CachedPeerInfo> {
+        let key = format!("{PEER_INFO}{}", computer.0);
+        let raw = Settings::read(&self.shared, |s| s.get(&key)).ok().flatten()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub(in crate::host) async fn reach(&self) -> Result<Value> {
+        let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
+        Ok(json!({ "host": linked.host, "reach": linked.reach().await, "name": Settings::host_name(&self.shared) }))
+    }
+
+    pub(in crate::host) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
+        let linked = self.linked_ref()?;
+        Some(async move { linked.whereabouts().await })
+    }
+
+    pub(in crate::host) fn join(
+        &self,
+        asking: &DeviceId,
+        host: &HostId,
+        reach: &[String],
+        name: &str,
+    ) -> Result<DeviceId> {
+        if self.linked_ref().is_some_and(|linked| linked.host == *host) {
+            bail!("That is this computer itself.")
+        }
+        if !alton_link::valid_host(host) {
+            bail!("That is not a valid computer address.")
+        }
+        let folder = alton_link::other(self.shared.home(), host);
+        let existing_screen = alton_link::screen_of(&folder);
+        if alton_link::paired(&folder) && existing_screen.as_ref().is_some_and(|kept| kept != asking) {
+            bail!("That computer is already paired with this host.")
+        }
+        if vouch::computer_screened_by(self.shared.home(), asking).is_some_and(|other| other != *host) {
+            bail!("This device already belongs to another computer.")
+        }
+        let now_ms =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let fresh = self
+            .trusted
+            .all()?
+            .into_iter()
+            .find(|device| device.id == *asking)
+            .is_some_and(|device| now_ms.saturating_sub(device.added_ms) <= 60_000);
+        if (!alton_link::paired(&folder) || existing_screen.is_none()) && !fresh {
+            bail!("A computer can only be joined right after it is paired.")
+        }
+        std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
+        let screen = alton_link::pair_with(&folder, host, reach, name.trim())?;
+        alton_link::keep_screen(&folder, asking);
+        self.tell_devices();
+        self.peer_notify.notify_one();
+        Ok(screen)
+    }
+
+    pub(in crate::host) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
+        self.trusted.trust(device, name.trim())?;
+        self.tell_devices();
+        self.peer_notify.notify_one();
+        Ok(())
+    }
+
+    pub(in crate::host) async fn invite(&self) -> Result<Value> {
+        let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
+        let invitation = linked.invite().await;
+        Ok(json!({ "code": invitation.code.digits(), "long": invitation.long.to_text() }))
+    }
+
+    fn trusts_paired_host(&self, device: &DeviceId) -> bool {
+        let host_id = HostId(device.0.clone());
+        if !alton_link::valid_host(&host_id) {
+            return false;
+        }
+        let folder = alton_link::other(self.shared.home(), &host_id);
+        if alton_link::awaiting_vouch(&folder) || alton_link::host_of(&folder).as_ref() != Some(&host_id) {
+            return false;
+        }
+        let Some(screen) = alton_link::screen_of(&folder) else {
+            return false;
+        };
+        self.trusted.trusts(&screen)
+    }
+
+    pub(in crate::host) fn trusts(&self, device: &DeviceId) -> bool {
+        self.trusted.trusts(device) || self.trusts_paired_host(device)
+    }
+
+    pub(in crate::host) fn devices(&self) -> Result<Vec<Device>> {
+        let here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut devices = self.trusted.all()?;
+        for device in &mut devices {
+            let host_here = vouch::computer_screened_by(self.shared.home(), &device.id)
+                .is_some_and(|computer| here.contains_key(&DeviceId(computer.0)));
+            device.here = here.contains_key(&device.id) || host_here;
+        }
+        Ok(devices)
+    }
+
+    fn tell_devices(&self) {
+        if let (Ok(devices), Ok(seq)) = (self.devices(), self.shared.store().place()) {
+            self.tell(Change::Shell(Event::Devices { seq, devices }));
+        }
+    }
+
+    pub(in crate::host) fn present(self: &Arc<Self>, device: &DeviceId, came: bool) {
+        let mut here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let connections = here.entry(device.clone()).or_default();
+        *connections = if came { *connections + 1 } else { connections.saturating_sub(1) };
+        if *connections == 0 {
+            here.remove(device);
+        }
+        drop(here);
+        self.tell_devices();
+        if came && vouch::computer_screened_by(self.shared.home(), device).is_some() {
+            self.vouch_notify.notify_one();
+            self.vouch_later();
+            self.disown_later();
+        }
+    }
+
+    pub(in crate::host) fn name_device(&self, device: &DeviceId, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.chars().count() > DEVICE_NAME {
+            bail!("That name is too long: a device's name is {DEVICE_NAME} characters at most.")
+        }
+        if !self.trusted.rename(device, Some(name).filter(|name| !name.is_empty()))? {
+            bail!("That device is not paired with this host.")
+        }
+        self.tell_devices();
+        Ok(())
+    }
+
+    pub(in crate::host) fn remove_device(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
+        Settings::write(&self.shared, |s| {
+            let vouched = s.get(&format!("{VOUCHED}{}", device.0))?;
+            if let Some((computer, of)) = vouched.as_deref().and_then(|vouched| vouched.split_once(' ')) {
+                s.set(&format!("{REFUSED}{computer}:{of}"), "")?;
+            }
+            Ok(())
+        })?;
+        self.untrust(device)
+    }
+
+    fn untrust(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
+        if !self.trusted.untrust(device)? {
+            bail!("That device is not paired with this host.")
+        }
+        if let Some(linked) = self.linked_ref() {
+            linked.disconnect(device);
+        }
+        self.forget_vouched(device)?;
+        if let Some(computer) = vouch::computer_screened_by(self.shared.home(), device) {
+            if let Some(linked) = self.linked_ref() {
+                linked.disconnect(&DeviceId(computer.0.clone()));
+            }
+            let folder = alton_link::other(self.shared.home(), &computer);
+            let _ = std::fs::remove_dir_all(&folder);
+            let vouched: Vec<DeviceId> = Settings::read(&self.shared, |s| s.under(VOUCHED))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    let (by, _) = value.split_once(' ')?;
+                    (by == computer.0).then_some(key.strip_prefix(VOUCHED)?).map(|id| DeviceId(id.to_owned()))
+                })
+                .collect();
+            for other in vouched {
+                let _ = self.untrust(&other);
+            }
+        }
+        self.tell_devices();
+        let computers = self.computers();
+        if !computers.is_empty() {
+            Settings::write(&self.shared, |s| {
+                for computer in &computers {
+                    let _ = s.unset(&format!("{PENDING_VOUCH}{}:{}", computer.id.0, device.0));
+                    s.set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
+                }
+                Ok(())
+            })?;
+        }
+        self.disown_later();
+        Ok(())
+    }
+
+    fn forget_vouched(&self, device: &DeviceId) -> Result<()> {
+        Settings::write(&self.shared, |s| {
+            if let Some(vouched) = s.get(&format!("{VOUCHED}{}", device.0))? {
+                let (computer, of) = vouched.split_once(' ').unwrap_or_default();
+                let key = format!("{VOUCHED_FOR}{computer}:{of}");
+                let mut kept = Self::vouched_list(s.get(&key)?.as_deref());
+                kept.retain(|id| id != &device.0);
+                if kept.is_empty() {
+                    s.unset(&key)?;
+                } else {
+                    s.set(&key, &serde_json::to_string(&kept)?)?;
+                }
+                s.unset(&format!("{VOUCHED}{}", device.0))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn vouched_list(raw: Option<&str>) -> Vec<String> {
+        let Some(raw) = raw.filter(|raw| !raw.is_empty()) else { return Vec::new() };
+        serde_json::from_str::<Vec<String>>(raw).unwrap_or_else(|_| vec![raw.to_owned()])
+    }
+
+    pub(in crate::host) async fn introduce(
+        self: &Arc<Self>,
+        of: &DeviceId,
+        computer: &HostId,
+        device: &DeviceId,
+        name: &str,
+    ) -> Result<(bool, Vec<String>)> {
+        let Some(there) = self.computers().into_iter().find(|known| known.id == *computer) else {
+            bail!("This computer is not paired with that one.")
+        };
+        if !alton_link::valid_host(&HostId(device.0.clone())) {
+            bail!("That is not a valid device key.")
+        }
+        let cleaned_name = name.trim().to_owned();
+        let vouch = Call::Vouch { device: device.clone(), name: cleaned_name.clone(), of: of.clone() };
+        let host_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+        let pending_key = format!("{PENDING_VOUCH}{}:{}", computer.0, of.0);
+        let delivered = vouch::deliver(self.shared.home(), computer, host_name, vouch).await?;
+        let fresh_reach = alton_link::reach_of(&alton_link::other(self.shared.home(), computer));
+        match delivered {
+            alton_client::Delivered::Taken(_) => {
+                let _ = Settings::write(&self.shared, |s| s.unset(&pending_key));
+                crate::host_log!("vouched {cleaned_name} to {}", there.name);
+                Ok((false, fresh_reach))
+            }
+            alton_client::Delivered::Refused(why) => {
+                crate::host_log!("{} refused vouch for {cleaned_name}: {why}", there.name);
+                bail!("{} did not take this device: {why}", there.name)
+            }
+            alton_client::Delivered::Unreached(why) => {
+                crate::host_log!("queued pending vouch for {cleaned_name} to {} ({why})", there.name);
+                let payload = serde_json::to_string(&PendingVouch { device: device.clone(), name: cleaned_name })?;
+                Settings::write(&self.shared, |s| s.set(&pending_key, &payload))?;
+                self.vouch_notify.notify_one();
+                self.vouch_later();
+                self.peer_notify.notify_one();
+                Ok((true, fresh_reach))
+            }
+        }
+    }
+
+    pub(in crate::host) fn vouch_later(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let has_pending = Settings::read(&self.shared, |s| s.under(PENDING_VOUCH)).is_ok_and(|p| !p.is_empty());
+        if !has_pending || self.vouching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        handle.spawn(async move {
+            loop {
+                let kept = Settings::read(&host.shared, |s| s.under(PENDING_VOUCH)).unwrap_or_default();
+                let known: Vec<HostId> = host.computers().into_iter().map(|computer| computer.id).collect();
+                let host_name = Settings::host_name(&host.shared).unwrap_or_else(|| "Another computer".to_owned());
+                for (key, raw) in &kept {
+                    let (computer, of) = key[PENDING_VOUCH.len()..].split_once(':').unwrap_or_default();
+                    let computer = HostId(computer.to_owned());
+                    let of_id = DeviceId(of.to_owned());
+                    let Ok(pending) = serde_json::from_str::<PendingVouch>(raw) else {
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
+                        continue;
+                    };
+                    if !known.contains(&computer) || !host.trusts(&of_id) {
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
+                        continue;
+                    }
+                    let target_name = pending.name.clone();
+                    let call = Call::Vouch { device: pending.device, name: pending.name, of: of_id };
+                    let settled = match vouch::deliver(host.shared.home(), &computer, host_name.clone(), call).await {
+                        Ok(alton_client::Delivered::Taken(_)) => {
+                            crate::host_log!("delivered queued vouch for {target_name} to {}", computer.0);
+                            true
+                        }
+                        Ok(alton_client::Delivered::Refused(why)) => {
+                            crate::host_log!("queued vouch for {target_name} to {} refused: {why}", computer.0);
+                            true
+                        }
+                        Ok(alton_client::Delivered::Unreached(_)) | Err(_) => false,
+                    };
+                    if settled {
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
+                    }
+                }
+                let left = |host: &Pairing| {
+                    Settings::read(&host.shared, |s| s.under(PENDING_VOUCH)).is_ok_and(|left| !left.is_empty())
+                };
+                if !left(&host) {
+                    host.vouching.store(false, Ordering::Release);
+                    if !left(&host) || host.vouching.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(VOUCH_AGAIN) => {}
+                    _ = host.vouch_notify.notified() => {}
+                }
+            }
+        });
+    }
+
+    pub(in crate::host) fn vouch(&self, by: &DeviceId, device: &DeviceId, name: &str, of: &DeviceId) -> Result<()> {
+        let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
+            bail!("Only a computer this host is paired with can vouch for a device.")
+        };
+        if !alton_link::valid_host(&HostId(device.0.clone())) {
+            bail!("That is not a valid device key.")
+        }
+        if Settings::read(&self.shared, |s| s.get(&format!("{REFUSED}{}:{}", computer.0, of.0)))?.is_some() {
+            let here = Settings::host_name(&self.shared).unwrap_or_else(|| "this computer".to_owned());
+            bail!("That device was removed on {here}. It can be paired there again with a code.")
+        }
+        self.trusted.trust(device, name.trim())?;
+        Settings::write(&self.shared, |s| {
+            s.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
+            let key = format!("{VOUCHED_FOR}{}:{}", computer.0, of.0);
+            let mut kept = Self::vouched_list(s.get(&key)?.as_deref());
+            if !kept.contains(&device.0) {
+                kept.push(device.0.clone());
+            }
+            s.set(&key, &serde_json::to_string(&kept)?)
+        })?;
+        self.tell_devices();
+        Ok(())
+    }
+
+    pub(in crate::host) fn disown(self: &Arc<Self>, by: &DeviceId, of: &DeviceId) -> Result<()> {
+        let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
+            bail!("Only a computer this host is paired with can take back a device.")
+        };
+        let raw = Settings::write(&self.shared, |s| {
+            s.unset(&format!("{REFUSED}{}:{}", computer.0, of.0))?;
+            s.get(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0))
+        })?;
+        for device in Self::vouched_list(raw.as_deref()) {
+            let _ = self.untrust(&DeviceId(device));
+        }
+        Ok(())
+    }
+
+    pub(in crate::host) fn disown_later(self: &Arc<Self>) {
+        if self.disowning.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let kept = Settings::read(&host.shared, |s| s.under(DISOWN)).unwrap_or_default();
+                let known: Vec<HostId> = host.computers().into_iter().map(|computer| computer.id).collect();
+                let name = Settings::host_name(&host.shared).unwrap_or_else(|| "Another computer".to_owned());
+                for (key, _) in &kept {
+                    let (computer, of) = key[DISOWN.len()..].split_once(':').unwrap_or_default();
+                    let computer = HostId(computer.to_owned());
+                    let told = !known.contains(&computer)
+                        || vouch::ask(
+                            host.shared.home(),
+                            &computer,
+                            name.clone(),
+                            Call::Disown { of: DeviceId(of.to_owned()) },
+                        )
+                        .await
+                        .is_ok();
+                    if told {
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
+                    }
+                }
+                let left = |host: &Pairing| {
+                    Settings::read(&host.shared, |s| s.under(DISOWN)).is_ok_and(|left| !left.is_empty())
+                };
+                if !left(&host) {
+                    host.disowning.store(false, Ordering::Release);
+                    if !left(&host) || host.disowning.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                tokio::time::sleep(DISOWN_AGAIN).await;
+            }
+        });
+    }
+
+    /// Maintains Syncthing-style bidirectional peer connections (`Open::Reverse`) to paired
+    /// computers so whichever side can dial out (`PC -> Mac` or `Mac -> PC`) makes both computers
+    /// reachable in both directions without needing two independent inbound relays/holes.
+    fn maintain_peer_links(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        if self.peer_linking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        handle.spawn(async move {
+            // Last outcome per computer, so host.log records each change and not every attempt.
+            let mut linked_last: HashMap<HostId, &'static str> = HashMap::new();
+            loop {
+                if let Some(linked) = host.linked_ref() {
+                    let computers = host.computers();
+                    let mut attempts = tokio::task::JoinSet::new();
+                    for computer in computers {
+                        let folder = alton_link::other(host.shared.home(), &computer.id);
+                        if alton_link::awaiting_vouch(&folder) {
+                            continue;
+                        }
+                        if !host.trusts(&DeviceId(computer.id.0.clone())) {
+                            if linked_last.insert(computer.id.clone(), "untrusted") != Some("untrusted") {
+                                crate::host_log!(
+                                    "peer link to {} skipped: this host does not trust that computer's key",
+                                    computer.name
+                                );
+                            }
+                            continue;
+                        }
+                        let linked = linked.clone();
+                        attempts.spawn(async move {
+                            let up = linked.ensure_peer_link(&computer.id, &computer.reach).await;
+                            (computer, up)
+                        });
+                    }
+                    while let Some(attempt) = attempts.join_next().await {
+                        let Ok((computer, up)) = attempt else { continue };
+                        let now = if up { "up" } else { "down" };
+                        if linked_last.insert(computer.id.clone(), now) != Some(now) {
+                            crate::host_log!("peer link to {} is {now}", computer.name);
+                        }
+                    }
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(PEER_LINK_EVERY) => {}
+                    _ = host.peer_notify.notified() => {}
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alton_proto::TailscaleStatus;
+
+    use super::active_magic_dns;
+
+    #[test]
+    fn stopped_tailscale_never_advertises_cached_magic_dns() {
+        let stopped = TailscaleStatus {
+            installed: true,
+            running: false,
+            ips: vec!["100.77.132.90".into()],
+            dns_name: Some("rockymac.taild4099.ts.net".into()),
+            tailnet_name: Some("taild4099.ts.net".into()),
+        };
+        assert_eq!(active_magic_dns(&stopped), None);
+
+        let running = TailscaleStatus { running: true, ..stopped };
+        assert_eq!(active_magic_dns(&running).as_deref(), Some("rockymac.taild4099.ts.net"));
+    }
+}

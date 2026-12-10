@@ -654,6 +654,22 @@ async fn merged_branch_by_head(folder: &Path, branch: &str) -> Option<MergedBran
     MergedBranch::from_pr(pr, default_branch)
 }
 
+fn merge_method_gh_flag(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Squash => "--squash",
+        MergeMethod::Merge => "--merge",
+        MergeMethod::Rebase => "--rebase",
+    }
+}
+
+fn review_verdict_gh_flag(verdict: ReviewVerdict) -> &'static str {
+    match verdict {
+        ReviewVerdict::Comment => "--comment",
+        ReviewVerdict::Approve => "--approve",
+        ReviewVerdict::RequestChanges => "--request-changes",
+    }
+}
+
 /// Safely merges PR `number` only if its head commit still matches `expected_head_sha`, returning
 /// the full head SHA that merged.
 pub(crate) async fn merge_pr(
@@ -681,7 +697,13 @@ pub(crate) async fn merge_pr(
         live
     };
     let num = number.to_string();
-    match run_gh(folder, &["pr", "merge", &num, method.gh_flag(), "--match-head-commit", &live], MUTATES_FOR).await {
+    match run_gh(
+        folder,
+        &["pr", "merge", &num, merge_method_gh_flag(method), "--match-head-commit", &live],
+        MUTATES_FOR,
+    )
+    .await
+    {
         Ok(_) => Ok(live),
         Err(err) if is_full_sha => {
             if let Ok(actual) = pr_head_sha(folder, number).await
@@ -810,7 +832,7 @@ pub(crate) async fn submit_review(
         return Ok(live);
     }
     let num = number.to_string();
-    let mut args = vec!["pr", "review", &num, verdict.gh_flag()];
+    let mut args = vec!["pr", "review", &num, review_verdict_gh_flag(verdict)];
     if !trimmed.is_empty() {
         args.extend(["--body", trimmed]);
     }

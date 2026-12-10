@@ -1,0 +1,1188 @@
+//! Running an ACP agent session: coordinating turns, options, steering, rewind, background tasks,
+//! and wiring permissions, compaction, and next-prompt predictions over the stdio JSON-RPC wire.
+
+mod compact;
+mod guess;
+mod permissions;
+mod session;
+mod wire;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
+
+use alton_proto::{AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+pub(super) use self::session::fork;
+pub(crate) use self::session::{Probed, TerminalLogin, probe, works};
+use self::{
+    compact::CompactKind,
+    guess::Guess,
+    permissions::{Pending, ToolCalls},
+    session::{apply_mode_update, is_mode_option, is_model_option, open},
+    wire::{HELLO, Heard, Refused, Wire, unable},
+};
+use super::{
+    Ask, Before, Did, Start,
+    always::Allowed,
+    dialect::Steering,
+    ran::Ran,
+    shape,
+    tasks::{Noticed, Tasks},
+};
+
+const SAYING: Duration = Duration::from_millis(100);
+const WROTE: Duration = Duration::from_secs(2);
+const THOUGHT: Duration = Duration::from_secs(5);
+
+const IDLE: Duration = Duration::from_secs(15 * 60);
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
+const PICTURE: u64 = 4 * 1024 * 1024;
+const STEER: &str = "_session/steering";
+const REWIND: &str = "_session/rewind";
+const AGAIN: Duration = Duration::from_millis(500);
+const STOP_TASK: &str = "_session/async_task/stop";
+const MAX_READ_ONLY_CONTINUATIONS: u8 = 2;
+
+fn refused(reason: &str) -> String {
+    match reason {
+        "busy" => "It is still working. Wait for it to finish, then try again.".to_owned(),
+        "backgroundWork" => "Something it started still runs in the background. Stop that first.".to_owned(),
+        "clearedContext" => "It cleared what it remembers since then, so it cannot go back that far.".to_owned(),
+        "beforeCompaction" => "It summed up the conversation since then, so it cannot go back that far.".to_owned(),
+        "" => "It could not go back.".to_owned(),
+        other => format!("It could not go back: {other}."),
+    }
+}
+
+/// One of the agent's own options being set in its session, whose answer is awaited.
+struct Choosing {
+    asked: u64,
+    option: String,
+    value: String,
+    deadline: tokio::time::Instant,
+}
+
+/// Whether to ask the agent's session for `value`: one it offers and does not have yet, or any,
+/// when it has not said what it offers, as an agent picking a session up again may not.
+fn wanted(options: &[AgentOption], option: &str, value: &str) -> bool {
+    if options.is_empty() {
+        return true;
+    }
+    let offered = options.iter().find(|offered| offered.id == option);
+    offered
+        .is_some_and(|offered| offered.current != value && offered.choices.iter().any(|choice| choice.value == value))
+}
+
+/// Each option whose value `now` differs from the one known `before`, with its new value.
+fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)> {
+    let changed = |option: &&AgentOption| before.iter().any(|was| was.id == option.id && was.current != option.current);
+    now.iter()
+        .filter(changed)
+        .filter(|option| !option.current.is_empty())
+        .map(|option| (option.id.clone(), option.current.clone()))
+        .collect()
+}
+
+struct Said {
+    turn: u64,
+    of: Option<u64>,
+    text: String,
+    files: Vec<std::path::PathBuf>,
+    wakes: bool,
+}
+
+fn picture(file: &std::path::Path) -> Option<Value> {
+    let ending = file.extension()?.to_string_lossy().to_lowercase();
+    let kind = match ending.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    std::fs::metadata(file).ok().filter(|about| about.is_file() && about.len() <= PICTURE)?;
+    let data = alton_proto::Bytes(std::fs::read(file).ok()?);
+    Some(json!({ "type": "image", "mimeType": kind, "data": data }))
+}
+
+impl Said {
+    fn prompt(&self, pictures: bool) -> Vec<Value> {
+        let with = |file: &std::path::PathBuf| {
+            let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let link = json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name });
+            std::iter::once(link).chain(picture(file).filter(|_| pictures))
+        };
+        let text =
+            (!self.text.is_empty() || self.files.is_empty()).then(|| json!({ "type": "text", "text": self.text }));
+        text.into_iter().chain(self.files.iter().flat_map(with)).collect()
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+fn did_of(shown: shape::Shown) -> Did {
+    match shown {
+        shape::Shown::Step { text, detail, update } => Did::Step { text, detail, update },
+        shape::Shown::Moment(moment) => Did::Moment(moment),
+        shape::Shown::Said(words) => Did::Said(words),
+        shape::Shown::Picture(picture) => Did::Picture(picture),
+        shape::Shown::Todos(items) => Did::Todos(items),
+        shape::Shown::Proposal(plan) => Did::Proposal(plan),
+        shape::Shown::Compaction(event) => Did::Compaction(event),
+        shape::Shown::Busy(busy) => Did::Busy(busy),
+    }
+}
+
+#[derive(Default)]
+struct Speaking {
+    seen: shape::Turn,
+    passed: Option<std::time::Instant>,
+    quiet: Option<tokio::time::Instant>,
+    /// A plan the agent wrote for the person to review, held until its turn ends.
+    proposed: Option<String>,
+}
+
+/// What a turn that ended on a plan the agent wrote for the person to review comes to: while the
+/// agent is set to plan, the person is asked to approve it, as an agent that asks would ask them,
+/// since it asks only in words; else the plan is kept in the conversation as written.
+fn ended_on(plan: String, options: &[AgentOption], turn: u64) -> Did {
+    match shape::planning(options) {
+        Some(modes) => Did::Planned { request: shape::approval(&plan, modes, turn), option: modes.id.clone() },
+        None => Did::Proposal(plan),
+    }
+}
+
+impl Speaking {
+    fn new(words: super::Words) -> Self {
+        Self { seen: shape::Turn::with_words(words), ..Self::default() }
+    }
+
+    fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
+        for shown in self.seen.shown(update) {
+            match shown {
+                shape::Shown::Proposal(plan) => self.proposed = Some(plan),
+                shown => did(turn, did_of(shown)),
+            }
+        }
+        let writing = update["sessionUpdate"] == "agent_message_chunk";
+        let quiet = match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => Some(WROTE),
+            Some("agent_thought_chunk") => Some(THOUGHT),
+            _ => None,
+        };
+        if let Some(quiet) = quiet {
+            self.quiet = Some(tokio::time::Instant::now() + quiet);
+        }
+        let due = self.passed.is_none_or(|passed| passed.elapsed() >= SAYING);
+        if writing
+            && due
+            && let Some(words) = self.seen.saying()
+        {
+            did(turn, Did::Saying(words));
+            self.passed = Some(std::time::Instant::now());
+        }
+    }
+
+    fn quieted(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        self.quiet = None;
+        if let Some(shown) = self.seen.quiet() {
+            did(turn, did_of(shown));
+        }
+    }
+}
+
+enum Doing {
+    Idle,
+    Prompted {
+        turn: u64,
+        asked: Option<u64>,
+        speaking: Speaking,
+    },
+    Compacting {
+        turn: u64,
+        compaction_id: String,
+        trigger: CompactionTrigger,
+        asked: u64,
+        kind: CompactKind,
+        speaking: Speaking,
+        saw_native_update: bool,
+        instructions: Option<String>,
+        allow_handoff_fallback: bool,
+    },
+    OnItsOwn {
+        turn: u64,
+        speaking: Speaking,
+    },
+    Guessing {
+        turn: u64,
+        state: Guess,
+        seen: shape::Turn,
+    },
+}
+
+struct Session {
+    wire: Wire,
+    id: String,
+    /// A separate session on the same wire used only for next-prompt predictions (`Guessing::Aside`).
+    guesser: Option<String>,
+}
+
+enum Next {
+    Ask(Ask),
+    Closed,
+    Quiet,
+}
+
+async fn next(asks: &mut UnboundedReceiver<Ask>, quiet: bool) -> Next {
+    let ask = if quiet {
+        match tokio::time::timeout(IDLE, asks.recv()).await {
+            Ok(ask) => ask,
+            Err(_) => return Next::Quiet,
+        }
+    } else {
+        asks.recv().await
+    };
+    ask.map_or(Next::Closed, Next::Ask)
+}
+
+async fn heard(session: &mut Option<Session>) -> Result<Heard> {
+    match session {
+        Some(session) => session.wire.hear().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn wire(session: &mut Option<Session>) -> Result<&mut Wire> {
+    session.as_mut().map(|session| &mut session.wire).context("the agent is not open")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EmptyPromptEnd {
+    Finish,
+    ContinueReadOnly(String),
+    Failed(&'static str),
+}
+
+fn decide_empty_prompt_end(
+    ended: &Value,
+    read_only: bool,
+    read_only_denied: Option<String>,
+    read_only_continuations: u8,
+) -> EmptyPromptEnd {
+    let cancelled = ended["stopReason"].as_str() == Some("cancelled");
+    if let Some(reason) = read_only_denied
+        && read_only_continuations < MAX_READ_ONLY_CONTINUATIONS
+    {
+        return EmptyPromptEnd::ContinueReadOnly(reason);
+    }
+    if cancelled || (read_only && read_only_continuations > 0) {
+        let why = if read_only && read_only_continuations > 0 {
+            "Stopped before replying after a read-only command was blocked. Reply to continue."
+        } else {
+            "Stopped before replying \u{2014} the turn was cancelled. Reply to continue."
+        };
+        return EmptyPromptEnd::Failed(why);
+    }
+    EmptyPromptEnd::Finish
+}
+
+struct Runner<F> {
+    command: Vec<String>,
+    start: Start,
+    did: F,
+    session: Option<Session>,
+    options: Vec<AgentOption>,
+    commands: Vec<AgentCommand>,
+    legacy_modes: bool,
+    legacy_models: bool,
+    /// What the person chose of the agent's options and its session does not have yet, in order.
+    chosen: VecDeque<(String, String)>,
+    choosing: Option<Choosing>,
+    tasks: Tasks,
+    ran: Ran,
+    tool_calls: ToolCalls,
+    waiting: VecDeque<Said>,
+    pending_compact: Option<(u64, String, Option<String>, CompactMode)>,
+    steering: HashMap<u64, Said>,
+    follow: VecDeque<Said>,
+    doing: Doing,
+    last: u64,
+    answering: Option<u64>,
+    open: bool,
+    /// What the agent asked the person and waits to hear, in or after a turn.
+    pending: Vec<Pending>,
+    asked_for: u32,
+    /// What the person let the agent run without asking, for the rest of the session.
+    allowed: Allowed,
+    /// Deadline while Alton waits for an in-flight `session/cancel` to unwind the running turn.
+    stopping: Option<tokio::time::Instant>,
+    /// Whether the person allowed all the agent asks while it plans, until it is done planning.
+    allowed_while_planning: bool,
+    /// What came before in the session, told with what the person says first to an agent that
+    /// opened its session afresh.
+    before: Option<Before>,
+    /// What the person last asked and what the agent last replied, carried into an aside guess.
+    last_said: String,
+    last_replied: String,
+    /// An in-flight side-session `session/new` whose guess was abandoned before it opened.
+    opening_guesser: Option<u64>,
+    /// An in-flight side-session `session/prompt` cancelled when real work resumed.
+    cancelling_guesser: Option<u64>,
+    /// Reason for the latest read-only permission denial in the active turn, used to recover when
+    /// an agent (such as Antigravity) cancels the entire turn on permission rejection.
+    read_only_denied: Option<String>,
+    /// Number of automatic read-only continuations already issued in the active turn.
+    read_only_continuations: u8,
+    /// Whether the person answered a plan approval card during the active turn (a rejected plan
+    /// ends with `stopReason: "cancelled"` and no prose, which should finish cleanly in plan mode).
+    plan_answered: bool,
+}
+
+impl<F: Fn(u64, Did)> Runner<F> {
+    async fn go(&mut self, asks: &mut UnboundedReceiver<Ask>) -> Result<()> {
+        loop {
+            if matches!(self.doing, Doing::Idle) && self.choosing.is_none() {
+                if let Some(said) = self.waiting.pop_front() {
+                    self.begin(said).await?;
+                    continue;
+                }
+                if let Some((turn, compaction_id, instructions, mode)) = self.pending_compact.take() {
+                    self.compact(turn, compaction_id, instructions, mode).await?;
+                    continue;
+                }
+            }
+            if !self.open && matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.choosing.is_none() {
+                return Ok(());
+            }
+            let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.pending.is_empty();
+            let guess = match self.doing {
+                Doing::Guessing { state: Guess::Waiting(at), .. } => Some(at),
+                _ => None,
+            };
+            let stilled = match &self.doing {
+                Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet,
+                Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
+            };
+            let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
+            let cancel_at = self.stopping;
+            tokio::select! {
+                heard = heard(&mut self.session) => match heard {
+                    Ok(heard) => self.heard(heard).await?,
+                    Err(why) if self.working() => return Err(why),
+                    Err(_) => self.lost(),
+                },
+                came = next(asks, quiet), if self.open => match came {
+                    Next::Ask(ask) => self.asked(ask).await?,
+                    Next::Closed => {
+                        self.open = false;
+                        if !self.working() {
+                            return Ok(());
+                        }
+                    }
+                    Next::Quiet => return Ok(()),
+                },
+                () = tokio::time::sleep_until(guess.unwrap_or_else(tokio::time::Instant::now)), if guess.is_some() => {
+                    self.guess().await;
+                }
+                () = tokio::time::sleep_until(stilled.unwrap_or_else(tokio::time::Instant::now)), if stilled.is_some() => {
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                        speaking.quieted(*turn, &self.did);
+                    }
+                }
+                () = tokio::time::sleep_until(choosing_at.unwrap_or_else(tokio::time::Instant::now)), if choosing_at.is_some() => {
+                    if let Some(choosing) = self.choosing.take() {
+                        crate::host_log!(
+                            "agent timed out applying option {}={}; continuing",
+                            choosing.option,
+                            choosing.value
+                        );
+                        self.choose().await;
+                    }
+                }
+                () = tokio::time::sleep_until(cancel_at.unwrap_or_else(tokio::time::Instant::now)), if cancel_at.is_some() => {
+                    self.finish_stop(true);
+                }
+            }
+        }
+    }
+
+    fn working(&self) -> bool {
+        matches!(self.doing, Doing::Prompted { .. } | Doing::Compacting { .. } | Doing::OnItsOwn { .. })
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
+    fn finish_stop(&mut self, timed_out: bool) {
+        self.stopping = None;
+        self.read_only_denied = None;
+        self.read_only_continuations = 0;
+        self.plan_answered = false;
+        self.tool_calls.clear();
+        match std::mem::replace(&mut self.doing, Doing::Idle) {
+            Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
+                if let Some(plan) = speaking.proposed.take() {
+                    (self.did)(turn, Did::Proposal(plan));
+                }
+                self.start.words.clear();
+                (self.did)(turn, Did::Stopped);
+                self.follow.clear();
+                self.steering.clear();
+            }
+            Doing::Compacting { turn, compaction_id, trigger, .. } => {
+                self.start.words.clear();
+                (self.did)(
+                    turn,
+                    Did::Compaction(super::CompactionEvent {
+                        id: compaction_id,
+                        status: CompactionStatus::Cancelled,
+                        trigger,
+                        summary: String::new(),
+                        error: None,
+                    }),
+                );
+                (self.did)(turn, Did::Stopped);
+            }
+            Doing::Idle | Doing::Guessing { .. } => {}
+        }
+        if timed_out {
+            crate::host_log!(
+                "agent did not acknowledge session/cancel within {:?}; resetting connection",
+                CANCEL_GRACE
+            );
+            self.lost();
+        }
+    }
+
+    fn lost(&mut self) {
+        self.session = None;
+        self.choosing = None;
+        self.stopping = None;
+        self.legacy_modes = false;
+        self.legacy_models = false;
+        self.doing = Doing::Idle;
+        self.pending.clear();
+        self.steering.clear();
+        self.follow.clear();
+        self.opening_guesser = None;
+        self.cancelling_guesser = None;
+        self.read_only_denied = None;
+        self.read_only_continuations = 0;
+        self.plan_answered = false;
+        self.tool_calls.clear();
+        if !self.tasks.listed().is_empty() {
+            self.tasks = Tasks::default();
+            (self.did)(self.last, Did::Tasks(Vec::new()));
+        }
+    }
+
+    async fn opened(&mut self) -> Result<bool> {
+        if self.session.is_some() {
+            return Ok(true);
+        }
+        let opened = open(&self.command, &self.start).await?;
+        let turn = self.last;
+        (self.did)(turn, Did::AgentSession(opened.id.clone()));
+        let kept = opened.over.is_none();
+        let afresh = self.start.agent_session.is_none() || !kept;
+        if afresh {
+            if self.before.is_none() {
+                self.before = self.start.before.take();
+            }
+        } else {
+            self.start.before = None;
+        }
+        if let Some(over) = opened.over {
+            let told = if self.before.is_some() { ", told what came before" } else { " and remembers nothing of it" };
+            (self.did)(turn, Did::Step { text: format!("{over}{told}"), detail: None, update: false });
+        }
+        (self.did)(turn, Did::Forks(opened.forks));
+        if !opened.replayed.is_empty() {
+            (self.did)(turn, Did::Replayed(opened.replayed));
+        }
+        // Nothing said of its options is not that it offers none: what is known of them is kept.
+        self.legacy_modes = opened.legacy_modes;
+        self.legacy_models = opened.legacy_models;
+        if !opened.options.is_empty() {
+            self.offered(opened.options);
+            (self.did)(turn, Did::Offers(self.options.clone()));
+        }
+        if !opened.commands.is_empty() {
+            self.commands = opened.commands.clone();
+            (self.did)(turn, Did::Commands(opened.commands));
+        }
+        if let Some(usage) = opened.usage {
+            (self.did)(turn, Did::ContextUsage(usage));
+        }
+        if let Some(name) = opened.name {
+            (self.did)(turn, Did::Named(name));
+        }
+        (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
+        self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
+        Ok(kept)
+    }
+
+    async fn rewind(&mut self, cursor: &str) -> Result<(), String> {
+        if self.working() {
+            return Err(refused("busy"));
+        }
+        self.abandon_guess().await;
+        self.doing = Doing::Idle;
+        if !self.opened().await.map_err(|why| format!("{why:#}"))? {
+            return Err("The agent could not pick up this session, so it cannot go back in it.".to_owned());
+        }
+        let session = self.session.as_mut().ok_or_else(|| refused(""))?;
+        let asked = json!({ "sessionId": session.id, "cursorId": cursor });
+        for tries in 1..=3 {
+            let said = session.wire.call(REWIND, asked.clone(), HELLO).await.map_err(|why| format!("{why:#}"))?;
+            if said["rewound"] == true {
+                return Ok(());
+            }
+            let reason = said["reason"].as_str().unwrap_or_default();
+            if reason != "busy" || tries == 3 {
+                return Err(refused(reason));
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+        Err(refused("busy"))
+    }
+
+    /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
+    /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
+    /// Code answers from its next request on; a turn begins once what was chosen is set.
+    async fn choose(&mut self) {
+        if self.choosing.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else { return };
+        if self.start.read_only {
+            if let Some((mode, asks)) = shape::asking_mode(&self.options) {
+                // A read-only role stays in a mode where the agent asks before it edits or runs
+                // anything, whatever was chosen for it, so every such step meets the read-only gate.
+                self.chosen.retain(|(option, _)| *option != mode && !is_mode_option(&self.options, option));
+                self.chosen.push_front((mode, asks));
+            } else {
+                self.chosen.retain(|(option, _)| !is_mode_option(&self.options, option));
+            }
+        }
+        while let Some((option, value)) = self.chosen.pop_front() {
+            if !wanted(&self.options, &option, &value) {
+                continue;
+            }
+            let (method, params) = if self.legacy_modes && is_mode_option(&self.options, &option) {
+                ("session/set_mode", json!({ "sessionId": session.id, "modeId": value }))
+            } else if self.legacy_models && is_model_option(&self.options, &option) {
+                ("session/set_model", json!({ "sessionId": session.id, "modelId": value }))
+            } else {
+                ("session/set_config_option", json!({ "sessionId": session.id, "configId": option, "value": value }))
+            };
+            if let Ok(asked) = session.wire.request(method, params).await {
+                self.choosing =
+                    Some(Choosing { asked, option, value, deadline: tokio::time::Instant::now() + CONFIG_TIMEOUT });
+            }
+            return;
+        }
+    }
+
+    async fn chose(&mut self, choosing: Choosing, result: Result<Value, Refused>) {
+        if let Ok(now) = result {
+            match shape::options(&now) {
+                said if said.is_empty() => {
+                    let mut options = std::mem::take(&mut self.options);
+                    for option in options.iter_mut().filter(|option| option.id == choosing.option) {
+                        option.current = choosing.value.clone();
+                    }
+                    self.offered(options);
+                }
+                said => self.offered(said),
+            }
+            (self.did)(self.last, Did::Offers(self.options.clone()));
+        }
+        self.choose().await;
+    }
+
+    async fn begin(&mut self, mut said: Said) -> Result<()> {
+        self.last = said.turn;
+        self.opened().await?;
+        self.choose().await;
+        if self.choosing.is_some() {
+            self.waiting.push_front(said);
+            return Ok(());
+        }
+        self.last_said = said.text.clone();
+        if let Some(before) = self.before.take() {
+            said.text = if said.text.is_empty() { before.text } else { format!("{}\n\n{}", before.text, said.text) };
+            if !before.files.is_empty() {
+                let mut files = before.files;
+                for file in said.files {
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+                said.files = files;
+            }
+        }
+        let session = self.session.as_mut().context("an agent session was just opened")?;
+        if said.wakes {
+            (self.did)(said.turn, Did::Woke(String::new()));
+        }
+        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
+        self.answering = said.of;
+        self.stopping = None;
+        self.read_only_denied = None;
+        self.read_only_continuations = 0;
+        self.plan_answered = false;
+        self.tool_calls.clear();
+        self.start.words.clear();
+        self.doing =
+            Doing::Prompted { turn: said.turn, asked: Some(asked), speaking: Speaking::new(self.start.words.clone()) };
+        Ok(())
+    }
+
+    async fn go_on(&mut self) -> Result<()> {
+        let Doing::Prompted { turn, asked: asked @ None, speaking } = &mut self.doing else { return Ok(()) };
+        if let Some(said) = self.follow.pop_front() {
+            let session = self.session.as_mut().context("a turn goes on in an open agent")?;
+            *asked = Some(session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?);
+            self.answering = said.of;
+            return Ok(());
+        }
+        if self.steering.is_empty() {
+            let (turn, message, plan) = (*turn, speaking.seen.take_message(), speaking.proposed.take());
+            self.last_replied = message.clone();
+            (self.did)(turn, Did::Finished(message));
+            let waiting_on_plan = if let Some(plan) = plan {
+                let ended = ended_on(plan, &self.options, turn);
+                let waiting = matches!(ended, Did::Planned { .. });
+                (self.did)(turn, ended);
+                waiting
+            } else {
+                false
+            };
+            self.doing = self.after(turn, waiting_on_plan);
+        }
+        Ok(())
+    }
+
+    async fn heard(&mut self, heard: Heard) -> Result<()> {
+        match heard {
+            Heard::Told { method, params } if method == "session/update" => {
+                self.updated(params["sessionId"].as_str(), &params["update"]).await;
+                Ok(())
+            }
+            Heard::Asked { id, method, params, .. } if method == "session/request_permission" => {
+                self.permission(id, &params).await
+            }
+            Heard::Asked { id, method, params, line } if method == "elicitation/create" => {
+                self.elicited(id, &params, &line).await
+            }
+            Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method).await,
+            Heard::Answer { id, result } => self.answered(id, result).await,
+            Heard::Told { .. } => Ok(()),
+        }
+    }
+
+    fn is_other_session(&self, params: &Value) -> bool {
+        let Some(id) = params["sessionId"].as_str() else { return false };
+        self.session.as_ref().is_some_and(|session| session.id != id)
+    }
+
+    async fn updated(&mut self, session_id: Option<&str>, update: &Value) {
+        let main = self.session.as_ref().map(|session| session.id.as_str());
+        let aside_id = self.session.as_ref().and_then(|session| session.guesser.as_deref());
+        match session_id {
+            Some(id) if aside_id == Some(id) => {
+                if let Doing::Guessing { state: Guess::Asked(_), seen, .. } = &mut self.doing {
+                    drop(seen.shown(update));
+                }
+                return;
+            }
+            Some(id) if main.is_some_and(|main| main != id) => return,
+            _ => {}
+        }
+        self.tool_calls.record(update);
+        let aside = self.aside();
+        let can_wake = matches!(self.doing, Doing::Idle | Doing::Guessing { state: Guess::Waiting(_), .. })
+            || (aside && matches!(self.doing, Doing::Guessing { .. }));
+        if let Some(shown) = self.ran.hear(update) {
+            (self.did)(self.last, Did::Ran(shown));
+        }
+        match self.tasks.hear(update, now_ms()) {
+            Noticed::Listed => (self.did)(self.last, Did::Tasks(self.tasks.listed())),
+            Noticed::Woke(why) if can_wake => {
+                self.abandon_guess().await;
+                self.start.words.clear();
+                self.doing = Doing::OnItsOwn { turn: self.last, speaking: Speaking::new(self.start.words.clone()) };
+                (self.did)(self.last, Did::Woke(why));
+            }
+            Noticed::Rested => {
+                if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
+                    let message = speaking.seen.take_message();
+                    self.last_replied = message.clone();
+                    (self.did)(turn, Did::Finished(message));
+                    let waiting_on_plan = if let Some(plan) = speaking.proposed {
+                        let ended = ended_on(plan, &self.options, turn);
+                        let waiting = matches!(ended, Did::Planned { .. });
+                        (self.did)(turn, ended);
+                        waiting
+                    } else {
+                        false
+                    };
+                    self.doing = self.after(turn, waiting_on_plan);
+                }
+            }
+            Noticed::Woke(_) | Noticed::Nothing => {}
+        }
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let now = shape::options(update);
+        if kind == "config_option_update" && !now.is_empty() {
+            let own = if self.choosing.is_none() { switched(&self.options, &now) } else { Vec::new() };
+            self.options.clone_from(&now);
+            self.allowed_while_planning &= shape::planning(&self.options).is_some();
+            (self.did)(self.last, Did::Offers(now));
+            for (option, value) in own {
+                (self.did)(self.last, Did::Switched { option, value });
+            }
+        }
+        if let Some(mode_id) = shape::current_mode_update(update)
+            && let Some((option, changed)) = apply_mode_update(&mut self.options, &mode_id)
+        {
+            self.allowed_while_planning &= shape::planning(&self.options).is_some();
+            (self.did)(self.last, Did::Offers(self.options.clone()));
+            if changed && self.choosing.is_none() {
+                (self.did)(self.last, Did::Switched { option, value: mode_id });
+            }
+        }
+        if kind == "available_commands_update" {
+            let cmds = shape::commands(update);
+            self.commands = cmds.clone();
+            (self.did)(self.last, Did::Commands(cmds));
+        }
+        if let Some(usage) = shape::context_usage(update, now_ms()) {
+            (self.did)(self.last, Did::ContextUsage(usage));
+        }
+        if let Some(name) = shape::session_name(update) {
+            (self.did)(self.last, Did::Named(name));
+        }
+        if let Some(point) = shape::point(update)
+            && matches!(self.doing, Doing::Prompted { .. })
+            && self.steering.is_empty()
+            && let Some(of) = self.answering.take()
+        {
+            (self.did)(self.last, Did::Point { of, point });
+        }
+        match &mut self.doing {
+            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
+                speaking.heard(*turn, update, &self.did);
+            }
+            Doing::Compacting { kind: CompactKind::FreshHandoff, speaking, .. } => {
+                drop(speaking.seen.shown(update));
+            }
+            Doing::Compacting { turn, compaction_id, trigger, speaking, saw_native_update, .. } => {
+                for shown in speaking.seen.shown(update) {
+                    match shown {
+                        shape::Shown::Compaction(mut event) => {
+                            *saw_native_update = true;
+                            event.id = compaction_id.clone();
+                            event.trigger = *trigger;
+                            (self.did)(*turn, Did::Compaction(event));
+                        }
+                        shape::Shown::Busy(busy) => (self.did)(*turn, Did::Busy(busy)),
+                        _ => {}
+                    }
+                }
+            }
+            Doing::Guessing { state: Guess::Asked(_), seen, .. } if !aside => drop(seen.shown(update)),
+            Doing::Guessing { turn, .. } => {
+                if let Some(own) = shape::predicted(update) {
+                    let turn = *turn;
+                    (self.did)(turn, Did::Next(own));
+                    self.abandon_guess().await;
+                }
+            }
+            Doing::Idle => {
+                if let Some(own) = shape::predicted(update) {
+                    (self.did)(self.last, Did::Next(own));
+                }
+            }
+        }
+    }
+
+    /// The agent's options, as it now says they are: done planning, what was allowed while it
+    /// planned is asked about again.
+    fn offered(&mut self, options: Vec<AgentOption>) {
+        self.options = options;
+        self.allowed_while_planning &= shape::planning(&self.options).is_some();
+    }
+
+    async fn answered(&mut self, id: u64, result: Result<Value, Refused>) -> Result<()> {
+        if self.opening_guesser.take_if(|open| *open == id).is_some() {
+            if let Ok(opened) = result
+                && let Some(session) = self.session.as_mut()
+                && let Some(guess_id) = opened["sessionId"].as_str().filter(|guess_id| *guess_id != session.id)
+            {
+                session.guesser = Some(guess_id.to_owned());
+            }
+            return Ok(());
+        }
+        if self.cancelling_guesser.take_if(|asked| *asked == id).is_some() {
+            if result.is_err()
+                && let Some(session) = self.session.as_mut()
+            {
+                session.guesser = None;
+            }
+            return Ok(());
+        }
+        if let Some(choosing) = self.choosing.take_if(|choosing| choosing.asked == id) {
+            self.chose(choosing, result).await;
+            return Ok(());
+        }
+        if let Some(said) = self.steering.remove(&id) {
+            if result.as_ref().is_ok_and(|said| said["outcome"] == "injected") {
+                if self.last_said.is_empty() {
+                    self.last_said = said.text;
+                } else {
+                    self.last_said.push_str("\n\n");
+                    self.last_said.push_str(&said.text);
+                }
+                return self.go_on().await;
+            }
+            match self.doing {
+                Doing::Prompted { .. } => self.follow.push_back(said),
+                Doing::OnItsOwn { .. } if !self.is_stopping() => return self.steer_on_its_own(said).await,
+                _ => self.queue(said).await?,
+            }
+            return self.go_on().await;
+        }
+        match &mut self.doing {
+            Doing::Prompted { turn, asked, speaking } if *asked == Some(id) => {
+                if self.stopping.take().is_some() {
+                    self.finish_stop(false);
+                    return Ok(());
+                }
+                let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
+                if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+                    (self.did)(*turn, Did::ContextUsage(usage));
+                }
+                *asked = None;
+                let plan_answered = std::mem::take(&mut self.plan_answered);
+                let empty_reply =
+                    speaking.seen.message().trim().is_empty() && speaking.proposed.is_none() && !plan_answered;
+                if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
+                    let turn = *turn;
+                    match decide_empty_prompt_end(
+                        &ended,
+                        self.start.read_only,
+                        self.read_only_denied.take(),
+                        self.read_only_continuations,
+                    ) {
+                        EmptyPromptEnd::ContinueReadOnly(reason) => {
+                            self.read_only_continuations += 1;
+                            (self.did)(
+                                turn,
+                                Did::Step {
+                                    text: "Continuing without blocked command".into(),
+                                    detail: None,
+                                    update: false,
+                                },
+                            );
+                            self.follow.push_back(Said {
+                                turn,
+                                of: None,
+                                text: format!(
+                                    "That command was blocked because this role runs read-only ({reason}). \
+                                     Do not re-run it or work around it; continue with what you already gathered \
+                                     and write your response."
+                                ),
+                                files: Vec::new(),
+                                wakes: false,
+                            });
+                            return self.go_on().await;
+                        }
+                        EmptyPromptEnd::Failed(why) => {
+                            self.read_only_denied = None;
+                            self.start.words.clear();
+                            self.doing = Doing::Idle;
+                            (self.did)(turn, Did::Failed(why.to_owned()));
+                            return Ok(());
+                        }
+                        EmptyPromptEnd::Finish => {}
+                    }
+                }
+                self.read_only_denied = None;
+                return self.go_on().await;
+            }
+            Doing::Compacting { asked, .. } if *asked == id => return self.finish_compaction(result).await,
+            Doing::Guessing { state: Guess::Opening(asked), .. } if *asked == id => {
+                self.finish_guess_opening(result).await;
+            }
+            Doing::Guessing { state: Guess::Asked(asked), .. } if *asked == id => {
+                if let Doing::Guessing { turn, seen, .. } = std::mem::replace(&mut self.doing, Doing::Idle) {
+                    self.finish_guess_asked(turn, &seen, result);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn asked(&mut self, ask: Ask) -> Result<()> {
+        match ask {
+            Ask::Turn { turn, of, text, files, chosen, .. } => {
+                self.chosen = chosen.into();
+                self.queue(Said { turn, of, text, files, wakes: false }).await
+            }
+            Ask::Choose(chosen) => {
+                self.chosen = chosen.into();
+                self.choose().await;
+                Ok(())
+            }
+            Ask::Rewind { turn, operation, cursor } => {
+                self.last = turn;
+                let outcome = self.rewind(&cursor).await;
+                (self.did)(turn, Did::Rewound { operation, outcome });
+                Ok(())
+            }
+            Ask::Compact { turn, compaction_id, instructions, mode, chosen } => {
+                self.chosen = chosen.into();
+                if matches!(self.doing, Doing::Guessing { .. }) {
+                    self.abandon_guess().await;
+                }
+                if matches!(self.doing, Doing::Guessing { .. }) || self.choosing.is_some() {
+                    self.pending_compact = Some((turn, compaction_id, instructions, mode));
+                    Ok(())
+                } else {
+                    self.compact(turn, compaction_id, instructions, mode).await
+                }
+            }
+            Ask::Steer { turn, text, files } => {
+                let said = Said { turn, of: None, text, files, wakes: true };
+                let steering = self.session.as_ref().map(|session| session.wire.dialect.steering);
+                let stopping = self.is_stopping();
+                match (&mut self.doing, steering) {
+                    (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
+                        if !stopping && self.pending.is_empty() =>
+                    {
+                        let session = self.session.as_mut().context("a turn runs in an open agent")?;
+                        let steering = json!({ "idleBehavior": "promptRequired" });
+                        let params = json!({
+                            "sessionId": session.id,
+                            "prompt": said.prompt(session.wire.dialect.images),
+                            "_meta": { "steering": steering }
+                        });
+                        let id = session.wire.request(STEER, params).await?;
+                        self.steering.insert(id, said);
+                        Ok(())
+                    }
+                    (Doing::Prompted { turn, asked: asked @ Some(_), speaking }, Some(Steering::Prompt))
+                        if !stopping && self.pending.is_empty() =>
+                    {
+                        if let Some(before) = speaking.seen.said() {
+                            (self.did)(*turn, did_of(before));
+                        }
+                        if self.last_said.is_empty() {
+                            self.last_said = said.text.clone();
+                        } else {
+                            self.last_said.push_str("\n\n");
+                            self.last_said.push_str(&said.text);
+                        }
+                        let session = self.session.as_mut().context("a turn runs in an open agent")?;
+                        *asked = Some(session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?);
+                        Ok(())
+                    }
+                    (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !stopping && self.pending.is_empty() => {
+                        self.steer_on_its_own(said).await
+                    }
+                    (Doing::Prompted { asked: Some(_), .. }, _) if !stopping && !self.pending.is_empty() => {
+                        self.follow.push_back(said);
+                        Ok(())
+                    }
+                    (Doing::Prompted { asked: None, .. }, _) if !stopping => {
+                        self.follow.push_back(said);
+                        self.go_on().await
+                    }
+                    _ => self.queue(said).await,
+                }
+            }
+            Ask::Stop => self.stop().await,
+            Ask::Ours { call, busy } => {
+                if let Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } = &mut self.doing
+                    && let Some(named) = speaking.seen.ours(&call, &busy)
+                {
+                    crate::host_log!(
+                        "the agent named a call of Alton's own tool {named:?}, a form Alton does not know"
+                    );
+                }
+                Ok(())
+            }
+            Ask::Answer { request, choice } => {
+                self.allowed_while_planning |= choice == shape::ALLOW_WHILE_PLANNING;
+                let pending = self.pending.iter().find(|pending| pending.request == request);
+                if pending.is_some_and(|pending| pending.is_plan) {
+                    self.plan_answered = true;
+                }
+                if pending.is_some_and(|pending| pending.is_preview_eval && pending.allows_choice(&choice)) {
+                    (self.did)(self.last, Did::ApprovedPreviewEval);
+                }
+                let offered = pending.and_then(|pending| pending.always.as_ref());
+                if let Some(allowed) = offered.and_then(|offered| self.allowed.chose(offered, &choice)) {
+                    (self.did)(self.last, Did::Allowed(allowed));
+                }
+                self.reply(&request, |pending| Some(pending.chose(&choice))).await
+            }
+            Ask::Reply { request, answers } => {
+                self.reply(&request, |pending| pending.form.as_ref().and_then(|form| form.filled(&answers))).await
+            }
+            Ask::StopTask(task) => {
+                let Some(session) = self.session.as_mut() else { return Ok(()) };
+                let params = json!({ "sessionId": session.id, "asyncTaskId": task });
+                session.wire.request(STOP_TASK, params).await.map(drop)
+            }
+        }
+    }
+
+    async fn steer_on_its_own(&mut self, said: Said) -> Result<()> {
+        let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) else {
+            return self.queue(said).await;
+        };
+        if let Some(before) = speaking.seen.said() {
+            (self.did)(turn, did_of(before));
+        }
+        if self.last_said.is_empty() {
+            self.last_said = said.text.clone();
+        } else {
+            self.last_said.push_str("\n\n");
+            self.last_said.push_str(&said.text);
+        }
+        let session = self.session.as_mut().context("a turn runs in an open agent")?;
+        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
+        self.doing = Doing::Prompted { turn, asked: Some(asked), speaking };
+        Ok(())
+    }
+
+    async fn queue(&mut self, said: Said) -> Result<()> {
+        self.waiting.push_back(said);
+        if matches!(self.doing, Doing::Guessing { .. }) {
+            self.abandon_guess().await;
+        }
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        for said in std::mem::take(&mut self.waiting) {
+            (self.did)(said.turn, Did::Stopped);
+        }
+        if matches!(self.doing, Doing::Guessing { .. }) {
+            self.abandon_guess().await;
+        }
+        let working = self.working();
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        for task in self.tasks.stoppable() {
+            session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            let called_off = pending.called_off();
+            session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
+        }
+        if !working {
+            return Ok(());
+        }
+        session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
+        match &self.doing {
+            Doing::OnItsOwn { .. } | Doing::Prompted { asked: None, .. } => self.finish_stop(false),
+            _ => self.stopping = Some(tokio::time::Instant::now() + CANCEL_GRACE),
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn run(
+    command: Vec<String>,
+    mut start: Start,
+    mut asks: UnboundedReceiver<Ask>,
+    did: impl Fn(u64, Did),
+) {
+    let allowed = Allowed::new(std::mem::take(&mut start.allowed));
+    let mut runner = Runner {
+        command,
+        start,
+        did,
+        session: None,
+        options: Vec::new(),
+        commands: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
+        chosen: VecDeque::new(),
+        choosing: None,
+        tasks: Tasks::default(),
+        ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
+        waiting: VecDeque::new(),
+        pending_compact: None,
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Idle,
+        last: 0,
+        answering: None,
+        open: true,
+        pending: Vec::new(),
+        asked_for: 0,
+        allowed,
+        stopping: None,
+        allowed_while_planning: false,
+        before: None,
+        last_said: String::new(),
+        last_replied: String::new(),
+        opening_guesser: None,
+        cancelling_guesser: None,
+        read_only_denied: None,
+        read_only_continuations: 0,
+        plan_answered: false,
+    };
+    if let Err(why) = runner.go(&mut asks).await {
+        let did = match unable(&why) {
+            Some((out, said)) => Did::Out { out, said },
+            None => Did::Failed(format!("{why:#}")),
+        };
+        (runner.did)(runner.last, did);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_prompt_end_recovers_from_read_only_denials_and_surfaces_cancellations() {
+        let cancelled = json!({ "stopReason": "cancelled" });
+        let ended = json!({ "stopReason": "end_turn" });
+
+        assert_eq!(
+            decide_empty_prompt_end(&cancelled, true, Some("blocked".into()), 0),
+            EmptyPromptEnd::ContinueReadOnly("blocked".into())
+        );
+        assert_eq!(
+            decide_empty_prompt_end(&ended, true, Some("blocked".into()), 1),
+            EmptyPromptEnd::ContinueReadOnly("blocked".into())
+        );
+        assert!(matches!(
+            decide_empty_prompt_end(&cancelled, true, Some("blocked".into()), MAX_READ_ONLY_CONTINUATIONS),
+            EmptyPromptEnd::Failed(msg) if msg.contains("read-only command was blocked")
+        ));
+        assert!(matches!(
+            decide_empty_prompt_end(&cancelled, false, None, 0),
+            EmptyPromptEnd::Failed(msg) if msg.contains("turn was cancelled")
+        ));
+        assert_eq!(decide_empty_prompt_end(&ended, false, None, 0), EmptyPromptEnd::Finish);
+    }
+}

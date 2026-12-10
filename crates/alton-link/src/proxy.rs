@@ -12,7 +12,7 @@ use std::{
 use alton_proto::{ProxyMode, ProxySettings};
 use url::Url;
 
-use crate::carrier::{Relays, relay_host_of};
+use crate::relays::{Relays, relay_host_of};
 
 /// Standard proxy environment variables cleared/managed across subprocesses.
 pub const PROXY_ENV_KEYS: [&str; 8] =
@@ -31,6 +31,11 @@ struct OsProxyCache {
 }
 
 static OS_PROXY_CACHE: Mutex<OsProxyCache> = Mutex::new(OsProxyCache { value: SystemProxy::empty(), checked_at: None });
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
 
 /// Detected system/environment proxy configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,7 +64,7 @@ impl SystemProxy {
     /// Best HTTP(S) proxy URL usable by `iroh` relays (HTTP CONNECT tunnel).
     pub fn iroh_url(&self) -> Option<Url> {
         for candidate in [&self.https, &self.http, &self.all].into_iter().flatten() {
-            if ProxySettings::is_http_url(candidate)
+            if is_http_url(candidate)
                 && let Ok(parsed) = Url::parse(candidate)
             {
                 return Some(parsed);
@@ -108,9 +113,8 @@ pub fn proxy() -> ProxySettings {
     ACTIVE_PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Updates the active process-wide proxy settings. Returns `true` if the settings changed, and
-/// clears cached `iroh` client endpoints when they do so subsequent dials pick up the change.
-pub fn set_proxy(settings: ProxySettings) -> bool {
+/// Records the active process-wide proxy settings. Returns `true` if they changed.
+pub(crate) fn choose(settings: ProxySettings) -> bool {
     let next = settings.normalized().unwrap_or(settings);
     let changed = {
         let mut guard = ACTIVE_PROXY.write().unwrap_or_else(|e| e.into_inner());
@@ -122,9 +126,6 @@ pub fn set_proxy(settings: ProxySettings) -> bool {
         }
     };
     invalidate_system_proxy_cache();
-    if changed {
-        crate::carrier::clear_client_endpoints();
-    }
     changed
 }
 
@@ -567,7 +568,7 @@ pub(crate) fn iroh_proxy_url(settings: &ProxySettings, relays: &Relays) -> Optio
                 return None;
             }
             let valid = ProxySettings::validate_url(&settings.url).ok()?;
-            if !ProxySettings::is_http_url(&valid) {
+            if !is_http_url(&valid) {
                 return None;
             }
             Url::parse(&valid).ok()

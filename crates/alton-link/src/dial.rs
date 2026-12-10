@@ -1,208 +1,34 @@
 use std::{
-    io::{Read, Write},
     net::SocketAddr,
     path::Path,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use alton_proto::{DeviceId, HostId};
-use serde::{Deserialize, Serialize};
+use alton_proto::HostId;
 
 use crate::{
+    bridge,
     carrier::{
-        ALPN, Open, Relays, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
-        cached_client_endpoint, default_public_relay_urls, id_of, identity, recover_client_endpoint, relays_of,
-        resolve_address, runtime, send_open,
+        ALPN, Open, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
+        cached_client_endpoint, default_public_relay_urls, identity, recover_client_endpoint, resolve_address, runtime,
+        send_open,
     },
     doors::Way,
-    local::reach_peer_via_local_daemon,
-    nearby, tailscale,
+    kept,
+    line::{Line, line_from_quic_streams},
+    nearby,
+    relays::{Relays, relays_of},
+    tailscale,
 };
 
 const PRIMARY_HEAD_START: Duration = Duration::from_secs(3);
 const DISCOVERY_HEAD_START: Duration = Duration::from_millis(1500);
 const FALLBACK_PATIENCE: Duration = Duration::from_secs(14);
-/// Grace window for reverse-paired hosts created via `pair_with` (`Call::Join`), where the remote
-/// computer may not have finished calling `Call::Trust` on its own host yet.
-const JOIN_GRACE: Duration = Duration::from_secs(30);
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialError {
     Unpaired,
     Unreachable,
     Device(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Paired {
-    host: HostId,
-    reach: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    joining_until_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    awaiting_vouch: bool,
-}
-
-fn kept(home: &Path) -> std::path::PathBuf {
-    home.join("host.json")
-}
-
-pub fn paired(home: &Path) -> bool {
-    kept(home).is_file()
-}
-
-pub fn awaiting_vouch(home: &Path) -> bool {
-    let Ok(kept) = std::fs::read(kept(home)) else { return false };
-    serde_json::from_slice::<Paired>(&kept).is_ok_and(|paired| paired.awaiting_vouch)
-}
-
-pub fn host_of(home: &Path) -> Option<HostId> {
-    let kept = std::fs::read(kept(home)).ok()?;
-    serde_json::from_slice::<Paired>(&kept).ok().map(|paired| paired.host)
-}
-
-pub fn own_host(home: &Path) -> Option<HostId> {
-    let key = home.join("host.key");
-    key.is_file().then(|| id_of(&key).ok().map(HostId)).flatten()
-}
-
-pub fn reach_of(home: &Path) -> Vec<String> {
-    let Ok(kept) = std::fs::read(kept(home)) else { return Vec::new() };
-    serde_json::from_slice::<Paired>(&kept).map(|paired| paired.reach).unwrap_or_default()
-}
-
-pub fn device_of(home: &Path) -> anyhow::Result<DeviceId> {
-    Ok(DeviceId(id_of(&home.join("device.key"))?))
-}
-
-fn named(home: &Path) -> std::path::PathBuf {
-    home.join("host.name")
-}
-
-pub fn host_name(home: &Path) -> Option<String> {
-    let name = std::fs::read_to_string(named(home)).ok()?;
-    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
-}
-
-pub fn keep_host_name(home: &Path, name: &str) {
-    let _ = std::fs::write(named(home), name.trim());
-}
-
-fn keep_paired(
-    home: &Path,
-    host: &HostId,
-    reach: &[String],
-    joining_until_ms: Option<u64>,
-    awaiting_vouch: bool,
-) -> anyhow::Result<()> {
-    let paired = Paired { host: host.clone(), reach: reach.to_vec(), joining_until_ms, awaiting_vouch };
-    crate::carrier::write_private(&kept(home), &serde_json::to_vec(&paired)?)?;
-    Ok(())
-}
-
-pub(crate) fn keep(home: &Path, host: &HostId, reach: &[String]) -> anyhow::Result<()> {
-    keep_paired(home, host, reach, None, false)
-}
-
-pub fn keep_reach(home: &Path, host: &HostId, reach: &[String]) {
-    let Ok(kept_host) = std::fs::read(kept(home)) else { return };
-    let Ok(paired) = serde_json::from_slice::<Paired>(&kept_host) else { return };
-    if paired.host == *host && !reach.is_empty() && paired.reach != reach {
-        let _ = keep_paired(home, host, reach, paired.joining_until_ms, paired.awaiting_vouch);
-    }
-}
-
-pub fn pair_with(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
-    let device = device_of(home)?;
-    let grace_until = now_ms().saturating_add(JOIN_GRACE.as_millis() as u64);
-    keep_paired(home, host, reach, Some(grace_until), false)?;
-    keep_host_name(home, name);
-    Ok(device)
-}
-
-/// Saves a paired computer whose voucher queued `Call::Vouch` while that computer was offline.
-/// Preserves `host.json` across untrusted dial attempts until the peer comes online and accepts it.
-pub fn keep_pending_vouch(home: &Path, host: &HostId, reach: &[String], name: &str) -> anyhow::Result<DeviceId> {
-    let device = device_of(home)?;
-    keep_paired(home, host, reach, None, true)?;
-    keep_host_name(home, name);
-    Ok(device)
-}
-
-fn screen(home: &Path) -> std::path::PathBuf {
-    home.join("screen")
-}
-
-pub fn keep_screen(home: &Path, device: &DeviceId) {
-    let _ = std::fs::write(screen(home), &device.0);
-}
-
-pub fn screen_of(home: &Path) -> Option<DeviceId> {
-    let kept = std::fs::read_to_string(screen(home)).ok()?;
-    Some(DeviceId(kept.trim().to_owned())).filter(|device| !device.0.is_empty())
-}
-
-pub fn unpair(home: &Path) {
-    let _ = std::fs::remove_file(kept(home));
-    let _ = std::fs::remove_file(named(home));
-}
-
-pub struct Line {
-    pub read: Box<dyn Read + Send>,
-    pub write: Box<dyn Write + Send>,
-    pub hang_up: Box<dyn Fn() + Send + Sync>,
-    pub way: Option<Way>,
-}
-
-struct FromHost {
-    heard: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    rest: Vec<u8>,
-    cursor: usize,
-    connection_to_close: Option<iroh::endpoint::Connection>,
-}
-
-impl Drop for FromHost {
-    fn drop(&mut self) {
-        if let Some(conn) = &self.connection_to_close {
-            conn.close(0u32.into(), b"bye");
-        }
-    }
-}
-
-impl Read for FromHost {
-    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        if self.cursor >= self.rest.len() {
-            let Some(heard) = self.heard.blocking_recv() else { return Ok(0) };
-            self.rest = heard;
-            self.cursor = 0;
-        }
-        let avail = &self.rest[self.cursor..];
-        let taken = into.len().min(avail.len());
-        into[..taken].copy_from_slice(&avail[..taken]);
-        self.cursor += taken;
-        if self.cursor >= self.rest.len() {
-            self.rest.clear();
-            self.cursor = 0;
-        }
-        Ok(taken)
-    }
-}
-
-struct ToHost(tokio::sync::mpsc::Sender<Vec<u8>>);
-
-impl Write for ToHost {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.blocking_send(bytes.to_vec()).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 struct Dialed {
@@ -212,82 +38,6 @@ struct Dialed {
     recv: iroh::endpoint::RecvStream,
     taken: bool,
     discovered_reach: Vec<String>,
-}
-
-pub(crate) fn line_from_quic_streams(
-    mut send: iroh::endpoint::SendStream,
-    mut recv: iroh::endpoint::RecvStream,
-    dedicated_connection: Option<iroh::endpoint::Connection>,
-    way_connection: Option<iroh::endpoint::Connection>,
-    ephemeral_ep_to_close: Option<iroh::Endpoint>,
-) -> Line {
-    let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-    let (to_host, mut said) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
-        let mut chunk = vec![0; 8192];
-        loop {
-            tokio::select! {
-                changed = stop_rx.changed() => {
-                    if changed.is_err() || *stop_rx.borrow() {
-                        break;
-                    }
-                }
-                res = recv.read(&mut chunk) => match res {
-                    Ok(Some(read)) => {
-                        if heard.send(chunk[..read].to_vec()).await.is_err() {
-                            break;
-                        }
-                    }
-                    _ => break,
-                },
-            }
-        }
-        let _ = recv.stop(0u32.into());
-        if let Some(ep) = ephemeral_ep_to_close {
-            ep.close().await;
-        }
-    });
-    let mut stop_send = stop_tx.subscribe();
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                changed = stop_send.changed() => {
-                    if changed.is_err() || *stop_send.borrow() {
-                        break;
-                    }
-                }
-                next = said.recv() => match next {
-                    Some(bytes) => {
-                        if send.write_all(&bytes).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                },
-            }
-        }
-        let _ = send.finish();
-    });
-    let way = way_connection.or_else(|| dedicated_connection.clone()).map(Way::quic);
-    let for_hangup = dedicated_connection.clone();
-    let hang_up = move || {
-        let _ = stop_tx.send(true);
-        if let Some(conn) = &for_hangup {
-            conn.close(0u32.into(), b"bye");
-        }
-    };
-    Line {
-        read: Box::new(FromHost {
-            heard: from_host,
-            rest: Vec::new(),
-            cursor: 0,
-            connection_to_close: dedicated_connection,
-        }),
-        write: Box::new(ToHost(to_host)),
-        hang_up: Box::new(hang_up),
-        way,
-    }
 }
 
 async fn connect_control(
@@ -491,9 +241,8 @@ fn dial_with_options<F>(home: &Path, options: DialOptions, discover_lan: F) -> R
 where
     F: FnOnce(&HostId) -> Option<Vec<String>> + Send + 'static,
 {
-    let kept_host = std::fs::read(kept(home)).map_err(|_| DialError::Unpaired)?;
-    let Paired { host, reach, joining_until_ms, awaiting_vouch } =
-        serde_json::from_slice(&kept_host).map_err(|_| DialError::Unpaired)?;
+    let paired = kept::paired_host(home).ok_or(DialError::Unpaired)?;
+    let (host, reach) = (paired.host.clone(), paired.reach.clone());
     let key = identity(&home.join("device.key")).map_err(|why| DialError::Device(format!("{why:#}")))?;
     let relays = relays_of(&reach);
     let home_owned = home.to_path_buf();
@@ -655,18 +404,32 @@ where
                     ep.close().await;
                 });
             }
-            if awaiting_vouch || joining_until_ms.is_some_and(|until| now_ms() < until) {
+            if paired.may_not_know_us_yet() {
                 return Err(DialError::Unreachable);
             }
-            let _ = std::fs::remove_file(kept(&home_owned));
+            kept::forget_host(&home_owned);
             return Err(DialError::Unpaired);
         }
         let healed = healed_reach(&reach_for_clear, &relays, &discovered_reach, &connection);
-        if awaiting_vouch || joining_until_ms.is_some() || healed != reach_for_clear {
-            let _ = keep(&home_owned, &host_for_clear, &healed);
+        if paired.is_provisional() || healed != reach_for_clear {
+            let _ = kept::keep(&home_owned, &host_for_clear, &healed);
         }
         Ok(line_from_quic_streams(send, recv, Some(connection.clone()), Some(connection), active_ep))
     })
+}
+
+/// Opens a control [`Line`] to `target` through this computer's running `altond`, which holds a
+/// link to it, when `peer_home` is `<alton_home>/hosts/<peer>`.
+pub(crate) fn reach_peer_via_local_daemon(peer_home: &Path, target: &HostId) -> Option<Line> {
+    let bridge::Control { read, write, hang_up } = bridge::open_control(peer_home, target)?;
+    Some(Line { read, write, hang_up, way: Some(Way::bridged(peer_home.to_path_buf(), target.clone())) })
+}
+
+/// Opens a control [`Line`] to the paired computer kept in `peer_home` (`<alton_home>/hosts/<peer>`)
+/// over this computer's running `altond`, which holds a link to it.
+pub fn dial_via_local_daemon(peer_home: &Path) -> Option<Line> {
+    let target = kept::host_of(peer_home)?;
+    reach_peer_via_local_daemon(peer_home, &target)
 }
 
 #[cfg(test)]
@@ -674,7 +437,10 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    use alton_proto::DeviceId;
+
     use super::*;
+    use crate::kept::{device_of, keep, keep_pending_vouch, pair_with, paired, reach_of};
 
     fn folder(name: &str) -> std::path::PathBuf {
         let folder = std::env::temp_dir().join(format!("mf-dial-{name}-{}", std::process::id()));
@@ -684,34 +450,12 @@ mod tests {
     }
 
     #[test]
-    fn where_a_host_is_now_is_kept_for_that_host_alone() {
-        let home = folder("moved");
-        let (host, other) = (HostId("a".repeat(64)), HostId("b".repeat(64)));
-        let (then, now) = (vec!["192.168.1.20:4433".to_owned()], vec!["100.77.132.90:4433".to_owned()]);
-        keep_reach(&home, &host, &now);
-        assert!(!paired(&home));
-        keep(&home, &host, &then).unwrap();
-        keep_reach(&home, &other, &now);
-        keep_reach(&home, &host, &[]);
-        assert_eq!((host_of(&home), reach_of(&home)), (Some(host.clone()), then));
-        keep_reach(&home, &host, &now);
-        assert_eq!((host_of(&home), reach_of(&home)), (Some(host), now));
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
     #[cfg(unix)]
     fn a_device_that_cannot_keep_its_key_says_so_and_not_that_its_host_is_silent() {
         let home = std::env::temp_dir().join(format!("mf-dial-nokey-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let paired = Paired {
-            host: HostId("0".repeat(64)),
-            reach: vec!["127.0.0.1:9".to_owned()],
-            joining_until_ms: None,
-            awaiting_vouch: false,
-        };
-        std::fs::write(kept(&home), serde_json::to_vec(&paired).unwrap()).unwrap();
+        kept::keep(&home, &HostId("0".repeat(64)), &["127.0.0.1:9".to_owned()]).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
         let said = dial(&home).err();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -943,7 +687,7 @@ mod tests {
             "100.77.132.90:55399".to_owned(),
             "ts:rockypc.tail1234.ts.net:55399".to_owned(),
             stale_url.to_string(),
-            crate::carrier::PUBLIC_RELAY_HINT.to_owned(),
+            crate::relays::PUBLIC_RELAY_HINT.to_owned(),
         ];
         let relay_map = RelayMap::from_iter([stale_url.clone(), live_url.clone()]);
 
@@ -1074,7 +818,7 @@ mod tests {
         let host_id = listening.linked().host.clone();
 
         let _ = device_of(&client_dir).unwrap();
-        keep(&client_dir, &host_id, &[blackhole_urls[0].to_string(), crate::carrier::PUBLIC_RELAY_HINT.to_owned()])
+        keep(&client_dir, &host_id, &[blackhole_urls[0].to_string(), crate::relays::PUBLIC_RELAY_HINT.to_owned()])
             .unwrap();
 
         let mut all_relays = blackhole_urls.clone();
@@ -1114,44 +858,6 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&host_dir);
         let _ = std::fs::remove_dir_all(&client_dir);
-    }
-
-    #[test]
-    fn updating_host_json_is_atomic_so_concurrent_readers_never_see_empty_or_partial_json() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-
-        let home = folder("atomic-host-json");
-        let host = HostId("a".repeat(64));
-        let first = vec!["192.168.1.20:4433".to_owned()];
-        let second = vec!["192.168.1.21:4433".to_owned(), "https://aps1-1.relay.n0.iroh.link./".to_owned()];
-        keep(&home, &host, &first).unwrap();
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let missed = Arc::new(AtomicBool::new(false));
-        let reader_home = home.clone();
-        let reader_host = host.clone();
-        let reader_stop = stop.clone();
-        let reader_missed = missed.clone();
-        let reader = std::thread::spawn(move || {
-            while !reader_stop.load(Ordering::Relaxed) {
-                if host_of(&reader_home).as_ref() != Some(&reader_host) {
-                    reader_missed.store(true, Ordering::SeqCst);
-                    break;
-                }
-            }
-        });
-
-        for i in 0..80 {
-            let reach = if i % 2 == 0 { &second } else { &first };
-            keep_reach(&home, &host, reach);
-        }
-        stop.store(true, Ordering::Relaxed);
-        reader.join().unwrap();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(!missed.load(Ordering::SeqCst), "concurrent reader observed missing or partial host.json");
     }
 
     #[test]
@@ -1213,7 +919,7 @@ mod tests {
         let host_id = listening.linked().host.clone();
 
         let _ = device_of(&client_dir).unwrap();
-        keep(&client_dir, &host_id, &[home_url.to_string(), crate::carrier::PUBLIC_RELAY_HINT.to_owned()]).unwrap();
+        keep(&client_dir, &host_id, &[home_url.to_string(), crate::relays::PUBLIC_RELAY_HINT.to_owned()]).unwrap();
 
         let relay_map = RelayMap::from_iter([home_url.clone(), other_url.clone()]);
         let mut line = dial_with_options(

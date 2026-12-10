@@ -36,21 +36,9 @@ impl Hello {
         self
     }
 
-    pub fn accepts_response_parts(&self) -> bool {
-        self.has(RESPONSE_PARTS)
-    }
-
-    pub fn accepts_event_parts(&self) -> bool {
-        self.has(EVENT_PARTS)
-    }
-
     /// Whether a new session's branch can be chosen: `Saying::branching` and `Call::Branches`.
     pub fn chooses_branches(&self) -> bool {
         self.has(BRANCHES)
-    }
-
-    pub fn showing_screen(self, shows: bool) -> Self {
-        self.with_feature(shows, SCREEN)
     }
 
     pub fn shows_screen(&self) -> bool {
@@ -108,9 +96,9 @@ mod tests {
 
     #[test]
     fn a_host_that_shows_its_screen_says_so_and_an_older_one_reads_as_not_showing_it() {
-        let wire = serde_json::to_value(Hello::ours("0.1.0").showing_screen(true)).unwrap();
+        let wire = serde_json::to_value(Hello::ours("0.1.0").with_feature(true, SCREEN)).unwrap();
         assert!(serde_json::from_value::<Hello>(wire).unwrap().shows_screen());
-        assert!(!Hello::ours("0.1.0").showing_screen(false).shows_screen());
+        assert!(!Hello::ours("0.1.0").with_feature(false, SCREEN).shows_screen());
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert!(!older.shows_screen());
     }

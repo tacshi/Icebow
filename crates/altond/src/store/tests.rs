@@ -466,57 +466,6 @@ fn steering_records_the_agents_words_before_what_the_person_said() {
 }
 
 #[test]
-fn canvases_upsert_patch_record_events_and_delete() {
-    let (folder, mut store) = fresh("canvases");
-    let scope = alton_proto::CanvasScope::session(SessionId("w1".into()));
-    let (created, is_new) = store
-        .upsert_canvas(
-            &scope,
-            alton_proto::CANVAS_PRODUCER_AGENT,
-            "pricing",
-            "Pricing",
-            "<div>Old</div>",
-            &serde_json::json!({ "tier": "pro", "seats": 3 }),
-            alton_proto::CanvasFocus::Auto,
-        )
-        .unwrap();
-    assert!(is_new);
-    assert_eq!(created.rev, 1);
-
-    let patched = store
-        .update_canvas(
-            &scope,
-            alton_proto::CANVAS_PRODUCER_AGENT,
-            "pricing",
-            Some("Pricing v2"),
-            None,
-            &[alton_proto::CanvasPatch { find: "Old".into(), replace: "New".into() }],
-            Some(serde_json::json!({ "seats": 5, "trial": true })),
-        )
-        .unwrap();
-    assert_eq!(patched.rev, 2);
-    assert_eq!(patched.title, "Pricing v2");
-    assert_eq!(patched.html, "<div>New</div>");
-    assert_eq!(patched.state, serde_json::json!({ "tier": "pro", "seats": 5, "trial": true }));
-
-    let ev = store
-        .record_canvas_event(
-            &scope,
-            alton_proto::CANVAS_PRODUCER_AGENT,
-            "pricing",
-            "submit",
-            &serde_json::json!({ "ok": true }),
-        )
-        .unwrap();
-    assert_eq!(ev.action, "submit");
-    assert_eq!(store.canvas_events(&scope, alton_proto::CANVAS_PRODUCER_AGENT, "pricing", 10).unwrap().len(), 1);
-    assert_eq!(store.canvases(Some(&SessionId("w1".into()))).unwrap().len(), 1);
-    assert!(store.delete_canvas(&scope, alton_proto::CANVAS_PRODUCER_AGENT, "pricing").unwrap());
-    assert!(store.canvases(Some(&SessionId("w1".into()))).unwrap().is_empty());
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
-#[test]
 fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
     let (folder, mut store) = fresh("made-places-pure");
     let missing = folder.join("nonexistent-repo");

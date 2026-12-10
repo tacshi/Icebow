@@ -1,4 +1,13 @@
-use super::*;
+use alton_client::Link;
+use alton_proto::HostSettings;
+
+use super::{
+    chrome::{list_away_for, show_in_quota_strip, updates_of},
+    composer::{self, ways_on},
+    feed::{fallback_agents, paused_failover_note, projects_line},
+    pages::keep_order,
+};
+use crate::ui::{Adding, Updates, Updating};
 
 #[test]
 fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
@@ -66,16 +75,6 @@ fn the_projects_shown_keep_their_places_and_new_ones_come_in_by_how_recent_they_
     let added = keep_order(&mut kept, vec!["alton", "build", "tides"], |name| *name);
     assert_eq!(added, ["alton", "tides", "build"], "one just added, ranked first, comes first");
     assert_eq!(kept, ["alton", "tides", "build"]);
-}
-
-#[test]
-fn localhost_urls_extract_port_and_path_for_remote_tunneling() {
-    assert_eq!(parse_localhost_url("http://localhost:3000"), Some((3000, String::new())));
-    assert_eq!(parse_localhost_url("http://127.0.0.1:5173/app?tab=1#top"), Some((5173, "/app?tab=1#top".to_owned())));
-    assert_eq!(parse_localhost_url("http://[::1]:8080/api"), Some((8080, "/api".to_owned())));
-    assert_eq!(parse_localhost_url("https://localhost:3000"), None);
-    assert_eq!(parse_localhost_url("http://localhost:80"), None);
-    assert_eq!(parse_localhost_url("http://example.com:3000"), None);
 }
 
 #[test]

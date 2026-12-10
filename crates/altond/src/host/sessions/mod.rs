@@ -1,17 +1,21 @@
 //! The sessions on this host: a person's or an agent's request starts or goes on with one, its
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
+mod approvals;
 mod brought;
-mod canvas_share;
 mod canvases;
+
+pub(in crate::host) use canvases::Stage;
 mod compact;
 mod dev_servers;
 #[cfg(test)]
 mod exit_tests;
 mod handover;
 mod plugin_hooks;
+mod recap;
 mod role_hooks;
 mod roles;
+mod settle;
 mod tidy;
 mod waiting;
 
@@ -26,9 +30,8 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, Base, Branching, Call, Changes, ChoiceKind, Chosen, CiState, Event, FolderListing, HandedFile, HostId,
-    Item, Point, PrOffer, Project, ProjectId, QuestionAnswer, Quote, Request, Saying, Seq, SessionId, SessionState,
-    SessionSummary, THIS_COMPUTER, Task, TaskState, active_option_name, is_model_option,
+    AGENT_AUTO, Base, Branching, Call, Changes, Event, FolderListing, HandedFile, Item, Point, Project, ProjectId,
+    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, Task, active_option_name, is_model_option,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -36,8 +39,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     activity::Activity,
-    asking::{Answer, Asking, CallerAnswer, CallerSink, Ended, Given},
-    git::{ci_watch::CiWatch, github_db, landings::Landings},
+    asking::{Answer, Asking, Ended},
+    git::{ci_watch::CiWatch, landings::Landings},
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
@@ -46,7 +49,7 @@ use super::{
 use crate::{
     agent::{self, Ask, Did, Start},
     attached::{self, Pointed},
-    files::{self, Worktree, ci},
+    files::{self, ci},
     machine::{
         program::Program,
         terminals::{Terminals, run},
@@ -56,15 +59,12 @@ use crate::{
 };
 
 const REWINDING: Duration = Duration::from_secs(120);
-const REMOTE_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often, at most, a working agent's projects are compared again to show what it changed: each
 /// look records the whole working tree, too slow in a large one to take at every step.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
-/// What an agent that asks for its plan only in words is told once the person approves it.
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
-const GO_AHEAD: &str = "Approved. Go ahead with the plan.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sent {
@@ -95,28 +95,6 @@ impl Sent {
 fn first_repository(mut folders: Vec<PathBuf>, is_repository: impl Fn(&Path) -> bool) -> PathBuf {
     let at = folders.iter().position(|folder| is_repository(folder)).unwrap_or(0);
     folders.swap_remove(at)
-}
-
-fn is_pure_resting_helper(summary: &SessionSummary, has_human_said: bool) -> bool {
-    if !matches!(summary.state, SessionState::Done | SessionState::Stopped) {
-        return false;
-    }
-    if summary.paused.is_some() || !summary.held.is_empty() {
-        return false;
-    }
-    if summary.tasks.iter().any(|task| matches!(task.state, TaskState::Running | TaskState::Paused)) {
-        return false;
-    }
-    let ci_offered = summary.ci.as_ref().is_some_and(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered));
-    let pr_offered = summary
-        .pr_watch
-        .as_ref()
-        .and_then(|watch| watch.pending_offer.as_ref())
-        .is_some_and(|offer| !matches!(offer, PrOffer::Unknown));
-    if ci_offered || pr_offered {
-        return false;
-    }
-    summary.from.is_some() && !has_human_said
 }
 
 /// Where a new session's work goes: as explicitly requested, or for a human-started session on a
@@ -176,6 +154,7 @@ pub(super) struct Sessions {
     plugins: Arc<PluginManager>,
     activity: Arc<Activity>,
     landings: Arc<Landings>,
+    stage: Stage,
     live: Mutex<HashMap<SessionId, Live>>,
     starts: AtomicU64,
     pace: Duration,
@@ -210,6 +189,7 @@ impl Sessions {
         Ok(Arc::new(Self {
             asking: Asking::new(shared.clone()),
             landings: Landings::new(shared.clone()),
+            stage: Stage::new(shared.clone()),
             shared,
             setup,
             results,
@@ -538,7 +518,7 @@ impl Sessions {
                     let _ = self.store().keep_carried(&session);
                 }
                 for link in &said.links {
-                    let linked_ev = github_db::link_item(&self.shared, &session, link).ok();
+                    let linked_ev = self.store().link_github_item(&session, link).ok();
                     if let Some(ev) = linked_ev {
                         self.tell(Change::Shell(ev));
                     }
@@ -717,264 +697,6 @@ impl Sessions {
         }
     }
 
-    /// Settles each done session once its work lands, and tidies any leftover worktrees or
-    /// merged session branches left by already-settled sessions.
-    pub(super) fn watch_landings(self: &Arc<Self>) {
-        let settle_sessions = Arc::downgrade(self);
-        let tidy_sessions = Arc::downgrade(self);
-        self.landings.watch(
-            move |session| {
-                if let Some(sessions) = settle_sessions.upgrade() {
-                    sessions.ci.landed(session);
-                    let _ = sessions.settle_seen(session);
-                }
-            },
-            move |ask_github| {
-                if let Some(sessions) = tidy_sessions.upgrade() {
-                    sessions.tidy_settled(ask_github);
-                }
-            },
-        );
-    }
-
-    pub(super) fn in_front(&self) {
-        self.landings.looked_at();
-    }
-
-    pub(super) fn busy_paths(&self) -> Vec<PathBuf> {
-        self.store().active_folders().unwrap_or_default()
-    }
-
-    pub(super) fn settle_seen(self: &Arc<Self>, session: &SessionId) -> Result<()> {
-        let (settled, should_clear) = {
-            let mut store = self.store();
-            let event = store.settled(session)?;
-            let clear = event.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
-            (event, clear)
-        };
-        if let Some(event) = settled {
-            self.terminals.forget(session);
-            self.tell(Change::Shell(event));
-            self.plugins.emit_hook("session.settled", Some(session), json!({ "session": session.0 }));
-        }
-        if should_clear {
-            // Its role sidecars work in its worktree: they stop before the worktree goes.
-            self.settle_role_children(session);
-            self.clear_worktrees(session);
-            self.cascade_settle_children(session);
-        }
-        Ok(())
-    }
-
-    pub(super) fn settle_explicit(self: &Arc<Self>, session: &SessionId) -> Result<()> {
-        self.ci.forget(session);
-        let _ = self.ci.dismiss_pr_offer(session);
-        let (newly_settled, settled, should_clear) = {
-            let mut store = self.store();
-            let was_settled = store.is_settled_or_archived(session).unwrap_or(false);
-            let event = store.settle_explicit(session)?;
-            let clear = event.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
-            (!was_settled && event.is_some(), event, clear)
-        };
-        if let Some(event) = settled {
-            self.terminals.forget(session);
-            self.tell(Change::Shell(event));
-            if newly_settled {
-                self.plugins.emit_hook("session.settled", Some(session), json!({ "session": session.0 }));
-            }
-        }
-        if should_clear {
-            self.settle_role_children(session);
-            self.clear_worktrees(session);
-            self.cascade_settle_children(session);
-        }
-        Ok(())
-    }
-
-    /// Settles `session` only if it is a resting pure-helper session (no running background tasks,
-    /// no pending CI/PR offers, and no human-authored turns), then cascades to its own children.
-    pub(super) fn settle_helper(self: &Arc<Self>, session: &SessionId) -> Result<()> {
-        let (settled, should_clear) = {
-            let mut store = self.store();
-            let Some(summary) = store.summary(session)? else {
-                return Ok(());
-            };
-            let has_human = store.has_human_said(session)?;
-            if !is_pure_resting_helper(&summary, has_human) {
-                return Ok(());
-            }
-            let event = store.settled(session)?;
-            let clear = event.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
-            (event, clear)
-        };
-        if let Some(event) = &settled {
-            self.terminals.forget(session);
-            self.tell(Change::Shell(event.clone()));
-        }
-        if should_clear {
-            self.clear_worktrees(session);
-        }
-        if settled.is_some() {
-            self.cascade_settle_children(session);
-        }
-        Ok(())
-    }
-
-    fn cascade_settle_children(self: &Arc<Self>, root: &SessionId) {
-        let mut visited = HashSet::new();
-        visited.insert(root.clone());
-        let mut queue = vec![root.clone()];
-        let mut remote: Vec<(HostId, SessionId)> = Vec::new();
-
-        while let Some(parent) = queue.pop() {
-            let children = self.store().children(&parent).unwrap_or_default();
-            for (host, child) in children {
-                if host.0 != THIS_COMPUTER {
-                    let pair = (host, child);
-                    if !remote.contains(&pair) {
-                        remote.push(pair);
-                    }
-                    continue;
-                }
-                if !visited.insert(child.clone()) {
-                    continue;
-                }
-                let (eligible, settled, should_clear) = {
-                    let mut store = self.store();
-                    let Some(summary) = store.summary(&child).ok().flatten() else {
-                        continue;
-                    };
-                    let has_human = store.has_human_said(&child).unwrap_or(true);
-                    if !is_pure_resting_helper(&summary, has_human) {
-                        (false, None, false)
-                    } else {
-                        let event = store.settled(&child).ok().flatten();
-                        let clear = event.is_some() || store.is_settled_or_archived(&child).unwrap_or(false);
-                        (true, event, clear)
-                    }
-                };
-                if !eligible {
-                    continue;
-                }
-                if let Some(event) = settled {
-                    self.terminals.forget(&child);
-                    self.tell(Change::Shell(event));
-                }
-                if should_clear {
-                    self.clear_worktrees(&child);
-                }
-                queue.push(child);
-            }
-        }
-
-        if !remote.is_empty() {
-            let home = self.shared.home().to_path_buf();
-            let name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
-            tokio::spawn(async move {
-                for (host, child) in remote {
-                    if !alton_link::paired(&alton_link::other(&home, &host)) {
-                        continue;
-                    }
-                    let call = Call::SettleHelper { session: child };
-                    let _ = tokio::time::timeout(
-                        REMOTE_SETTLE_TIMEOUT,
-                        crate::vouch::ask(&home, &host, name.clone(), call),
-                    )
-                    .await;
-                }
-            });
-        }
-    }
-
-    /// Settles `sessions` and awaits their worktree and branch tidying so callers (such as merging
-    /// a pull request in the GitHub view) see the updated repository and branch state right away.
-    pub(super) async fn settle_and_tidy(self: &Arc<Self>, sessions: &[SessionId]) {
-        let mut ready = Vec::new();
-        for session in sessions {
-            let (event, clear) = {
-                let mut store = self.store();
-                let ev = store.settled(session).ok().flatten();
-                let is_done = ev.is_some() || store.is_settled_or_archived(session).unwrap_or(false);
-                (ev, is_done)
-            };
-            if let Some(event) = event {
-                self.terminals.forget(session);
-                self.tell(Change::Shell(event));
-            }
-            if clear {
-                self.retire_settled(session);
-                ready.push(session.clone());
-            }
-        }
-        for session in &ready {
-            self.cascade_settle_children(session);
-        }
-        for session in ready {
-            for _ in 0..80 {
-                if !self.live().contains_key(&session) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Self::tidy_session(self.clone(), session, true).await;
-        }
-    }
-
-    /// Puts a new session in a folder of its own: in each repository it works in, on a new branch
-    /// that starts from the trunk or from what the folder has checked out; or, in the first one, on
-    /// a branch the person chose, the others staying as they are.
-    fn work_apart(&self, session: &SessionId, branching: &Branching) -> Result<()> {
-        let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let places = self.store().places(session)?;
-        let mut moment = None;
-        for (at, place) in places.into_iter().filter(|place| files::is_repository(&place.path)).enumerate() {
-            let home = self.shared.home();
-            let (worktree, named) = match branching {
-                Branching::New { from } => {
-                    if !files::has_commits(&place.path) {
-                        continue;
-                    }
-                    let wt = Worktree::of(home, &session.0, &place.name, place.path);
-                    let named = wt.make_from(*from);
-                    (wt, named)
-                }
-                Branching::Existing { branch } if at == 0 => {
-                    let wt = Worktree::on(home, &session.0, &place.name, place.path, branch.clone());
-                    let named = wt.make_from(Base::Current);
-                    (wt, named)
-                }
-                Branching::PullRequest { number, branch, fork } if at == 0 => {
-                    let wt =
-                        Worktree::for_pr(home, &session.0, &place.name, place.path, *number, branch.clone(), *fork);
-                    let named = wt.make_for_pr(*number, *fork).map(|()| None);
-                    (wt, named)
-                }
-                Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here => continue,
-            };
-            let named = match named {
-                Ok(named) => named,
-                Err(why) => {
-                    let detail = format!("{why:#}");
-                    self.asking.end(session, SessionState::Stopped, &detail)?;
-                    bail!("{detail}");
-                }
-            };
-            let apart = self.store().work_apart(session, place.position, &worktree)?;
-            self.tell(Change::Shell(apart));
-            let branch = &worktree.branch;
-            moment = Some(if worktree.made {
-                let from = named.map(|named| format!(" from {named}")).unwrap_or_default();
-                format!("Works on a new branch{from}, {branch}, in a folder of its own")
-            } else {
-                format!("Works on {branch} in a folder of its own")
-            });
-        }
-        if let Some(moment) = moment {
-            self.moment(session, &moment);
-        }
-        Ok(())
-    }
-
     fn project_at(&self, path: &str) -> Result<ProjectId> {
         let folder = projects::look(path)?;
         let at = folder.path.to_string_lossy().into_owned();
@@ -1150,9 +872,9 @@ impl Sessions {
             let (opening, conversation) = {
                 let store = self.store();
                 let (text, files) = store.opening(session)?;
-                (handover::Opening { text, files }, store.conversation(session)?)
+                (recap::Opening { text, files }, store.conversation(session)?)
             };
-            handover::told(self.shared.home(), Some(opening), conversation, now)
+            recap::told(self.shared.home(), Some(opening), conversation, now)
         } else {
             None
         };
@@ -1549,7 +1271,10 @@ impl Sessions {
                 self.role_hooks_planned(session, &text);
                 self.record(session, Item::Proposal { text }, None)
             }
-            Did::Planned { request, option } => self.put_plan(session, request, option),
+            Did::Planned { request, option } => {
+                self.role_hooks_planned(session, request.plan.as_deref().unwrap_or_default());
+                self.put_plan(session, request, option)
+            }
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
             Did::ApprovedPreviewEval => {
@@ -1919,156 +1644,12 @@ impl Sessions {
         self.live().get(session).map(|live| live.name.clone()).filter(|name| !name.is_empty())
     }
 
-    fn decline(&self, session: &SessionId, request: &Request) {
-        let no = |kind| request.choices.iter().find(|offered| offered.kind == kind);
-        let Some(no) = no(ChoiceKind::RejectOnce).or_else(|| no(ChoiceKind::RejectAlways)) else { return };
-        if let Some(agent) = self.live().get(session) {
-            let _ = agent.asks.send(Ask::Answer { request: request.id.clone(), choice: no.id.clone() });
-        }
-    }
-
     pub(super) fn was_stopped(&self, session: &SessionId) -> bool {
         self.store().summary(session).ok().flatten().is_some_and(|known| known.state == SessionState::Stopped)
     }
 
     pub(super) fn attended(&self, session: &SessionId) -> bool {
         self.live().contains_key(session)
-    }
-
-    /// Puts to the person the plan its agent asked, in words only, to have approved, once its turn
-    /// has ended, as an agent that asks would put it. Their yes sets the agent's mode to the one they
-    /// chose and tells it to go ahead; their no, or what they say instead, leaves it planning. A turn
-    /// begun meanwhile, as one sending what they had said already, keeps the plan as written.
-    fn put_plan(self: &Arc<Self>, session: &SessionId, request: Request, option: String) -> Result<()> {
-        self.role_hooks_planned(session, request.plan.as_deref().unwrap_or_default());
-        if self.summary(session)?.is_some_and(|known| known.state != SessionState::Done) {
-            let text = request.plan.unwrap_or_default();
-            return self.record(session, Item::Proposal { text }, None);
-        }
-        let offered = request.choices.clone();
-        let answered = self.raise_plan(session, request)?;
-        let (host, session) = (Arc::clone(self), session.clone());
-        tokio::spawn(async move {
-            let Ok(chose) = answered.await else { return };
-            let allows = |kind| matches!(kind, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways);
-            if !offered.iter().any(|offered| offered.id == chose && allows(offered.kind)) {
-                let _ = host.release(&session);
-                return;
-            }
-            let _ = host.prefer(&session, &option, &chose);
-            let said = Saying { text: GO_AHEAD.to_owned(), session: Some(session.clone()), ..Saying::default() };
-            let _ = host.send(&said, Screen::Own);
-        });
-        Ok(())
-    }
-
-    pub(in crate::host) fn is_session_planning(&self, session: &SessionId) -> bool {
-        let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
-        let Ok(chosen) = self.chosen(session, &agent) else { return false };
-        chosen.iter().any(|(id, val)| id.eq_ignore_ascii_case("mode") && val.to_ascii_lowercase().contains("plan"))
-    }
-
-    pub(in crate::host) async fn ensure_preview_eval_approved(
-        self: &Arc<Self>,
-        session: &SessionId,
-        script: &str,
-    ) -> Result<()> {
-        {
-            let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(credits) = map.get_mut(session)
-                && *credits > 0
-            {
-                *credits -= 1;
-                if *credits == 0 {
-                    map.remove(session);
-                }
-                return Ok(());
-            }
-        }
-        static PREVIEW_EVAL_APPROVALS: AtomicU64 = AtomicU64::new(1);
-        let req_id = format!("pveval-{}", PREVIEW_EVAL_APPROVALS.fetch_add(1, Ordering::Relaxed));
-        let preview: String = script.trim().chars().take(600).collect();
-        let request = Request {
-            id: req_id.clone(),
-            title: "Run JavaScript in live preview?".into(),
-            what: Some(if preview.is_empty() { "(empty script)".into() } else { preview }),
-            choices: vec![
-                alton_proto::Choice { id: "allow".into(), name: "Allow".into(), kind: ChoiceKind::AllowOnce },
-                alton_proto::Choice { id: "reject".into(), name: "Decline".into(), kind: ChoiceKind::RejectOnce },
-            ],
-            plan: None,
-            questions: Vec::new(),
-            details: Vec::new(),
-            errand: None,
-        };
-        struct OnDrop<F: FnOnce()>(Option<F>);
-        impl<F: FnOnce()> Drop for OnDrop<F> {
-            fn drop(&mut self) {
-                if let Some(f) = self.0.take() {
-                    f();
-                }
-            }
-        }
-        let expire_id = req_id.clone();
-        let pending = OnDrop(Some(|| {
-            let _ = self.expire_approval(session, &expire_id);
-        }));
-        let mut answered = self.raise(session, request)?;
-        let choice = match tokio::time::timeout(Duration::from_secs(60), &mut answered).await {
-            Ok(Ok(choice)) => choice,
-            Ok(Err(_)) => bail!("Preview eval approval was cancelled."),
-            Err(_) => {
-                if self.expire_approval(session, &req_id)? {
-                    bail!("Preview eval approval expired after 60s.");
-                }
-                answered.await.context("Preview eval approval was cancelled.")?
-            }
-        };
-        drop(pending);
-        if choice != "allow" {
-            bail!("The person declined running JavaScript in the live preview.");
-        }
-        Ok(())
-    }
-
-    pub(super) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
-        let (answer, answered) = oneshot::channel();
-        if !self.asking.put(
-            session,
-            request,
-            Answer::Caller { sink: CallerSink::Choice(answer), manages_release: false },
-        )? {
-            bail!("That session was stopped.")
-        }
-        Ok(answered)
-    }
-
-    fn raise_plan(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
-        let (answer, answered) = oneshot::channel();
-        if !self.asking.put(
-            session,
-            request,
-            Answer::Caller { sink: CallerSink::Choice(answer), manages_release: true },
-        )? {
-            bail!("That session was stopped.")
-        }
-        Ok(answered)
-    }
-
-    pub(super) fn raise_with_overrides(
-        &self,
-        session: &SessionId,
-        request: Request,
-    ) -> Result<oneshot::Receiver<CallerAnswer>> {
-        let (answer, answered) = oneshot::channel();
-        if !self.asking.put(
-            session,
-            request,
-            Answer::Caller { sink: CallerSink::WithOverrides(answer), manages_release: false },
-        )? {
-            bail!("That session was stopped.")
-        }
-        Ok(answered)
     }
 
     pub(super) fn step(&self, session: &SessionId, text: &str) {
@@ -2090,79 +1671,6 @@ impl Sessions {
         if let Some((timed, event)) = self.store().append(session, &item, says)? {
             self.tell(Change::Item { session: session.clone(), timed });
             self.tell(Change::Shell(event));
-        }
-        Ok(())
-    }
-
-    pub(super) fn choose(
-        self: &Arc<Self>,
-        session: &SessionId,
-        request: &str,
-        choice: &str,
-        override_agent: Option<&str>,
-        override_chosen: &[Chosen],
-    ) -> Result<()> {
-        self.answer(session, request, Given::Choice { choice, override_agent, override_chosen })
-    }
-
-    /// The person's answers to the questions the agent asked as `request`.
-    pub(super) fn reply(
-        self: &Arc<Self>,
-        session: &SessionId,
-        request: &str,
-        answers: &[QuestionAnswer],
-    ) -> Result<()> {
-        self.answer(session, request, Given::Answers(answers))
-    }
-
-    pub(super) fn expire_approval(self: &Arc<Self>, session: &SessionId, request: &str) -> Result<bool> {
-        let Some(expired) = self.asking.expire(session, request)? else { return Ok(false) };
-        if expired.rests {
-            let _ = self.release(session);
-        }
-        Ok(true)
-    }
-
-    fn answer(self: &Arc<Self>, session: &SessionId, request: &str, given: Given<'_>) -> Result<()> {
-        let answered = self.asking.answer(session, request, given)?;
-        let (word, caller_answer) = match given {
-            Given::Choice { choice, override_agent, override_chosen } => (
-                choice.to_owned(),
-                CallerAnswer {
-                    choice: choice.to_owned(),
-                    override_agent: override_agent.map(str::to_owned),
-                    override_chosen: override_chosen.to_vec(),
-                },
-            ),
-            Given::Expired => unreachable!(),
-            Given::Answers(_) => (String::new(), CallerAnswer::default()),
-        };
-        for caller in answered.also {
-            caller.send(CallerAnswer { choice: word.clone(), override_agent: None, override_chosen: Vec::new() });
-        }
-        let caller_manages_release = matches!(answered.to, Answer::Caller { manages_release: true, .. });
-        match answered.to {
-            Answer::Caller { sink, .. } => sink.send(caller_answer),
-            Answer::Agent => {
-                let ask = |request: &str| match given {
-                    Given::Expired => unreachable!(),
-                    Given::Choice { choice, .. } => {
-                        Ask::Answer { request: request.to_owned(), choice: choice.to_owned() }
-                    }
-                    Given::Answers(answers) => Ask::Reply { request: request.to_owned(), answers: answers.to_vec() },
-                };
-                let asked = self.live().get(session).map(|agent| agent.asks.clone());
-                let all = std::iter::once(request).chain(answered.asked_too.iter().map(String::as_str));
-                let heard = asked.is_some_and(|asks| all.map(ask).all(|ask| asks.send(ask).is_ok()));
-                if !heard {
-                    let gone = "The agent that asked is no longer there. Say more to go on.";
-                    self.asking.end(session, SessionState::Stopped, gone)?;
-                    return Ok(());
-                }
-            }
-        }
-        if answered.rests && !caller_manages_release {
-            let _ = self.release(session);
         }
         Ok(())
     }

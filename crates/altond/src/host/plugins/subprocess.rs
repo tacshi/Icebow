@@ -28,12 +28,9 @@ use super::{
     sandbox::{self, SandboxPaths},
     scope::{EffectScope, PluginStorage},
     secrets::SecretVault,
-    triggers::{ScheduleSpec, min_interval_secs, now_unix_ms},
+    triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use crate::{
-    machine::terminals::job::Tree,
-    store::plugins::{OutboxEvent, StoredScheduleRow},
-};
+use crate::machine::terminals::job::Tree;
 
 pub(super) const PROTOCOL_VERSION: &str = "alton-plugin/1";
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -219,7 +216,8 @@ pub(crate) struct CanvasMutation<'a> {
     pub(crate) state: Option<Value>,
 }
 
-/// Narrow host port exposed to `plugins/` so `plugins` never depends cyclically on `host/` or `store/`.
+/// Narrow host port exposed to `plugins/` for the sessions, canvases and settings the host owns.
+/// The plugins' own tables (outbox, schedules) they keep themselves in the host's store.
 pub(crate) trait HostBridge: Send + Sync + 'static {
     fn canvas_open(&self, req: CanvasUpsert<'_>) -> Result<Canvas>;
 
@@ -237,40 +235,6 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
 
     fn workspace_roots(&self) -> Vec<PathBuf> {
         Vec::new()
-    }
-
-    fn enqueue_outbox_event(
-        &self,
-        _event: &str,
-        _session: Option<&SessionId>,
-        _payload: &Value,
-        _active_plugins: &[String],
-    ) -> Result<u64> {
-        Ok(0)
-    }
-
-    fn ensure_outbox_cursor(&self, _plugin: &str) -> Result<u64> {
-        Ok(0)
-    }
-
-    fn reseed_outbox_cursor(&self, _plugin: &str) -> Result<u64> {
-        Ok(0)
-    }
-
-    fn pending_outbox_events(&self, _plugin: &str, _limit: usize) -> Result<Vec<OutboxEvent>> {
-        Ok(Vec::new())
-    }
-
-    fn ack_outbox_event(&self, _plugin: &str, _seq: u64) -> Result<()> {
-        Ok(())
-    }
-
-    fn record_outbox_failure(&self, _plugin: &str, _seq: u64) -> Result<u32> {
-        Ok(1)
-    }
-
-    fn delete_outbox_cursor(&self, _plugin: &str) -> Result<()> {
-        Ok(())
     }
 
     fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
@@ -307,49 +271,6 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         bail!("Session wake is unavailable on this bridge.")
     }
 
-    fn schedule_upsert(
-        &self,
-        _plugin: &str,
-        _schedule_id: &str,
-        _spec_json: &str,
-        _declarative: bool,
-        _next_run_ms: u64,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    fn schedule_sync_declarative(&self, _plugin: &str, _entries: &[(String, String, u64)]) -> Result<()> {
-        Ok(())
-    }
-
-    fn schedule_update_run(
-        &self,
-        _plugin: &str,
-        _schedule_id: &str,
-        _expected_scheduled_ms: u64,
-        _last_run_ms: u64,
-        _next_run_ms: u64,
-        _status: &str,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    fn schedule_delete(&self, _plugin: &str, _schedule_id: &str) -> Result<bool> {
-        Ok(false)
-    }
-
-    fn schedule_delete_all(&self, _plugin: &str) -> Result<()> {
-        Ok(())
-    }
-
-    fn schedules_list(&self, _plugin: &str) -> Result<Vec<StoredScheduleRow>> {
-        Ok(Vec::new())
-    }
-
-    fn schedules_due(&self, _now_ms: u64) -> Result<Vec<StoredScheduleRow>> {
-        Ok(Vec::new())
-    }
-
     fn on_settings_changed(&self) {}
 
     fn report_quota(&self, _plugin: &str, _agent_id: &str, _quota: AgentQuota) -> Result<()> {
@@ -370,7 +291,7 @@ pub(super) struct HostContext {
     pub(super) storage: Arc<PluginStorage>,
     pub(super) secrets: Arc<SecretVault>,
     pub(super) bridge: Arc<dyn HostBridge>,
-    pub(super) trigger_nudge: Arc<dyn Fn() + Send + Sync>,
+    pub(super) schedules: Arc<Schedules>,
     pub(super) pgids: PgidRegistry,
 }
 
@@ -901,25 +822,23 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             spec.validate(min_interval_secs())?;
             let now = now_unix_ms();
             let next_ms = spec.compute_next_ms(now).context("could not compute next schedule run")?;
-            let spec_json = serde_json::to_string(&spec)?;
-            ctx.bridge.schedule_upsert(&ctx.plugin_id, &spec.id, &spec_json, false, next_ms)?;
-            (ctx.trigger_nudge)();
+            ctx.schedules.set(&ctx.plugin_id, &spec, next_ms)?;
             ctx.bridge.on_settings_changed();
             Ok(json!({ "id": spec.id, "next_run_ms": next_ms, "cadence": spec.cadence_label() }))
         }
         "triggers.cancel" => {
             let id = params["id"].as_str().context("`triggers.cancel` requires `id`")?.trim();
-            let removed = ctx.bridge.schedule_delete(&ctx.plugin_id, id)?;
+            let removed = ctx.schedules.cancel(&ctx.plugin_id, id)?;
             ctx.bridge.on_settings_changed();
             Ok(json!({ "removed": removed }))
         }
         "triggers.list" => {
-            let rows = ctx.bridge.schedules_list(&ctx.plugin_id)?;
+            let rows = ctx.schedules.of(&ctx.plugin_id)?;
             let items: Vec<Value> = rows
                 .into_iter()
                 .map(|r| {
                     json!({
-                        "id": r.schedule_id,
+                        "id": r.id,
                         "declarative": r.declarative,
                         "next_run_ms": r.next_run_ms,
                         "last_run_ms": r.last_run_ms,

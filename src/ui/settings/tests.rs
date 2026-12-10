@@ -1,3 +1,6 @@
+use nsh_base::MenuButtonItem;
+
+use super::choices::pick_items;
 use super::*;
 
 #[test]

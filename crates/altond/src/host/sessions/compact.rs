@@ -339,7 +339,7 @@ impl Sessions {
                 self.tell(Change::Shell(event));
             }
             // Drop the live ACP runner so the next turn starts a fresh ACP session seeded with
-            // the structured compaction summary from `handover::told`.
+            // the structured compaction summary from `recap::told`.
             drop(self.live().remove(session));
         }
         self.asking.end(session, SessionState::Done, &says).and_then(|ended| match ended {

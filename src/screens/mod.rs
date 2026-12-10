@@ -20,7 +20,7 @@ pub(crate) use sessions::sessions;
 pub(crate) fn start(show: impl Fn() + Copy + 'static) -> crate::desk::Desk {
     terminal::emulators();
     let desk = crate::desk::Desk::start();
-    crate::ui::tell_projects_apart(move || desk.project_names());
+    crate::ui::tell_projects_apart(move || desk.hosts().iter().flat_map(crate::host::Host::project_names).collect());
     notices::watch(desk, show);
     crate::presence::watch(desk, show);
     desk

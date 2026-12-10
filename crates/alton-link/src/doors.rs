@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io,
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, Ipv6Addr, TcpListener},
     path::PathBuf,
     sync::Mutex,
     time::Duration,
@@ -12,15 +12,17 @@ use iroh::endpoint::Connection;
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch, task::JoinHandle};
 
 use crate::{
+    bridge,
     carrier::{
         Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, Transport, classify_addr, classify_connection, runtime, send_open,
     },
-    listen::connect_loopback,
 };
 
 const WAITS: Duration = Duration::from_secs(30);
 const LOCAL_PROBE_WAIT: Duration = Duration::from_millis(250);
 const REMOTE_PROBE_WAIT: Duration = Duration::from_secs(3);
+/// How long a dial to a loopback port tries IPv4 alone before trying IPv6 beside it.
+const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 
 /// Result of checking whether a loopback TCP port is listening on a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,18 @@ pub enum PortProbe {
     Unavailable,
 }
 
+impl PortProbe {
+    /// What a far host's answer to a probe says, by the link's probe codes; no answer is `Unavailable`.
+    fn answered(code: Option<u8>) -> Self {
+        match code {
+            Some(PROBE_OPEN) => PortProbe::Open,
+            Some(PROBE_CLOSED) => PortProbe::Closed,
+            Some(PROBE_DENIED) => PortProbe::Denied,
+            _ => PortProbe::Unavailable,
+        }
+    }
+}
+
 /// Checks whether a server is listening on loopback (`127.0.0.1` or `::1`) on this computer.
 pub fn probe_local(port: u16) -> PortProbe {
     runtime().block_on(probe_local_async(port))
@@ -44,6 +58,30 @@ pub async fn probe_local_async(port: u16) -> PortProbe {
     match tokio::time::timeout(LOCAL_PROBE_WAIT, connect_loopback(port)).await {
         Ok(Ok(_)) => PortProbe::Open,
         _ => PortProbe::Closed,
+    }
+}
+
+/// Connects to a local server listening on `port`, preferring IPv4 loopback (`127.0.0.1`) and
+/// falling back to IPv6 loopback (`::1`) after a brief head start (or immediately if IPv4 refuses).
+pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
+    let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    tokio::pin!(v4);
+    match tokio::time::timeout(LOOPBACK_IPV4_HEAD_START, &mut v4).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(v4_err)) => return TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.map_err(|_| v4_err),
+        Err(_) => {}
+    }
+    let v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port));
+    tokio::pin!(v6);
+    tokio::select! {
+        res = &mut v4 => match res {
+            Ok(stream) => Ok(stream),
+            Err(v4_err) => v6.await.map_err(|_| v4_err),
+        },
+        res = &mut v6 => match res {
+            Ok(stream) => Ok(stream),
+            Err(_) => v4.await,
+        },
     }
 }
 
@@ -169,22 +207,14 @@ impl Doors {
                     }
                     let _ = send.finish();
                     let mut status = [0u8; 1];
-                    match recv.read_exact(&mut status).await {
-                        Ok(()) => match status[0] {
-                            PROBE_OPEN => PortProbe::Open,
-                            PROBE_CLOSED => PortProbe::Closed,
-                            PROBE_DENIED => PortProbe::Denied,
-                            _ => PortProbe::Unavailable,
-                        },
-                        Err(_) => PortProbe::Unavailable,
-                    }
+                    PortProbe::answered(recv.read_exact(&mut status).await.ok().map(|()| status[0]))
                 };
                 tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
             }
             WayInner::Bridged { peer_home, target } => {
-                tokio::time::timeout(REMOTE_PROBE_WAIT, crate::local::probe_bridged_port(&peer_home, &target, remote))
-                    .await
-                    .unwrap_or(PortProbe::Unavailable)
+                let answer =
+                    tokio::time::timeout(REMOTE_PROBE_WAIT, bridge::probe_bridged_port(&peer_home, &target, remote));
+                PortProbe::answered(answer.await.ok().flatten())
             }
         }
     }
@@ -310,7 +340,7 @@ async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut wa
             let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
         }
         WayInner::Bridged { peer_home, target } => {
-            let Some((recv, mut send)) = crate::local::open_bridged_tcp(&peer_home, &target, remote).await else {
+            let Some((recv, mut send)) = bridge::open_bridged_tcp(&peer_home, &target, remote).await else {
                 return;
             };
             if remap && local != remote {

@@ -7,13 +7,13 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use alton_proto::{
     CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasScope, CanvasShareResult, build_standalone_canvas_html,
-    canvas_js_json, prepare_canvas_html,
+    prepare_canvas_html,
 };
 use nsh_base::theme;
 use nsh_core::{
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     desk::Desk,
-    host::Host,
+    host::{Host, downloads, off_thread},
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Corner, Icon, STRONG, Size, Type, Variant, button, corner, icon_text_button, label, mono, small_icon_button,
@@ -54,6 +54,131 @@ struct ExportedSnapshot {
     file_name: String,
 }
 
+fn canvas_html_file_name(preferred: &str) -> String {
+    let cleaned: String = preferred
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.');
+    let stem = if cleaned.is_empty() {
+        "Canvas"
+    } else if let Some((stem, existing)) = cleaned.rsplit_once('.')
+        && !stem.is_empty()
+        && existing.len() <= 5
+        && existing.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        stem
+    } else {
+        cleaned
+    };
+    format!("{stem}.html")
+}
+
+fn unique_html_file_name(folder: &Path, name: &str) -> String {
+    if !folder.join(name).exists() {
+        return name.to_owned();
+    }
+    let stem = name.strip_suffix(".html").unwrap_or(name);
+    for n in 2..10_000 {
+        let candidate = format!("{stem} {n}.html");
+        if !folder.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    name.to_owned()
+}
+
+fn folder_name(file: &Path) -> String {
+    file.parent()
+        .and_then(|folder| folder.file_name())
+        .map_or_else(|| "this device".to_owned(), |folder| folder.to_string_lossy().into_owned())
+}
+
+fn write_canvas_html(folder: &Path, preferred_name: &str, html: &str) -> Result<(PathBuf, String), String> {
+    std::fs::create_dir_all(folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+    let file_name = unique_html_file_name(folder, &canvas_html_file_name(preferred_name));
+    let place = folder.join(&file_name);
+    std::fs::write(&place, html.as_bytes()).map_err(|why| format!("Could not save canvas HTML: {why}"))?;
+    Ok((place, file_name))
+}
+
+/// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `altond`
+/// (`wrangler deploy --temporary`), invoking `on_done` on the UI thread when finished.
+fn share_canvas(
+    host: Host,
+    scope: CanvasScope,
+    producer: String,
+    id: String,
+    theme: Value,
+    on_done: impl FnOnce(Result<CanvasShareResult, String>) + 'static,
+) {
+    let asker = host.asker();
+    let call = Call::CanvasShare { session: scope.session_id().cloned(), producer, id, theme: Some(theme) };
+    spawn(async move {
+        let reply = off_thread(move || {
+            let raw = asker.ask(call, Duration::from_secs(95))?;
+            serde_json::from_value::<CanvasShareResult>(raw)
+                .map_err(|why| format!("Unexpected response from host: {why}"))
+        })
+        .await;
+        let outcome = match reply {
+            Some(result) => result,
+            None => Err("Publishing the canvas did not complete.".to_owned()),
+        };
+        on_done(outcome);
+    });
+}
+
+/// Saves a standalone HTML snapshot of a Canvas to the local Downloads folder (or opens the
+/// system share sheet on mobile). When `open_drop` is true, also reveals the file on desktop
+/// and opens `https://www.cloudflare.com/drop/` so it can be dragged in directly.
+fn export_canvas_html(
+    host: Host,
+    title: String,
+    id: String,
+    html: String,
+    open_drop: bool,
+    on_done: impl FnOnce(Result<(PathBuf, String), String>) + 'static,
+) {
+    let preferred_name = if !title.trim().is_empty() { title } else { id };
+    let folder = downloads();
+    spawn(async move {
+        let saved = off_thread(move || write_canvas_html(&folder, &preferred_name, &html)).await;
+        let outcome = match saved {
+            Some(Ok((place, file_name))) => {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
+                    if open_drop {
+                        drop(open_url("https://www.cloudflare.com/drop/"));
+                    }
+                } else if open_drop {
+                    drop(reveal_path(&place));
+                    drop(open_url("https://www.cloudflare.com/drop/"));
+                    host.say(format!("Saved {file_name} \u{2014} drag it onto Cloudflare Drop."));
+                } else {
+                    host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
+                }
+                Ok((place, file_name))
+            }
+            Some(Err(why)) => {
+                host.say(why.clone());
+                Err(why)
+            }
+            None => {
+                let msg = "Could not save canvas HTML.".to_owned();
+                host.say(msg.clone());
+                Err(msg)
+            }
+        };
+        on_done(outcome);
+    });
+}
+
 fn hex_of(value: impl Into<Rgba>) -> String {
     let rgba: Rgba = value.into();
     let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -79,7 +204,12 @@ fn current_theme_json() -> Value {
 
 /// Escapes a JSON value for safe embedding inside a `<script>` or JS evaluation call.
 fn js_json(value: &Value) -> String {
-    canvas_js_json(value)
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// Strips any author-supplied `<meta http-equiv>` tags and places Alton's strict offline CSP,
@@ -374,7 +504,8 @@ impl Surface for CanvasSurface {
         let reply_scope = scope.clone();
         let reply_producer = producer.clone();
         let reply_id = id.clone();
-        let last_answer_seq = stored(RefCell::new(host.latest_plugin_answer_seq()));
+        let last_answer_seq =
+            stored(RefCell::new(untracked(|| host.plugin_answers().last().map_or(0, |item| item.seq))));
         effect(move || {
             let answers = host.plugin_answers();
             let seen = last_answer_seq.with(|cell| *cell.borrow());
@@ -533,7 +664,8 @@ impl Surface for CanvasSurface {
             share_state.set(ShareState::Publishing);
             copied_url.set(false);
             let theme_json = untracked(current_theme_json);
-            host.share_canvas(
+            share_canvas(
+                host,
                 publish_scope.clone(),
                 publish_producer.clone(),
                 publish_id.clone(),
@@ -566,7 +698,7 @@ impl Surface for CanvasSurface {
             let theme_json = untracked(current_theme_json);
             let standalone =
                 build_standalone_canvas_html(&canvas.html, &canvas.title, &canvas.state, Some(&theme_json));
-            host.export_canvas_html(canvas.title, canvas.id, standalone, open_drop, move |outcome| {
+            export_canvas_html(host, canvas.title, canvas.id, standalone, open_drop, move |outcome| {
                 if let Ok((path, file_name)) = outcome {
                     let _ = exported.try_set(Some(ExportedSnapshot { path, file_name }));
                 }

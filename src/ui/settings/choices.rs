@@ -1,0 +1,654 @@
+//! Single-choice selection controls for Settings: segmented bars, host scope switcher,
+//! icon swatches, radio option rows, and dropdown/system-menu pickers.
+
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, tab, tabs, theme};
+use nsh_core::{geometry::Axis, platform::Os, prelude::*};
+use nsh_system_controls::{SegmentedControlItem, segmented_control};
+
+use super::rows::{card, row_button, setting};
+use crate::ui::{
+    button::{Size, focus_ring, system_menu},
+    icons::{Icon, icon},
+    motion,
+    text::{Type, label},
+    tokens::{self, Brand, Corner, Ink, brand, grouped},
+};
+
+/// Visual layout of a [`segmented`] control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentedStyle {
+    /// Natural-width segments with text and optional icons.
+    Standard,
+    /// Expands to fill available width, distributing extra space evenly across segments.
+    Fill,
+    /// Compact icon-only segments for docked toolbars, preserving accessible labels.
+    Icons,
+}
+
+pub fn segmented(
+    name: &'static str,
+    style: SegmentedStyle,
+    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    match style {
+        SegmentedStyle::Icons => segmented_icon_bar(name, ways, chosen, on_choose),
+        SegmentedStyle::Standard => segmented_text_bar(name, ways, chosen, on_choose, false),
+        SegmentedStyle::Fill => segmented_text_bar(name, ways, chosen, on_choose, true),
+    }
+}
+
+fn segmented_icon_bar(
+    name: &'static str,
+    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    let seg_h = if is_desktop() { 22.0 } else { tokens::control() - 6.0 };
+    let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
+        let on = move || chosen() == key;
+        tab()
+            .selected(on)
+            .accessibility_label(says)
+            .on_press(move || on_choose(key))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .h(px(seg_h))
+            .px_2()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.text_color(|| theme().foreground))
+            .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
+            .focus_visible(focus_ring)
+            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .child(glyph.map(|glyph| icon(glyph, 13.5)))
+    };
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(name)
+        .flex_row()
+        .self_start()
+        .flex_shrink_0()
+        .gap_0p5()
+        .p(px(2.0))
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| tokens::ink(Ink::Segment))
+        .child(ways.into_iter().map(way).collect::<Vec<_>>())
+        .into_element()
+}
+
+fn segmented_text_bar(
+    name: &'static str,
+    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+    fill: bool,
+) -> AnyElement {
+    if grouped() && os() == Os::Ios {
+        let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
+        let at = keys.clone();
+        let items: Vec<_> = ways.iter().map(|(_, _, says)| SegmentedControlItem::new(*says)).collect();
+        let control = segmented_control()
+            .items(items)
+            .selected_index(move || at.iter().position(|key| *key == chosen()).unwrap_or_default() as u32)
+            .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
+        return if fill { control.w_full().into_element() } else { control.into_element() };
+    }
+    let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
+        let on = move || chosen() == key;
+        tab()
+            .selected(on)
+            .on_press(move || on_choose(key))
+            .flex_row()
+            .when(fill, |t| t.flex_grow(1.0))
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .h(px(tokens::control() - 6.0))
+            .px_2p5()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.text_color(|| theme().foreground))
+            .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
+            .focus_visible(focus_ring)
+            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .child(glyph.map(|glyph| icon(glyph, 14.0)))
+            .child(label(says, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+    };
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(name)
+        .flex_row()
+        .when(!fill, |t| t.self_start())
+        .when(fill, |t| t.self_stretch())
+        .gap_0p5()
+        .p(px(3.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| tokens::ink(Ink::Segment))
+        .child(ways.into_iter().map(way).collect::<Vec<_>>())
+        .into_element()
+}
+
+/// Switches which host a per-computer settings section shows (Agents, Instructions): segmented
+/// tabs when a few computers are paired, or a single picker row without a redundant heading when
+/// many are.
+pub fn scope_pick(
+    name: &'static str,
+    glyph: Icon,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_choose: impl Fn(&SharedString) + Copy + 'static,
+) -> View {
+    let limit = if tokens::compact() { 3 } else { 4 };
+    let wide = computed(move || all().len() > limit);
+    let control = dynamic(move || {
+        if wide.get() {
+            let picker = pick(PickStyle::Standard, move || SharedString::from(name), all, chosen, || false, on_choose);
+            return card(setting(name, "", picker, false)).into_element();
+        }
+        if grouped() && os() == Os::Ios {
+            let items = move || all().into_iter().map(|one| SegmentedControlItem::new(one.name)).collect::<Vec<_>>();
+            let index = move || all().iter().position(|one| one.key == chosen()).unwrap_or_default() as u32;
+            return segmented_control()
+                .items(items)
+                .selected_index(index)
+                .on_change(move |at: &u32| {
+                    if let Some(one) = all().get(*at as usize) {
+                        on_choose(&one.key);
+                    }
+                })
+                .into_element();
+        }
+        let scale = motion::press_scale(false);
+        let item = move |one: ReadSignal<Pick>, _| {
+            let key = stored(one.with_untracked(|one| one.key.clone()));
+            let on = move || chosen() == key.get();
+            tab()
+                .selected(on)
+                .on_press(move || on_choose(&key.get()))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1p5()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .h(px(tokens::control() - 6.0))
+                .px_3()
+                .rounded(|| tokens::corner(Corner::Small))
+                .text_color(|| theme().muted_foreground)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.text_color(|| theme().foreground))
+                .active(move |s| s.scale(scale))
+                .focus_visible(focus_ring)
+                .style_when(on, |s| s.bg(|| theme().card).text_color(|| theme().foreground).shadow_sm())
+                .child(view().flex_shrink_0().child(icon(glyph, 14.0)))
+                .child(
+                    label(move || one.with(|one| one.name.clone()), Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1),
+                )
+        };
+        tabs()
+            .orientation(Some(Axis::Horizontal))
+            .accessibility_label(name)
+            .flex_row()
+            .self_start()
+            .max_w(relative(1.0))
+            .gap_0p5()
+            .p(px(3.0))
+            .rounded(|| tokens::corner(Corner::Medium))
+            .bg(|| theme().muted)
+            .child(each(all, |one: &Pick| one.key.clone(), item))
+            .into_element()
+    });
+    if grouped() { view().mt_2().mb_4().child(control) } else { view().mb_5().child(control) }
+}
+
+const SWATCH: f32 = 52.0;
+const ICON_CORNER: f32 = 0.2237;
+const RING_GAP: f32 = 3.0;
+const RING: f32 = 2.0;
+
+pub fn swatches(
+    name: &'static str,
+    icons: Vec<(&'static str, &'static str, (Brand, Brand, Brand))>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoElement {
+    let swatch = move |(key, says, colors): (&'static str, &'static str, (Brand, Brand, Brand))| {
+        let on = computed(move || chosen() == key);
+        let ring = view()
+            .p(px(RING_GAP))
+            .border(px(RING))
+            .rounded(px(SWATCH * ICON_CORNER + RING_GAP + RING))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .style_with(move |s| {
+                if on.get() {
+                    s.border_color(|| tokens::ink(Ink::Live))
+                } else {
+                    s.border_color(|| theme().border.opacity(0.0))
+                }
+            })
+            .child(
+                view().relative().child(mark(colors, SWATCH)).child(
+                    view()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size(px(SWATCH))
+                        .rounded(px(SWATCH * ICON_CORNER))
+                        .border(px(1.0))
+                        .border_color(|| theme().border),
+                ),
+            );
+        let spoken = move || Some(SharedString::from(if on.get() { format!("{says}, chosen") } else { says.into() }));
+        nsh_base::button()
+            .items_center()
+            .gap_1()
+            .rounded(|| tokens::corner(Corner::Large))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(move || on_choose(key))
+            .child(ring)
+            .child(
+                label(says, Type::Step)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(|| theme().muted_foreground)
+                    .style_when(move || on.get(), |s| s.text_color(|| theme().foreground)),
+            )
+    };
+    view()
+        .accessible(true)
+        .label(name)
+        .flex_row()
+        .flex_wrap()
+        .gap_3()
+        .child(icons.into_iter().map(swatch).collect::<Vec<_>>())
+}
+
+fn mark((tile, line, dot): (Brand, Brand, Brand), side: f32) -> View {
+    let unit = side / 64.0 * 0.9;
+    let at = move |units: f32| px(side * 0.05 + units * unit);
+    view()
+        .relative()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px(side * ICON_CORNER))
+        .bg(move || brand(tile))
+        .child(
+            view()
+                .absolute()
+                .left(at(9.0))
+                .top(at(39.0))
+                .w(px(46.0 * unit))
+                .h(px(9.0 * unit))
+                .rounded_full()
+                .bg(move || brand(line)),
+        )
+        .child(
+            view().absolute().left(at(34.0)).top(at(15.5)).size(px(16.0 * unit)).rounded_full().bg(move || brand(dot)),
+        )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Way {
+    pub key: SharedString,
+    pub glyph: Option<Icon>,
+    pub name: SharedString,
+    pub about: SharedString,
+    pub says: SharedString,
+    pub open: bool,
+    pub act: SharedString,
+}
+
+pub fn ways(
+    name: &'static str,
+    all: impl Fn() -> Vec<Way> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    on_choose: impl Fn(&SharedString) + Copy + 'static,
+    on_act: impl Fn(&SharedString) + Copy + 'static,
+) -> View {
+    let way = move |way: ReadSignal<Way>, _| {
+        let key = way.with_untracked(|way| way.key.clone());
+        let on = {
+            let key = key.clone();
+            computed(move || chosen() == key)
+        };
+        let mark = view()
+            .size(px(16.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border(px(1.5))
+            .style_with(move |s| {
+                if on.get() { s.border_color(|| tokens::ink(Ink::Live)) } else { s.border_color(|| theme().border) }
+            })
+            .child(
+                view()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(|| tokens::ink(Ink::Live))
+                    .style_when(move || !on.get(), |s| s.opacity(0.0)),
+            );
+        let glyph = way.with_untracked(|way| way.glyph).map(|glyph| icon(glyph, 16.0));
+        let name = view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(glyph)
+            .child(label(move || way.with(|way| way.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM));
+        let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(name).child(when(
+            move || way.with(|way| !way.about.is_empty()),
+            move || {
+                label(move || way.with(|way| way.about.clone()), Type::Step)
+                    .text_pretty()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ));
+        let says = when(
+            move || way.with(|way| !way.says.is_empty()),
+            move || {
+                label(move || way.with(|way| way.says.clone()), Type::Meta)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .max_w(relative(0.4))
+                    .text_color(|| theme().muted_foreground)
+            },
+        );
+        let spoken = move || {
+            let (name, says) = way.with(|way| (way.name.clone(), way.says.clone()));
+            let state = if on.get() { ", chosen" } else { "" };
+            Some(SharedString::from(if says.is_empty() {
+                format!("{name}{state}")
+            } else {
+                format!("{name}, {says}{state}")
+            }))
+        };
+        let act = when(
+            move || way.with(|way| !way.act.is_empty()),
+            move || {
+                let key = way.with_untracked(|way| way.key.clone());
+                view()
+                    .pr(px(10.0))
+                    .child(row_button(move || way.with(|way| way.act.clone()), false).on_press(move || on_act(&key)))
+            },
+        );
+        let row = nsh_base::button()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_2p5()
+            .py_2()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .focus_visible(focus_ring)
+            .disabled(move || way.with(|way| !way.open))
+            .disabled_style(|s| s.opacity(0.55))
+            .accessibility_label(spoken)
+            .on_press(move || on_choose(&key))
+            .child(mark)
+            .child(words)
+            .child(says);
+        view().flex_row().items_center().gap_2().mx(px(-10.0)).child(row).child(act)
+    };
+    view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub about: SharedString,
+}
+
+/// How tall a list of choices grows before it scrolls.
+pub(super) const PICK_LIST: f32 = 360.0;
+
+/// Visual layout and popover placement of a [`pick`] control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickStyle {
+    /// Standard bordered trigger opening downward (system menu when grouped).
+    Standard,
+    /// Borderless soft-tinted compact trigger for Stage sub-toolbars (system menu when grouped).
+    Quiet,
+    /// Compact [`Size::Sm`] trigger opening upward from a bottom bar (system menu on mobile/tablet).
+    Compact,
+}
+
+pub fn pick(
+    style: PickStyle,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
+    let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
+    let spoken = move || SharedString::from(format!("{}: {}", name(), says()));
+    let listed = signal(false);
+    let items = move || pick_items(&all(), &chosen());
+    let choose = move |key: &str| {
+        if !disabled() {
+            on_pick(&SharedString::from(key.to_owned()));
+        }
+    };
+    if matches!(style, PickStyle::Standard | PickStyle::Quiet) && grouped() {
+        // The value at the row's end, as the system's pop-up buttons show it.
+        let trigger = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .min_h(px(32.0))
+            .text_color(|| theme().muted_foreground)
+            .child(label(says, Type::Body).number_of_lines(1).text_color(|| theme().muted_foreground))
+            .child(icon(Icon::ChevronDown, 14.0));
+        return system_menu(spoken, items, choose, trigger).into_element();
+    }
+    let trigger = pick_trigger(style, says, spoken, listed, disabled);
+    if style == PickStyle::Compact && !is_desktop() {
+        return system_menu(spoken, items, choose, trigger).into_element();
+    }
+    pick_popover(style, trigger, listed, name, all, chosen, disabled, on_pick)
+}
+
+fn pick_trigger(
+    style: PickStyle,
+    says: impl Fn() -> SharedString + Copy + 'static,
+    spoken: impl Fn() -> SharedString + Copy + 'static,
+    listed: Signal<bool>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    if style == PickStyle::Compact {
+        let scale = motion::press_scale(false);
+        let trigger = nsh_base::button()
+            .h(px(Size::Sm.height()))
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .pl_2p5()
+            .pr_2()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .text_color(|| theme().foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted))
+            .active(move |s| s.bg(|| theme().border).scale(scale))
+            .focus_visible(focus_ring)
+            .disabled(disabled)
+            .disabled_style(|s| s.opacity(0.5))
+            .selected(move || listed.get())
+            .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
+            .accessibility_label(move || Some(spoken()))
+            .child(label(says, Type::Step).number_of_lines(1))
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+        return if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
+    }
+    let quiet = style == PickStyle::Quiet;
+    let trigger_h = if quiet { if is_desktop() { 26.0 } else { 30.0 } } else { tokens::control() };
+    nsh_base::button()
+        .h(px(trigger_h))
+        .max_w(px(240.0))
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .style_when(
+            move || !quiet,
+            |s| {
+                s.pl_2p5()
+                    .pr_2()
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+            },
+        )
+        .style_when(
+            move || quiet,
+            |s| s.pl_2().pr_1p5().rounded(|| tokens::corner(Corner::Small)).bg(|| theme().muted.opacity(0.6)),
+        )
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_visible(focus_ring)
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.5))
+        .accessibility_label(move || Some(spoken()))
+        .child(
+            label(says, if quiet { Type::Meta } else { Type::Step })
+                .style_when(move || quiet, |s| s.font_weight(FontWeight::MEDIUM))
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 13.0)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_popover(
+    style: PickStyle,
+    trigger: ButtonElement,
+    listed: Signal<bool>,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    all: impl Fn() -> Vec<Pick> + Copy + 'static,
+    chosen: impl Fn() -> SharedString + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
+    let (placement, align, width) = if style == PickStyle::Compact {
+        (Placement::Top, Align::Start, 240.0)
+    } else {
+        (Placement::Bottom, Align::End, 280.0)
+    };
+    let list = move || {
+        let row = move |one: ReadSignal<Pick>, _| {
+            let key = one.with_untracked(|one| one.key.clone());
+            let is_chosen = {
+                let key = key.clone();
+                move || chosen() == key
+            };
+            let words = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(label(move || one.with(|one| one.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM))
+                .child(when(
+                    move || one.with(|one| !one.about.is_empty()),
+                    move || {
+                        label(move || one.with(|one| one.about.clone()), Type::Micro)
+                            .text_pretty()
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ));
+            nsh_base::button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || {
+                    Some(SharedString::from(format!("{}: {}", name(), one.with(|one| one.name.clone()))))
+                })
+                .on_press(move || {
+                    listed.set(false);
+                    on_pick(&key);
+                })
+                .child(words)
+                .child(
+                    view()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .text_color(|| tokens::ink(Ink::Live))
+                        .style_when(move || !is_chosen(), |s| s.opacity(0.0))
+                        .child(icon(Icon::Check, 16.0)),
+                )
+        };
+        // Many choices scroll, rather than run off the window.
+        let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
+        view()
+            .w(px(tokens::floating(width)))
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(scroll().max_h(px(PICK_LIST)).child(choices))
+    };
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open && !disabled());
+                }
+            })
+            .placement(placement)
+            .align(align)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger)
+            .child(dynamic(list)),
+        placement,
+        align,
+    )
+    .into_element()
+}
+
+/// The choices as the system's menu shows them, one of them checked.
+pub(super) fn pick_items(all: &[Pick], chosen: &str) -> Vec<MenuButtonItem> {
+    let one = |one: &Pick| MenuButtonItem::new(one.key.clone(), one.name.clone()).checked(one.key == chosen);
+    vec![MenuButtonItem::section("", all.iter().map(one)).single_selection(true)]
+}

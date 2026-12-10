@@ -27,7 +27,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use acp::{Probed, TerminalLogin};
 pub(crate) use browser::Browser;
-pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login, parse_rfc3339_ms};
+pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login};
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
 pub(crate) use dialect::Dialect;

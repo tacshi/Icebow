@@ -16,7 +16,6 @@ use std::{
 use alton_proto::{GitHubKind, SessionId};
 use tokio::{sync::Notify, time::Instant};
 
-use super::github_db;
 use crate::{
     agent,
     files::{self, Branch, BranchPr},
@@ -79,7 +78,7 @@ impl Landings {
                     settle(&session);
                 }
                 watched.retain(|session, _| waiting.iter().any(|known| known.session == *session));
-                let github_allowed = crate::host::setup::github_enabled(&shared.store());
+                let github_allowed = crate::host::setup::github_enabled(&shared);
                 for item in waiting {
                     let now = Instant::now();
                     let Some(github) = watched.get(&item.session).map_or(Some(true), |known| known.due(now, looked))
@@ -142,12 +141,11 @@ impl Landings {
         let mut settled_now = Vec::new();
         let mut waiting = Vec::new();
         for (session, left, folders) in candidates {
-            if left.is_empty() && github_db::all_pull_links_merged(&self.shared, &session) {
+            if left.is_empty() && self.shared.store().all_pull_links_merged(&session) {
                 settled_now.push(session);
                 continue;
             }
-            let open_pulls =
-                if left.is_empty() { github_db::open_pull_links(&self.shared, &session) } else { Vec::new() };
+            let open_pulls = if left.is_empty() { self.shared.store().open_pull_links(&session) } else { Vec::new() };
             if !left.is_empty() || !open_pulls.is_empty() {
                 waiting.push(PendingLanding { session, left, open_pulls, folders });
             }
@@ -209,9 +207,9 @@ async fn look(
             match detail.summary.state.as_str() {
                 "merged" => {
                     let sha = (!detail.summary.head_sha.is_empty()).then_some(detail.summary.head_sha.as_str());
-                    if let Ok((_, events)) =
-                        github_db::update_link_state(shared, repo, GitHubKind::PullRequest, *number, "merged", sha)
-                    {
+                    let updated =
+                        shared.store().update_github_link_state(repo, GitHubKind::PullRequest, *number, "merged", sha);
+                    if let Ok((_, events)) = updated {
                         for ev in events {
                             shared.tell(Change::Shell(ev));
                         }

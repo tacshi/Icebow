@@ -25,7 +25,10 @@ use windows_sys::Win32::{
 const RESOLVE: Duration = Duration::from_secs(1);
 const TAKEN_BACK: Duration = Duration::from_secs(2);
 
-fn wide(text: &str) -> Box<[u16]> {
+/// A NUL-terminated UTF-16 string, as the Win32 DNS-SD calls take one.
+type Wide = Box<[u16]>;
+
+fn wide(text: &str) -> Wide {
     text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>().into_boxed_slice()
 }
 
@@ -155,8 +158,7 @@ fn own_host() -> Option<String> {
 
 pub(super) fn announce(name: &str, port: u16, said: &[(&str, String)]) -> Option<Announced> {
     let (service, host) = (wide(&named(name)), wide(&format!("{}.local", own_host()?)));
-    let (keys, values): (Vec<Box<[u16]>>, Vec<Box<[u16]>>) =
-        said.iter().map(|(key, value)| (wide(key), wide(value))).unzip();
+    let (keys, values): (Vec<Wide>, Vec<Wide>) = said.iter().map(|(key, value)| (wide(key), wide(value))).unzip();
     let (key_ptrs, val_ptrs): (Vec<*const u16>, Vec<*const u16>) =
         keys.iter().zip(&values).map(|(key, value)| (key.as_ptr(), value.as_ptr())).unzip();
     let record = unsafe {

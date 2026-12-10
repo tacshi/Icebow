@@ -1,0 +1,534 @@
+//! Open session conversation feed: timeline rendering, `@mention` resolution, inline CI/PR/failover
+//! offers, `@role` card callbacks, queued messages, and session link routing.
+
+use std::rc::Rc;
+
+use alton_proto::{Call, CiState, InvokeRole, SessionId, SessionState, SessionSummary};
+use nsh_core::{keymap::Modifiers, prelude::*};
+
+use super::super::{
+    github,
+    panels::{file, requests},
+    preview,
+};
+use super::inbox::{gone, shown_state};
+use crate::{
+    desk::Desk,
+    host::{Host, ShownPage},
+    stage::SurfaceId,
+    timeline::{self, Block, Going},
+    ui::{
+        LineField, Mentions, Named, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size, Unfolded, Variant,
+        Waiting, button, following, following_in_stage, history, note, offer_card, panes, row, unfolded, waiting_list,
+    },
+};
+
+pub(super) fn projects_line(projects: &[String]) -> SharedString {
+    if projects.is_empty() { "No folder".into() } else { projects.join(" · ").into() }
+}
+
+fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
+    let folders = projects_line(projects).to_lowercase();
+    if !desk.several() {
+        return format!("In {folders}").into();
+    }
+    let computer = if host.elsewhere() { host.computer_name().to_string() } else { "this computer".to_owned() };
+    format!("On {computer}, in {folders}").into()
+}
+
+fn pushed_line(ci: &alton_proto::Ci) -> SharedString {
+    let short: String = ci.commit.chars().take(7).collect();
+    if ci.branch.is_empty() {
+        format!("Pushed {short}").into()
+    } else {
+        format!("Pushed {short} to {}", ci.branch).into()
+    }
+}
+
+/// Healthy installed agents that can take over a paused session, ranked best-first:
+/// configured `failover_order` first (when set), then healthy/unlimited quota over low quota,
+/// confirmed signed-in over unknown, higher remaining % first, preserving the host's order on ties.
+pub(super) fn fallback_agents(
+    agents: &[alton_proto::AgentOffer],
+    current_name: &str,
+    paused_agent: &str,
+    failover_order: &[String],
+) -> Vec<alton_proto::AgentOffer> {
+    let mut ranked: Vec<(usize, alton_proto::AgentOffer)> = agents
+        .iter()
+        .enumerate()
+        .filter(|(_, agent)| {
+            agent.found
+                && !agent.disabled
+                && agent.name != current_name
+                && agent.id != paused_agent
+                && agent.signed_in != Some(false)
+                && agent.quota.as_ref().is_none_or(|quota| !quota.is_spent())
+        })
+        .map(|(index, agent)| (index, agent.clone()))
+        .collect();
+    ranked.sort_by_key(|(index, agent)| {
+        let order_rank = failover_order.iter().position(|id| id == &agent.id).unwrap_or(usize::MAX);
+        let low = agent.quota.as_ref().is_some_and(|quota| QuotaTone::of_quota(quota) == QuotaTone::Low);
+        let signed_in_rank = if agent.signed_in == Some(true) { 0u8 } else { 1u8 };
+        let remaining_desc = agent
+            .quota
+            .as_ref()
+            .and_then(|quota| quota.binding_window())
+            .map(|window| u8::MAX.saturating_sub(window.remaining_pct))
+            .unwrap_or(0);
+        (order_rank, low, signed_in_rank, remaining_desc, *index)
+    });
+    ranked.into_iter().map(|(_, agent)| agent).collect()
+}
+
+pub(super) fn paused_failover_note(
+    paused: &alton_proto::Paused,
+    now_ms: f64,
+    primary_name: &str,
+    count: usize,
+) -> String {
+    let reset =
+        (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
+    let head = match reset {
+        Some(left) => format!("{} resets in {left}.", paused.name),
+        None => format!("{} cannot work right now.", paused.name),
+    };
+    let tail = if count == 1 {
+        format!("{primary_name} picks up from what came before.")
+    } else {
+        "The next agent picks up from what came before.".to_owned()
+    };
+    format!("{head} {tail}")
+}
+
+/// What words name, as the desk knows it: the sessions on their own computer by their id, those on
+/// another by their id and that computer's name, and the files of the session they are said in.
+pub(super) struct Known {
+    desk: Desk,
+    /// The computer and the session the words are said in; `None` for the Line's, written on the
+    /// computer it speaks to.
+    said_in: Option<(Host, Rc<dyn Fn() -> SessionId>)>,
+}
+
+impl Known {
+    pub(super) fn for_composer(desk: Desk) -> Self {
+        Self { desk, said_in: None }
+    }
+
+    fn in_session(desk: Desk, host: Host, id: impl Fn() -> SessionId + 'static) -> Self {
+        Self { desk, said_in: Some((host, Rc::new(id))) }
+    }
+
+    /// The computer called `on`, or the words' own.
+    fn on(&self, on: Option<&str>) -> Option<Host> {
+        match (on, &self.said_in) {
+            (Some(on), _) => self.desk.hosts().into_iter().find(|host| host.answers_to(on)),
+            (None, Some((host, _))) => Some(*host),
+            (None, None) => Some(self.desk.current()),
+        }
+    }
+}
+
+impl Mentions for Known {
+    fn computers(&self) -> Vec<SharedString> {
+        self.desk.hosts().iter().flat_map(|host| [host.computer_name(), host.called()]).collect()
+    }
+
+    fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
+        let session = self.on(on)?.session(&SessionId(id.to_owned()))?;
+        Some(Named {
+            title: session.title.clone().into(),
+            folders: session.projects.iter().cloned().map(SharedString::from).collect(),
+            state: shown_state(&session),
+        })
+    }
+
+    fn open(&self, id: &str, on: Option<&str>) {
+        if let Some(host) = self.on(on) {
+            let target = SessionId(id.to_owned());
+            if panes() && untracked(|| self.desk.current().open_session().is_some()) {
+                self.desk.stage().open_beside(untracked(|| self.desk.current()), &host, &target);
+            } else {
+                self.desk.open(host.place().home(), &target);
+            }
+        }
+    }
+
+    fn opens_files(&self) -> bool {
+        self.said_in.as_ref().is_some_and(|(host, _)| !host.elsewhere() || is_desktop())
+    }
+
+    fn open_file(&self, path: &str) {
+        if let Some((host, session)) = &self.said_in {
+            let session = untracked(|| session());
+            if host.elsewhere() && is_desktop() {
+                self.desk.open_remote_path(*host, &session, path, None, None);
+            } else {
+                host.open_file(&session, path);
+            }
+        }
+    }
+}
+
+pub(super) fn page_session_id(host: Host, page: ShownPage) -> Memo<SessionId> {
+    let initial = untracked(|| host.page_session_id(&page).unwrap_or_else(|| SessionId(String::new())));
+    let last = stored(initial);
+    computed(move || match host.page_session_id(&page) {
+        Some(current) => {
+            last.replace(current.clone());
+            current
+        }
+        None => last.get(),
+    })
+}
+
+pub(super) fn opened(
+    desk: Desk,
+    host: Host,
+    id: Memo<SessionId>,
+    field: LineField,
+    gh: github::Open,
+) -> impl IntoElement {
+    opened_feed_live(desk, host, move || id.get(), field, gh, false)
+}
+
+pub(super) fn opened_feed(
+    desk: Desk,
+    host: Host,
+    id: SessionId,
+    field: LineField,
+    gh: github::Open,
+    in_stage: bool,
+) -> AnyElement {
+    let id = stored(id);
+    opened_feed_live(desk, host, move || id.get(), field, gh, in_stage)
+}
+
+fn opened_feed_live(
+    desk: Desk,
+    host: Host,
+    id: impl Fn() -> SessionId + Copy + 'static,
+    field: LineField,
+    gh: github::Open,
+    in_stage: bool,
+) -> AnyElement {
+    provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
+        open_session_link(desk, host, Some(id()), url, message, modifiers)
+    })));
+    let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
+    let state = move || of().state;
+    let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
+    let blocks = computed(move || host.timeline(&of()));
+    let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
+    let pictured = computed(move || host.shows_pictures(&id()));
+    effect(move || {
+        if sent_along.get() > 0 || pictured.get() {
+            untracked(|| {
+                host.ask(Call::Attached { session: id() });
+            });
+        }
+    });
+    let sent = move || blocks.with(|blocks| blocks.iter().filter(|block| matches!(block, Block::Said(_))).count());
+    let request = move || {
+        let asked = computed(move || of().request.into_iter().collect::<Vec<_>>());
+        each(
+            move || asked.get(),
+            |request| request.id.clone(),
+            move |request, _| {
+                let request = request.get_untracked();
+                let session = untracked(of);
+                let place = request_place(desk, host, &session.projects);
+                requests::asks(desk, host, session.id, request, place)
+            },
+        )
+    };
+    let offered = move |state: CiState| computed(move || of().ci.filter(|ci| ci.state == state));
+    let (watch_offered, pr_offered) = (offered(CiState::Offered), offered(CiState::PrOffered));
+    let ci_offer = when(
+        move || watch_offered.with(Option::is_some),
+        move || {
+            let pushed = move || watch_offered.get().map(|ci| pushed_line(&ci)).unwrap_or_default();
+            let watch = button(Variant::Primary, Size::Sm, "Watch CI")
+                .on_press(move || host.command(Call::WatchCi { session: id(), watch: true }));
+            let what = "Alton asks GitHub how its checks went, says if they fail, and offers to fix them.";
+            offer_card("Watch the CI of this push?", pushed, what, watch, move || {
+                host.command(Call::WatchCi { session: id(), watch: false })
+            })
+        },
+    );
+    let pr_offer = when(
+        move || pr_offered.with(Option::is_some),
+        move || {
+            let pushed = move || pr_offered.get().map(|ci| pushed_line(&ci)).unwrap_or_default();
+            let open = button(Variant::Primary, Size::Sm, "Open PR")
+                .on_press(move || host.command(Call::OpenPr { session: id(), open: true }));
+            let what = "The agent writes it. Alton follows its checks, and settles this session once it is merged.";
+            offer_card("Open a pull request for this branch?", pushed, what, open, move || {
+                host.command(Call::OpenPr { session: id(), open: false })
+            })
+        },
+    );
+    let pr_watch_offer = github::offer_banner(host, gh, of);
+    let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
+    let stopped = when(
+        move || why().is_some_and(|why| !why.is_empty()),
+        move || note(move || SharedString::from(why().unwrap_or_default())).test_id("stopped"),
+    );
+    let dismissed_pause: Signal<Option<(SessionId, u64)>> = signal(None);
+    let paused_failover = computed(move || {
+        let session = of();
+        if session.state != SessionState::Stopped {
+            return None;
+        }
+        let paused = session.paused?;
+        if dismissed_pause.get().is_some_and(|(sid, since)| sid == session.id && since == paused.since_ms) {
+            return None;
+        }
+        let order = host.settings().map(|s| s.failover_order).unwrap_or_default();
+        let candidates = fallback_agents(&host.agents(), &session.agent, &paused.agent, &order);
+        if candidates.is_empty() {
+            return None;
+        }
+        Some((session.id, paused, candidates))
+    });
+    let failover_shape = computed(move || {
+        let (sid, paused, candidates) = paused_failover.get()?;
+        let list: Vec<(String, String)> = candidates.into_iter().map(|a| (a.id, a.name)).collect();
+        Some((sid, paused.since_ms, list))
+    });
+    let failover_offer = when(
+        move || failover_shape.with(Option::is_some),
+        move || {
+            dynamic(move || {
+                let Some((sid, dismiss_since, candidates)) = failover_shape.get() else {
+                    return view().into_element();
+                };
+                let primary_name = candidates[0].1.clone();
+                let title = if candidates.len() == 1 {
+                    format!("Continue with {primary_name}?")
+                } else {
+                    "Continue with another agent?".to_owned()
+                };
+                let what = move || {
+                    paused_failover
+                        .get()
+                        .map(|(_, paused, list)| {
+                            SharedString::from(paused_failover_note(&paused, host.now_ms(), &list[0].name, list.len()))
+                        })
+                        .unwrap_or_default()
+                };
+                let buttons: Vec<AnyElement> = candidates
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (agent_id, agent_name))| {
+                        let variant = if index == 0 { Variant::Primary } else { Variant::Default };
+                        let sid = sid.clone();
+                        button(variant, Size::Sm, format!("Continue with {agent_name}"))
+                            .on_press(move || {
+                                host.command(Call::SwitchAgent {
+                                    session: sid.clone(),
+                                    agent: agent_id.clone(),
+                                    resume: true,
+                                })
+                            })
+                            .into_element()
+                    })
+                    .collect();
+                let dismiss_sid = sid.clone();
+                offer_card(title, "", what, buttons, move || {
+                    dismissed_pause.set(Some((dismiss_sid.clone(), dismiss_since)));
+                })
+                .test_id("failover-offer")
+                .into_element()
+            })
+        },
+    );
+    let quoting = Quoting::new();
+    provide_context(quoting);
+    provide_context(Unfolded(host.unfolded(&untracked(id))));
+    provide_context(RoleCards {
+        status: Rc::new(move |child: &SessionId| {
+            let summary = host.session(child)?;
+            Some(RoleCardStatus {
+                state: shown_state(&summary),
+                says: SharedString::from(summary.says),
+                viewing: desk.stage().is_beside(&host, child),
+                read_only: summary.role.as_ref().is_none_or(|role| role.access == alton_proto::RoleAccess::ReadOnly),
+            })
+        }),
+        open: Rc::new(move |child: &SessionId| desk.stage().open_beside(untracked(|| desk.current()), &host, child)),
+        ran_since: Rc::new(move |handle: &str, at: u64| {
+            let parent = id();
+            let ran = |summary: &SessionSummary| {
+                summary.role.as_ref().is_some_and(|role| role.parent == parent && role.handle == handle)
+                    && !summary.archived
+                    && summary.since_ms >= at
+            };
+            host.sessions().into_iter().find(ran).map(|summary| summary.id)
+        }),
+        run: Rc::new(move |handle: &str, ask: &str| {
+            let roles = untracked(|| host.roles());
+            match roles.into_iter().find(|role| role.handle == handle) {
+                Some(_) => host.command(Call::InvokeRole(InvokeRole {
+                    session: Some(untracked(id)),
+                    role: handle.to_owned(),
+                    text: ask.to_owned(),
+                    ..InvokeRole::default()
+                })),
+                None => host.say(format!("@{handle} is no longer a role on this computer.")),
+            }
+        }),
+        send_to_main: untracked(of).role.map(|role| {
+            let parent = role.parent;
+            let handle = role.handle;
+            Rc::new(move |words: &str| {
+                let trimmed = words.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                host.ask_about(&parent, alton_proto::Quote::role(&handle, trimmed));
+                field.focus();
+                if !panes() {
+                    desk.stage().close();
+                }
+            }) as Rc<dyn Fn(&str)>
+        }),
+    });
+    let draft_hint = when(
+        move || {
+            let s = of();
+            s.turns == 0 && s.role.is_none()
+        },
+        move || {
+            note(move || {
+                SharedString::from(
+                    "Brainstorming in the right pane \u{2014} reply there, or quote a reply in Main when \
+                     you\u{2019}re ready to start.",
+                )
+            })
+            .test_id("draft-role-hint")
+        },
+    );
+    let detail = view()
+        .gap_4()
+        .child(draft_hint)
+        .child(history(
+            move || blocks.get(),
+            Some(Rc::new(Known::in_session(desk, host, id))),
+            move |quote| {
+                let target = untracked(of).role.map(|r| r.parent).unwrap_or_else(id);
+                host.ask_about(&target, quote);
+                field.focus();
+            },
+            move |all, first| host.show_pictures(all, first, Some(id())),
+            move |going: Going| {
+                if let Going::File(path) = going {
+                    desk.stage().open_file_in_stage(host, &id(), path.as_ref());
+                    return;
+                }
+                if let Going::Canvas { producer, id: canvas_id } = going {
+                    let scope = alton_proto::CanvasScope::Session { session: id() };
+                    desk.stage().open(SurfaceId::canvas_scoped(&scope, producer.as_ref(), canvas_id.as_ref()));
+                    return;
+                }
+                if let Going::PluginCardAction { ref plugin, ref open_canvas, .. } = going
+                    && !open_canvas.is_empty()
+                {
+                    desk.stage().open(SurfaceId::canvas_scoped(
+                        &alton_proto::CanvasScope::Host,
+                        plugin.as_ref(),
+                        open_canvas.as_ref(),
+                    ));
+                }
+                let edits = matches!(going, Going::Edit(..));
+                host.go_back(going);
+                if edits {
+                    field.focus();
+                }
+            },
+            move |command| host.run(&id(), command),
+            move |plan| desk.stage().read_plan_in_stage(host, &id(), plan),
+        ))
+        .child(stopped)
+        .child(failover_offer)
+        .child(request())
+        .child(ci_offer)
+        .child(pr_offer)
+        .child(pr_watch_offer)
+        .child(queued(host, id, live));
+    let hide_latest =
+        move || quoting.active() || (!in_stage && desk.drafts().quotes().with(|quotes| !quotes.is_empty()));
+    if in_stage {
+        following_in_stage(unfolded(detail), sent, live, hide_latest).into_element()
+    } else {
+        following(unfolded(detail), sent, live, hide_latest).into_element()
+    }
+}
+
+fn queued(
+    host: Host,
+    id: impl Fn() -> SessionId + Copy + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let held = move || {
+        let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
+        session.into_iter().map(|held| Waiting { key: held.id.into(), text: held.text.into() }).collect::<Vec<_>>()
+    };
+    when(
+        move || !held().is_empty(),
+        move || {
+            let heading = move || {
+                if live() {
+                    return SharedString::from("Next, once this turn ends");
+                }
+                host.session(&id())
+                    .and_then(|s| s.held.into_iter().next()?.error)
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| "Waiting to be sent".into())
+            };
+            let send = when(
+                move || !live(),
+                move || {
+                    row(button(Variant::Default, Size::Sm, "Send now")
+                        .on_press(move || host.command(Call::Release { session: id() })))
+                },
+            );
+            waiting_list(
+                heading,
+                held,
+                move |key: &SharedString| host.command(Call::Withdraw { session: id(), held: key.to_string() }),
+                send,
+            )
+        },
+    )
+}
+
+pub(super) fn open_session_link(
+    desk: Desk,
+    host: Host,
+    session: Option<SessionId>,
+    url: &str,
+    message: Option<&str>,
+    modifiers: Modifiers,
+) -> bool {
+    let browser = if matches!(os(), nsh_core::platform::Os::Ios | nsh_core::platform::Os::MacOs) {
+        modifiers.cmd
+    } else {
+        modifiers.ctrl || modifiers.cmd
+    };
+    if file::is_file_link(url) {
+        if let Some(session) = session {
+            if browser && !host.elsewhere() {
+                host.open_file(&session, url);
+            } else if browser && host.elsewhere() && is_desktop() {
+                desk.open_remote_path(host, &session, url, None, None);
+            } else {
+                desk.stage().open_file_in_stage(host, &session, url);
+            }
+            return true;
+        }
+        return false;
+    }
+    preview::handle_localhost_link(desk, host, session, url, message)
+}

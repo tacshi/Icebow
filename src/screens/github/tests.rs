@@ -1,4 +1,21 @@
-use super::*;
+use alton_proto::{
+    CheckItem, GitHubKind, GitHubLink, IssueDetail, IssueSummary, PrOffer, Project, ProjectId, PullDetail, PullSummary,
+    SessionId, SessionSummary,
+};
+use nsh_core::prelude::*;
+
+use crate::ui::{GitHubTone, Size, Variant, button, offer_card};
+
+use super::{
+    detail::{check_sort_rank, checks_tab_badge},
+    markdown::{
+        display_body, is_safe_markdown_link_url, issue_brainstorm_prompt, issue_work_prompt, pr_conflict_prompt,
+        pr_review_prompt, sanitize_github_markdown,
+    },
+    offer,
+    state::{parse_github_repo_slug, resolve_link_project, resolve_project},
+    surface::{stage_header_subtitle, stage_surface_title},
+};
 
 #[test]
 fn action_intent_prompts_carry_context_and_expected_head_sha_guard() {
@@ -178,38 +195,6 @@ fn stage_surface_labels_format_pr_issue_and_subtitle() {
     assert_eq!(stage_header_subtitle("Alton", None, false).as_ref(), "Alton");
     assert_eq!(stage_header_subtitle("", Some("Merged"), false).as_ref(), "Merged");
     assert_eq!(stage_header_subtitle("", None, false).as_ref(), "");
-}
-
-#[test]
-fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_on_reconnect() {
-    let list_call = Call::GitHubList {
-        project: Some(ProjectId("p1".into())),
-        kind: GitHubKind::PullRequest,
-        state: "open".into(),
-        query: String::new(),
-    };
-    let detail_call =
-        Call::GitHubDetail { project: ProjectId("p1".into()), kind: GitHubKind::PullRequest, number: 144 };
-    let mut cache = GitHubCache {
-        list_loading: true,
-        list_request: Some(list_call.clone()),
-        detail_loading: true,
-        detail_request: Some(detail_call.clone()),
-        asked: Some(GitHubAct::Merge),
-        ..GitHubCache::default()
-    };
-
-    cache.reset_on_disconnect();
-    assert!(!cache.list_loading, "list_loading must not stay frozen across disconnect");
-    assert!(!cache.detail_loading, "detail_loading must not stay frozen across disconnect");
-    assert_eq!(cache.asked, None);
-    assert!(cache.list_interrupted && cache.detail_interrupted);
-
-    let (re_list, re_detail) = cache.take_reconnect_calls();
-    assert_eq!(re_list, Some(list_call));
-    assert_eq!(re_detail, Some(detail_call));
-    assert!(cache.list_loading && cache.detail_loading);
-    assert!(!cache.list_interrupted && !cache.detail_interrupted);
 }
 
 #[test]

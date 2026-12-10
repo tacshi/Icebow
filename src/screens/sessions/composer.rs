@@ -1,4 +1,34 @@
-use super::*;
+//! Session composer bar: voice dictation, the `Line` input, attachments, `@`/`/` offer menus,
+//! project/branch/agent/model pickers, editing banner, role routing, context meter/nudge, and
+//! pinned todos dock.
+
+use std::rc::Rc;
+
+use alton_proto::{
+    AgentCommand, Base, Branching, Call, HandedFile, ProjectId, RoleAccess, RoleOffer, SessionId, SessionState,
+};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::super::{github, settings, tray};
+use super::{
+    chrome::{WhereListed, link_note, other_computer},
+    feed::Known,
+    inbox::when_line,
+};
+use crate::{
+    desk::{self, AttachKind, Desk, Offered},
+    host::Host,
+    timeline::{self, is_picture, is_video, naming},
+    ui::{
+        Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
+        ContextNudgeBar, ContextSnapshot, Corner, FolderBrowser, Given, Icon, Line, LineField, Listing, Offer, Pick,
+        Place, RoleAgentChoice, RoleRouteBar, STRONG, Shown, Stop, Taker, Type, WherePicker, add_menu, along_row,
+        compact, context_nudge_reason, corner, fingers, label, offer_list, place_mark, quota_subtitle, quoted,
+        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+    },
+    voice,
+};
 
 fn runs(desk: Desk) -> impl IntoElement {
     let names = move || {
@@ -252,7 +282,7 @@ fn branch_menu(desk: Desk) -> AnyElement {
     BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
 }
 
-pub(super) fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
+fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
@@ -330,7 +360,7 @@ fn context_meter(desk: Desk) -> impl IntoElement {
     )
 }
 
-pub(super) fn ways_to_add(host: Host) -> Vec<Adding> {
+fn ways_to_add(host: Host) -> Vec<Adding> {
     ways_on(is_desktop(), host.elsewhere())
 }
 
@@ -342,11 +372,11 @@ pub(super) fn ways_on(desktop: bool, elsewhere: bool) -> Vec<Adding> {
     }
 }
 
-pub(super) fn add(desk: Desk, way: Adding) {
+fn add(desk: Desk, way: Adding) {
     match way {
-        Adding::Photos => desk.choose_photos(),
-        Adding::Files => desk.choose_files(),
-        Adding::Folder => desk.choose_folder(),
+        Adding::Photos => desk.choose_attachment(AttachKind::Photos),
+        Adding::Files => desk.choose_attachment(AttachKind::Files),
+        Adding::Folder => desk.choose_attachment(AttachKind::Folder),
     }
 }
 
@@ -367,14 +397,14 @@ fn along(thing: desk::Along) -> Along {
     Along::file(key, name, bytes, shown)
 }
 
-pub(super) fn editing(desk: Desk) -> impl IntoElement {
-    let editing = desk.editing();
+fn editing(desk: Desk) -> impl IntoElement {
+    let editing = desk.drafts().editing();
     when(
         move || editing.with(Option::is_some),
         move || {
             let keep = small_icon_button(Icon::Close, || "Keep what you said".into()).on_press(move || {
                 editing.set(None);
-                desk.draft().set(String::new());
+                desk.drafts().draft().set(String::new());
             });
             view()
                 .flex_row()
@@ -397,7 +427,7 @@ pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &st
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ").into()
 }
 
-pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
+fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let all = move || desk.along().into_iter().map(along).collect::<Vec<_>>();
     let look = move |key: &SharedString| {
         let pictures: Vec<(SharedString, SharedString, SharedString)> = all()
@@ -494,73 +524,13 @@ pub(super) fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         };
         desk.commands().into_iter().map(command).collect::<Vec<_>>()
     };
-    let using = move |name: &SharedString| desk.use_command(name);
+    let using = move |name: &SharedString| desk.drafts().draft().set(format!("/{name} "));
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
         .child(offer_list("Use", commands, Choosing { at, by, field }, using))
         .child(offer_list("Point at", offers, Choosing { at, by, field }, pick))
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
-}
-
-/// Healthy installed agents that can take over a paused session, ranked best-first:
-/// configured `failover_order` first (when set), then healthy/unlimited quota over low quota,
-/// confirmed signed-in over unknown, higher remaining % first, preserving the host's order on ties.
-pub(super) fn fallback_agents(
-    agents: &[alton_proto::AgentOffer],
-    current_name: &str,
-    paused_agent: &str,
-    failover_order: &[String],
-) -> Vec<alton_proto::AgentOffer> {
-    let mut ranked: Vec<(usize, alton_proto::AgentOffer)> = agents
-        .iter()
-        .enumerate()
-        .filter(|(_, agent)| {
-            agent.found
-                && !agent.disabled
-                && agent.name != current_name
-                && agent.id != paused_agent
-                && agent.signed_in != Some(false)
-                && agent.quota.as_ref().is_none_or(|quota| !quota.is_spent())
-        })
-        .map(|(index, agent)| (index, agent.clone()))
-        .collect();
-    ranked.sort_by_key(|(index, agent)| {
-        let order_rank = failover_order.iter().position(|id| id == &agent.id).unwrap_or(usize::MAX);
-        let low = agent
-            .quota
-            .as_ref()
-            .is_some_and(|quota| crate::ui::QuotaTone::of_quota(quota) == crate::ui::QuotaTone::Low);
-        let signed_in_rank = if agent.signed_in == Some(true) { 0u8 } else { 1u8 };
-        let remaining_desc = agent
-            .quota
-            .as_ref()
-            .and_then(|quota| quota.binding_window())
-            .map(|window| u8::MAX.saturating_sub(window.remaining_pct))
-            .unwrap_or(0);
-        (order_rank, low, signed_in_rank, remaining_desc, *index)
-    });
-    ranked.into_iter().map(|(_, agent)| agent).collect()
-}
-
-pub(super) fn paused_failover_note(
-    paused: &alton_proto::Paused,
-    now_ms: f64,
-    primary_name: &str,
-    count: usize,
-) -> String {
-    let reset =
-        (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
-    let head = match reset {
-        Some(left) => format!("{} resets in {left}.", paused.name),
-        None => format!("{} cannot work right now.", paused.name),
-    };
-    let tail = if count == 1 {
-        format!("{primary_name} picks up from what came before.")
-    } else {
-        "The next agent picks up from what came before.".to_owned()
-    };
-    format!("{head} {tail}")
 }
 
 fn model_picks(options: &[alton_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
@@ -585,7 +555,7 @@ fn model_picks(options: &[alton_proto::AgentOption]) -> (SharedString, Vec<Pick>
     }
 }
 
-pub(super) fn agent(desk: Desk) -> impl IntoElement {
+fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let prefs = desk.prefs();
     let takers = move || {
@@ -709,7 +679,7 @@ pub(super) fn agent(desk: Desk) -> impl IntoElement {
 
 /// What the line asks for: `planned` when the open session waits on its agent's plan, which what
 /// is said then changes.
-pub(super) fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'static str {
+fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'static str {
     let short = compact();
     match (quoting, open, going) {
         (true, ..) if planned => "Say what to change about this\u{2026}",
@@ -725,7 +695,7 @@ pub(super) fn placeholder(quoting: bool, open: bool, going: bool, planned: bool)
     }
 }
 
-pub(super) fn dock(desk: Desk) -> impl IntoElement {
+fn dock(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let open = move || host().open_session();
     let todos = move || {
@@ -747,13 +717,14 @@ pub(super) fn dock(desk: Desk) -> impl IntoElement {
     }))
 }
 
-pub(super) fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
+fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     let inserted = match offered {
         Offered::Role(role) => field.insert_role(&role.handle),
         Offered::SourceTrigger(src) => field.insert_source_prefix(&src.prefix),
         Offered::SourceItem(item) => field.insert_source(&item.prefix, &item.id),
         Offered::Session(listed) => {
-            let on = desk.session_on(listed);
+            let elsewhere = listed.host.place().home() != desk.current().place().home();
+            let on = elsewhere.then(|| untracked(|| listed.host.called()));
             field.insert_session(&listed.session.id.0, on.as_deref())
         }
         Offered::File(file) => field.insert_file(&file.name, &file.path),
@@ -763,12 +734,21 @@ pub(super) fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     }
 }
 
+/// Leading `@role` currently typed in the draft (used to display the inline role switcher).
+fn leading_role_in_draft(desk: Desk) -> Option<RoleOffer> {
+    let draft = desk.drafts().draft().get();
+    let roles = desk.current().roles();
+    let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
+    let handle = naming::leading_role(&draft, &handles)?.0.to_owned();
+    roles.into_iter().find(|r| r.handle == handle)
+}
+
 /// Quiet inline routing bar shown above the Line when the draft begins with `@role`, showing which
 /// agent will run the right-side role (auto-picking another installed agent when none is pinned)
 /// and letting the person switch it right there before sending.
-pub(super) fn role_route_pill(desk: Desk) -> impl IntoElement {
+fn role_route_pill(desk: Desk) -> impl IntoElement {
     let route = computed(move || {
-        let role = desk.leading_role_in_draft()?;
+        let role = leading_role_in_draft(desk)?;
         let resolved = desk.resolved_role_agent(&role).map(|(agent, is_auto)| (agent.id, agent.name, is_auto));
         Some((role.handle, resolved))
     });
@@ -834,7 +814,7 @@ pub(super) fn role_route_pill(desk: Desk) -> impl IntoElement {
 
 /// Dismissible inline offer bar above the Line when a resting session has high context
 /// utilization (>= 80%) or warning-level idle utilization (>= 70% and >= 100k tokens, idle >= 5 min).
-pub(super) fn context_nudge_pill(desk: Desk) -> impl IntoElement {
+fn context_nudge_pill(desk: Desk) -> impl IntoElement {
     let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
     let now = signal(nsh_core::time::unix_ms());
     spawn(async move {
@@ -883,4 +863,173 @@ pub(super) fn context_nudge_pill(desk: Desk) -> impl IntoElement {
             .build()
         },
     )
+}
+
+pub(super) fn bar(
+    desk: Desk,
+    field: LineField,
+    gh: github::Open,
+    composing: Signal<bool>,
+    phone: bool,
+    phone_dock: Option<impl IntoElement>,
+) -> View {
+    let host = move || desk.current();
+    let going = move || {
+        host()
+            .open_session()
+            .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
+    };
+    let listening = signal(false);
+    let starting = signal(false);
+    let voice_level = signal(0.0_f32);
+    cleanup(move || {
+        if listening.get_untracked() || starting.get_untracked() {
+            listening.set(false);
+            starting.set(false);
+            voice_level.set(0.0);
+            voice::stop();
+        }
+    });
+    let welcoming =
+        move || host().shown_session().is_none() && !composing.get() && settings::welcome_step(desk).is_some();
+    let show_line =
+        move || host().has_host() && !welcoming() && (!phone || host().shown_session().is_some() || composing.get());
+    let line = when(show_line, move || {
+        let on_talk: Option<Box<dyn Fn()>> = voice::available().then(|| {
+            Box::new(move || {
+                if listening.get_untracked() || starting.get_untracked() {
+                    listening.set(false);
+                    starting.set(false);
+                    voice_level.set(0.0);
+                    voice::stop();
+                    return;
+                }
+                let prefix = desk.drafts().draft().get_untracked();
+                match voice::start() {
+                    Ok(mut events) => {
+                        starting.set(true);
+                        voice_level.set(0.0);
+                        let draft = desk.drafts().draft();
+                        spawn(async move {
+                            while let Some(event) = events.recv().await {
+                                match event {
+                                    voice::Event::Started => {
+                                        starting.set(false);
+                                        listening.set(true);
+                                    }
+                                    voice::Event::Level(level) => {
+                                        if listening.get_untracked() {
+                                            voice_level.set(level);
+                                        }
+                                    }
+                                    voice::Event::Partial(spoken) => {
+                                        if listening.get_untracked() {
+                                            draft.set(voice::merge_dictation(&prefix, &spoken));
+                                        }
+                                    }
+                                    voice::Event::Final(spoken) => {
+                                        draft.set(voice::merge_dictation(&prefix, &spoken));
+                                        listening.set(false);
+                                        starting.set(false);
+                                        voice_level.set(0.0);
+                                        break;
+                                    }
+                                    voice::Event::Stopped => {
+                                        listening.set(false);
+                                        starting.set(false);
+                                        voice_level.set(0.0);
+                                        break;
+                                    }
+                                    voice::Event::Error(why) => {
+                                        listening.set(false);
+                                        starting.set(false);
+                                        voice_level.set(0.0);
+                                        host().say(why);
+                                        break;
+                                    }
+                                }
+                            }
+                            listening.set(false);
+                            starting.set(false);
+                            voice_level.set(0.0);
+                        });
+                    }
+                    Err(why) => host().say(why),
+                }
+            }) as Box<dyn Fn()>
+        });
+        Line {
+            draft: desk.drafts().draft(),
+            quotes: desk.drafts().quotes(),
+            predicts: move || host().prediction(),
+            asks: move || {
+                let open = host().shown_session();
+                let planned =
+                    open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
+                placeholder(desk.drafts().quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
+            },
+            field,
+            ready: move || host().can_send(),
+            on_send: move |text: String| {
+                if listening.get_untracked() || starting.get_untracked() {
+                    listening.set(false);
+                    starting.set(false);
+                    voice_level.set(0.0);
+                    voice::stop();
+                }
+                desk.send(text);
+            },
+            on_talk,
+            talking: voice::available().then_some(listening),
+            voice_level: voice::available().then_some(voice_level),
+            stop: Some(Stop {
+                going: Box::new(going),
+                on_stop: Box::new(move || {
+                    let host = host();
+                    if let Some(session) = host.open_session() {
+                        host.stop(&session.id);
+                    }
+                }),
+            }),
+            over: Some(
+                view()
+                    .gap_1()
+                    .child(context_nudge_pill(desk))
+                    .child(role_route_pill(desk))
+                    .child(editing(desk))
+                    .child(goes_along(desk, field))
+                    .into_element(),
+            ),
+            has_files: Some(Box::new(move || desk.drafts().has_attached())),
+            on_files: Some(Box::new(move |given: Given| {
+                desk.drafts().attach(given.found);
+                desk.paste(given.made, given.too_large);
+            })),
+            on_choose_files: Some(Box::new(move || desk.choose_attachment(AttachKind::Files))),
+            takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
+            naming: Some(Rc::new(Known::for_composer(desk))),
+            spell_check: Some(Rc::new(move || desk.prefs().spell_check())),
+            picture_at: Some(Rc::new(move |address: &str| {
+                if HandedFile::from_words(address).is_some() {
+                    let host = host();
+                    let open = host.open_session()?;
+                    let from = host.attached_from(&open.id)?;
+                    timeline::loads_at(&from, address).map(SharedString::from)
+                } else {
+                    Some(SharedString::from(address.to_owned()))
+                }
+            })),
+        }
+        .build(
+            Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
+            Some(agent(desk)),
+            Some(scope(desk, gh)),
+        )
+    });
+    view()
+        .gap_2()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(when(move || host().open_session().is_some(), move || dock(desk)))
+        .child(line)
+        .child(phone_dock)
 }

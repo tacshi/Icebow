@@ -11,7 +11,7 @@ use alton_proto::{
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
 
-use super::{github, panels::background, sessions};
+use super::{github, panels::background, preview};
 use crate::{
     desk::Desk,
     host::Host,
@@ -125,7 +125,7 @@ fn open_dev_server(
 ) {
     if live
         && let Some(url) = url
-        && sessions::open_host_localhost_url(desk, host, session, url)
+        && preview::open_host_localhost_url(desk, host, session, url)
     {
         return;
     }

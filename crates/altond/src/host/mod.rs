@@ -5,13 +5,12 @@
 mod activity;
 mod asking;
 mod claims;
+mod devices;
 mod git;
 mod github;
 mod jobs;
-mod pairing;
 pub(in crate::host) mod plugins;
 mod preview;
-mod pushes;
 mod results;
 mod sessions;
 pub(crate) mod setup;
@@ -38,17 +37,16 @@ use tokio::sync::{broadcast, oneshot};
 use self::{
     activity::Activity,
     claims::Claims,
+    devices::{Pairing, Pushes},
     git::{branches, ci_watch::CiWatch},
     github::GitHub,
     jobs::{Jobs, StartRequest},
-    pairing::Pairing,
     plugins::{CanvasMutation, CanvasUpsert, HostBridge, PluginManager},
     preview::PreviewHub,
-    pushes::Pushes,
     results::Results,
     sessions::Sessions,
     setup::Setup,
-    shared::Shared,
+    shared::{Settings, Shared},
     simulators::Simulators,
 };
 pub(crate) use self::{
@@ -64,18 +62,17 @@ use crate::{
 
 struct HostPluginBridge {
     shared: Arc<Shared>,
+    stage: sessions::Stage,
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
 }
 
 impl HostBridge for HostPluginBridge {
     fn canvas_open(&self, req: CanvasUpsert<'_>) -> Result<alton_proto::Canvas> {
-        let mut store = self.shared.store();
-        let (canvas, created) =
-            store.upsert_canvas(req.scope, req.producer, req.id, req.title, req.html, req.state, req.focus)?;
+        let (canvas, created) = self.stage.open(req)?;
         if created
-            && let alton_proto::CanvasScope::Session { session } = req.scope
-            && let Ok(Some((timed, event))) = store.append_any(
+            && let alton_proto::CanvasScope::Session { session } = &canvas.scope
+            && let Ok(Some((timed, event))) = self.shared.store().append_any(
                 session,
                 &alton_proto::Item::Canvas {
                     producer: canvas.producer.clone(),
@@ -85,28 +82,14 @@ impl HostBridge for HostPluginBridge {
                 },
             )
         {
-            drop(store);
             self.shared.tell(Change::Item { session: session.clone(), timed });
             self.shared.tell(Change::Shell(event));
-        } else {
-            drop(store);
         }
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
         Ok(canvas)
     }
 
     fn canvas_update(&self, req: CanvasMutation<'_>) -> Result<alton_proto::Canvas> {
-        let canvas = self.shared.store().update_canvas(
-            req.scope,
-            req.producer,
-            req.id,
-            req.title,
-            req.html,
-            req.patches,
-            req.state,
-        )?;
-        self.shared.tell(Change::Canvas(Box::new(canvas.clone())));
-        Ok(canvas)
+        self.stage.update(req)
     }
 
     fn canvas_read(
@@ -116,36 +99,11 @@ impl HostBridge for HostPluginBridge {
         id: &str,
         include_html: bool,
     ) -> Result<Value> {
-        let store = self.shared.store();
-        let canvas = store
-            .canvas(scope, producer, id)?
-            .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
-        let events = store.canvas_events(scope, &canvas.producer, &canvas.id, 50)?;
-        let mut out = json!({
-            "id": canvas.id,
-            "producer": canvas.producer,
-            "title": canvas.title,
-            "rev": canvas.rev,
-            "state": canvas.state,
-            "events": events,
-            "updated_at": canvas.updated_at,
-        });
-        if include_html {
-            out["html"] = Value::String(canvas.html);
-        }
-        Ok(out)
+        self.stage.read(scope, producer, id, include_html)
     }
 
     fn canvas_close(&self, scope: &alton_proto::CanvasScope, producer: &str, id: &str) -> Result<bool> {
-        let removed = self.shared.store().delete_canvas(scope, producer, id)?;
-        if removed {
-            self.shared.tell(Change::CanvasRemoved {
-                scope: scope.clone(),
-                producer: producer.to_owned(),
-                id: id.to_owned(),
-            });
-        }
-        Ok(removed)
+        self.stage.close(scope, producer, id)
     }
 
     fn sessions_list(&self) -> Result<Vec<SessionSummary>> {
@@ -171,40 +129,6 @@ impl HostBridge for HostPluginBridge {
             roots.extend(projects.into_iter().map(|p| PathBuf::from(p.path)));
         }
         roots
-    }
-
-    fn enqueue_outbox_event(
-        &self,
-        event: &str,
-        session: Option<&SessionId>,
-        payload: &Value,
-        active_plugins: &[String],
-    ) -> Result<u64> {
-        self.shared.store().enqueue_plugin_event(event, session, payload, active_plugins)
-    }
-
-    fn ensure_outbox_cursor(&self, plugin: &str) -> Result<u64> {
-        self.shared.store().ensure_plugin_cursor(plugin)
-    }
-
-    fn reseed_outbox_cursor(&self, plugin: &str) -> Result<u64> {
-        self.shared.store().reseed_plugin_cursor_to_head(plugin)
-    }
-
-    fn pending_outbox_events(&self, plugin: &str, limit: usize) -> Result<Vec<crate::store::plugins::OutboxEvent>> {
-        self.shared.store().pending_plugin_events(plugin, limit)
-    }
-
-    fn ack_outbox_event(&self, plugin: &str, seq: u64) -> Result<()> {
-        self.shared.store().ack_plugin_event(plugin, seq)
-    }
-
-    fn record_outbox_failure(&self, plugin: &str, seq: u64) -> Result<u32> {
-        self.shared.store().record_plugin_event_failure(plugin, seq)
-    }
-
-    fn delete_outbox_cursor(&self, plugin: &str) -> Result<()> {
-        self.shared.store().delete_plugin_cursor(plugin)
     }
 
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
@@ -254,56 +178,6 @@ impl HostBridge for HostPluginBridge {
         sessions.plugin_wake_send(plugin, session, prompt)
     }
 
-    fn schedule_upsert(
-        &self,
-        plugin: &str,
-        schedule_id: &str,
-        spec_json: &str,
-        declarative: bool,
-        next_run_ms: u64,
-    ) -> Result<()> {
-        self.shared.store().upsert_plugin_schedule(plugin, schedule_id, spec_json, declarative, next_run_ms)
-    }
-
-    fn schedule_sync_declarative(&self, plugin: &str, entries: &[(String, String, u64)]) -> Result<()> {
-        self.shared.store().sync_declarative_schedules(plugin, entries)
-    }
-
-    fn schedule_update_run(
-        &self,
-        plugin: &str,
-        schedule_id: &str,
-        expected_scheduled_ms: u64,
-        last_run_ms: u64,
-        next_run_ms: u64,
-        status: &str,
-    ) -> Result<()> {
-        self.shared.store().update_plugin_schedule_run(
-            plugin,
-            schedule_id,
-            expected_scheduled_ms,
-            last_run_ms,
-            next_run_ms,
-            status,
-        )
-    }
-
-    fn schedule_delete(&self, plugin: &str, schedule_id: &str) -> Result<bool> {
-        self.shared.store().delete_plugin_schedule(plugin, schedule_id)
-    }
-
-    fn schedule_delete_all(&self, plugin: &str) -> Result<()> {
-        self.shared.store().delete_plugin_schedules_for_plugin(plugin)
-    }
-
-    fn schedules_list(&self, plugin: &str) -> Result<Vec<crate::store::plugins::StoredScheduleRow>> {
-        self.shared.store().list_plugin_schedules(plugin)
-    }
-
-    fn schedules_due(&self, now_ms: u64) -> Result<Vec<crate::store::plugins::StoredScheduleRow>> {
-        self.shared.store().due_plugin_schedules(now_ms)
-    }
-
     fn on_settings_changed(&self) {
         self.shared.tell(Change::Settings);
     }
@@ -319,10 +193,11 @@ impl HostBridge for HostPluginBridge {
 fn open_plugins_with_bridge(home: &Path, shared: &Arc<Shared>) -> Result<(Arc<PluginManager>, Arc<HostPluginBridge>)> {
     let bridge = Arc::new(HostPluginBridge {
         shared: shared.clone(),
+        stage: sessions::Stage::new(shared.clone()),
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
     });
-    let plugins = PluginManager::open(home, bridge.clone())?;
+    let plugins = PluginManager::open(home, bridge.clone(), shared.clone())?;
     let _ = bridge.plugins.set(Arc::downgrade(&plugins));
     Ok((plugins, bridge))
 }
@@ -392,7 +267,7 @@ impl Host {
         )?;
         let _ = plugin_bridge.sessions.set(Arc::downgrade(&sessions));
         let claims = Claims::new(shared.clone(), sessions.clone());
-        let pushes = Pushes::new(shared.clone(), pushes::service());
+        let pushes = Pushes::new(shared.clone(), devices::push_service());
         let asking = AtomicBool::new(false);
         Ok(Arc::new(Self {
             shared,
@@ -1057,7 +932,7 @@ impl Host {
     }
 
     pub(crate) fn name(&self) -> Option<String> {
-        self.shared.name()
+        Settings::host_name(&self.shared)
     }
 
     pub(crate) fn asking(&self) -> bool {
@@ -1290,7 +1165,7 @@ impl Host {
         self.pairing.remember_peer_info(computer, system, machine, last_seen_ms);
     }
 
-    pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<pairing::CachedPeerInfo> {
+    pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<devices::CachedPeerInfo> {
         self.pairing.cached_peer_info(computer)
     }
 }
