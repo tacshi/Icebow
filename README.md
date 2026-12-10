@@ -92,7 +92,8 @@ host seals that with a key the phone gave it with its push token, and Alton's no
 (`packaging/ios/notices`, which `scripts/ios-notices.sh` builds into the app) opens it on the phone.
 What goes in the clear is "A session has news." and the host and session a press opens.
 `ALTON_PUSH=off` keeps a host from pushing, and `ALTON_PUSH=<url>` hands its notices to another
-service.
+service. A service of your own can take notices only from your hosts: give it a `PUSH_TOKEN`
+secret (`npx wrangler secret put PUSH_TOKEN`) and each host the same as `ALTON_PUSH_TOKEN`.
 
 ```sh
 cd services/push

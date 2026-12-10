@@ -36,9 +36,17 @@ pub(super) fn service() -> Option<String> {
     Some(named.trim().to_owned()).filter(|named| !named.is_empty() && named != "off")
 }
 
+/// The bearer token a push service of the person's own asks hosts for (its `PUSH_TOKEN`), named by
+/// `ALTON_PUSH_TOKEN`. Alton's public service asks none: every host would hold it, so it would
+/// keep nobody out.
+fn service_token() -> Option<String> {
+    std::env::var("ALTON_PUSH_TOKEN").ok().map(|token| token.trim().to_owned()).filter(|token| !token.is_empty())
+}
+
 pub(super) struct Pushes {
     shared: Arc<Shared>,
     service: Option<String>,
+    token: Option<String>,
     http: Mutex<Option<(ProxySettings, reqwest::Client)>>,
     done_hold: Duration,
 }
@@ -56,14 +64,14 @@ impl Pushes {
             },
             None => (None, None),
         };
-        Arc::new(Self { shared, service, http: Mutex::new(http), done_hold: notice::DONE_HOLD })
+        Arc::new(Self { shared, service, token: service_token(), http: Mutex::new(http), done_hold: notice::DONE_HOLD })
     }
 
     #[cfg(test)]
     fn with_done_hold(shared: Arc<Shared>, service: Option<String>, done_hold: Duration) -> Arc<Self> {
         let active_proxy = alton_link::proxy();
         let http = service.as_ref().and_then(|_| client().ok().map(|c| (active_proxy, c)));
-        Arc::new(Self { shared, service, http: Mutex::new(http), done_hold })
+        Arc::new(Self { shared, service, token: None, http: Mutex::new(http), done_hold })
     }
 
     fn http_client(&self) -> Option<reqwest::Client> {
@@ -214,12 +222,12 @@ impl Pushes {
         }
         let opens = opens(host);
         let collapse = collapse(&opens);
-        let pushes = self.clone();
+        let (pushes, bearer) = (self.clone(), self.token.clone());
         tokio::spawn(async move {
             for Phone { token, sandbox, key } in phones {
                 let payload = payload(&notice, &opens, key.as_ref());
                 let notice = json!({ "token": token, "sandbox": sandbox, "payload": payload, "collapse": collapse });
-                match post(&client, &url, &notice).await {
+                match post(&client, &url, bearer.as_deref(), &notice).await {
                     Ok(answer) if answer["gone"] == true => pushes.forget(&token),
                     Ok(answer) if answer["status"] != 200 => {
                         crate::host_log!("Apple did not take a notice: {} {}", answer["status"], answer["reason"]);
@@ -350,14 +358,29 @@ fn is_transient(err: &reqwest::Error) -> bool {
         || err.status().is_some_and(|status| status.is_server_error() || status.as_u16() == 429)
 }
 
-async fn post_once(client: &reqwest::Client, url: &str, notice: &Value) -> std::result::Result<Value, reqwest::Error> {
-    client.post(url).json(notice).send().await?.error_for_status()?.json().await
+async fn post_once(
+    client: &reqwest::Client,
+    url: &str,
+    bearer: Option<&str>,
+    notice: &Value,
+) -> std::result::Result<Value, reqwest::Error> {
+    let mut request = client.post(url).json(notice);
+    if let Some(bearer) = bearer {
+        request = request.bearer_auth(bearer);
+    }
+    request.send().await?.error_for_status()?.json().await
 }
 
-async fn post_with_retry(client: &reqwest::Client, url: &str, notice: &Value, delays: &[Duration]) -> Result<Value> {
+async fn post_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    bearer: Option<&str>,
+    notice: &Value,
+    delays: &[Duration],
+) -> Result<Value> {
     let mut attempt = 0;
     loop {
-        match post_once(client, url, notice).await {
+        match post_once(client, url, bearer, notice).await {
             Ok(answer) => return Ok(answer),
             Err(err) if is_transient(&err) && attempt < delays.len() => {
                 tokio::time::sleep(delays[attempt]).await;
@@ -368,8 +391,8 @@ async fn post_with_retry(client: &reqwest::Client, url: &str, notice: &Value, de
     }
 }
 
-async fn post(client: &reqwest::Client, url: &str, notice: &Value) -> Result<Value> {
-    post_with_retry(client, url, notice, &RETRY_DELAYS).await
+async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, notice: &Value) -> Result<Value> {
+    post_with_retry(client, url, bearer, notice, &RETRY_DELAYS).await
 }
 
 #[cfg(test)]
@@ -647,7 +670,7 @@ mod tests {
 
         let fast_client = client_with_timeout(Duration::from_millis(80)).unwrap();
         let delays = [Duration::from_millis(10), Duration::from_millis(10)];
-        let answer = post_with_retry(&fast_client, &url, &json!({"ok": true}), &delays).await.unwrap();
+        let answer = post_with_retry(&fast_client, &url, None, &json!({"ok": true}), &delays).await.unwrap();
         assert_eq!(answer["status"], 200);
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
@@ -671,7 +694,37 @@ mod tests {
 
         let fast_client = client_with_timeout(Duration::from_millis(200)).unwrap();
         let delays = [Duration::from_millis(10), Duration::from_millis(10)];
-        assert!(post_with_retry(&fast_client, &url, &json!({"ok": true}), &delays).await.is_err());
+        assert!(post_with_retry(&fast_client, &url, None, &json!({"ok": true}), &delays).await.is_err());
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_host_brings_its_own_services_token_only_when_it_has_one() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        let (heard, mut requests) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let _ = heard.send(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                let body = br#"{"status":200,"gone":false}"#;
+                let head = format!(
+                    "HTTP/1.1 200 OK
+Content-Length: {}
+
+",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            }
+        });
+
+        let client = client().unwrap();
+        post_once(&client, &url, Some("own-token"), &json!({"ok": true})).await.unwrap();
+        assert!(requests.recv().await.unwrap().contains("authorization: bearer own-token"));
+        post_once(&client, &url, None, &json!({"ok": true})).await.unwrap();
+        assert!(!requests.recv().await.unwrap().contains("authorization"));
     }
 }
