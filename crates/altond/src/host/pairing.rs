@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, MutexGuard, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -16,8 +16,8 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::shared::{Change, Shared};
-use crate::{store::Store, vouch};
+use super::shared::{Change, Settings, Shared};
+use crate::vouch;
 
 const DEVICE_NAME: usize = 40;
 
@@ -175,10 +175,6 @@ impl Pairing {
         })
     }
 
-    fn store(&self) -> MutexGuard<'_, Store> {
-        self.shared.store()
-    }
-
     fn tell(&self, change: Change) {
         self.shared.tell(change);
     }
@@ -298,31 +294,31 @@ impl Pairing {
     }
 
     pub(super) fn unasked(&self, computer: &HostId) -> bool {
-        self.store().setting(&format!("{UNASKED}{}", computer.0)).ok().flatten().is_some()
+        Settings::read(&self.shared, |s| s.get(&format!("{UNASKED}{}", computer.0))).ok().flatten().is_some()
     }
 
     pub(super) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
         let key = format!("{UNASKED}{}", computer.0);
-        if unasked { self.store().set(&key, "yes") } else { self.store().unset(&key) }
+        Settings::write(&self.shared, |s| if unasked { s.set(&key, "yes") } else { s.unset(&key) })
     }
 
     pub(super) fn remember_peer_info(&self, computer: &HostId, system: &str, machine: &MachineInfo, last_seen_ms: u64) {
         let cached = CachedPeerInfo { system: system.to_owned(), machine: machine.clone(), last_seen_ms };
         if let Ok(encoded) = serde_json::to_string(&cached) {
             let key = format!("{PEER_INFO}{}", computer.0);
-            let _ = self.store().set(&key, &encoded);
+            let _ = Settings::write(&self.shared, |s| s.set(&key, &encoded));
         }
     }
 
     pub(super) fn cached_peer_info(&self, computer: &HostId) -> Option<CachedPeerInfo> {
         let key = format!("{PEER_INFO}{}", computer.0);
-        let raw = self.store().setting(&key).ok().flatten()?;
+        let raw = Settings::read(&self.shared, |s| s.get(&key)).ok().flatten()?;
         serde_json::from_str(&raw).ok()
     }
 
     pub(super) async fn reach(&self) -> Result<Value> {
         let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
-        Ok(json!({ "host": linked.host, "reach": linked.reach().await, "name": self.shared.name() }))
+        Ok(json!({ "host": linked.host, "reach": linked.reach().await, "name": Settings::host_name(&self.shared) }))
     }
 
     pub(super) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
@@ -408,7 +404,7 @@ impl Pairing {
     }
 
     fn tell_devices(&self) {
-        if let (Ok(devices), Ok(seq)) = (self.devices(), self.store().place()) {
+        if let (Ok(devices), Ok(seq)) = (self.devices(), self.shared.store().place()) {
             self.tell(Change::Shell(Event::Devices { seq, devices }));
         }
     }
@@ -442,10 +438,13 @@ impl Pairing {
     }
 
     pub(super) fn remove_device(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
-        let vouched = self.store().setting(&format!("{VOUCHED}{}", device.0))?;
-        if let Some((computer, of)) = vouched.as_deref().and_then(|vouched| vouched.split_once(' ')) {
-            self.store().set(&format!("{REFUSED}{computer}:{of}"), "")?;
-        }
+        Settings::write(&self.shared, |s| {
+            let vouched = s.get(&format!("{VOUCHED}{}", device.0))?;
+            if let Some((computer, of)) = vouched.as_deref().and_then(|vouched| vouched.split_once(' ')) {
+                s.set(&format!("{REFUSED}{computer}:{of}"), "")?;
+            }
+            Ok(())
+        })?;
         self.untrust(device)
     }
 
@@ -463,9 +462,7 @@ impl Pairing {
             }
             let folder = alton_link::other(self.shared.home(), &computer);
             let _ = std::fs::remove_dir_all(&folder);
-            let vouched: Vec<DeviceId> = self
-                .store()
-                .settings_under(VOUCHED)
+            let vouched: Vec<DeviceId> = Settings::read(&self.shared, |s| s.under(VOUCHED))
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|(key, value)| {
@@ -478,29 +475,36 @@ impl Pairing {
             }
         }
         self.tell_devices();
-        for computer in self.computers() {
-            let _ = self.store().unset(&format!("{PENDING_VOUCH}{}:{}", computer.id.0, device.0));
-            self.store().set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
+        let computers = self.computers();
+        if !computers.is_empty() {
+            Settings::write(&self.shared, |s| {
+                for computer in &computers {
+                    let _ = s.unset(&format!("{PENDING_VOUCH}{}:{}", computer.id.0, device.0));
+                    s.set(&format!("{DISOWN}{}:{}", computer.id.0, device.0), "")?;
+                }
+                Ok(())
+            })?;
         }
         self.disown_later();
         Ok(())
     }
 
     fn forget_vouched(&self, device: &DeviceId) -> Result<()> {
-        let mut store = self.store();
-        if let Some(vouched) = store.setting(&format!("{VOUCHED}{}", device.0))? {
-            let (computer, of) = vouched.split_once(' ').unwrap_or_default();
-            let key = format!("{VOUCHED_FOR}{computer}:{of}");
-            let mut kept = Self::vouched_list(store.setting(&key)?.as_deref());
-            kept.retain(|id| id != &device.0);
-            if kept.is_empty() {
-                store.unset(&key)?;
-            } else {
-                store.set(&key, &serde_json::to_string(&kept)?)?;
+        Settings::write(&self.shared, |s| {
+            if let Some(vouched) = s.get(&format!("{VOUCHED}{}", device.0))? {
+                let (computer, of) = vouched.split_once(' ').unwrap_or_default();
+                let key = format!("{VOUCHED_FOR}{computer}:{of}");
+                let mut kept = Self::vouched_list(s.get(&key)?.as_deref());
+                kept.retain(|id| id != &device.0);
+                if kept.is_empty() {
+                    s.unset(&key)?;
+                } else {
+                    s.set(&key, &serde_json::to_string(&kept)?)?;
+                }
+                s.unset(&format!("{VOUCHED}{}", device.0))?;
             }
-            store.unset(&format!("{VOUCHED}{}", device.0))?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn vouched_list(raw: Option<&str>) -> Vec<String> {
@@ -523,13 +527,13 @@ impl Pairing {
         }
         let cleaned_name = name.trim().to_owned();
         let vouch = Call::Vouch { device: device.clone(), name: cleaned_name.clone(), of: of.clone() };
-        let host_name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+        let host_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
         let pending_key = format!("{PENDING_VOUCH}{}:{}", computer.0, of.0);
         let delivered = vouch::deliver(self.shared.home(), computer, host_name, vouch).await?;
         let fresh_reach = alton_link::reach_of(&alton_link::other(self.shared.home(), computer));
         match delivered {
             alton_client::Delivered::Taken(_) => {
-                let _ = self.store().unset(&pending_key);
+                let _ = Settings::write(&self.shared, |s| s.unset(&pending_key));
                 crate::host_log!("vouched {cleaned_name} to {}", there.name);
                 Ok((false, fresh_reach))
             }
@@ -540,7 +544,7 @@ impl Pairing {
             alton_client::Delivered::Unreached(why) => {
                 crate::host_log!("queued pending vouch for {cleaned_name} to {} ({why})", there.name);
                 let payload = serde_json::to_string(&PendingVouch { device: device.clone(), name: cleaned_name })?;
-                self.store().set(&pending_key, &payload)?;
+                Settings::write(&self.shared, |s| s.set(&pending_key, &payload))?;
                 self.vouch_notify.notify_one();
                 self.vouch_later();
                 self.peer_notify.notify_one();
@@ -551,26 +555,26 @@ impl Pairing {
 
     pub(super) fn vouch_later(self: &Arc<Self>) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        let has_pending = self.store().settings_under(PENDING_VOUCH).is_ok_and(|p| !p.is_empty());
+        let has_pending = Settings::read(&self.shared, |s| s.under(PENDING_VOUCH)).is_ok_and(|p| !p.is_empty());
         if !has_pending || self.vouching.swap(true, Ordering::AcqRel) {
             return;
         }
         let host = self.clone();
         handle.spawn(async move {
             loop {
-                let kept = host.store().settings_under(PENDING_VOUCH).unwrap_or_default();
+                let kept = Settings::read(&host.shared, |s| s.under(PENDING_VOUCH)).unwrap_or_default();
                 let known: Vec<HostId> = host.computers().into_iter().map(|computer| computer.id).collect();
-                let host_name = host.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+                let host_name = Settings::host_name(&host.shared).unwrap_or_else(|| "Another computer".to_owned());
                 for (key, raw) in &kept {
                     let (computer, of) = key[PENDING_VOUCH.len()..].split_once(':').unwrap_or_default();
                     let computer = HostId(computer.to_owned());
                     let of_id = DeviceId(of.to_owned());
                     let Ok(pending) = serde_json::from_str::<PendingVouch>(raw) else {
-                        let _ = host.store().unset(key);
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
                         continue;
                     };
                     if !known.contains(&computer) || !host.trusts(&of_id) {
-                        let _ = host.store().unset(key);
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
                         continue;
                     }
                     let target_name = pending.name.clone();
@@ -587,11 +591,12 @@ impl Pairing {
                         Ok(alton_client::Delivered::Unreached(_)) | Err(_) => false,
                     };
                     if settled {
-                        let _ = host.store().unset(key);
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
                     }
                 }
-                let left =
-                    |host: &Pairing| host.store().settings_under(PENDING_VOUCH).is_ok_and(|left| !left.is_empty());
+                let left = |host: &Pairing| {
+                    Settings::read(&host.shared, |s| s.under(PENDING_VOUCH)).is_ok_and(|left| !left.is_empty())
+                };
                 if !left(&host) {
                     host.vouching.store(false, Ordering::Release);
                     if !left(&host) || host.vouching.swap(true, Ordering::AcqRel) {
@@ -614,20 +619,20 @@ impl Pairing {
         if !alton_link::valid_host(&HostId(device.0.clone())) {
             bail!("That is not a valid device key.")
         }
-        if self.store().setting(&format!("{REFUSED}{}:{}", computer.0, of.0))?.is_some() {
-            let here = self.shared.name().unwrap_or_else(|| "this computer".to_owned());
+        if Settings::read(&self.shared, |s| s.get(&format!("{REFUSED}{}:{}", computer.0, of.0)))?.is_some() {
+            let here = Settings::host_name(&self.shared).unwrap_or_else(|| "this computer".to_owned());
             bail!("That device was removed on {here}. It can be paired there again with a code.")
         }
         self.trusted.trust(device, name.trim())?;
-        let mut store = self.store();
-        store.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
-        let key = format!("{VOUCHED_FOR}{}:{}", computer.0, of.0);
-        let mut kept = Self::vouched_list(store.setting(&key)?.as_deref());
-        if !kept.contains(&device.0) {
-            kept.push(device.0.clone());
-        }
-        store.set(&key, &serde_json::to_string(&kept)?)?;
-        drop(store);
+        Settings::write(&self.shared, |s| {
+            s.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
+            let key = format!("{VOUCHED_FOR}{}:{}", computer.0, of.0);
+            let mut kept = Self::vouched_list(s.get(&key)?.as_deref());
+            if !kept.contains(&device.0) {
+                kept.push(device.0.clone());
+            }
+            s.set(&key, &serde_json::to_string(&kept)?)
+        })?;
         self.tell_devices();
         Ok(())
     }
@@ -636,8 +641,10 @@ impl Pairing {
         let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
             bail!("Only a computer this host is paired with can take back a device.")
         };
-        self.store().unset(&format!("{REFUSED}{}:{}", computer.0, of.0))?;
-        let raw = self.store().setting(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0))?;
+        let raw = Settings::write(&self.shared, |s| {
+            s.unset(&format!("{REFUSED}{}:{}", computer.0, of.0))?;
+            s.get(&format!("{VOUCHED_FOR}{}:{}", computer.0, of.0))
+        })?;
         for device in Self::vouched_list(raw.as_deref()) {
             let _ = self.untrust(&DeviceId(device));
         }
@@ -651,9 +658,9 @@ impl Pairing {
         let host = self.clone();
         tokio::spawn(async move {
             loop {
-                let kept = host.store().settings_under(DISOWN).unwrap_or_default();
+                let kept = Settings::read(&host.shared, |s| s.under(DISOWN)).unwrap_or_default();
                 let known: Vec<HostId> = host.computers().into_iter().map(|computer| computer.id).collect();
-                let name = host.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+                let name = Settings::host_name(&host.shared).unwrap_or_else(|| "Another computer".to_owned());
                 for (key, _) in &kept {
                     let (computer, of) = key[DISOWN.len()..].split_once(':').unwrap_or_default();
                     let computer = HostId(computer.to_owned());
@@ -667,10 +674,12 @@ impl Pairing {
                         .await
                         .is_ok();
                     if told {
-                        let _ = host.store().unset(key);
+                        let _ = Settings::write(&host.shared, |s| s.unset(key));
                     }
                 }
-                let left = |host: &Pairing| host.store().settings_under(DISOWN).is_ok_and(|left| !left.is_empty());
+                let left = |host: &Pairing| {
+                    Settings::read(&host.shared, |s| s.under(DISOWN)).is_ok_and(|left| !left.is_empty())
+                };
                 if !left(&host) {
                     host.disowning.store(false, Ordering::Release);
                     if !left(&host) || host.disowning.swap(true, Ordering::AcqRel) {

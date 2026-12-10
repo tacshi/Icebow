@@ -15,7 +15,7 @@ use anyhow::{Result, bail};
 
 use super::Sessions;
 use crate::{
-    host::shared::Change,
+    host::shared::{Change, Settings},
     machine::history::{self, Past},
     projects,
     store::{Brought, Grown},
@@ -153,16 +153,15 @@ impl Sessions {
         chosen: Vec<String>,
         passed: Vec<String>,
     ) -> Result<()> {
-        {
-            let mut store = self.store();
+        Settings::write(&self.shared, |s| {
             for folder in &passed {
-                store.set(&format!("{PASSED}{folder}"), "true")?;
+                s.set(&format!("{PASSED}{folder}"), "true")?;
             }
             for folder in &chosen {
-                store.unset(&format!("{PASSED}{folder}"))?;
+                s.unset(&format!("{PASSED}{folder}"))?;
             }
-            store.set(LOOKED, &now_ms().to_string())?;
-        }
+            s.set(LOOKED, &now_ms().to_string())
+        })?;
         if !self.setup.start_bringing() {
             bail!("Sessions are being brought in already.")
         }
@@ -285,14 +284,16 @@ impl Sessions {
     fn look_again(&self) -> Result<()> {
         let Some(home) = apps_home() else { return Ok(()) };
         let now = now_ms();
-        let last: u64 = self.store().setting(LOOKED)?.and_then(|at| at.parse().ok()).unwrap_or(now);
+        let (last, passed) = Settings::read(&self.shared, |s| {
+            let last: u64 = s.get(LOOKED)?.and_then(|at| at.parse().ok()).unwrap_or(now);
+            let passed: HashSet<String> = s
+                .under(PASSED)?
+                .into_iter()
+                .filter_map(|(key, _)| key.strip_prefix(PASSED).map(str::to_owned))
+                .collect();
+            Ok((last, passed))
+        })?;
         let since = last.saturating_sub((QUIET + LOOK_EVERY).as_millis() as u64);
-        let passed: HashSet<String> = self
-            .store()
-            .settings_under(PASSED)?
-            .into_iter()
-            .filter_map(|(key, _)| key.strip_prefix(PASSED).map(str::to_owned))
-            .collect();
         let known = self.store().agent_sessions()?;
         for past in history::kept_since(&home, since, self.shared.home()) {
             if !quiet(&past, now) || passed.contains(&*past.project().to_string_lossy()) {
@@ -307,7 +308,7 @@ impl Sessions {
                 eprintln!("altond: could not bring in {} from {}: {why:#}", past.id, past.app.name());
             }
         }
-        self.store().set(LOOKED, &now.to_string())
+        Settings::write(&self.shared, |s| s.set(LOOKED, &now.to_string()))
     }
 }
 

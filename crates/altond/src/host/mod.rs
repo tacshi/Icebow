@@ -48,7 +48,7 @@ use self::{
     results::Results,
     sessions::Sessions,
     setup::Setup,
-    shared::Shared,
+    shared::{Settings, Shared},
     simulators::Simulators,
 };
 pub(crate) use self::{
@@ -934,7 +934,7 @@ impl Host {
     }
 
     pub(crate) fn name(&self) -> Option<String> {
-        self.shared.name()
+        Settings::host_name(&self.shared)
     }
 
     pub(crate) fn asking(&self) -> bool {

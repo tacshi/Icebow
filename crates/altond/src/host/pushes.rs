@@ -22,7 +22,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::shared::{Change, Shared};
+use super::shared::{Change, Settings, Shared};
 
 /// Alton's push service, which `ALTON_PUSH` replaces, or turns off with `off`.
 const SERVICE: &str = "https://alton-push.capyvibe.app/v1/push";
@@ -189,7 +189,7 @@ impl Pushes {
                         }
                     }
                     Ok(Change::Asking(true)) => {
-                        let name = pushes.shared.name().unwrap_or_else(|| "Your computer".to_owned());
+                        let name = Settings::host_name(&pushes.shared).unwrap_or_else(|| "Your computer".to_owned());
                         pushes.tell(notice::asking(&name), |host| Opens::Screen { host });
                     }
                     Ok(_) => {}

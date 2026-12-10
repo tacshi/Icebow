@@ -59,18 +59,6 @@ impl Store {
         Ok(place)
     }
 
-    pub(crate) fn setting(&self, key: &str) -> Result<Option<String>> {
-        query_setting(&self.db, key)
-    }
-
-    pub(crate) fn settings_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        query_settings_under(&self.db, prefix)
-    }
-
-    pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<()> {
-        upsert_setting(&self.db, key, value)
-    }
-
     pub(crate) fn turn(&self, session: &SessionId) -> Result<u64> {
         query_session_turns(&self.db, row(session)?)
     }
@@ -147,10 +135,6 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))
-    }
-
-    pub(crate) fn unset(&mut self, key: &str) -> Result<()> {
-        delete_setting(&self.db, key)
     }
 
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
@@ -693,29 +677,6 @@ fn apply_cleared_worktree(tx: &Transaction<'_>, at: &str, origin: &str, branch_g
         params![at, origin],
     )?;
     sessions.into_iter().map(|id| changed(tx, id)).collect()
-}
-
-fn query_setting(db: &Connection, key: &str) -> Result<Option<String>> {
-    Ok(db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).optional()?)
-}
-
-fn query_settings_under(db: &Connection, prefix: &str) -> Result<Vec<(String, String)>> {
-    let mut kept = db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
-    let rows = kept.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-fn upsert_setting(db: &Connection, key: &str, value: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-        params![key, value],
-    )?;
-    Ok(())
-}
-
-fn delete_setting(db: &Connection, key: &str) -> Result<()> {
-    db.execute("DELETE FROM settings WHERE key = ?1", [key])?;
-    Ok(())
 }
 
 fn query_session_turns(db: &Connection, id: i64) -> Result<u64> {

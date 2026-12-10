@@ -1,5 +1,7 @@
-//! What every part of the host shares: its folder, the store, and the changes it tells the
-//! devices connected to it.
+//! What every part of the host shares: its folder, the store, its key-value settings, and the
+//! changes it tells the devices connected to it.
+
+mod settings;
 
 use std::{
     path::Path,
@@ -10,9 +12,9 @@ use alton_proto::{Canvas, CanvasScope, Event, PreviewCommand, SessionId};
 use anyhow::Result;
 use tokio::sync::broadcast;
 
-use crate::store::{Store, Timed};
+pub(super) use settings::{NAME, Settings};
 
-pub(super) const NAME: &str = "name";
+use crate::store::{Store, Timed};
 
 /// Where a call comes from: the host's own screen, or a device elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,11 +64,5 @@ impl Shared {
 
     pub(super) fn listen(&self) -> broadcast::Receiver<Change> {
         self.changes.subscribe()
-    }
-
-    /// The name this computer goes by: the one given in its settings, or else the machine's.
-    pub(super) fn name(&self) -> Option<String> {
-        let kept = self.store().setting(NAME).ok().flatten();
-        kept.or_else(alton_link::machine_name)
     }
 }

@@ -45,7 +45,7 @@ use super::{
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
-    shared::{Change, Screen, Shared},
+    shared::{Change, Screen, Settings, Shared},
 };
 use crate::{
     agent::{self, Ask, Did, Start},
@@ -875,7 +875,7 @@ impl Sessions {
 
         if !remote.is_empty() {
             let home = self.shared.home().to_path_buf();
-            let name = self.shared.name().unwrap_or_else(|| "Another computer".to_owned());
+            let name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
             tokio::spawn(async move {
                 for (host, child) in remote {
                     if !alton_link::paired(&alton_link::other(&home, &host)) {

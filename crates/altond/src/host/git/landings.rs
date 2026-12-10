@@ -79,7 +79,7 @@ impl Landings {
                     settle(&session);
                 }
                 watched.retain(|session, _| waiting.iter().any(|known| known.session == *session));
-                let github_allowed = crate::host::setup::github_enabled(&shared.store());
+                let github_allowed = crate::host::setup::github_enabled(&shared);
                 for item in waiting {
                     let now = Instant::now();
                     let Some(github) = watched.get(&item.session).map_or(Some(true), |known| known.due(now, looked))

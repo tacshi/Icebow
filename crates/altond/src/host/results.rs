@@ -14,7 +14,7 @@ use alton_proto::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use super::shared::{Change, Screen, Shared};
+use super::shared::{Change, Screen, Settings, Shared};
 use crate::{
     attached,
     files::{self, How},
@@ -410,7 +410,7 @@ impl Results {
     }
 
     pub(super) fn opener(&self, screen: Screen) -> Option<String> {
-        let chosen = self.store().setting(OPEN_IN).ok().flatten()?;
+        let chosen = Settings::read(&self.shared, |s| s.get(OPEN_IN)).ok().flatten()?;
         self.openers(screen).iter().any(|offered| offered.id == chosen).then_some(chosen)
     }
 
@@ -517,7 +517,7 @@ impl Results {
         if !self.openers(screen).iter().any(|offered| offered.id == opener) {
             bail!("This host cannot open things there.")
         }
-        self.store().set(OPEN_IN, opener)?;
+        Settings::write(&self.shared, |s| s.set(OPEN_IN, opener))?;
         let kept = self.store().kept(session, None)?;
         let Some(latest) = kept.first().map(|(turn, _)| *turn) else { bail!("That session has changed no files.") };
         let is_plugin_opener = opener.starts_with("plugin:");
