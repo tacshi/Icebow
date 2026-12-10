@@ -553,11 +553,18 @@ impl Host {
         self.drafts.quote(quote);
     }
 
+    pub(crate) fn is_sending_to(&self, session: &SessionId) -> bool {
+        self.pending_sends.with(|all| all.contains_key(session))
+    }
+
     pub(crate) fn prediction(&self) -> Option<SharedString> {
         if self.drafts.quotes().with(|quotes| !quotes.is_empty()) {
             return None;
         }
         let open = self.open_session()?;
+        if self.is_sending_to(&open.id) {
+            return None;
+        }
         prediction_for(&open)
     }
 
@@ -654,14 +661,24 @@ impl Host {
     fn take_outgoing_send(
         &self,
         text: String,
-        starts: bool,
+        open: Option<&SessionId>,
         chosen_names: Vec<SharedString>,
         branching: &Option<Branching>,
-    ) -> Unsent {
+    ) -> (Unsent, bool) {
         batch(|| {
             let taken = self.drafts.take(text);
             self.branching.set(None);
-            if starts {
+            let mut optimistic_follow_up = false;
+            if let Some(session_id) = open {
+                if let Some(summary) =
+                    self.sessions.with_untracked(|sessions| sessions.iter().find(|s| s.id == *session_id).cloned())
+                    && !matches!(summary.state, SessionState::Running | SessionState::Waiting)
+                {
+                    self.pending_sends.update(|pending| {
+                        optimistic_follow_up = record_pending_send(pending, &summary);
+                    });
+                }
+            } else {
                 let title = Self::starting_title(&taken);
                 if !title.is_empty() {
                     let seq = self.start_seq.with(|seq| {
@@ -679,7 +696,7 @@ impl Host {
                     self.starting.set(Some(PendingStart { seq, session: None, summary, shown: true }));
                 }
             }
-            taken
+            (taken, optimistic_follow_up)
         })
     }
 
@@ -721,8 +738,13 @@ impl Host {
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
-        let taken = self.take_outgoing_send(text, starts, chosen_names, &branching);
-        let outgoing = Outgoing { line: (home.clone(), open.clone()), said: taken.clone(), branching: chose };
+        let (taken, optimistic_follow_up) = self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
+        let outgoing = Outgoing {
+            line: (home.clone(), open.clone()),
+            said: taken.clone(),
+            branching: chose,
+            optimistic_follow_up,
+        };
         let Unsent { draft: text, quotes: about, editing, attached: files, preferred } = taken;
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };
@@ -791,9 +813,13 @@ impl Host {
     /// Puts what was said and not sent back in the Line it was said in, with where its new session
     /// was to work, and says why and where it is.
     pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
-        let Outgoing { line, said, branching } = outgoing;
+        let Outgoing { line, said, branching, optimistic_follow_up } = outgoing;
         let shown = batch(|| {
-            if line.1.is_none() {
+            if let Some(session) = &line.1 {
+                if optimistic_follow_up {
+                    self.pending_sends.update(|pending| rollback_pending_send(pending, session));
+                }
+            } else {
                 self.starting.set(None);
                 if self.branching.get_untracked().is_none() {
                     self.branching.set(branching);

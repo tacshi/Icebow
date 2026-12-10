@@ -314,8 +314,10 @@ where
             if (!text.is_empty() || untracked(replied) || untracked(has_role_quote) || untracked(|| attached.get()))
                 && ready()
             {
-                draft.set(String::new());
-                on_send(text);
+                batch(|| {
+                    draft.set(String::new());
+                    on_send(text);
+                });
             }
         };
         let blank = signal(true);
@@ -1187,5 +1189,78 @@ mod tests {
         // Enter sends the accepted prediction.
         app.press_key("enter").unwrap();
         app.wait_for("text:sent:Looks good, run the full test suite and commit.").unwrap();
+    }
+
+    #[test]
+    fn sending_accepted_prediction_immediately_switches_to_working_placeholder() {
+        use std::time::Duration;
+
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn OptimisticSendPredictionLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let sending = signal(false);
+            let sent = signal(String::new());
+            let field = LineField::default();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let line = Line {
+                    draft,
+                    quotes: signal(Vec::new()),
+                    predicts: move || {
+                        (!sending.get()).then(|| {
+                            SharedString::from("Yes, add the instruction in `told.rs` and fix the subagent labels")
+                        })
+                    },
+                    asks: move || {
+                        if sending.get() {
+                            "Say what to do next. It hears you while it works"
+                        } else {
+                            "Say more\u{2026}"
+                        }
+                    },
+                    field,
+                    ready: || true,
+                    on_send: move |words| {
+                        sending.set(true);
+                        sent.set(words);
+                    },
+                    on_talk: None,
+                    talking: None,
+                    voice_level: None,
+                    stop: None,
+                    over: None,
+                    has_files: None,
+                    on_files: None,
+                    on_choose_files: None,
+                    takes_return: None,
+                    naming: None,
+                    picture_at: None,
+                    spell_check: None,
+                }
+                .build(None::<View>, None::<View>, None::<View>);
+                view().w_full().p_4().child(line).child(text(move || format!("sent:{}", sent.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<OptimisticSendPredictionLine>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Use suggestion").unwrap();
+
+        // Accept the suggestion and press Enter to send it.
+        app.press("label:Use suggestion").unwrap();
+        app.wait_for_gone("label:Use suggestion", Duration::from_secs(2)).unwrap();
+        app.press_key("enter").unwrap();
+
+        app.wait_for("text:sent:Yes, add the instruction in `told.rs` and fix the subagent labels").unwrap();
+        app.wait_for("text:\u{200b}Say what to do next. It hears you while it works").unwrap();
+        assert!(
+            app.screen().layout("label:Use suggestion").unwrap().is_none(),
+            "ghost suggestion must not reappear after sending"
+        );
     }
 }

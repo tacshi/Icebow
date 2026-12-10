@@ -875,9 +875,10 @@ pub(super) fn bar(
 ) -> View {
     let host = move || desk.current();
     let going = move || {
-        host()
-            .open_session()
-            .is_some_and(|session| matches!(session.state, SessionState::Running | SessionState::Waiting))
+        let host = host();
+        host.open_session().is_some_and(|session| {
+            matches!(session.state, SessionState::Running | SessionState::Waiting) || host.is_sending_to(&session.id)
+        })
     };
     let listening = signal(false);
     let starting = signal(false);
@@ -963,10 +964,15 @@ pub(super) fn bar(
             quotes: desk.drafts().quotes(),
             predicts: move || host().prediction(),
             asks: move || {
-                let open = host().shown_session();
+                let host = host();
+                let open = host.shown_session();
                 let planned =
                     open.as_ref().and_then(|open| open.request.as_ref()).is_some_and(|asks| asks.plan.is_some());
-                placeholder(desk.drafts().quotes().with(|quotes| !quotes.is_empty()), open.is_some(), going(), planned)
+                let working = open.as_ref().is_some_and(|session| {
+                    matches!(session.state, SessionState::Running | SessionState::Waiting)
+                        || host.is_sending_to(&session.id)
+                });
+                placeholder(desk.drafts().quotes().with(|quotes| !quotes.is_empty()), open.is_some(), working, planned)
             },
             field,
             ready: move || host().can_send(),
