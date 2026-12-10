@@ -34,6 +34,21 @@ pub(crate) use link::listen;
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;
 
+fn with_screen_feature(mut hello: Hello, shows: bool) -> Hello {
+    if shows && !hello.features.iter().any(|known| known == "screen") {
+        hello.features.push("screen".into());
+    }
+    hello
+}
+
+fn accepts_event_parts(hello: &Hello) -> bool {
+    hello.features.iter().any(|known| known == "event_parts")
+}
+
+fn accepts_response_parts(hello: &Hello) -> bool {
+    hello.features.iter().any(|known| known == "response_parts")
+}
+
 fn screen_input(call: &Call) -> Option<ScreenInput> {
     match call {
         Call::Click { display, x, y } => Some(ScreenInput::Click { display: *display, x: *x, y: *y }),
@@ -333,9 +348,11 @@ impl Connection {
 
     async fn run(mut self) -> Result<()> {
         let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
-        let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
-            .showing_screen(screen::shown())
-            .running_jobs(true);
+        let ours = with_screen_feature(
+            Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) },
+            screen::shown(),
+        )
+        .running_jobs(true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -348,8 +365,8 @@ impl Connection {
             let reason = "This app and this host speak different versions of Alton. Update the older one.";
             return self.send(&Frame::Bye { reason: reason.into() }).await;
         }
-        self.event_parts = theirs.accepts_event_parts();
-        self.response_parts = theirs.accepts_response_parts();
+        self.event_parts = accepts_event_parts(&theirs);
+        self.response_parts = accepts_response_parts(&theirs);
         let mut changes = self.host.listen();
         let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());

@@ -388,11 +388,6 @@ pub fn built_in_role_templates() -> Vec<(String, RoleSpec)> {
     ]
 }
 
-/// Optional non-default role templates (currently empty now that `@debugger` is built-in).
-pub fn optional_role_templates() -> Vec<(String, RoleSpec)> {
-    Vec::new()
-}
-
 /// One synced `@role` entry with LWW timestamp and tombstone (`spec: None` = deleted).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoleSyncEntry {
@@ -476,18 +471,6 @@ fn is_active_instruction_piece(id: &str, piece: &SyncedPiece) -> bool {
 }
 
 impl SharedConfig {
-    /// Clamps any future-skewed LWW timestamps to `max_ms` so a misconfigured device clock cannot
-    /// permanently freeze future edits on other devices.
-    pub fn clamp_timestamps(&mut self, max_ms: u64) {
-        for entry in self.roles.values_mut() {
-            entry.updated_ms = entry.updated_ms.min(max_ms);
-        }
-        for piece in self.instructions.values_mut() {
-            piece.updated_ms = piece.updated_ms.min(max_ms);
-        }
-        self.own_words.updated_ms = self.own_words.updated_ms.min(max_ms);
-    }
-
     fn prune_inert(&mut self) -> bool {
         let before_roles_len = self.roles.len();
         self.roles.retain(|h, e| is_active_role_entry(h, e));
@@ -577,7 +560,7 @@ mod role_tests {
         let templates = built_in_role_templates();
         assert_eq!(templates.len(), 3);
         assert!(templates.iter().any(|(h, _)| h == "debugger"));
-        for (handle, spec) in templates.into_iter().chain(optional_role_templates()) {
+        for (handle, spec) in templates {
             assert!(valid_role_handle(&handle));
             assert_eq!(spec.access, RoleAccess::ReadOnly);
             assert!(spec.agent.is_none());

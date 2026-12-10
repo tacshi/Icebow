@@ -89,7 +89,7 @@ impl Activity {
                 activity.refresh(Instant::now());
                 let active = {
                     let state = activity.state.lock().unwrap_or_else(|p| p.into_inner());
-                    state.current.is_active() || state.screen_until.is_some()
+                    is_active(&state.current) || state.screen_until.is_some()
                 };
                 next_poll = tokio::time::Instant::now() + if active { POLL_ACTIVE } else { POLL_IDLE };
             }
@@ -142,6 +142,10 @@ impl Activity {
             self.shared.tell(Change::Activity);
         }
     }
+}
+
+fn is_active(activity: &HostActivity) -> bool {
+    activity.computer || !activity.browser_sessions.is_empty()
 }
 
 fn compute(

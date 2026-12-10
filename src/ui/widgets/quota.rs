@@ -693,13 +693,42 @@ fn labeled_window_meter(tag: &'static str, window: &QuotaWindow, meter_id: &str)
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(bar)
 }
 
+const FIVE_HOUR_MINS: u64 = 300;
+const WEEKLY_MINS: u64 = 10_080;
+
+fn is_gemini_window(window: &QuotaWindow) -> bool {
+    let starts_with_gemini = |s: &str| s.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("gemini"));
+    window.pool.eq_ignore_ascii_case("gemini")
+        || starts_with_gemini(&window.id)
+        || starts_with_gemini(&window.label)
+}
+
+/// Both the 5-hour and weekly summary windows when an agent reports both (used when a single
+/// provider owns the collapsed quota strip). When the 5-hour window belongs to a named pool
+/// (such as Antigravity's Gemini pool), the weekly window is matched from the same pool so
+/// pools are never mixed.
+fn summary_window_pair(quota: &AgentQuota) -> Option<(&QuotaWindow, &QuotaWindow)> {
+    let five_h = quota.summary_window().filter(|window| window.window_mins == FIVE_HOUR_MINS)?;
+    let weekly = if !five_h.pool.is_empty() {
+        quota
+            .windows
+            .iter()
+            .find(|window| window.window_mins == WEEKLY_MINS && window.pool.eq_ignore_ascii_case(&five_h.pool))?
+    } else if is_gemini_window(five_h) {
+        quota.windows.iter().find(|window| window.window_mins == WEEKLY_MINS && is_gemini_window(window))?
+    } else {
+        quota.windows.iter().find(|window| window.window_mins == WEEKLY_MINS)?
+    };
+    Some((five_h, weekly))
+}
+
 /// The collapsed meter for one agent: when `single` and the agent reports both 5-hour and weekly
 /// windows, lays both out on one line (`glyph | 5h … % / bar | 7d … % / bar`); otherwise shows its
 /// single summary window (5-hour, preferring Gemini for multi-pool agents, falling back to weekly,
 /// then binding/credits).
 fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
     let Some(quota) = &entry.quota else { return unknown_cell(entry) };
-    if single && let Some((five_h, weekly)) = quota.summary_window_pair() {
+    if single && let Some((five_h, weekly)) = summary_window_pair(quota) {
         let glyph = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0));
         let id_5h = format!("quota-meter-{}-5h", entry.id);
         let id_7d = format!("quota-meter-{}-7d", entry.id);
@@ -753,7 +782,7 @@ fn unknown_cell(entry: &QuotaEntry) -> View {
 fn entries_summary(entries: &[QuotaEntry]) -> String {
     if let [entry] = entries
         && let Some(quota) = &entry.quota
-        && let Some((five_h, weekly)) = quota.summary_window_pair()
+        && let Some((five_h, weekly)) = summary_window_pair(quota)
     {
         return format!("{} 5-hour {}% left, weekly {}% left", entry.name, five_h.remaining_pct, weekly.remaining_pct);
     }
@@ -1017,6 +1046,56 @@ mod tests {
             credits: None,
             spent: false,
         }
+    }
+
+    #[test]
+    fn summary_window_pair_returns_five_hour_and_weekly_from_same_pool() {
+        let make_window = |id: &str, pool: &str, remaining_pct: u8, window_mins: u64| QuotaWindow {
+            id: id.into(),
+            label: id.into(),
+            remaining_pct,
+            window_mins,
+            pool: pool.into(),
+            ..Default::default()
+        };
+
+        let codex = AgentQuota {
+            windows: vec![
+                make_window("5h", "", 100, 300),
+                make_window("7d", "", 60, 10_080),
+                make_window("7d_extra", "", 40, 10_080),
+            ],
+            ..AgentQuota::default()
+        };
+        let pair = summary_window_pair(&codex).map(|(a, b)| (a.id.as_str(), b.id.as_str()));
+        assert_eq!(pair, Some(("5h", "7d")));
+
+        let agy = AgentQuota {
+            windows: vec![
+                make_window("claude-5h", "Claude/GPT", 10, 300),
+                make_window("claude-7d", "Claude/GPT", 20, 10_080),
+                make_window("gemini-5h", "Gemini", 85, 300),
+                make_window("gemini-7d", "Gemini", 70, 10_080),
+            ],
+            ..AgentQuota::default()
+        };
+        let pair = summary_window_pair(&agy).map(|(a, b)| (a.id.as_str(), b.id.as_str()));
+        assert_eq!(pair, Some(("gemini-5h", "gemini-7d")));
+
+        let mismatched_pool = AgentQuota {
+            windows: vec![
+                make_window("gemini-5h", "Gemini", 85, 300),
+                make_window("claude-7d", "Claude/GPT", 20, 10_080),
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(summary_window_pair(&mismatched_pool), None);
+
+        let five_h_only = AgentQuota { windows: vec![make_window("5h", "", 80, 300)], ..AgentQuota::default() };
+        assert_eq!(summary_window_pair(&five_h_only), None);
+
+        let weekly_only = AgentQuota { windows: vec![make_window("7d", "", 60, 10_080)], ..AgentQuota::default() };
+        assert_eq!(summary_window_pair(&weekly_only), None);
     }
 
     #[test]

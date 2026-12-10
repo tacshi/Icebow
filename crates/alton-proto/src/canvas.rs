@@ -114,7 +114,7 @@ pub const CANVAS_BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(-
     -webkit-font-smoothing:antialiased;box-sizing:border-box;}*,*::before,*::after{box-sizing:inherit;}";
 
 /// Default dark theme tokens used when a caller does not supply a theme object.
-pub fn default_canvas_theme() -> Value {
+fn default_canvas_theme() -> Value {
     serde_json::json!({
         "dark": true,
         "bg": "#141413",
@@ -129,7 +129,7 @@ pub fn default_canvas_theme() -> Value {
 }
 
 /// Escapes a JSON value for safe embedding inside an inline `<script>` tag.
-pub fn canvas_js_json(value: &Value) -> String {
+fn canvas_js_json(value: &Value) -> String {
     serde_json::to_string(value)
         .unwrap_or_else(|_| "{}".to_owned())
         .replace('<', "\\u003c")

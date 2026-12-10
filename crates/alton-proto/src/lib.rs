@@ -15,8 +15,8 @@ mod wire;
 
 pub use canvas::{
     CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
-    CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html, canvas_js_json,
-    default_canvas_theme, merge_json_state, prepare_canvas_html, valid_canvas_slug,
+    CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html, merge_json_state,
+    prepare_canvas_html, valid_canvas_slug,
 };
 pub use control::{
     Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
@@ -47,8 +47,7 @@ pub use plugin::{
     valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use preview::{
-    MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, is_loopback_preview_url, normalize_loopback_url,
-    parse_loopback_http_url,
+    MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url, parse_loopback_http_url,
 };
 pub use session::notice;
 pub use session::{
@@ -60,7 +59,7 @@ pub use session::{
 pub use roles::{
     RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
     RoleHookMode, RoleOffer, RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SyncedPiece, SyncedText,
-    built_in_role_templates, optional_role_templates, valid_role_handle,
+    built_in_role_templates, valid_role_handle,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,

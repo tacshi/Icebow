@@ -82,6 +82,18 @@ fn bump_ms(prev: u64) -> u64 {
     now_ms().max(prev.saturating_add(1))
 }
 
+/// Clamps any future-skewed LWW timestamps to `max_ms` so a misconfigured device clock cannot
+/// permanently freeze future edits on other devices.
+fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
+    for entry in config.roles.values_mut() {
+        entry.updated_ms = entry.updated_ms.min(max_ms);
+    }
+    for piece in config.instructions.values_mut() {
+        piece.updated_ms = piece.updated_ms.min(max_ms);
+    }
+    config.own_words.updated_ms = config.own_words.updated_ms.min(max_ms);
+}
+
 const HOST_NAME: usize = 40;
 
 const OFFERS: &str = "offers:";
@@ -456,7 +468,7 @@ impl Setup {
             .map_or(0, |d| d.as_millis() as u64)
             .saturating_add(60_000);
         let mut sanitized = incoming.clone();
-        sanitized.clamp_timestamps(max_ms);
+        clamp_timestamps(&mut sanitized, max_ms);
         let before = self.shared_config();
         let mut merged = before.clone();
         if !merged.merge(&sanitized) {

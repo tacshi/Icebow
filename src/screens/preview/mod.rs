@@ -7,9 +7,7 @@
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
 
-use alton_proto::{
-    PreviewActKind, PreviewCommand, PreviewFocus, Quote, is_loopback_preview_url, parse_loopback_http_url,
-};
+use alton_proto::{PreviewActKind, PreviewCommand, PreviewFocus, Quote, parse_loopback_http_url};
 use nsh_base::{input, theme};
 use nsh_core::{element::EvaluateOptions, prelude::*};
 use serde_json::{Value, json};
@@ -670,6 +668,10 @@ fn js_json(value: &Value) -> String {
         .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029")
+}
+
+fn is_loopback_preview_url(url: &str) -> bool {
+    parse_loopback_http_url(url).is_some()
 }
 
 /// Formats a loopback URL concisely for the Stage address bar (`localhost:5173/dashboard`).

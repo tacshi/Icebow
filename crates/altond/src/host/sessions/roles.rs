@@ -14,8 +14,8 @@ use alton_proto::{
     AGENT_AUTO, AgentOffer, Branching, Choice, ChoiceKind, Event, HandedFile, InvokeRole, Item, Project, ProjectId,
     Request, RequestDetail, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode,
     RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec, SessionId, SessionRole, SessionState,
-    built_in_role_templates, is_effort_option, is_model_option, match_option_choice, optional_role_templates,
-    resolve_option_display_name, valid_role_handle,
+    built_in_role_templates, is_effort_option, is_model_option, match_option_choice, resolve_option_display_name,
+    valid_role_handle,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
@@ -145,6 +145,11 @@ fn build_goal_summary(opening: &str, conversation: &[crate::store::Timed]) -> St
         parts.push(format!("Latest user request in main session:\n{}", truncate_chars(latest_user, 2_000)));
     }
     parts.join("\n\n")
+}
+
+/// Optional non-default role templates (currently empty now that `@debugger` is built-in).
+fn optional_role_templates() -> Vec<(String, RoleSpec)> {
+    Vec::new()
 }
 
 impl Sessions {

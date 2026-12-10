@@ -32,6 +32,11 @@ struct OsProxyCache {
 
 static OS_PROXY_CACHE: Mutex<OsProxyCache> = Mutex::new(OsProxyCache { value: SystemProxy::empty(), checked_at: None });
 
+fn is_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 /// Detected system/environment proxy configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemProxy {
@@ -59,7 +64,7 @@ impl SystemProxy {
     /// Best HTTP(S) proxy URL usable by `iroh` relays (HTTP CONNECT tunnel).
     pub fn iroh_url(&self) -> Option<Url> {
         for candidate in [&self.https, &self.http, &self.all].into_iter().flatten() {
-            if ProxySettings::is_http_url(candidate)
+            if is_http_url(candidate)
                 && let Ok(parsed) = Url::parse(candidate)
             {
                 return Some(parsed);
@@ -563,7 +568,7 @@ pub(crate) fn iroh_proxy_url(settings: &ProxySettings, relays: &Relays) -> Optio
                 return None;
             }
             let valid = ProxySettings::validate_url(&settings.url).ok()?;
-            if !ProxySettings::is_http_url(&valid) {
+            if !is_http_url(&valid) {
                 return None;
             }
             Url::parse(&valid).ok()

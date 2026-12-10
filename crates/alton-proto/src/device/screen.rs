@@ -20,12 +20,6 @@ pub struct HostActivity {
     pub browser_sessions: Vec<SessionId>,
 }
 
-impl HostActivity {
-    pub fn is_active(&self) -> bool {
-        self.computer || !self.browser_sessions.is_empty()
-    }
-}
-
 fn f64_bits(v: f64) -> u64 {
     if v.is_nan() { f64::NAN.to_bits() } else { (v + 0.0).to_bits() }
 }

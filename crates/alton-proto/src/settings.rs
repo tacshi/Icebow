@@ -88,7 +88,7 @@ pub struct ProxySettings {
 }
 
 impl ProxySettings {
-    pub fn is_default(&self) -> bool {
+    fn is_default(&self) -> bool {
         self.mode == ProxyMode::System && self.url.is_empty() && self.no_proxy.is_empty()
     }
 
@@ -158,11 +158,6 @@ impl ProxySettings {
             }
         }
         Ok(format!("{scheme}://{rest}"))
-    }
-
-    pub fn is_http_url(url: &str) -> bool {
-        let lower = url.trim().to_ascii_lowercase();
-        lower.starts_with("http://") || lower.starts_with("https://")
     }
 
     pub fn is_socks_url(url: &str) -> bool {
@@ -372,24 +367,6 @@ impl AgentQuota {
         self.pick_summary_window(FIVE_HOUR_MINS)
             .or_else(|| self.pick_summary_window(WEEKLY_MINS))
             .or_else(|| self.binding_window())
-    }
-
-    /// Both the 5-hour and weekly summary windows when an agent reports both (used when a single
-    /// provider owns the collapsed quota strip). When the 5-hour window belongs to a named pool
-    /// (such as Antigravity's Gemini pool), the weekly window is matched from the same pool so
-    /// pools are never mixed.
-    pub fn summary_window_pair(&self) -> Option<(&QuotaWindow, &QuotaWindow)> {
-        let five_h = self.pick_summary_window(FIVE_HOUR_MINS)?;
-        let weekly = if !five_h.pool.is_empty() {
-            self.windows
-                .iter()
-                .find(|window| window.window_mins == WEEKLY_MINS && window.pool.eq_ignore_ascii_case(&five_h.pool))?
-        } else if is_gemini_window(five_h) {
-            self.windows.iter().find(|window| window.window_mins == WEEKLY_MINS && is_gemini_window(window))?
-        } else {
-            self.windows.iter().find(|window| window.window_mins == WEEKLY_MINS)?
-        };
-        Some((five_h, weekly))
     }
 
     /// The one window a compact glance shows for an agent running `model`. It comes from the pool
@@ -807,7 +784,7 @@ pub struct MachineGpu {
 }
 
 impl MachineGpu {
-    pub fn summary(&self) -> String {
+    fn summary(&self) -> String {
         let name = self.name.trim();
         if name.is_empty() {
             return String::new();
@@ -1236,47 +1213,6 @@ mod tests {
             ..AgentQuota::default()
         };
         assert_eq!(session_fallback.summary_window().map(|w| w.id.as_str()), Some("session"));
-    }
-
-    #[test]
-    fn summary_window_pair_returns_five_hour_and_weekly_from_same_pool() {
-        let codex = AgentQuota {
-            windows: vec![
-                window("5h", "", &[], 100, 300),
-                window("7d", "", &[], 60, 10_080),
-                window("7d_extra", "", &[], 40, 10_080),
-            ],
-            ..AgentQuota::default()
-        };
-        let pair = codex.summary_window_pair().map(|(a, b)| (a.id.as_str(), b.id.as_str()));
-        assert_eq!(pair, Some(("5h", "7d")));
-
-        let agy = AgentQuota {
-            windows: vec![
-                window("claude-5h", "Claude/GPT", &[], 10, 300),
-                window("claude-7d", "Claude/GPT", &[], 20, 10_080),
-                window("gemini-5h", "Gemini", &[], 85, 300),
-                window("gemini-7d", "Gemini", &[], 70, 10_080),
-            ],
-            ..AgentQuota::default()
-        };
-        let pair = agy.summary_window_pair().map(|(a, b)| (a.id.as_str(), b.id.as_str()));
-        assert_eq!(pair, Some(("gemini-5h", "gemini-7d")));
-
-        let mismatched_pool = AgentQuota {
-            windows: vec![
-                window("gemini-5h", "Gemini", &[], 85, 300),
-                window("claude-7d", "Claude/GPT", &[], 20, 10_080),
-            ],
-            ..AgentQuota::default()
-        };
-        assert_eq!(mismatched_pool.summary_window_pair(), None);
-
-        let five_h_only = AgentQuota { windows: vec![window("5h", "", &[], 80, 300)], ..AgentQuota::default() };
-        assert_eq!(five_h_only.summary_window_pair(), None);
-
-        let weekly_only = AgentQuota { windows: vec![window("7d", "", &[], 60, 10_080)], ..AgentQuota::default() };
-        assert_eq!(weekly_only.summary_window_pair(), None);
     }
 
     fn window(id: &str, pool: &str, models: &[&str], remaining_pct: u8, window_mins: u64) -> QuotaWindow {

@@ -96,11 +96,6 @@ pub fn normalize_loopback_url(url: &str) -> Option<String> {
     Some(format!("http://localhost:{port}{rest}"))
 }
 
-/// Returns `true` when `url` is a valid unprivileged loopback HTTP URL (`port >= 1024`).
-pub fn is_loopback_preview_url(url: &str) -> bool {
-    parse_loopback_http_url(url).is_some()
-}
-
 fn strip_loopback_host(authority: &str) -> Option<&str> {
     const PREFIXES: &[&str] = &["localhost:", "127.0.0.1:", "[::1]:", "0.0.0.0:"];
     for prefix in PREFIXES {

@@ -13,7 +13,7 @@ use std::{
 
 use alton_proto::{
     CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasScope, CanvasShareResult, build_standalone_canvas_html,
-    canvas_js_json, prepare_canvas_html,
+    prepare_canvas_html,
 };
 use nsh_base::theme;
 use nsh_core::{
@@ -79,7 +79,12 @@ fn current_theme_json() -> Value {
 
 /// Escapes a JSON value for safe embedding inside a `<script>` or JS evaluation call.
 fn js_json(value: &Value) -> String {
-    canvas_js_json(value)
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// Strips any author-supplied `<meta http-equiv>` tags and places Alton's strict offline CSP,

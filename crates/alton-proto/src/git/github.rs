@@ -73,14 +73,6 @@ impl MergeMethod {
             MergeMethod::Rebase => "Rebase and merge",
         }
     }
-
-    pub fn gh_flag(self) -> &'static str {
-        match self {
-            MergeMethod::Squash => "--squash",
-            MergeMethod::Merge => "--merge",
-            MergeMethod::Rebase => "--rebase",
-        }
-    }
 }
 
 /// Review verdict submitted on a pull request.
@@ -90,16 +82,6 @@ pub enum ReviewVerdict {
     Comment,
     Approve,
     RequestChanges,
-}
-
-impl ReviewVerdict {
-    pub fn gh_flag(self) -> &'static str {
-        match self {
-            ReviewVerdict::Comment => "--comment",
-            ReviewVerdict::Approve => "--approve",
-            ReviewVerdict::RequestChanges => "--request-changes",
-        }
-    }
 }
 
 /// Summary rollup of a pull request's checks.
