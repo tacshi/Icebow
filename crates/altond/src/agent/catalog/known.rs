@@ -243,6 +243,7 @@ struct Standing {
     updating: bool,
     accounts: HashMap<String, Account>,
     quotas: HashMap<String, AgentQuota>,
+    quota_unsupported: HashSet<String>,
     quota_checked: HashMap<String, Instant>,
     checked: Option<Instant>,
     checked_ms: u64,
@@ -275,11 +276,13 @@ impl Agents {
             Some(id) => {
                 now.accounts.remove(id);
                 now.quotas.remove(id);
+                now.quota_unsupported.remove(id);
                 now.quota_checked.remove(id);
             }
             None => {
                 now.accounts.clear();
                 now.quotas.clear();
+                now.quota_unsupported.clear();
                 now.quota_checked.clear();
                 now.checked = None;
             }
@@ -345,6 +348,7 @@ impl Agents {
         let mut now = self.now();
         now.accounts.insert(id.to_owned(), Account { signed_in: Some(false), who: String::new() });
         now.quotas.remove(id);
+        now.quota_unsupported.remove(id);
         now.quota_checked.remove(id);
         Ok(name)
     }
@@ -388,6 +392,7 @@ impl Agents {
         now.fetched.remove(id);
         now.accounts.remove(id);
         now.quotas.remove(id);
+        now.quota_unsupported.remove(id);
         now.quota_checked.remove(id);
         Ok(name)
     }
@@ -431,6 +436,7 @@ impl Agents {
                 signed_in: now.accounts.get(&agent.id).and_then(|account| account.signed_in),
                 account: now.accounts.get(&agent.id).map(|account| account.who.clone()).unwrap_or_default(),
                 quota: now.quotas.get(&agent.id).cloned(),
+                quota_supported: quota::supports(&agent.id) && !now.quota_unsupported.contains(&agent.id),
                 global_found,
                 global_path,
                 source,
@@ -489,38 +495,37 @@ impl Agents {
             for (id, server, prefer_global, ask_quota) in here {
                 tasks.spawn(async move {
                     let mut account = account::ask(&id, &server, prefer_global).await;
-                    let mut signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
-                    let quota = if ask_quota && !signed_out {
-                        match quota::ask(&id, &server, prefer_global).await {
-                            quota::QuotaOutcome::Available(snapshot) => {
+                    let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
+                    let outcome = if ask_quota && !signed_out {
+                        let outcome = quota::ask(&id, &server, prefer_global).await;
+                        match &outcome {
+                            quota::QuotaOutcome::Available(_) => {
                                 if account.is_none() {
                                     account = Some(Account { signed_in: Some(true), who: String::new() });
                                 }
-                                Some(Some(snapshot))
                             }
                             quota::QuotaOutcome::SignedOut => {
-                                signed_out = true;
                                 if account.is_none() {
                                     account = Some(Account { signed_in: Some(false), who: String::new() });
                                 }
-                                Some(None)
                             }
-                            quota::QuotaOutcome::Unavailable => Some(None),
+                            quota::QuotaOutcome::Unsupported | quota::QuotaOutcome::Unavailable => {}
                         }
+                        Some(outcome)
                     } else if signed_out {
-                        Some(None)
+                        Some(quota::QuotaOutcome::SignedOut)
                     } else {
                         None
                     };
-                    (id, account, quota, signed_out)
+                    (id, account, outcome)
                 });
             }
             let mut said = Vec::new();
             let mut quotas = Vec::new();
-            while let Some(Ok((id, account, quota, signed_out))) = tasks.join_next().await {
+            while let Some(Ok((id, account, outcome))) = tasks.join_next().await {
                 said.push((id.clone(), account));
-                if let Some(quota) = quota {
-                    quotas.push((id, quota, signed_out));
+                if let Some(outcome) = outcome {
+                    quotas.push((id, outcome));
                 }
             }
             let mut now = agents.now();
@@ -530,16 +535,22 @@ impl Agents {
                 }
             }
             let checked_at = Instant::now();
-            for (id, quota, signed_out) in quotas {
+            for (id, outcome) in quotas {
                 now.quota_checked.insert(id.clone(), checked_at);
-                match quota {
-                    Some(quota) => {
+                match outcome {
+                    quota::QuotaOutcome::Available(quota) => {
+                        now.quota_unsupported.remove(&id);
                         now.quotas.insert(id, quota);
                     }
-                    None if signed_out => {
+                    quota::QuotaOutcome::SignedOut => {
+                        now.quota_unsupported.remove(&id);
                         now.quotas.remove(&id);
                     }
-                    None => {}
+                    quota::QuotaOutcome::Unsupported => {
+                        now.quota_unsupported.insert(id.clone());
+                        now.quotas.remove(&id);
+                    }
+                    quota::QuotaOutcome::Unavailable => {}
                 }
             }
             now.checked_ms = std::time::SystemTime::now()
@@ -575,6 +586,7 @@ impl Agents {
                     if now.accounts.get(&id).is_none_or(|acc| acc.signed_in != Some(true)) {
                         now.accounts.insert(id.clone(), Account { signed_in: Some(true), who: String::new() });
                     }
+                    now.quota_unsupported.remove(&id);
                     now.quotas.insert(id, snapshot);
                     drop(now);
                     news();
@@ -582,9 +594,18 @@ impl Agents {
                 quota::QuotaOutcome::SignedOut => {
                     let mut now = agents.now();
                     now.accounts.insert(id.clone(), Account { signed_in: Some(false), who: String::new() });
+                    now.quota_unsupported.remove(&id);
                     now.quotas.remove(&id);
                     drop(now);
                     news();
+                }
+                quota::QuotaOutcome::Unsupported => {
+                    let mut now = agents.now();
+                    let changed = now.quota_unsupported.insert(id.clone()) | now.quotas.remove(&id).is_some();
+                    drop(now);
+                    if changed {
+                        news();
+                    }
                 }
                 quota::QuotaOutcome::Unavailable => {}
             }
@@ -891,5 +912,26 @@ mod tests {
         assert!(resolved.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offers_mark_quota_support_and_clear_when_account_reports_unsupported() {
+        let dir = std::env::temp_dir().join(format!("alton-quota-support-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agents = Agents::open(&dir, KnownAgent::known());
+        let supported =
+            |id: &str| agents.offers().into_iter().find(|offer| offer.id == id).expect("known agent").quota_supported;
+        assert!(supported("claude-agent-acp"));
+        assert!(supported("codex-acp"));
+        assert!(supported("agy"));
+        assert!(!supported("opencode"));
+        assert!(!supported("gemini"));
+        assert!(!supported("copilot"));
+
+        agents.now().quota_unsupported.insert("claude-agent-acp".to_owned());
+        assert!(!supported("claude-agent-acp"));
+
+        agents.clear_runtime_state(Some("claude-agent-acp"));
+        assert!(supported("claude-agent-acp"));
     }
 }

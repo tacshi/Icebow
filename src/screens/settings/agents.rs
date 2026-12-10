@@ -774,6 +774,9 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     None if agent.signed_in == Some(false) => {
                         note("Quota shows here once it is signed in.").into_element()
                     }
+                    None if agent.quota_supported => {
+                        note("Couldn\u{2019}t load quota yet. Check again to retry.").into_element()
+                    }
                     None => note(SharedString::from(format!(
                         "{} does not share live quota here yet.",
                         if agent.name.is_empty() { "This agent" } else { &agent.name }

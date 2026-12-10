@@ -49,20 +49,36 @@ fn a_session_with_no_project_says_so() {
 }
 
 #[test]
-fn quota_strip_shows_only_logged_in_providers() {
-    let offer = |found, signed_in, has_quota: bool| alton_proto::AgentOffer {
+fn quota_strip_hides_unsupported_and_keeps_supported_on_failed_fetch() {
+    let offer = |found, disabled, signed_in, quota_supported, has_quota: bool| alton_proto::AgentOffer {
         found,
+        disabled,
         signed_in,
+        quota_supported,
         quota: has_quota.then(alton_proto::AgentQuota::default),
         ..alton_proto::AgentOffer::default()
     };
-    assert!(!show_in_quota_strip(&offer(false, Some(true), true)), "uninstalled providers stay hidden");
-    assert!(!show_in_quota_strip(&offer(true, Some(false), false)), "signed-out providers stay hidden");
-    assert!(!show_in_quota_strip(&offer(true, Some(false), true)), "signed-out providers hide even stale quota");
-    assert!(!show_in_quota_strip(&offer(true, None, false)), "installed providers never signed in stay hidden");
-    assert!(show_in_quota_strip(&offer(true, Some(true), false)), "signed-in providers show while loading");
-    assert!(show_in_quota_strip(&offer(true, Some(true), true)), "signed-in providers with quota show");
-    assert!(show_in_quota_strip(&offer(true, None, true)), "passive quota snapshot still surfaces");
+    assert!(!show_in_quota_strip(&offer(false, false, Some(true), true, true)), "uninstalled providers stay hidden");
+    assert!(!show_in_quota_strip(&offer(true, true, Some(true), true, true)), "disabled providers stay hidden");
+    assert!(!show_in_quota_strip(&offer(true, false, Some(false), true, false)), "signed-out providers stay hidden");
+    assert!(
+        !show_in_quota_strip(&offer(true, false, Some(false), true, true)),
+        "signed-out providers hide even stale quota"
+    );
+    assert!(
+        !show_in_quota_strip(&offer(true, false, None, true, false)),
+        "installed providers never signed in stay hidden"
+    );
+    assert!(
+        !show_in_quota_strip(&offer(true, false, Some(true), false, false)),
+        "signed-in providers without quota support stay hidden"
+    );
+    assert!(
+        show_in_quota_strip(&offer(true, false, Some(true), true, false)),
+        "signed-in quota-supported providers still show when fetch fails or is loading"
+    );
+    assert!(show_in_quota_strip(&offer(true, false, Some(true), true, true)), "signed-in providers with quota show");
+    assert!(show_in_quota_strip(&offer(true, false, None, false, true)), "passive quota snapshot still surfaces");
 }
 
 #[test]

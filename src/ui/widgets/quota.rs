@@ -100,8 +100,8 @@ impl QuotaTone {
     }
 }
 
-/// One agent in the expandable at-a-glance strip; `quota` is `None` until the agent has told
-/// Alton anything.
+/// One quota-capable agent in the expandable at-a-glance strip and sheet; `quota` is `None` while
+/// its first reading is still loading or after a failed fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaEntry {
     pub id: SharedString,
@@ -110,10 +110,10 @@ pub struct QuotaEntry {
     pub quota: Option<AgentQuota>,
 }
 
-/// What the strip shows for an agent that has not told Alton its quota.
+/// What the strip shows for a quota-supported agent whose reading hasn't arrived or failed to load.
 const UNKNOWN: &str = "\u{2014}";
 /// The expanded strip's note for such an agent.
-const UNKNOWN_NOTE: &str = "No live reading. Shown once it reaches a limit.";
+const UNKNOWN_NOTE: &str = "Couldn\u{2019}t load quota yet. Refresh to try again.";
 
 /// What a compact glance reads: one window, if any, and whether nothing runs.
 #[derive(Clone, Copy)]
@@ -725,7 +725,7 @@ fn summary_window_pair(quota: &AgentQuota) -> Option<(&QuotaWindow, &QuotaWindow
 /// single summary window (5-hour, preferring Gemini for multi-pool agents, falling back to weekly,
 /// then binding/credits).
 fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
-    let Some(quota) = &entry.quota else { return unknown_cell(entry) };
+    let Some(quota) = &entry.quota else { return unknown_cell(entry, single) };
     if single && let Some((five_h, weekly)) = summary_window_pair(quota) {
         let glyph = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0));
         let id_5h = format!("quota-meter-{}-5h", entry.id);
@@ -764,16 +764,27 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
     }
 }
 
-/// A collapsed cell for an agent with no reading: its glyph, a dash, and an empty track.
-fn unknown_cell(entry: &QuotaEntry) -> View {
-    let head = view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_1()
-        .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 13.0)))
-        .child(label(UNKNOWN, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground));
-    let track = view().w_full().h(px(BAR_H)).rounded_full().bg(|| theme().muted.opacity(0.5));
+/// A collapsed cell for a quota-supported agent whose reading hasn't loaded yet: its glyph, a dash,
+/// and an empty track.
+fn unknown_cell(entry: &QuotaEntry, single: bool) -> View {
+    let meter_id = format!("quota-meter-{}", entry.id);
+    let track = view().w_full().h(px(BAR_H)).rounded_full().bg(|| theme().muted.opacity(0.5)).test_id(&meter_id);
+    let dash = label(UNKNOWN, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
+    let glyph_view =
+        |size: f32| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, size));
+    if single {
+        return view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(glyph_view(14.0))
+            .child(view().flex_1().min_w(px(28.0)).child(track))
+            .child(dash);
+    }
+    let head =
+        view().flex_row().items_center().min_h(px(13.0)).justify_between().gap_1().child(glyph_view(13.0)).child(dash);
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(track)
 }
 
@@ -787,7 +798,7 @@ fn entries_summary(entries: &[QuotaEntry]) -> String {
     entries
         .iter()
         .map(|entry| {
-            let Some(quota) = &entry.quota else { return format!("{} not known", entry.name) };
+            let Some(quota) = &entry.quota else { return format!("{} unavailable", entry.name) };
             if let Some(window) = quota.summary_window() {
                 return format!("{} {}% left", entry.name, window.remaining_pct);
             }
@@ -935,7 +946,7 @@ pub fn quota_strip(
     on_refresh: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let open = signal(false);
-    let visible = move || entries().iter().any(|entry| entry.quota.is_some());
+    let visible = move || !entries().is_empty();
     when(visible, move || {
         let chevron = move || match (upward, open.get()) {
             (_, true) => Icon::ChevronDown,
@@ -1151,8 +1162,10 @@ mod tests {
             glyph: Icon::OpenAi,
             quota: Some(sample_quota(0, 0, None)),
         };
+        let failed = QuotaEntry { id: "claude".into(), name: "Claude Code".into(), glyph: Icon::Claude, quota: None };
         assert_eq!(quota_button_spoken(&[]), "Quota");
         assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex 0% left, Antigravity 5% left");
+        assert_eq!(quota_button_spoken(&[failed]), "Agent quota: Claude Code unavailable");
         assert_eq!(updated_phrase(&[healthy], now + 120_000.0), "Updated 2 min ago");
     }
 
@@ -1766,5 +1779,36 @@ mod tests {
             count_bounds.origin.x.0 + count_bounds.size.width.0 < expiry_bounds.origin.x.0,
             "expiry should sit to the right of count: count={count_bounds:?}, expiry={expiry_bounds:?}"
         );
+    }
+
+    #[test]
+    fn strip_stays_visible_with_retry_note_when_supported_provider_fetch_fails() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FailedFetchHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![QuotaEntry { id: "claude".into(), name: "Claude Code".into(), glyph: Icon::Claude, quota: None }]
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FailedFetchHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quota-toggle").unwrap();
+        app.wait_for(UNKNOWN).unwrap();
+        let bar = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
+        assert!(bar.size.width.0 > 100.0, "lone failed-fetch bar should expand inline: {bar:?}");
+
+        app.press("id:quota-toggle").unwrap();
+        app.wait_for("Claude Code").unwrap();
+        app.wait_for(UNKNOWN_NOTE).unwrap();
+        app.wait_for("label:Refresh quota").unwrap();
     }
 }
