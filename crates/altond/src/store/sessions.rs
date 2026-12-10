@@ -1,8 +1,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use alton_proto::{
-    Changes, Chosen, Device, DeviceId, Event, HandedFile, HostId, Item, Point, Request, Seq, SessionId, SessionState,
-    SessionSummary, Task,
+    Changes, Chosen, Event, HandedFile, HostId, Item, Point, Request, Seq, SessionId, SessionState, SessionSummary,
+    Task,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -50,30 +50,6 @@ impl Store {
         let told = apply_cleared_worktree(&tx, &at, &origin, branch_gone)?;
         tx.commit()?;
         Ok(told)
-    }
-
-    pub(crate) fn devices(&self) -> Result<Vec<Device>> {
-        query_devices(&self.db)
-    }
-
-    pub(crate) fn device_name(&self, device: &DeviceId) -> Result<Option<String>> {
-        query_device_name(&self.db, &device.0)
-    }
-
-    pub(crate) fn trusts(&self, device: &DeviceId) -> Result<bool> {
-        query_trusts(&self.db, &device.0)
-    }
-
-    pub(crate) fn trust(&mut self, device: &DeviceId, name: &str) -> Result<()> {
-        upsert_device(&self.db, &device.0, name)
-    }
-
-    pub(crate) fn name_device(&mut self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
-        update_device_name(&self.db, &device.0, name)
-    }
-
-    pub(crate) fn untrust(&mut self, device: &DeviceId) -> Result<bool> {
-        delete_device(&self.db, &device.0)
     }
 
     pub(crate) fn place(&mut self) -> Result<Seq> {
@@ -717,43 +693,6 @@ fn apply_cleared_worktree(tx: &Transaction<'_>, at: &str, origin: &str, branch_g
         params![at, origin],
     )?;
     sessions.into_iter().map(|id| changed(tx, id)).collect()
-}
-
-fn query_devices(db: &Connection) -> Result<Vec<Device>> {
-    let mut all = db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
-    let devices = all.query_map([], parse_device_row)?;
-    Ok(devices.collect::<rusqlite::Result<_>>()?)
-}
-
-fn query_device_name(db: &Connection, id: &str) -> Result<Option<String>> {
-    let name: Option<String> =
-        db.query_row("SELECT coalesce(given, name) FROM devices WHERE id = ?1", [id], |row| row.get(0)).optional()?;
-    Ok(name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()))
-}
-
-fn parse_device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
-    Ok(Device { id: DeviceId(row.get(0)?), name: row.get(1)?, added_ms: row.get::<_, i64>(2)? as u64, here: false })
-}
-
-fn query_trusts(db: &Connection, id: &str) -> Result<bool> {
-    let known: i64 = db.query_row("SELECT count(*) FROM devices WHERE id = ?1", [id], |row| row.get(0))?;
-    Ok(known > 0)
-}
-
-fn upsert_device(db: &Connection, id: &str, name: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO devices (id, name, added_ms) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2",
-        params![id, name, now_ms()],
-    )?;
-    Ok(())
-}
-
-fn update_device_name(db: &Connection, id: &str, name: Option<&str>) -> Result<bool> {
-    Ok(db.execute("UPDATE devices SET given = ?2 WHERE id = ?1", params![id, name])? > 0)
-}
-
-fn delete_device(db: &Connection, id: &str) -> Result<bool> {
-    Ok(db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
 }
 
 fn query_setting(db: &Connection, key: &str) -> Result<Option<String>> {

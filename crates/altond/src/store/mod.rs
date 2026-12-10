@@ -16,7 +16,6 @@ use crate::{files::Worktree, projects::Folder};
 mod ci;
 pub(crate) mod github;
 pub(crate) mod plugins;
-pub(crate) mod pushes;
 pub(crate) mod roles;
 mod schema;
 mod sessions;

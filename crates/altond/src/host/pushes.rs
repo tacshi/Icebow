@@ -18,6 +18,7 @@ use alton_proto::{
 };
 use anyhow::{Result, bail};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use rusqlite::params;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -107,7 +108,17 @@ impl Pushes {
         if self.service.is_none() {
             return Ok(false);
         }
-        crate::store::pushes::save_token(&mut self.shared.store(), device, token, sandbox, key)?;
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        self.shared.store().write(|tx| {
+            tx.execute("DELETE FROM push_tokens WHERE token = ?1 AND device != ?2", params![token, device.0])?;
+            tx.execute(
+                "INSERT INTO push_tokens (device, token, sandbox, key, given_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (device) DO UPDATE SET token = ?2, sandbox = ?3, key = ?4, given_ms = ?5",
+                params![device.0, token, sandbox, key, now],
+            )?;
+            Ok(())
+        })?;
         Ok(true)
     }
 
@@ -116,7 +127,10 @@ impl Pushes {
         if self.service.is_none() {
             return Ok(());
         }
-        crate::store::pushes::drop_device_token(&mut self.shared.store(), device)
+        self.shared.store().write(|tx| {
+            tx.execute("DELETE FROM push_tokens WHERE device = ?1", [&device.0])?;
+            Ok(())
+        })
     }
 
     /// Pushes this host's news from now on: what its sessions come to, and its system asking.
@@ -241,16 +255,24 @@ impl Pushes {
 
     /// The phones of the devices this host still trusts.
     fn phones(&self) -> Result<Vec<Phone>> {
-        let rows = crate::store::pushes::phones(&self.shared.store())?;
-        Ok(rows
-            .into_iter()
-            .map(|p| Phone { token: p.token, sandbox: p.sandbox, key: p.key.as_deref().and_then(key_of) })
-            .collect())
+        self.shared.store().read(|db| {
+            let mut given =
+                db.prepare("SELECT p.token, p.sandbox, p.key FROM push_tokens p JOIN devices d ON d.id = p.device")?;
+            let phones = given.query_map([], |r| {
+                let key: Option<String> = r.get(2)?;
+                Ok(Phone { token: r.get(0)?, sandbox: r.get(1)?, key: key.as_deref().and_then(key_of) })
+            })?;
+            Ok(phones.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     /// Forgets a token Apple will not deliver to again, as of an app removed from its phone.
     fn forget(&self, token: &str) {
-        if let Err(why) = crate::store::pushes::drop_token(&mut self.shared.store(), token) {
+        let dropped = self.shared.store().write(|tx| {
+            tx.execute("DELETE FROM push_tokens WHERE token = ?1", [token])?;
+            Ok(())
+        });
+        if let Err(why) = dropped {
             crate::host_log!("a phone's push token that no longer works was not forgotten: {why:#}");
         }
     }
@@ -405,6 +427,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::host::pairing::Devices;
 
     fn summary(state: &str) -> alton_proto::SessionSummary {
         let wire = json!({"id": "w7", "title": "Ship the push service", "state": state, "says": "Deployed it."});
@@ -537,8 +560,8 @@ mod tests {
         assert!(pushes.keep(&phone, &first, true, Some("short")).is_err());
         assert!(pushes.keep(&phone, &first, true, None).unwrap());
         assert_eq!(pushes.phones().unwrap(), Vec::new(), "not pushed to before it is trusted");
-        shared.store().trust(&phone, "iPhone").unwrap();
-        shared.store().trust(&ipad, "iPad").unwrap();
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
+        Devices::new(shared.clone()).trust(&ipad, "iPad").unwrap();
         assert!(pushes.keep(&phone, &second, false, Some(&key)).unwrap());
         let keyed = Phone { token: second.clone(), sandbox: false, key: Some(KEY) };
         assert_eq!(pushes.phones().unwrap(), vec![keyed.clone()]);
@@ -559,7 +582,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let shared = host(&home);
         let phone = DeviceId("phone".into());
-        shared.store().trust(&phone, "iPhone").unwrap();
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::with_done_hold(shared.clone(), Some(url), Duration::from_millis(80));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
@@ -599,7 +622,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let shared = host(&home);
         let phone = DeviceId("phone".into());
-        shared.store().trust(&phone, "iPhone").unwrap();
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(true).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());

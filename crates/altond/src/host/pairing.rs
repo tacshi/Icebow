@@ -12,6 +12,7 @@ use std::{
 
 use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, MachineInfo, TailscaleStatus};
 use anyhow::{Context, Result, bail};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -59,6 +60,7 @@ struct TailscaleCache {
 
 pub(super) struct Pairing {
     shared: Arc<Shared>,
+    trusted: Devices,
     linked: RwLock<Option<alton_link::Linked>>,
     relays_changed: Arc<tokio::sync::Notify>,
     tailscale: Mutex<TailscaleCache>,
@@ -71,6 +73,86 @@ pub(super) struct Pairing {
     peer_notify: Arc<tokio::sync::Notify>,
 }
 
+/// The devices this host trusts, in `devices`: each by its key on the link, with the name it
+/// gave and the one a person gave it here.
+pub(super) struct Devices {
+    shared: Arc<Shared>,
+}
+
+impl Devices {
+    pub(super) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
+    }
+
+    /// Every trusted device, the first paired first. None of them is marked here.
+    pub(super) fn all(&self) -> Result<Vec<Device>> {
+        self.shared.store().read(|db| {
+            let mut all =
+                db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
+            let devices = all.query_map([], |row| {
+                Ok(Device {
+                    id: DeviceId(row.get(0)?),
+                    name: row.get(1)?,
+                    added_ms: row.get::<_, i64>(2)? as u64,
+                    here: false,
+                })
+            })?;
+            Ok(devices.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// What a trusted device is called, if it is trusted and called anything.
+    pub(super) fn name_of(&self, device: &DeviceId) -> Option<String> {
+        let name: Option<String> = self
+            .shared
+            .store()
+            .read(|db| {
+                Ok(db
+                    .query_row("SELECT coalesce(given, name) FROM devices WHERE id = ?1", [&device.0], |row| row.get(0))
+                    .optional()?)
+            })
+            .ok()
+            .flatten();
+        name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
+    fn trusts(&self, device: &DeviceId) -> bool {
+        self.shared
+            .store()
+            .read(|db| {
+                let known: i64 =
+                    db.query_row("SELECT count(*) FROM devices WHERE id = ?1", [&device.0], |row| row.get(0))?;
+                Ok(known > 0)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Trusts `device` under the name it gave, keeping a name a person gave it here.
+    pub(super) fn trust(&self, device: &DeviceId, name: &str) -> Result<()> {
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        self.shared.store().write(|tx| {
+            tx.execute(
+                "INSERT INTO devices (id, name, added_ms) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET name = ?2",
+                rusqlite::params![device.0, name, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Gives a trusted device a name here, or takes it back. Says whether the device is trusted.
+    pub(super) fn rename(&self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
+        self.shared.store().write(|tx| {
+            Ok(tx.execute("UPDATE devices SET given = ?2 WHERE id = ?1", rusqlite::params![device.0, name])? > 0)
+        })
+    }
+
+    /// Trusts `device` no more. Says whether it was trusted.
+    fn untrust(&self, device: &DeviceId) -> Result<bool> {
+        self.shared.store().write(|tx| Ok(tx.execute("DELETE FROM devices WHERE id = ?1", [&device.0])? > 0))
+    }
+}
+
 fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
     status.running.then(|| status.dns_name.clone()).flatten()
 }
@@ -78,6 +160,7 @@ fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
 impl Pairing {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
         Arc::new(Self {
+            trusted: Devices::new(shared.clone()),
             shared,
             linked: RwLock::new(None),
             relays_changed: Arc::new(tokio::sync::Notify::new()),
@@ -265,8 +348,8 @@ impl Pairing {
         let now_ms =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let fresh = self
-            .store()
-            .devices()?
+            .trusted
+            .all()?
             .into_iter()
             .find(|device| device.id == *asking)
             .is_some_and(|device| now_ms.saturating_sub(device.added_ms) <= 60_000);
@@ -282,7 +365,7 @@ impl Pairing {
     }
 
     pub(super) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
-        self.store().trust(device, name.trim())?;
+        self.trusted.trust(device, name.trim())?;
         self.tell_devices();
         self.peer_notify.notify_one();
         Ok(())
@@ -306,16 +389,16 @@ impl Pairing {
         let Some(screen) = alton_link::screen_of(&folder) else {
             return false;
         };
-        self.store().trusts(&screen).unwrap_or(false)
+        self.trusted.trusts(&screen)
     }
 
     pub(super) fn trusts(&self, device: &DeviceId) -> bool {
-        self.store().trusts(device).unwrap_or(false) || self.trusts_paired_host(device)
+        self.trusted.trusts(device) || self.trusts_paired_host(device)
     }
 
     pub(super) fn devices(&self) -> Result<Vec<Device>> {
         let here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut devices = self.store().devices()?;
+        let mut devices = self.trusted.all()?;
         for device in &mut devices {
             let host_here = vouch::computer_screened_by(self.shared.home(), &device.id)
                 .is_some_and(|computer| here.contains_key(&DeviceId(computer.0)));
@@ -351,7 +434,7 @@ impl Pairing {
         if name.chars().count() > DEVICE_NAME {
             bail!("That name is too long: a device's name is {DEVICE_NAME} characters at most.")
         }
-        if !self.store().name_device(device, Some(name).filter(|name| !name.is_empty()))? {
+        if !self.trusted.rename(device, Some(name).filter(|name| !name.is_empty()))? {
             bail!("That device is not paired with this host.")
         }
         self.tell_devices();
@@ -367,7 +450,7 @@ impl Pairing {
     }
 
     fn untrust(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
-        if !self.store().untrust(device)? {
+        if !self.trusted.untrust(device)? {
             bail!("That device is not paired with this host.")
         }
         if let Some(linked) = self.linked_ref() {
@@ -535,8 +618,8 @@ impl Pairing {
             let here = self.shared.name().unwrap_or_else(|| "this computer".to_owned());
             bail!("That device was removed on {here}. It can be paired there again with a code.")
         }
+        self.trusted.trust(device, name.trim())?;
         let mut store = self.store();
-        store.trust(device, name.trim())?;
         store.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
         let key = format!("{VOUCHED_FOR}{}:{}", computer.0, of.0);
         let mut kept = Self::vouched_list(store.setting(&key)?.as_deref());
