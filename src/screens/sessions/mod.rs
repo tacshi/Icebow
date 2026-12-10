@@ -28,8 +28,7 @@ use pages::{column, pane, quiet_head};
 use super::{
     activity, canvas, github, looking, palette,
     panels::{
-        background,
-        file,
+        background, file,
         history::{Go, History},
         review,
     },
@@ -632,14 +631,12 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         quota: signal(false),
         palette: signal(None),
     };
-    effect(move || {
-        match desk.take_request() {
-            Some(DeskRequest::Settings(section)) => {
-                open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
-            }
-            Some(DeskRequest::Quota) => ways.quota.set(true),
-            None => {}
+    effect(move || match desk.take_request() {
+        Some(DeskRequest::Settings(section)) => {
+            open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
         }
+        Some(DeskRequest::Quota) => ways.quota.set(true),
+        None => {}
     });
     if is_desktop() {
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };

@@ -123,10 +123,9 @@ impl Open {
 
     pub(super) fn is_picked(self, project: Option<&ProjectId>, kind: GitHubKind, number: u64) -> bool {
         self.page.with(|page| match page {
-            Some(GitHubPage::Browse(b)) => b
-                .picked
-                .as_ref()
-                .is_some_and(|p| p.kind == kind && p.number == number && Some(&p.project) == project),
+            Some(GitHubPage::Browse(b)) => {
+                b.picked.as_ref().is_some_and(|p| p.kind == kind && p.number == number && Some(&p.project) == project)
+            }
             _ => false,
         })
     }

@@ -697,8 +697,12 @@ pub(crate) async fn merge_pr(
         live
     };
     let num = number.to_string();
-    match run_gh(folder, &["pr", "merge", &num, merge_method_gh_flag(method), "--match-head-commit", &live], MUTATES_FOR)
-        .await
+    match run_gh(
+        folder,
+        &["pr", "merge", &num, merge_method_gh_flag(method), "--match-head-commit", &live],
+        MUTATES_FOR,
+    )
+    .await
     {
         Ok(_) => Ok(live),
         Err(err) if is_full_sha => {

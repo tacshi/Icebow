@@ -1,7 +1,7 @@
-#[cfg(target_os = "ios")]
-mod ios;
 mod composer;
 mod hosts;
+#[cfg(target_os = "ios")]
+mod ios;
 
 use std::{
     collections::HashMap,
@@ -130,7 +130,6 @@ pub(crate) fn begun(session: &SessionSummary) -> u64 {
 fn session_pref_key(host: &Host, session: &SessionId) -> String {
     format!("{}\t{}", host.place().home().display(), session.0)
 }
-
 
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
@@ -439,7 +438,6 @@ impl Desk {
         self.hosts.get().into_iter().find(|host| host.answers_to(name))
     }
 
-
     pub(crate) fn several(&self) -> bool {
         self.hosts.with(|all| all.len() > 1)
     }
@@ -496,7 +494,6 @@ impl Desk {
         let all = self.hosts.get().into_iter().flat_map(used).map(|(host, used, project)| (host, project, used));
         most_recent_first(all.collect())
     }
-
 
     pub(crate) fn sessions(&self) -> Vec<Listed> {
         let of = |host: Host| host.sessions().into_iter().map(move |session| Listed { host, session });
@@ -675,7 +672,6 @@ impl Desk {
         found.sort_by_key(|(rank, _)| *rank);
         Some(found.into_iter().map(|(_, listed)| listed).collect())
     }
-
 }
 
 fn is_quota_link(link: &str) -> bool {

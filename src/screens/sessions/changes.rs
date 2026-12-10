@@ -8,8 +8,8 @@ use alton_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
 use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, diff_view, input, theme};
 use nsh_core::prelude::*;
 
-use super::diff_comment;
 use super::super::tray;
+use super::diff_comment;
 use crate::{
     desk::Desk,
     host::Host,
@@ -434,10 +434,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     let laid = segmented(
                         "How the changes are laid out",
                         SegmentedStyle::Standard,
-                        vec![
-                            (BESIDE, Some(Icon::SideBySide), "Side by side"),
-                            (INLINE, Some(Icon::Stacked), "Inline"),
-                        ],
+                        vec![(BESIDE, Some(Icon::SideBySide), "Side by side"), (INLINE, Some(Icon::Stacked), "Inline")],
                         move || if beside() { BESIDE } else { INLINE },
                         move |way| side_pref.set(Some(way == BESIDE)),
                     );

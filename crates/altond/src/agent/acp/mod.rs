@@ -17,8 +17,8 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub(crate) use self::session::{Probed, TerminalLogin, probe, works};
 pub(super) use self::session::fork;
+pub(crate) use self::session::{Probed, TerminalLogin, probe, works};
 use self::{
     compact::CompactKind,
     guess::Guess,

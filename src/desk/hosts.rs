@@ -136,7 +136,6 @@ const MEET_RETRY_MAX: Duration = Duration::from_secs(300);
 const COMPUTERS_REFRESH_IDLE: Duration = Duration::from_secs(60);
 const COMPUTERS_REFRESH_OFFLINE: Duration = Duration::from_secs(15);
 
-
 /// Picks the index of an online paired computer to fail over to when a client-only/mobile device's
 /// current computer is offline and has no session open (unless the user explicitly selected it).
 pub(super) fn pick_failover_host_index(
@@ -206,7 +205,6 @@ impl Desk {
             Starting::Idle | Starting::Asked { .. } => None,
         })
     }
-
 
     /// Turns this computer's local `altond` host on or off at runtime.
     pub(crate) fn set_local_host(&self, on: bool) {

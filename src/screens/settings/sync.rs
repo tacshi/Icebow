@@ -183,9 +183,7 @@ pub(super) fn synced_instructions(desk: Desk) -> Vec<Instruction> {
         .map(|s| s.instructions)
         .filter(|list| !list.is_empty())
         .or_else(|| {
-            desk.hosts()
-                .into_iter()
-                .find_map(|h| h.settings().map(|s| s.instructions).filter(|list| !list.is_empty()))
+            desk.hosts().into_iter().find_map(|h| h.settings().map(|s| s.instructions).filter(|list| !list.is_empty()))
         })
         .unwrap_or_default();
     if base.is_empty() {
@@ -222,11 +220,7 @@ pub(super) fn synced_own_words(desk: Desk) -> String {
 /// Saves replacement words (or resets to Alton's words / off) for an instruction piece across computers.
 pub(super) fn set_synced_instruction_words(desk: Desk, id: &str, words: String) {
     let altons = untracked(|| {
-        synced_instructions(desk)
-            .into_iter()
-            .find(|piece| piece.id == id)
-            .map(|piece| piece.altons)
-            .unwrap_or_default()
+        synced_instructions(desk).into_iter().find(|piece| piece.id == id).map(|piece| piece.altons).unwrap_or_default()
     });
     let trimmed = words.trim();
     desk.update_shared_config(|cfg| {

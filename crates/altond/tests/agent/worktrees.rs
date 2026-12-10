@@ -536,4 +536,3 @@ fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes
     common::eventually(|| git(&repo, &["branch", "--list", &branch2]).is_empty().then_some(()));
     common::eventually(|| (git(&repo, &["rev-parse", "HEAD"]) == head2).then_some(()));
 }
-

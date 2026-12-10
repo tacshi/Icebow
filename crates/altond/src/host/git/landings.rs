@@ -145,8 +145,7 @@ impl Landings {
                 settled_now.push(session);
                 continue;
             }
-            let open_pulls =
-                if left.is_empty() { self.shared.store().open_pull_links(&session) } else { Vec::new() };
+            let open_pulls = if left.is_empty() { self.shared.store().open_pull_links(&session) } else { Vec::new() };
             if !left.is_empty() || !open_pulls.is_empty() {
                 waiting.push(PendingLanding { session, left, open_pulls, folders });
             }
@@ -208,13 +207,8 @@ async fn look(
             match detail.summary.state.as_str() {
                 "merged" => {
                     let sha = (!detail.summary.head_sha.is_empty()).then_some(detail.summary.head_sha.as_str());
-                    let updated = shared.store().update_github_link_state(
-                        repo,
-                        GitHubKind::PullRequest,
-                        *number,
-                        "merged",
-                        sha,
-                    );
+                    let updated =
+                        shared.store().update_github_link_state(repo, GitHubKind::PullRequest, *number, "merged", sha);
                     if let Ok((_, events)) = updated {
                         for ev in events {
                             shared.tell(Change::Shell(ev));

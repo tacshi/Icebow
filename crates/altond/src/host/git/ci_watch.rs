@@ -762,13 +762,7 @@ impl CiWatch {
             let head_opt = (!snap.head_sha.is_empty()).then_some(snap.head_sha.as_str());
             let (linked_sessions, link_events) = self
                 .store()
-                .update_github_link_state(
-                    &previous.repo,
-                    GitHubKind::PullRequest,
-                    snap.number,
-                    "merged",
-                    head_opt,
-                )
+                .update_github_link_state(&previous.repo, GitHubKind::PullRequest, snap.number, "merged", head_opt)
                 .unwrap_or_default();
             for ev in link_events {
                 self.tell(Change::Shell(ev));
@@ -798,13 +792,7 @@ impl CiWatch {
             }
             let (_, link_events) = self
                 .store()
-                .update_github_link_state(
-                    &previous.repo,
-                    GitHubKind::PullRequest,
-                    snap.number,
-                    "closed",
-                    None,
-                )
+                .update_github_link_state(&previous.repo, GitHubKind::PullRequest, snap.number, "closed", None)
                 .unwrap_or_default();
             for ev in link_events {
                 self.tell(Change::Shell(ev));

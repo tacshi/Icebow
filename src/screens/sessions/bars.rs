@@ -5,12 +5,12 @@ use std::rc::Rc;
 use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
-use super::chrome::{away, bar_title, beside, list_away, new_session, quota_entries};
 use super::super::{
     github, looking,
     settings::{self, Open},
     simulator, terminal, tray,
 };
+use super::chrome::{away, bar_title, beside, list_away, new_session, quota_entries};
 use crate::{
     desk::Desk,
     host::Host,

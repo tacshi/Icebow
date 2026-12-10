@@ -1022,13 +1022,7 @@ impl Stage {
     }
 
     /// Opens a GitHub pull request or issue in the Right Stage.
-    pub(crate) fn open_github_item_in_stage(
-        &self,
-        host: Host,
-        project: ProjectId,
-        kind: GitHubKind,
-        number: u64,
-    ) {
+    pub(crate) fn open_github_item_in_stage(&self, host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
         batch(|| {
             self.dismiss_glance();
             self.github_item.set(Some(OpenedGitHubItem { host, project, kind, number }));

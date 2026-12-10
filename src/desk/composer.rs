@@ -183,7 +183,6 @@ pub(super) fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
     }
 }
 
-
 pub(super) fn session_offer_tier(session: &SessionSummary) -> u8 {
     let working = matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
         || crate::timeline::in_background(session) > 0;
@@ -319,7 +318,10 @@ pub(crate) enum Offered {
 
 /// Picks the best available agent for a role in Auto mode, preferring a signed-in agent different
 /// from `main_agent` with healthy remaining quota.
-pub(super) fn auto_pick_role_agent(available: &[alton_proto::AgentOffer], main_agent: &str) -> Option<alton_proto::AgentOffer> {
+pub(super) fn auto_pick_role_agent(
+    available: &[alton_proto::AgentOffer],
+    main_agent: &str,
+) -> Option<alton_proto::AgentOffer> {
     let mut ranked: Vec<&alton_proto::AgentOffer> = available.iter().collect();
     ranked.sort_by_key(|a| {
         let signed_out = usize::from(a.signed_in == Some(false));
@@ -664,5 +666,4 @@ impl Desk {
         let offers = untracked(|| self.offers());
         offers.get(at).or(offers.first()).map(take).is_some()
     }
-
 }

@@ -121,7 +121,8 @@ impl Store {
 
     pub(crate) fn active_pr_watches(&self) -> Result<Vec<(SessionId, PrWatchRecord)>> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT id, pr_watch FROM sessions WHERE pr_watch IS NOT NULL AND archived = 0")?;
+            let mut stmt =
+                db.prepare("SELECT id, pr_watch FROM sessions WHERE pr_watch IS NOT NULL AND archived = 0")?;
             let rows = stmt.query_map([], |r| Ok((session_id(r.get::<_, i64>(0)?), parse_pr_watch(r.get(1)?))))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|(s, r)| Some((s, r?))).collect())
         })

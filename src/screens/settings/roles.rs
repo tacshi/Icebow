@@ -574,15 +574,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         .text_color(|| theme().destructive)
                 },
             ))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .pt_1()
-                    .child(
-                        row_button("Restore defaults", false).on_press(move || sync::restore_default_synced_roles(desk)),
-                    ),
-            )
+            .child(view().flex_row().items_center().pt_1().child(
+                row_button("Restore defaults", false).on_press(move || sync::restore_default_synced_roles(desk)),
+            ))
     };
 
     view()

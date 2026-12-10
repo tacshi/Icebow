@@ -472,4 +472,3 @@ fn a_request_goes_with_a_stop_and_with_the_host() {
     assert!(after[0].says.starts_with("Interrupted"), "{}", after[0].says);
     assert_eq!(after[0].request, None);
 }
-

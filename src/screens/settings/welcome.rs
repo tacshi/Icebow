@@ -398,8 +398,7 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
     host.look_settings();
     let settings = move || host.settings().unwrap_or_default();
     let changes = !host.elsewhere();
-    let rows =
-        move || agent_rows(&settings(), changes).into_iter().filter(|row| row.key != AGENT_CUSTOM).collect();
+    let rows = move || agent_rows(&settings(), changes).into_iter().filter(|row| row.key != AGENT_CUSTOM).collect();
     let act = move |key: &SharedString| {
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
@@ -425,9 +424,9 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
         let make_default = when(
             move || !usual(),
             move || {
-                view()
-                    .items_start()
-                    .child(row_button("Start new sessions with it", false).on_press(move || host.set("agent", &key.get())))
+                view().items_start().child(
+                    row_button("Start new sessions with it", false).on_press(move || host.set("agent", &key.get())),
+                )
             },
         );
         view().gap_2().child(path_note).child(make_default)
@@ -500,9 +499,12 @@ fn folder_group(
                 SharedString::from(format!("{} \u{b7} {} \u{b7} last {ago}", folder.sessions(), kept_by(folder)))
             })
         };
-        view()
-            .child(when(move || index.get() > 0, rule))
-            .child(setting(shown, says, toggle(toggle_name, on, flip), false))
+        view().child(when(move || index.get() > 0, rule)).child(setting(
+            shown,
+            says,
+            toggle(toggle_name, on, flip),
+            false,
+        ))
     };
     when(
         move || kept().is_some_and(|all| !all.is_empty()),

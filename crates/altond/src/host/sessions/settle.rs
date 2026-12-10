@@ -4,9 +4,7 @@
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use alton_proto::{
-    Call, CiState, HostId, PrOffer, SessionId, SessionState, SessionSummary, THIS_COMPUTER, TaskState,
-};
+use alton_proto::{Call, CiState, HostId, PrOffer, SessionId, SessionState, SessionSummary, THIS_COMPUTER, TaskState};
 use anyhow::Result;
 use serde_json::json;
 

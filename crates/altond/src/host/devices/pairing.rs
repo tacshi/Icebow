@@ -304,7 +304,13 @@ impl Pairing {
         Settings::write(&self.shared, |s| if unasked { s.set(&key, "yes") } else { s.unset(&key) })
     }
 
-    pub(in crate::host) fn remember_peer_info(&self, computer: &HostId, system: &str, machine: &MachineInfo, last_seen_ms: u64) {
+    pub(in crate::host) fn remember_peer_info(
+        &self,
+        computer: &HostId,
+        system: &str,
+        machine: &MachineInfo,
+        last_seen_ms: u64,
+    ) {
         let cached = CachedPeerInfo { system: system.to_owned(), machine: machine.clone(), last_seen_ms };
         if let Ok(encoded) = serde_json::to_string(&cached) {
             let key = format!("{PEER_INFO}{}", computer.0);
@@ -328,7 +334,13 @@ impl Pairing {
         Some(async move { linked.whereabouts().await })
     }
 
-    pub(in crate::host) fn join(&self, asking: &DeviceId, host: &HostId, reach: &[String], name: &str) -> Result<DeviceId> {
+    pub(in crate::host) fn join(
+        &self,
+        asking: &DeviceId,
+        host: &HostId,
+        reach: &[String],
+        name: &str,
+    ) -> Result<DeviceId> {
         if self.linked_ref().is_some_and(|linked| linked.host == *host) {
             bail!("That is this computer itself.")
         }

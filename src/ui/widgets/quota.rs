@@ -698,9 +698,7 @@ const WEEKLY_MINS: u64 = 10_080;
 
 fn is_gemini_window(window: &QuotaWindow) -> bool {
     let starts_with_gemini = |s: &str| s.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("gemini"));
-    window.pool.eq_ignore_ascii_case("gemini")
-        || starts_with_gemini(&window.id)
-        || starts_with_gemini(&window.label)
+    window.pool.eq_ignore_ascii_case("gemini") || starts_with_gemini(&window.id) || starts_with_gemini(&window.label)
 }
 
 /// Both the 5-hour and weekly summary windows when an agent reports both (used when a single

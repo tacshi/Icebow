@@ -97,7 +97,13 @@ impl Pushes {
 
     /// Keeps the push token `device` gave, with the key it seals its notices with, in place of
     /// what it gave before, and says whether this host pushes to it.
-    pub(in crate::host) fn keep(&self, device: &DeviceId, token: &str, sandbox: bool, key: Option<&str>) -> Result<bool> {
+    pub(in crate::host) fn keep(
+        &self,
+        device: &DeviceId,
+        token: &str,
+        sandbox: bool,
+        key: Option<&str>,
+    ) -> Result<bool> {
         let hex = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
         if !(64..=200).contains(&token.len()) || !hex(token) {
             bail!("That is not a push token.");

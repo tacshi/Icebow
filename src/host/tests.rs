@@ -237,11 +237,8 @@ fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_o
         state: "open".into(),
         query: String::new(),
     };
-    let detail_call = Call::GitHubDetail {
-        project: ProjectId("p1".into()),
-        kind: alton_proto::GitHubKind::PullRequest,
-        number: 144,
-    };
+    let detail_call =
+        Call::GitHubDetail { project: ProjectId("p1".into()), kind: alton_proto::GitHubKind::PullRequest, number: 144 };
     let mut cache = GitHubCache {
         list_loading: true,
         list_request: Some(list_call.clone()),

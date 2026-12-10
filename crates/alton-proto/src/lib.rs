@@ -49,17 +49,17 @@ pub use plugin::{
 pub use preview::{
     MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url, parse_loopback_http_url,
 };
+pub use roles::{
+    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
+    RoleHookMode, RoleOffer, RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SyncedPiece, SyncedText,
+    built_in_role_templates, valid_role_handle,
+};
 pub use session::notice;
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
     ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, Numeric, Opener, Patched, PatchedFile,
     PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, RequestDetail,
     SessionRole, SessionState, SessionSummary, Task, TaskState,
-};
-pub use roles::{
-    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
-    RoleHookMode, RoleOffer, RoleOptionChoice, RoleSpec, RoleSyncEntry, SharedConfig, SyncedPiece, SyncedText,
-    built_in_role_templates, valid_role_handle,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,

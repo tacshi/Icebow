@@ -6,10 +6,10 @@ use serde_json::Value;
 use crate::{
     canvas::{Canvas, CanvasFocus, CanvasPatch, CanvasScope},
     device::{Area, HostActivity, Key, Simulator, SimulatorId, Touch},
+    errand::{JobId, JobShell, JobSync},
     files::HandedFile,
     git::{Branching, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
-    errand::{JobId, JobShell, JobSync},
     plugin::PluginProposal,
     preview::PreviewCommand,
     session::{Asker, Event},

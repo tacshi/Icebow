@@ -6,12 +6,12 @@ use std::rc::Rc;
 use alton_proto::{Call, CiState, InvokeRole, SessionId, SessionState, SessionSummary};
 use nsh_core::{keymap::Modifiers, prelude::*};
 
-use super::inbox::{gone, shown_state};
 use super::super::{
     github,
     panels::{file, requests},
     preview,
 };
+use super::inbox::{gone, shown_state};
 use crate::{
     desk::Desk,
     host::{Host, ShownPage},

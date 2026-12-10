@@ -340,8 +340,7 @@ impl GitHub {
             .unwrap_or_else(|| session.clone());
         let folder = self.session_folder(&target)?;
         let from_ci = self.shared.store().ci(&target)?.map(|c| c.commit).filter(|s| !s.is_empty());
-        let from_watch =
-            self.shared.store().pr_watch(&target)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
+        let from_watch = self.shared.store().pr_watch(&target)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
         let commit = from_ci.or(from_watch);
         let commit = match commit {
             Some(sha) => sha,

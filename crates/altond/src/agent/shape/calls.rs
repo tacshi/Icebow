@@ -179,10 +179,12 @@ impl Call {
             Some("in_progress" | "pending") => self.status = StepStatus::Running,
             Some("failed") => self.status = StepStatus::Failed,
             Some("completed") => {
-                self.status = if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                self.status =
+                    if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
             }
             _ if terminal_exited => {
-                self.status = if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                self.status =
+                    if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
             }
             _ => {}
         }

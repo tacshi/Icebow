@@ -164,8 +164,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     };
 
     let modes = vec![("system", None, "System"), ("none", None, "No proxy"), ("custom", None, "Custom")];
-    let mode_control =
-        segmented("Proxy", SegmentedStyle::Standard, modes, move || shown_mode().as_str(), choose_mode);
+    let mode_control = segmented("Proxy", SegmentedStyle::Standard, modes, move || shown_mode().as_str(), choose_mode);
 
     let about = move || SharedString::from(proxy_about(shown_mode(), desk.own().is_some()));
     let status = move || proxy_status(shown_mode(), &proxy_settings(desk), &system_proxy.get());

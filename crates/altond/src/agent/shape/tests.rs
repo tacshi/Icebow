@@ -139,9 +139,7 @@ fn a_command_with_no_purpose_is_said_to_be_run_and_a_long_one_is_cut() {
     let at_once = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": long, "kind": "execute", "rawInput": { "command": long } });
     let shown = turn.step(&at_once).unwrap().text;
     assert!(
-        shown.starts_with("Run cargo test --package one")
-            && shown.ends_with('…')
-            && shown.chars().count() <= STEP + 1,
+        shown.starts_with("Run cargo test --package one") && shown.ends_with('…') && shown.chars().count() <= STEP + 1,
         "{shown}"
     );
 }
@@ -153,7 +151,8 @@ fn a_picture_a_tool_gives_back_is_shown_once_with_the_file_it_was_read_from() {
     assert_eq!(new_step_texts(&turn.shown(&read)), ["Read shot.png"]);
     let image =
         json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
-    let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [image] });
+    let done =
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [image] });
     let picture = super::super::Picture {
         kind: "image/png".to_owned(),
         bytes: vec![0x89, b'P', b'N', b'G'],
@@ -199,7 +198,8 @@ fn a_picture_given_whole_is_not_shown_again_from_the_file_it_names() {
     let mut turn = Turn::default();
     let image =
         json!({ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw==" } });
-    let link = json!({ "type": "content", "content": { "type": "resource_link", "name": "/tmp/x.png", "uri": "/tmp/x.png" } });
+    let link =
+        json!({ "type": "content", "content": { "type": "resource_link", "name": "/tmp/x.png", "uri": "/tmp/x.png" } });
     let (uri, path) = if cfg!(windows) {
         ("file:///C:/code/out/plot.png", r"C:\code\out\plot.png")
     } else {
@@ -223,7 +223,8 @@ fn a_picture_given_whole_is_not_shown_again_from_the_file_it_names() {
 #[test]
 fn a_call_never_named_shows_as_it_was_opened_and_a_tool_search_never_shows() {
     let mut turn = Turn::default();
-    let open = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Fetch", "kind": "fetch", "rawInput": {} });
+    let open =
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Fetch", "kind": "fetch", "rawInput": {} });
     assert_eq!(turn.step(&open), None);
     let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
     assert_eq!(turn.step(&done).map(|s| s.text).as_deref(), Some("Fetch"));
@@ -347,7 +348,8 @@ fn a_call_of_altons_own_tool_is_no_step_by_its_title_or_by_its_name() {
 #[test]
 fn what_the_agent_is_busy_with_between_steps_is_told_once_as_it_changes() {
     let mut turn = Turn::default();
-    let says = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here's the sketch:" } });
+    let says =
+        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here's the sketch:" } });
     assert_eq!(turn.shown(&says), [Shown::Busy(Some("Writing\u{2026}".into()))]);
     assert_eq!(turn.shown(&says), []);
     let named = json!({ "claudeCode": { "toolName": "mcp__alton__draw" } });
@@ -358,11 +360,11 @@ fn what_the_agent_is_busy_with_between_steps_is_told_once_as_it_changes() {
     assert_eq!(turn.shown(&titled), []);
     let drawn = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
     assert_eq!(turn.shown(&drawn), [Shown::Busy(Some(WORKING.into()))]);
-    let thinks =
-        json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Now the" } });
+    let thinks = json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Now the" } });
     assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
     turn.shown(&says);
-    let read = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read", "kind": "read", "rawInput": {} });
+    let read =
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read", "kind": "read", "rawInput": {} });
     assert_eq!(turn.shown(&read)[1..], [Shown::Busy(Some(WORKING.into()))]);
 }
 
@@ -372,7 +374,8 @@ fn a_call_of_altons_own_tool_as_codex_tells_it_is_no_step_and_is_what_the_agent_
     let input = json!({ "server": "alton", "tool": "start_session", "arguments": { "request": "Build it" } });
     let begun = json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "mcp.alton.start_session", "kind": "execute", "status": "in_progress", "rawInput": input });
     assert_eq!(turn.shown(&begun), [Shown::Busy(Some("Working in another session\u{2026}".into()))]);
-    let done = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawInput": input });
+    let done =
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawInput": input });
     assert_eq!(turn.shown(&done), [Shown::Busy(Some(WORKING.into()))]);
 }
 
@@ -404,7 +407,9 @@ fn writing_and_thinking_are_over_once_the_words_stop_but_a_tool_goes_on() {
     assert_eq!(turn.quiet(), Some(Shown::Busy(Some(WORKING.into()))));
     assert_eq!(turn.quiet(), None);
     let named = json!({ "claudeCode": { "toolName": "mcp__alton__draw" } });
-    turn.shown(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Draw", "rawInput": {}, "_meta": named }));
+    turn.shown(
+        &json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Draw", "rawInput": {}, "_meta": named }),
+    );
     assert_eq!(turn.quiet(), None);
     let thinks = json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Hmm" } });
     assert_eq!(turn.shown(&thinks), [Shown::Busy(Some(THINKING.into()))]);
@@ -506,9 +511,7 @@ fn a_prediction_is_the_first_suggestion_and_an_empty_list_withdraws_it() {
 #[test]
 fn summing_up_a_long_agent_session_emits_structured_compaction_updates() {
     let mut turn = Turn::default();
-    turn.shown(
-        &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }),
-    );
+    turn.shown(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }));
     let begun = json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" });
     assert_eq!(
         turn.shown(&begun),
@@ -690,8 +693,7 @@ fn a_read_only_role_takes_the_mode_in_which_the_agent_asks() {
 
 #[test]
 fn antigravitys_modes_answer_the_plan_it_asks_about_in_words_auto_mode_first() {
-    let mode =
-        |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), about: String::new() };
+    let mode = |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), about: String::new() };
     let modes = AgentOption {
         id: "mode".into(),
         name: "Mode".into(),

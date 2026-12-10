@@ -347,7 +347,12 @@ pub(super) fn listed(computers: &[Described]) -> String {
     listed_with_options(computers, now_ms(), false, false)
 }
 
-pub(super) fn listed_with_options(computers: &[Described], now_ms: u64, filtered_single: bool, running_only: bool) -> String {
+pub(super) fn listed_with_options(
+    computers: &[Described],
+    now_ms: u64,
+    filtered_single: bool,
+    running_only: bool,
+) -> String {
     let mut all = Vec::new();
     for computer in computers {
         let who = if computer.here { format!("{} (this computer)", computer.name) } else { computer.name.clone() };

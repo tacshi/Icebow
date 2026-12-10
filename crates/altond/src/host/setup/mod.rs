@@ -190,8 +190,7 @@ impl Setup {
 
     fn load_agent_prefs(&self) -> AgentPrefs {
         Settings::read(&self.shared, |s| {
-            let prefer_global =
-                s.get(PREFER_GLOBAL_AGENTS)?.is_none_or(|v| v != "false" && v != "0" && v != "off");
+            let prefer_global = s.get(PREFER_GLOBAL_AGENTS)?.is_none_or(|v| v != "false" && v != "0" && v != "off");
             let sources = s
                 .under(AGENT_SOURCE)?
                 .into_iter()

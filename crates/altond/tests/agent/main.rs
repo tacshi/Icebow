@@ -616,7 +616,6 @@ fn stopping_ends_the_turn_and_the_session_can_go_on() {
     ended(&updates, &session, SessionState::Done);
 }
 
-
 #[test]
 fn a_session_goes_on_after_the_host_restarts_by_picking_its_agent_session_up() {
     let (home, first, device, updates, storefront) = bench("resume");
@@ -905,7 +904,6 @@ fn an_agent_that_predicts_nothing_is_asked_what_comes_next_and_none_of_it_shows(
     });
     assert!(full.contains("turn 2 of a new session"), "{full}");
 }
-
 
 #[test]
 fn a_running_session_keeps_the_host_awake_until_it_stops() {

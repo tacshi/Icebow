@@ -98,8 +98,7 @@ fn a_call_answers_with_words_and_says_when_it_failed() {
 fn disabled_tools_are_hidden_from_list_and_rejected_on_call() {
     let disabled = std::collections::HashSet::from([START.to_owned(), MESSAGE.to_owned()]);
     let listed =
-        answer_with_disabled(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &disabled, none)
-            .unwrap();
+        answer_with_disabled(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &disabled, none).unwrap();
     let names: Vec<&str> =
         listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(!names.contains(&START) && !names.contains(&MESSAGE));
@@ -194,8 +193,7 @@ fn the_draw_call_is_known_as_each_installed_adapter_told_it() {
         "sessionUpdate": "tool_call", "toolCallId": "guardian_assessment:7f93", "kind": "think",
         "title": "Guardian Review", "rawInput": { "action": { "type": "mcpToolCall", "server": "alton", "toolName": "draw" } }
     });
-    let drawn =
-        json!({ "svg": "<svg viewBox=\"0 0 640 160\"/>", "title": "A circle", "toolSummary": "Draw a circle" });
+    let drawn = json!({ "svg": "<svg viewBox=\"0 0 640 160\"/>", "title": "A circle", "toolSummary": "Draw a circle" });
     let antigravity_1_5_20 = json!({
         "sessionUpdate": "tool_call", "toolCallId": "call_816651959658431795", "name": "mcp_alton_draw",
         "args": drawn, "status": "pending", "kind": "other", "title": "Run mcp_alton_draw", "rawInput": drawn
@@ -379,10 +377,7 @@ fn list_agents_tool_and_compact_agent_details_are_exposed() {
     let listed_tools = tools();
     let names: Vec<&str> = listed_tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&LIST_AGENTS));
-    assert_eq!(
-        auto_allow(&json!({ "name": "mcp__alton__list_agents" })),
-        Some("Checking available models\u{2026}")
-    );
+    assert_eq!(auto_allow(&json!({ "name": "mcp__alton__list_agents" })), Some("Checking available models\u{2026}"));
     let detailed = Described {
         name: "The Mac".into(),
         here: true,
@@ -570,10 +565,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         ),
         "{full}"
     );
-    assert!(
-        full.contains(r"  - job j3-abcd1234 (running, in C:\repo\Alton, 2m): cargo test --workspace"),
-        "{full}"
-    );
+    assert!(full.contains(r"  - job j3-abcd1234 (running, in C:\repo\Alton, 2m): cargo test --workspace"), "{full}");
     assert!(full.contains("  Claimed, for one session at a time"), "{full}");
     assert!(full.contains("  Projects:\n  - Alton:"), "{full}");
     assert!(full.contains("  Recent sessions:\n  - w2 \u{201c}Old task\u{201d}"), "{full}");
@@ -614,28 +606,15 @@ fn preview_tools_are_listed_and_gate_eval() {
     assert!(names.contains(&PREVIEW_CONSOLE));
     assert!(names.contains(&PREVIEW_ACT));
 
+    assert_eq!(auto_allow(&json!({ "name": "mcp__alton__preview_open" })), Some("Opening live dev preview\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__alton__preview_inspect" })), Some("Inspecting preview DOM\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__alton__preview_console" })), Some("Reading preview console\u{2026}"));
     assert_eq!(
-        auto_allow(&json!({ "name": "mcp__alton__preview_open" })),
-        Some("Opening live dev preview\u{2026}")
-    );
-    assert_eq!(
-        auto_allow(&json!({ "name": "mcp__alton__preview_inspect" })),
-        Some("Inspecting preview DOM\u{2026}")
-    );
-    assert_eq!(
-        auto_allow(&json!({ "name": "mcp__alton__preview_console" })),
-        Some("Reading preview console\u{2026}")
-    );
-    assert_eq!(
-        auto_allow(
-            &json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "click", "target": "@e1" } })
-        ),
+        auto_allow(&json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "click", "target": "@e1" } })),
         Some("Interacting with preview\u{2026}")
     );
     assert_eq!(
-        auto_allow(
-            &json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "eval", "script": "1+1" } })
-        ),
+        auto_allow(&json!({ "name": "mcp__alton__preview_act", "rawInput": { "action": "eval", "script": "1+1" } })),
         None
     );
     assert_eq!(

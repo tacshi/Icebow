@@ -504,7 +504,8 @@ impl Surface for CanvasSurface {
         let reply_scope = scope.clone();
         let reply_producer = producer.clone();
         let reply_id = id.clone();
-        let last_answer_seq = stored(RefCell::new(untracked(|| host.plugin_answers().last().map_or(0, |item| item.seq))));
+        let last_answer_seq =
+            stored(RefCell::new(untracked(|| host.plugin_answers().last().map_or(0, |item| item.seq))));
         effect(move || {
             let answers = host.plugin_answers();
             let seen = last_answer_seq.with(|cell| *cell.borrow());

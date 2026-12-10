@@ -72,9 +72,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let app_for_copy = app.clone();
     let copied_info = signal(false);
     let copy_info = row_button(
-        move || -> SharedString {
-            if copied_info.get() { "Copied".into() } else { "Copy debug info".into() }
-        },
+        move || -> SharedString { if copied_info.get() { "Copied".into() } else { "Copy debug info".into() } },
         false,
     )
     .on_press(move || {
@@ -133,9 +131,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 .gap_1p5()
                 .child(
                     row_button(
-                        move || -> SharedString {
-                            if paused.get() { "Resume".into() } else { "Pause".into() }
-                        },
+                        move || -> SharedString { if paused.get() { "Resume".into() } else { "Pause".into() } },
                         false,
                     )
                     .on_press(move || {
@@ -148,9 +144,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 )
                 .child(
                     row_button(
-                        move || -> SharedString {
-                            if copied_log.get() { "Copied".into() } else { "Copy logs".into() }
-                        },
+                        move || -> SharedString { if copied_log.get() { "Copied".into() } else { "Copy logs".into() } },
                         false,
                     )
                     .on_press(move || {

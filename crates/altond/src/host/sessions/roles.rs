@@ -1199,7 +1199,8 @@ fn role_children(shared: &Shared, parent: &SessionId) -> Result<Vec<(String, Ses
     shared.store().read(|db| {
         let mut bound =
             db.prepare("SELECT role, child_session_id FROM session_roles WHERE parent_session_id = ?1 ORDER BY role")?;
-        let rows = bound.query_map([p], |r| Ok((r.get::<_, String>(0)?, SessionId(format!("w{}", r.get::<_, i64>(1)?)))))?;
+        let rows =
+            bound.query_map([p], |r| Ok((r.get::<_, String>(0)?, SessionId(format!("w{}", r.get::<_, i64>(1)?)))))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     })
 }
