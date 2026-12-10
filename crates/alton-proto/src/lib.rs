@@ -69,6 +69,9 @@ pub use settings::{
     resolve_option_display_name,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
-pub use wire::{Bytes, FrameError, Hello, MAX_FRAME, Reader, agree, encode, try_encode};
+pub use wire::{
+    Bytes, COMPRESSED_FLAG, FrameError, Hello, MAX_FRAME, Reader, agree, encode, encode_wire_bytes, try_encode,
+    try_encode_wire,
+};
 
 pub const PROTOCOL: &str = "alton/2";

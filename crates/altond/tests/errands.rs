@@ -608,3 +608,74 @@ fn settling_a_session_skips_running_children() {
     assert!(!find(&after, &child_id).settled, "running child must not be settled");
     assert!(own.stop(&child_id));
 }
+
+#[test]
+fn light_errand_rpcs_avoid_full_history_and_strip_command_catalogs() {
+    let (home, _host, own, updates) = on_its_own("errand-light-rpcs");
+    for i in 0..3 {
+        assert!(own.send(&format!("Done task {i}"), &[], None, None));
+        sessions_when(&updates, |s| s.len() > i && s.iter().all(|it| it.state == SessionState::Done));
+    }
+    let all = sessions_when(&updates, |s| s.len() == 3);
+    let target_id = all[1].id.clone();
+
+    let host_ref = alton_client::Host::Here(home.clone());
+    // 1. `peer_overview` returns a compact `Described` directly in one round-trip.
+    let overview = alton_client::peer_overview(&host_ref, Duration::from_secs(5))
+        .expect("peer_overview succeeded")
+        .expect("host advertises light_errand");
+    assert_eq!(overview.sessions.len(), 3);
+
+    // 2. `brief_settings` strips per-agent slash-command catalogs.
+    let brief = alton_client::brief_settings(&host_ref, Duration::from_secs(5))
+        .expect("brief_settings succeeded")
+        .expect("host advertises light_errand");
+    assert!(brief.commands.is_empty());
+    assert!(brief.agents.iter().all(|a| a.commands.is_empty()));
+
+    // 3. `SubscribeMode::Light { session: None }` gets an empty initial snapshot yet streams live updates.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let light = alton_client::Client::connect_with(
+        host_ref.clone(),
+        alton_client::SubscribeMode::Light { session: None },
+        move |u| {
+            let _ = tx.send(u);
+        },
+    );
+    connected(&rx);
+    assert!(light.supports_light_errand());
+    let initial = until(&rx, |u| match u {
+        Update::Sessions(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert!(initial.is_empty(), "start_session light subscribe should not pull historical sessions");
+
+    // Starting a new session still streams into the light subscriber.
+    assert!(own.send("Fresh live task", &[], None, None));
+    let streamed = until(&rx, |u| match u {
+        Update::Sessions(s) if s.iter().any(|it| it.title == "Fresh live task" && it.state == SessionState::Done) => {
+            Some(s.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(streamed.len(), 1);
+    drop(light);
+
+    // 4. `SubscribeMode::Light { session: Some(target_id) }` seeds only that single session.
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let light_one = alton_client::Client::connect_with(
+        host_ref,
+        alton_client::SubscribeMode::Light { session: Some(target_id.clone()) },
+        move |u| {
+            let _ = tx2.send(u);
+        },
+    );
+    connected(&rx2);
+    let seeded = until(&rx2, |u| match u {
+        Update::Sessions(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(seeded.len(), 1);
+    assert_eq!(seeded[0].id, target_id);
+    drop(light_one);
+}

@@ -23,10 +23,13 @@ pub(super) async fn reached(
         let mut sessions = None;
         let mut settings = None;
         let mut asked = false;
+        let settings_call = |client: &Client| {
+            if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} }
+        };
         loop {
             match updates.recv().await.context("The connection to it went.")? {
                 Update::Link(Link::Connected) if want_settings && !asked => {
-                    asked = client.ask(Call::Settings {});
+                    asked = client.ask(settings_call(client));
                 }
                 Update::Sessions(now) => {
                     sessions = Some(now);
@@ -34,7 +37,7 @@ pub(super) async fn reached(
                         return Ok((sessions.unwrap(), None));
                     }
                     if !asked {
-                        asked = client.ask(Call::Settings {});
+                        asked = client.ask(settings_call(client));
                     }
                     if settings.is_some() {
                         return Ok((sessions.unwrap(), settings));

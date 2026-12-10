@@ -3,7 +3,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use alton_client::{Client, Link, Update};
+use alton_client::{Client, Link, SubscribeMode, Update};
 use alton_proto::{
     AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings, JobSummary, Project,
     SessionState, SessionSummary, active_option_name, default_model_name, is_effort_option, is_model_option,
@@ -126,9 +126,9 @@ fn described(
     }
 }
 
-fn here(host: &Host) -> Described {
-    let settings = host.settings_for(crate::host::Screen::Elsewhere);
-    let (sessions, projects) = match host.snapshot() {
+pub(crate) fn here(host: &Host) -> Described {
+    let settings = host.brief_settings_for(crate::host::Screen::Elsewhere);
+    let (sessions, projects) = match host.recent_snapshot(None, MOST_SESSIONS, true) {
         Ok(Event::Snapshot { sessions, projects, .. }) => (sessions, projects),
         _ => (Vec::new(), Vec::new()),
     };
@@ -152,10 +152,46 @@ struct ReachedPeer {
     sessions: Vec<SessionSummary>,
 }
 
+fn offline_described(host: &Host, computer: Computer, unreached: &str) -> Described {
+    let cached = host.cached_peer_info(&computer.id);
+    Described {
+        name: computer.name,
+        unreached: Some(unreached.to_owned()),
+        last_seen_ms: cached.as_ref().map_or(0, |c| c.last_seen_ms),
+        system: cached.as_ref().map(|c| c.system.clone()).unwrap_or_default(),
+        machine: cached.map(|c| c.machine).unwrap_or_default(),
+        ..Described::default()
+    }
+}
+
 async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Described {
-    let (heard, mut updates) = mpsc::unbounded_channel();
-    let reached = Client::connect(door_of(&host, &computer), move |update| drop(heard.send(update)));
     let unreached = "It did not answer now: it may be asleep, switched off, or on another network.";
+    let door = door_of(&host, &computer);
+    let fast_door = door.clone();
+    let fast = tokio::time::timeout(
+        reaching,
+        tokio::task::spawn_blocking(move || alton_client::peer_overview(&fast_door, reaching)),
+    )
+    .await;
+    match fast {
+        Ok(Ok(Ok(Some(mut peer)))) => {
+            host.remember_peer_info(&computer.id, &peer.system, &peer.machine, now_ms());
+            peer.name = computer.name;
+            peer.here = false;
+            if let Some(cfg) = &mut peer.config {
+                cfg.auto_allow = computer.unasked;
+                cfg.errand_defaults_only |= host.errand_defaults_only();
+            }
+            return peer;
+        }
+        // Peer does not advertise `light_errand` yet (older host): fall through to full subscribe.
+        Ok(Ok(Ok(None))) => {}
+        // Timed out or could not reach the peer at all.
+        Ok(Ok(Err(_))) | Ok(Err(_)) | Err(_) => return offline_described(&host, computer, unreached),
+    }
+
+    let (heard, mut updates) = mpsc::unbounded_channel();
+    let reached = Client::connect(door, move |update| drop(heard.send(update)));
     let got = wait_for_peer(&mut updates, || reached.ask(Call::Settings {}), reaching, ANSWERING).await;
     match got {
         Some(peer) => {
@@ -174,17 +210,7 @@ async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Descr
                 jobs,
             )
         }
-        None => {
-            let cached = host.cached_peer_info(&computer.id);
-            Described {
-                name: computer.name,
-                unreached: Some(unreached.to_owned()),
-                last_seen_ms: cached.as_ref().map_or(0, |c| c.last_seen_ms),
-                system: cached.as_ref().map(|c| c.system.clone()).unwrap_or_default(),
-                machine: cached.map(|c| c.machine).unwrap_or_default(),
-                ..Described::default()
-            }
-        }
+        None => offline_described(&host, computer, unreached),
     }
 }
 
@@ -242,9 +268,27 @@ async fn wait_for_description(
 }
 
 async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -> Result<HostSettings> {
+    let door = door_of(host, computer);
+    if !refresh {
+        let fast_door = door.clone();
+        let fast = tokio::time::timeout(
+            ANSWERING,
+            tokio::task::spawn_blocking(move || alton_client::brief_settings(&fast_door, ANSWERING)),
+        )
+        .await;
+        match fast {
+            Ok(Ok(Ok(Some(settings)))) => return Ok(settings),
+            Ok(Ok(Ok(None))) => {}
+            Ok(Ok(Err(why))) => bail!("{}: {why}", computer.name),
+            Ok(Err(_)) | Err(_) => bail!("{} did not answer in time.", computer.name),
+        }
+    }
     let (heard, mut updates) = mpsc::unbounded_channel();
-    let reached = Client::connect(door_of(host, computer), move |update| drop(heard.send(update)));
+    let reached = Client::connect_with(door, SubscribeMode::None, move |update| drop(heard.send(update)));
     let timeout = if refresh { REFRESH_WAIT } else { ANSWERING };
+    let settings_call = |client: &Client| {
+        if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} }
+    };
     let fetched = async {
         let mut probed = !refresh;
         let mut asked = false;
@@ -259,10 +303,10 @@ async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -
                     let _ = reached.ask(Call::ProbeAgents {});
                     // Request settings after starting the probe; if the remote host emits updated
                     // Settings once probing finishes we capture it below.
-                    asked = reached.ask(Call::Settings {});
+                    asked = reached.ask(settings_call(&reached));
                 }
                 Some(Update::Link(Link::Connected)) if !asked => {
-                    asked = reached.ask(Call::Settings {});
+                    asked = reached.ask(settings_call(&reached));
                 }
                 Some(Update::Settings(now)) => {
                     if refresh {

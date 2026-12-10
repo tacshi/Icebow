@@ -266,20 +266,52 @@ where
         let mut race: tokio::task::JoinSet<anyhow::Result<Dialed>> = tokio::task::JoinSet::new();
         race.spawn(connect_candidate(primary_ep.clone(), 0, to.clone(), Vec::new()));
 
-        let mut winner = match tokio::time::timeout(options.head_start, race.join_next()).await {
-            Ok(Some(Ok(Ok(dialed)))) => Some(dialed),
-            _ => None,
-        };
+        // Race the local daemon's already-established peer link concurrently with the direct dial
+        // instead of waiting out the full `head_start` when direct reach is blocked or slower.
+        let bridge_home = home_owned.clone();
+        let bridge_host = host.clone();
+        let mut bridge_task =
+            tokio::task::spawn_blocking(move || reach_peer_via_local_daemon(&bridge_home, &bridge_host));
+        let mut bridge_pending = true;
+        let head_deadline = tokio::time::sleep(options.head_start);
+        tokio::pin!(head_deadline);
+        let mut winner = None;
+        loop {
+            tokio::select! {
+                biased;
+                res = race.join_next(), if !race.is_empty() => {
+                    if let Some(Ok(Ok(dialed))) = res {
+                        winner = Some(dialed);
+                        break;
+                    }
+                    if !bridge_pending && race.is_empty() {
+                        break;
+                    }
+                }
+                res = &mut bridge_task, if bridge_pending => {
+                    bridge_pending = false;
+                    if let Ok(Some(bridged)) = res {
+                        race.abort_all();
+                        if ephemeral_eps {
+                            let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
+                            let _ = detach_close_all_except(opened, None);
+                        }
+                        return Ok(bridged);
+                    }
+                    if race.is_empty() {
+                        break;
+                    }
+                }
+                () = &mut head_deadline => break,
+            }
+        }
 
         let mut upgraded_public_ep: Option<(usize, iroh::Endpoint)> = None;
         if winner.is_none() {
-            // Syncthing-style bidirectional peer fallback: if the local machine's `altond` already
-            // holds a reverse QUIC connection from `host` (e.g. PC -> Mac connected while Mac -> PC
-            // inbound relay/firewall is blocked), multiplex directly over that live connection.
-            let bridge_home = home_owned.clone();
-            let bridge_host = host.clone();
-            if let Ok(Some(bridged)) =
-                tokio::task::spawn_blocking(move || reach_peer_via_local_daemon(&bridge_home, &bridge_host)).await
+            // If the concurrent local daemon peer bridge is still opening (e.g. slow WAN relay),
+            // let it finish briefly before launching the full fallback race.
+            if bridge_pending
+                && let Ok(Ok(Some(bridged))) = tokio::time::timeout(Duration::from_secs(2), &mut bridge_task).await
             {
                 race.abort_all();
                 if ephemeral_eps {

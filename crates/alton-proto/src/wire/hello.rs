@@ -18,10 +18,12 @@ const RESPONSE_PARTS: &str = "response_parts";
 const SCREEN: &str = "screen";
 const BRANCHES: &str = "branches";
 const JOBS: &str = "jobs";
+const DEFLATE: &str = "deflate";
+const LIGHT_ERRAND: &str = "light_errand";
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        let features = vec![EVENT_PARTS.into(), RESPONSE_PARTS.into(), BRANCHES.into()];
+        let features = vec![EVENT_PARTS.into(), RESPONSE_PARTS.into(), BRANCHES.into(), DEFLATE.into()];
         Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None }
     }
 
@@ -52,6 +54,21 @@ impl Hello {
     /// Whether this host runs agentless remote jobs (`jobs.start`, `jobs.status`, `jobs.stop`, `jobs.files`).
     pub fn runs_jobs(&self) -> bool {
         self.has(JOBS)
+    }
+
+    /// Whether this peer accepts raw-deflate compressed frames (`COMPRESSED_FLAG` in length header).
+    pub fn supports_deflate(&self) -> bool {
+        self.has(DEFLATE)
+    }
+
+    pub fn light_errand(self, enabled: bool) -> Self {
+        self.with_feature(enabled, LIGHT_ERRAND)
+    }
+
+    /// Whether this host supports lightweight errand RPCs (`host.describe`, `host.brief_settings`,
+    /// and `shell.subscribe_light`).
+    pub fn supports_light_errand(&self) -> bool {
+        self.has(LIGHT_ERRAND)
     }
 }
 

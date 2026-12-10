@@ -8,7 +8,7 @@ mod pair;
 mod sessions;
 
 pub use alton_link::{PortProbe, Transport};
-pub use client::{Asker, Client, Host, PortProber};
+pub use client::{Asker, Client, Host, PortProber, SubscribeMode};
 pub use control::{
     LogEntry, RunOptions, RunResult, host_settings, list_sessions, send_to_session, session_logs, start_session,
     wait_for_session,
@@ -18,5 +18,5 @@ pub use join::{Joined, introduce, introduce_via, join};
 pub use link::{
     By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step, Update,
 };
-pub use once::{Delivered, ask, ask_once, attach, attach_ids, deliver, describe};
+pub use once::{Delivered, ask, ask_once, attach, attach_ids, brief_settings, deliver, describe, peer_overview};
 pub use sessions::{Heard, Sessions};

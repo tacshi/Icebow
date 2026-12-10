@@ -9,7 +9,10 @@ use std::{
 };
 
 use alton_link::DialError;
-use alton_proto::{Answer, Bytes, Call, Frame, Hello, HostId, Reader, SessionId, agree, try_encode};
+use alton_proto::{
+    Answer, Bytes, Call, Described, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree, try_encode,
+    try_encode_wire,
+};
 use serde_json::Value;
 
 use crate::client::{Host, VERSIONS, next};
@@ -54,6 +57,8 @@ struct Asking {
     reader: Reader,
     asked: u64,
     linked_home: Option<(PathBuf, HostId)>,
+    compress: bool,
+    light_errand: bool,
 }
 
 impl Drop for Asking {
@@ -64,6 +69,10 @@ impl Drop for Asking {
 
 impl Asking {
     fn open(host: &Host) -> Result<Self, String> {
+        Self::open_with_timeout(host, ONCE_HELLO_TIMEOUT)
+    }
+
+    fn open_with_timeout(host: &Host, hello_timeout: Duration) -> Result<Self, String> {
         let gone = |_| "The connection to the host was lost.".to_owned();
         let (mut line, linked_home) = match host {
             Host::Here(home) => (
@@ -86,40 +95,60 @@ impl Asking {
         };
         let raw_hang_up = std::mem::replace(&mut line.hang_up, Box::new(|| {}));
         let hang_up: Arc<dyn Fn() + Send + Sync> = raw_hang_up.into();
-        let mut asking = Self { line, hang_up: hang_up.clone(), reader: Reader::default(), asked: 0, linked_home };
+        let mut asking = Self {
+            line,
+            hang_up: hang_up.clone(),
+            reader: Reader::default(),
+            asked: 0,
+            linked_home,
+            compress: false,
+            light_errand: false,
+        };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
         let hello_bytes = try_encode(&hello).map_err(|why| why.to_string())?;
         asking.line.write.write_all(&hello_bytes).map_err(gone)?;
-        let _guard = ReadDeadlineGuard::arm(hang_up, ONCE_HELLO_TIMEOUT);
+        let _guard = ReadDeadlineGuard::arm(hang_up, hello_timeout);
         match next(&mut *asking.line.read, &mut asking.reader)? {
-            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => Ok(asking),
+            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
+                asking.compress = theirs.supports_deflate();
+                asking.light_errand = theirs.supports_light_errand();
+                Ok(asking)
+            }
             Frame::Bye { reason } => Err(reason),
             _ => Err(VERSIONS.into()),
         }
     }
 
     fn ask(&mut self, call: Call) -> Result<Value, String> {
-        match self.answer(call) {
+        self.ask_with_timeout(call, ONCE_CALL_TIMEOUT)
+    }
+
+    fn ask_with_timeout(&mut self, call: Call, timeout: Duration) -> Result<Value, String> {
+        match self.answer_with_timeout(call, timeout) {
             Delivered::Taken(value) => Ok(value),
             Delivered::Refused(why) | Delivered::Unreached(why) => Err(why),
         }
     }
 
     fn answer(&mut self, call: Call) -> Delivered {
+        self.answer_with_timeout(call, ONCE_CALL_TIMEOUT)
+    }
+
+    fn answer_with_timeout(&mut self, call: Call, timeout: Duration) -> Delivered {
         self.asked += 1;
         let asked = match serde_json::to_value(Frame::Req { id: self.asked, call }) {
             Ok(asked) => asked,
             Err(why) => return Delivered::Refused(why.to_string()),
         };
-        let bytes = match try_encode(&asked) {
+        let bytes = match try_encode_wire(&asked, self.compress) {
             Ok(bytes) => bytes,
             Err(why) => return Delivered::Refused(why.to_string()),
         };
         if self.line.write.write_all(&bytes).is_err() {
             return Delivered::Unreached("The connection to the host was lost.".to_owned());
         }
-        let _guard = ReadDeadlineGuard::arm(self.hang_up.clone(), ONCE_CALL_TIMEOUT);
+        let _guard = ReadDeadlineGuard::arm(self.hang_up.clone(), timeout);
         loop {
             match next(&mut *self.line.read, &mut self.reader) {
                 Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),
@@ -164,6 +193,34 @@ pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
 
 pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
     Asking::open(host)?.ask(call)
+}
+
+/// Fetches a compact [`Described`] peer overview in a single round-trip when the remote host
+/// supports lightweight errands (`host.overview`). Returns `Ok(None)` when the remote host is an
+/// older build that does not advertise `light_errand`, so callers can fall back cleanly.
+pub fn peer_overview(host: &Host, timeout: Duration) -> Result<Option<Described>, String> {
+    let mut asking = Asking::open_with_timeout(host, timeout)?;
+    if !asking.light_errand {
+        return Ok(None);
+    }
+    let said = asking.ask_with_timeout(Call::PeerOverview {}, timeout)?;
+    serde_json::from_value(said["described"].clone())
+        .map(Some)
+        .map_err(|_| "That computer did not return a valid peer overview.".to_owned())
+}
+
+/// Fetches brief [`HostSettings`] (without per-agent slash-command catalogs) in a single
+/// round-trip when the remote host supports lightweight errands (`host.brief_settings`). Returns
+/// `Ok(None)` on older hosts so callers can fall back cleanly.
+pub fn brief_settings(host: &Host, timeout: Duration) -> Result<Option<HostSettings>, String> {
+    let mut asking = Asking::open_with_timeout(host, timeout)?;
+    if !asking.light_errand {
+        return Ok(None);
+    }
+    let said = asking.ask_with_timeout(Call::BriefSettings {}, timeout)?;
+    serde_json::from_value(said["settings"].clone())
+        .map(Some)
+        .map_err(|_| "That computer did not return valid host settings.".to_owned())
 }
 
 pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), String> {
