@@ -25,7 +25,11 @@ pub(super) fn called(host: Host) -> SharedString {
 
 /// A part about each computer's host: a pick among the computers with one, when there are
 /// several, over what `part` shows of the one picked.
-pub(super) fn per_computer(desk: Desk, open: Open, part: fn(Host, Open) -> AnyElement) -> impl IntoElement {
+pub(super) fn per_computer(
+    desk: Desk,
+    open: Open,
+    part: impl Fn(Host, Open) -> AnyElement + Copy + 'static,
+) -> impl IntoElement {
     let shown = signal(untracked(|| desk.current()));
     let computers = move || {
         let at = shown.get();
