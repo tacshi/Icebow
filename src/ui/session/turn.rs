@@ -16,7 +16,6 @@ use super::{
         AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice,
         spawned_notice,
     },
-    pictures,
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
     step::{DOT_SLOT, diff_badges, split_step_changes, step_drawer, step_key, step_row},
@@ -714,18 +713,18 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
         match block {
             Block::Said(said) => {
                 all.extend(said.pictures.iter().map(seen));
-                all.extend(pictures::shown_in(&said.text));
+                all.extend(words::pictures_in(&said.text));
             }
             Block::Work(work) => {
                 for entry in &work.entries {
                     match entry {
                         Entry::Picture(picture) => all.push(seen(picture)),
-                        Entry::Note(words) => all.extend(pictures::shown_in(words)),
+                        Entry::Note(words) => all.extend(words::pictures_in(words)),
                         _ => {}
                     }
                 }
             }
-            Block::Answer(answer) => all.extend(pictures::shown_in(&answer.text)),
+            Block::Answer(answer) => all.extend(words::pictures_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
             Block::Canvas(_)
             | Block::PluginCard(_)

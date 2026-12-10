@@ -3,6 +3,9 @@
 //! or a file, or show a picture, are parsed incrementally via [`MarkdownStream`] so that what they
 //! name shows as chips ([`mention`]) and their pictures are set apart from them ([`pictures`]).
 
+mod mention;
+mod pictures;
+
 use std::cell::RefCell;
 
 use nsh_base::{
@@ -11,7 +14,8 @@ use nsh_base::{
 };
 use nsh_core::prelude::*;
 
-use super::{mention, pictures};
+pub(super) use pictures::shown_in as pictures_in;
+
 use crate::ui::line::{Fill, Naming};
 
 /// How the views below read their words, as [`provide`] gives it: what they may name, if anything.

@@ -12,7 +12,7 @@ use nsh_base::{
 };
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
-use super::drawing::WIDE;
+use super::super::drawing::WIDE;
 use crate::ui::{
     button::focus_ring,
     text::{Type, label},
@@ -120,7 +120,7 @@ fn is_blank(inline: &Inline) -> bool {
 
 /// The pictures `words` show, as [`set_apart`] sets them apart and in their order: by what they
 /// show, and where they load from.
-pub(super) fn shown_in(words: &str) -> Vec<(SharedString, SharedString)> {
+pub(in crate::ui::session) fn shown_in(words: &str) -> Vec<(SharedString, SharedString)> {
     let mut shown = Vec::new();
     if may_show(words) {
         let document = TextView::parse(words.to_owned(), None, None);
