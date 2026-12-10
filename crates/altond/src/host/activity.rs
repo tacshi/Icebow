@@ -10,7 +10,7 @@ use alton_proto::{DeviceId, HostActivity, SessionId};
 use tokio::sync::broadcast;
 
 use super::{
-    pairing::Devices,
+    devices::Devices,
     shared::{Change, Shared},
 };
 use crate::{agent::Browser, store::Holding};

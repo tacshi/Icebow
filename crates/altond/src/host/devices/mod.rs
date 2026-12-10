@@ -1,0 +1,8 @@
+//! This host's paired devices and computers: trusting, vouching and disowning them, tracking
+//! which are connected now, and pushing sealed notices to phones while Alton sleeps.
+
+mod pairing;
+mod pushes;
+
+pub(in crate::host) use pairing::{CachedPeerInfo, Devices, Pairing};
+pub(in crate::host) use pushes::{Pushes, service as push_service};

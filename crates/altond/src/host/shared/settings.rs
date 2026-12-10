@@ -1,5 +1,5 @@
 //! The host's key-value `settings` table: preferences kept for this computer (`host::setup`,
-//! `host::results`, its own name) and small durable bookkeeping (`host::pairing`,
+//! `host::results`, its own name) and small durable bookkeeping (`host::devices`,
 //! `host::sessions::brought`).
 
 use anyhow::Result;

@@ -25,7 +25,7 @@ mod told;
 pub(super) use told::Has;
 
 use super::{
-    pairing::Pairing,
+    devices::Pairing,
     shared::{Change, NAME, Screen, Settings, Shared},
 };
 use crate::{

@@ -16,8 +16,10 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::shared::{Change, Settings, Shared};
-use crate::vouch;
+use crate::{
+    host::shared::{Change, Settings, Shared},
+    vouch,
+};
 
 const DEVICE_NAME: usize = 40;
 
@@ -58,7 +60,7 @@ struct TailscaleCache {
     initialized: bool,
 }
 
-pub(super) struct Pairing {
+pub(in crate::host) struct Pairing {
     shared: Arc<Shared>,
     trusted: Devices,
     linked: RwLock<Option<alton_link::Linked>>,
@@ -75,17 +77,17 @@ pub(super) struct Pairing {
 
 /// The devices this host trusts, in `devices`: each by its key on the link, with the name it
 /// gave and the one a person gave it here.
-pub(super) struct Devices {
+pub(in crate::host) struct Devices {
     shared: Arc<Shared>,
 }
 
 impl Devices {
-    pub(super) fn new(shared: Arc<Shared>) -> Self {
+    pub(in crate::host) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
     }
 
     /// Every trusted device, the first paired first. None of them is marked here.
-    pub(super) fn all(&self) -> Result<Vec<Device>> {
+    fn all(&self) -> Result<Vec<Device>> {
         self.shared.store().read(|db| {
             let mut all =
                 db.prepare("SELECT id, coalesce(given, name), added_ms FROM devices ORDER BY added_ms, id")?;
@@ -102,7 +104,7 @@ impl Devices {
     }
 
     /// What a trusted device is called, if it is trusted and called anything.
-    pub(super) fn name_of(&self, device: &DeviceId) -> Option<String> {
+    pub(in crate::host) fn name_of(&self, device: &DeviceId) -> Option<String> {
         let name: Option<String> = self
             .shared
             .store()
@@ -128,7 +130,7 @@ impl Devices {
     }
 
     /// Trusts `device` under the name it gave, keeping a name a person gave it here.
-    pub(super) fn trust(&self, device: &DeviceId, name: &str) -> Result<()> {
+    pub(in crate::host) fn trust(&self, device: &DeviceId, name: &str) -> Result<()> {
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         self.shared.store().write(|tx| {
@@ -141,7 +143,7 @@ impl Devices {
     }
 
     /// Gives a trusted device a name here, or takes it back. Says whether the device is trusted.
-    pub(super) fn rename(&self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
+    pub(in crate::host) fn rename(&self, device: &DeviceId, name: Option<&str>) -> Result<bool> {
         self.shared.store().write(|tx| {
             Ok(tx.execute("UPDATE devices SET given = ?2 WHERE id = ?1", rusqlite::params![device.0, name])? > 0)
         })
@@ -158,7 +160,7 @@ fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
 }
 
 impl Pairing {
-    pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
+    pub(in crate::host) fn new(shared: Arc<Shared>) -> Arc<Self> {
         Arc::new(Self {
             trusted: Devices::new(shared.clone()),
             shared,
@@ -183,7 +185,7 @@ impl Pairing {
         self.linked.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub(super) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
+    pub(in crate::host) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
         let cached_dns = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
             active_magic_dns(&cache.status)
@@ -197,19 +199,19 @@ impl Pairing {
         self.peer_notify.notify_one();
     }
 
-    pub(super) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
+    pub(in crate::host) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
         self.relays_changed.clone()
     }
 
-    pub(super) fn notify_relays_changed(&self) {
+    pub(in crate::host) fn notify_relays_changed(&self) {
         self.relays_changed.notify_one();
     }
 
-    pub(super) fn watch_reach(&self) -> Option<tokio::sync::watch::Receiver<Vec<String>>> {
+    pub(in crate::host) fn watch_reach(&self) -> Option<tokio::sync::watch::Receiver<Vec<String>>> {
         self.linked_ref().map(|linked| linked.watch_reach())
     }
 
-    pub(super) fn network_change(&self) {
+    pub(in crate::host) fn network_change(&self) {
         let Some(linked) = self.linked_ref() else { return };
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
         let mut last = self.last_network_change.lock().unwrap_or_else(|e| e.into_inner());
@@ -265,11 +267,11 @@ impl Pairing {
         });
     }
 
-    pub(super) fn poll_tailscale(self: &Arc<Self>) {
+    pub(in crate::host) fn poll_tailscale(self: &Arc<Self>) {
         self.refresh_tailscale(false);
     }
 
-    pub(super) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
+    pub(in crate::host) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
         let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
         let status = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
@@ -279,12 +281,12 @@ impl Pairing {
         status
     }
 
-    pub(super) fn tailnet(&self) -> Vec<String> {
+    pub(in crate::host) fn tailnet(&self) -> Vec<String> {
         let linked = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
         linked.iter().map(ToString::to_string).collect()
     }
 
-    pub(super) fn computers(&self) -> Vec<Computer> {
+    pub(in crate::host) fn computers(&self) -> Vec<Computer> {
         let computer = |folder: std::path::PathBuf| {
             let id = alton_link::host_of(&folder)?;
             let name = alton_link::host_name(&folder).unwrap_or_else(|| "Another computer".to_owned());
@@ -293,16 +295,16 @@ impl Pairing {
         alton_link::others(self.shared.home()).into_iter().filter_map(computer).collect()
     }
 
-    pub(super) fn unasked(&self, computer: &HostId) -> bool {
+    pub(in crate::host) fn unasked(&self, computer: &HostId) -> bool {
         Settings::read(&self.shared, |s| s.get(&format!("{UNASKED}{}", computer.0))).ok().flatten().is_some()
     }
 
-    pub(super) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
+    pub(in crate::host) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
         let key = format!("{UNASKED}{}", computer.0);
         Settings::write(&self.shared, |s| if unasked { s.set(&key, "yes") } else { s.unset(&key) })
     }
 
-    pub(super) fn remember_peer_info(&self, computer: &HostId, system: &str, machine: &MachineInfo, last_seen_ms: u64) {
+    pub(in crate::host) fn remember_peer_info(&self, computer: &HostId, system: &str, machine: &MachineInfo, last_seen_ms: u64) {
         let cached = CachedPeerInfo { system: system.to_owned(), machine: machine.clone(), last_seen_ms };
         if let Ok(encoded) = serde_json::to_string(&cached) {
             let key = format!("{PEER_INFO}{}", computer.0);
@@ -310,23 +312,23 @@ impl Pairing {
         }
     }
 
-    pub(super) fn cached_peer_info(&self, computer: &HostId) -> Option<CachedPeerInfo> {
+    pub(in crate::host) fn cached_peer_info(&self, computer: &HostId) -> Option<CachedPeerInfo> {
         let key = format!("{PEER_INFO}{}", computer.0);
         let raw = Settings::read(&self.shared, |s| s.get(&key)).ok().flatten()?;
         serde_json::from_str(&raw).ok()
     }
 
-    pub(super) async fn reach(&self) -> Result<Value> {
+    pub(in crate::host) async fn reach(&self) -> Result<Value> {
         let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
         Ok(json!({ "host": linked.host, "reach": linked.reach().await, "name": Settings::host_name(&self.shared) }))
     }
 
-    pub(super) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
+    pub(in crate::host) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
         let linked = self.linked_ref()?;
         Some(async move { linked.whereabouts().await })
     }
 
-    pub(super) fn join(&self, asking: &DeviceId, host: &HostId, reach: &[String], name: &str) -> Result<DeviceId> {
+    pub(in crate::host) fn join(&self, asking: &DeviceId, host: &HostId, reach: &[String], name: &str) -> Result<DeviceId> {
         if self.linked_ref().is_some_and(|linked| linked.host == *host) {
             bail!("That is this computer itself.")
         }
@@ -360,14 +362,14 @@ impl Pairing {
         Ok(screen)
     }
 
-    pub(super) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
+    pub(in crate::host) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
         self.trusted.trust(device, name.trim())?;
         self.tell_devices();
         self.peer_notify.notify_one();
         Ok(())
     }
 
-    pub(super) async fn invite(&self) -> Result<Value> {
+    pub(in crate::host) async fn invite(&self) -> Result<Value> {
         let Some(linked) = self.linked_ref() else { bail!("This host does not take other devices.") };
         let invitation = linked.invite().await;
         Ok(json!({ "code": invitation.code.digits(), "long": invitation.long.to_text() }))
@@ -388,11 +390,11 @@ impl Pairing {
         self.trusted.trusts(&screen)
     }
 
-    pub(super) fn trusts(&self, device: &DeviceId) -> bool {
+    pub(in crate::host) fn trusts(&self, device: &DeviceId) -> bool {
         self.trusted.trusts(device) || self.trusts_paired_host(device)
     }
 
-    pub(super) fn devices(&self) -> Result<Vec<Device>> {
+    pub(in crate::host) fn devices(&self) -> Result<Vec<Device>> {
         let here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut devices = self.trusted.all()?;
         for device in &mut devices {
@@ -409,7 +411,7 @@ impl Pairing {
         }
     }
 
-    pub(super) fn present(self: &Arc<Self>, device: &DeviceId, came: bool) {
+    pub(in crate::host) fn present(self: &Arc<Self>, device: &DeviceId, came: bool) {
         let mut here = self.here.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let connections = here.entry(device.clone()).or_default();
         *connections = if came { *connections + 1 } else { connections.saturating_sub(1) };
@@ -425,7 +427,7 @@ impl Pairing {
         }
     }
 
-    pub(super) fn name_device(&self, device: &DeviceId, name: &str) -> Result<()> {
+    pub(in crate::host) fn name_device(&self, device: &DeviceId, name: &str) -> Result<()> {
         let name = name.trim();
         if name.chars().count() > DEVICE_NAME {
             bail!("That name is too long: a device's name is {DEVICE_NAME} characters at most.")
@@ -437,7 +439,7 @@ impl Pairing {
         Ok(())
     }
 
-    pub(super) fn remove_device(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
+    pub(in crate::host) fn remove_device(self: &Arc<Self>, device: &DeviceId) -> Result<()> {
         Settings::write(&self.shared, |s| {
             let vouched = s.get(&format!("{VOUCHED}{}", device.0))?;
             if let Some((computer, of)) = vouched.as_deref().and_then(|vouched| vouched.split_once(' ')) {
@@ -512,7 +514,7 @@ impl Pairing {
         serde_json::from_str::<Vec<String>>(raw).unwrap_or_else(|_| vec![raw.to_owned()])
     }
 
-    pub(super) async fn introduce(
+    pub(in crate::host) async fn introduce(
         self: &Arc<Self>,
         of: &DeviceId,
         computer: &HostId,
@@ -553,7 +555,7 @@ impl Pairing {
         }
     }
 
-    pub(super) fn vouch_later(self: &Arc<Self>) {
+    pub(in crate::host) fn vouch_later(self: &Arc<Self>) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
         let has_pending = Settings::read(&self.shared, |s| s.under(PENDING_VOUCH)).is_ok_and(|p| !p.is_empty());
         if !has_pending || self.vouching.swap(true, Ordering::AcqRel) {
@@ -612,7 +614,7 @@ impl Pairing {
         });
     }
 
-    pub(super) fn vouch(&self, by: &DeviceId, device: &DeviceId, name: &str, of: &DeviceId) -> Result<()> {
+    pub(in crate::host) fn vouch(&self, by: &DeviceId, device: &DeviceId, name: &str, of: &DeviceId) -> Result<()> {
         let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
             bail!("Only a computer this host is paired with can vouch for a device.")
         };
@@ -637,7 +639,7 @@ impl Pairing {
         Ok(())
     }
 
-    pub(super) fn disown(self: &Arc<Self>, by: &DeviceId, of: &DeviceId) -> Result<()> {
+    pub(in crate::host) fn disown(self: &Arc<Self>, by: &DeviceId, of: &DeviceId) -> Result<()> {
         let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
             bail!("Only a computer this host is paired with can take back a device.")
         };
@@ -651,7 +653,7 @@ impl Pairing {
         Ok(())
     }
 
-    pub(super) fn disown_later(self: &Arc<Self>) {
+    pub(in crate::host) fn disown_later(self: &Arc<Self>) {
         if self.disowning.swap(true, Ordering::AcqRel) {
             return;
         }

@@ -22,7 +22,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::shared::{Change, Settings, Shared};
+use crate::host::shared::{Change, Settings, Shared};
 
 /// Alton's push service, which `ALTON_PUSH` replaces, or turns off with `off`.
 const SERVICE: &str = "https://alton-push.capyvibe.app/v1/push";
@@ -32,7 +32,7 @@ const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs
 const SEALED: [&str; 2] = ["Alton", "A session has news."];
 
 /// Where this host's notices go: the push service it hands them to, unless it pushes none.
-pub(super) fn service() -> Option<String> {
+pub(in crate::host) fn service() -> Option<String> {
     let named = std::env::var("ALTON_PUSH").unwrap_or_else(|_| SERVICE.to_owned());
     Some(named.trim().to_owned()).filter(|named| !named.is_empty() && named != "off")
 }
@@ -44,7 +44,7 @@ fn service_token() -> Option<String> {
     std::env::var("ALTON_PUSH_TOKEN").ok().map(|token| token.trim().to_owned()).filter(|token| !token.is_empty())
 }
 
-pub(super) struct Pushes {
+pub(in crate::host) struct Pushes {
     shared: Arc<Shared>,
     service: Option<String>,
     token: Option<String>,
@@ -53,7 +53,7 @@ pub(super) struct Pushes {
 }
 
 impl Pushes {
-    pub(super) fn new(shared: Arc<Shared>, service: Option<String>) -> Arc<Self> {
+    pub(in crate::host) fn new(shared: Arc<Shared>, service: Option<String>) -> Arc<Self> {
         let active_proxy = alton_link::proxy();
         let (service, http) = match service {
             Some(url) => match client() {
@@ -97,7 +97,7 @@ impl Pushes {
 
     /// Keeps the push token `device` gave, with the key it seals its notices with, in place of
     /// what it gave before, and says whether this host pushes to it.
-    pub(super) fn keep(&self, device: &DeviceId, token: &str, sandbox: bool, key: Option<&str>) -> Result<bool> {
+    pub(in crate::host) fn keep(&self, device: &DeviceId, token: &str, sandbox: bool, key: Option<&str>) -> Result<bool> {
         let hex = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
         if !(64..=200).contains(&token.len()) || !hex(token) {
             bail!("That is not a push token.");
@@ -123,7 +123,7 @@ impl Pushes {
     }
 
     /// Forgets the push token `device` gave, so nothing is pushed to it until it gives one again.
-    pub(super) fn drop_token(&self, device: &DeviceId) -> Result<()> {
+    pub(in crate::host) fn drop_token(&self, device: &DeviceId) -> Result<()> {
         if self.service.is_none() {
             return Ok(());
         }
@@ -134,7 +134,7 @@ impl Pushes {
     }
 
     /// Pushes this host's news from now on: what its sessions come to, and its system asking.
-    pub(super) fn watch(self: &Arc<Self>) {
+    pub(in crate::host) fn watch(self: &Arc<Self>) {
         if self.service.is_none() {
             return;
         }
@@ -426,8 +426,7 @@ mod tests {
         sync::mpsc,
     };
 
-    use super::*;
-    use crate::host::pairing::Devices;
+    use super::{super::pairing::Devices, *};
 
     fn summary(state: &str) -> alton_proto::SessionSummary {
         let wire = json!({"id": "w7", "title": "Ship the push service", "state": state, "says": "Deployed it."});

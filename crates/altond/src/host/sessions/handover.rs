@@ -80,7 +80,7 @@ mod tests {
 
         use crate::{
             agent::{Agents, KnownAgent},
-            host::{git::ci_watch::CiWatch, pairing::Pairing, results::Results, setup::Setup, shared::Shared},
+            host::{devices::Pairing, git::ci_watch::CiWatch, results::Results, setup::Setup, shared::Shared},
             machine::terminals::Terminals,
             store::Taken,
         };

@@ -5,13 +5,12 @@
 mod activity;
 mod asking;
 mod claims;
+mod devices;
 mod git;
 mod github;
 mod jobs;
-mod pairing;
 pub(in crate::host) mod plugins;
 mod preview;
-mod pushes;
 mod results;
 mod sessions;
 pub(crate) mod setup;
@@ -38,13 +37,12 @@ use tokio::sync::{broadcast, oneshot};
 use self::{
     activity::Activity,
     claims::Claims,
+    devices::{Pairing, Pushes},
     git::{branches, ci_watch::CiWatch},
     github::GitHub,
     jobs::{Jobs, StartRequest},
-    pairing::Pairing,
     plugins::{CanvasMutation, CanvasUpsert, HostBridge, PluginManager},
     preview::PreviewHub,
-    pushes::Pushes,
     results::Results,
     sessions::Sessions,
     setup::Setup,
@@ -269,7 +267,7 @@ impl Host {
         )?;
         let _ = plugin_bridge.sessions.set(Arc::downgrade(&sessions));
         let claims = Claims::new(shared.clone(), sessions.clone());
-        let pushes = Pushes::new(shared.clone(), pushes::service());
+        let pushes = Pushes::new(shared.clone(), devices::push_service());
         let asking = AtomicBool::new(false);
         Ok(Arc::new(Self {
             shared,
@@ -1167,7 +1165,7 @@ impl Host {
         self.pairing.remember_peer_info(computer, system, machine, last_seen_ms);
     }
 
-    pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<pairing::CachedPeerInfo> {
+    pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<devices::CachedPeerInfo> {
         self.pairing.cached_peer_info(computer)
     }
 }
