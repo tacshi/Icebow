@@ -1,0 +1,467 @@
+//! Formatting host answers (computers, agents, sessions, remote jobs, terminals, dev servers,
+//! and errands) into concise text for MCP tool responses.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use alton_proto::{
+    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, RemoteJob, SessionState,
+    SessionSummary, Shell,
+};
+use serde_json::Value;
+
+use super::{CLAIM, LIST_AGENTS, MESSAGE, REMOTE_JOB, RUN_ON_COMPUTER, START, WAIT};
+
+pub(super) fn listed_terminals(shells: &[Shell]) -> String {
+    if shells.is_empty() {
+        return "No terminals are open on this computer.".to_owned();
+    }
+    let lines: Vec<String> = shells
+        .iter()
+        .map(|shell| {
+            let mut details = Vec::new();
+            if shell.agent {
+                details.push("agent".to_owned());
+            }
+            if let Some(server) = &shell.dev_server {
+                match server.preview_url() {
+                    Some(url) => details.push(format!("dev server {url}")),
+                    None => details.push("dev server".to_owned()),
+                }
+            }
+            if !shell.folder.is_empty() {
+                details.push(shell.folder.clone());
+            }
+            if let Some(session) = &shell.session {
+                details.push(format!("session {}", session.0));
+            }
+            details.push(match shell.ended {
+                None => "running".to_owned(),
+                Some(code) => format!("ended, exit {code}"),
+            });
+            let label = match (&shell.dev_server, shell.command.as_deref()) {
+                (Some(server), cmd) => server.display_name(cmd),
+                (None, Some(cmd)) if !cmd.trim().is_empty() => cmd.trim().lines().next().unwrap_or(cmd),
+                _ => shell.title.as_str(),
+            };
+            format!("- {} ({label}): {}", shell.id.0, details.join(", "))
+        })
+        .collect();
+    format!("Open terminals on this computer:\n{}\n\nRead one with read_terminal.", lines.join("\n"))
+}
+
+pub(super) fn told_dev_server_started(answer: &Value) -> String {
+    let id = answer["terminal_id"].as_str().unwrap_or("?");
+    let name = answer["name"].as_str().unwrap_or("Dev server");
+    let status = answer["status"].as_str().unwrap_or("starting");
+    let url = answer["url"].as_str();
+    let folder = answer["folder"].as_str().unwrap_or_default();
+    let allow_tunnels = answer["allow_tunnels"].as_bool().unwrap_or(false);
+    let output = answer["output"].as_str().unwrap_or_default().trim_end();
+    let exit_code = answer["exit_code"].as_u64();
+
+    let mut lines = Vec::new();
+    match status {
+        "running" => {
+            if let Some(url) = url {
+                lines.push(format!("Dev server `{name}` is running at {url} (terminal `{id}`)."));
+            } else {
+                lines.push(format!("Dev server `{name}` is running (terminal `{id}`)."));
+            }
+        }
+        "exited" => {
+            let code = exit_code.map_or_else(|| "unknown".to_owned(), |c| c.to_string());
+            lines.push(format!("Dev server `{name}` exited during startup with code {code} (terminal `{id}`)."));
+        }
+        _ => {
+            if let Some(url) = url {
+                lines.push(format!(
+                    "Dev server `{name}` is still starting at {url} (terminal `{id}`). Check logs with `read_terminal`."
+                ));
+            } else {
+                lines.push(format!(
+                    "Dev server `{name}` is still starting (terminal `{id}`; no listening port detected yet). Check logs with `read_terminal`."
+                ));
+            }
+        }
+    }
+    if !folder.is_empty() {
+        lines.push(format!("Folder: {folder}"));
+    }
+    if status != "exited" {
+        if allow_tunnels {
+            lines.push(
+                "Paired desktop previews: enabled (sharing the http://localhost:<port> link will auto-tunnel)."
+                    .to_owned(),
+            );
+        } else {
+            lines.push(
+                "Paired desktop previews: off on this host (person can enable Allow localhost previews in Settings)."
+                    .to_owned(),
+            );
+        }
+    }
+    if !output.is_empty() {
+        lines.push(format!("\nStartup output:\n```\n{output}\n```"));
+    }
+    lines.join("\n")
+}
+
+pub(super) fn told_dev_server_stopped(answer: &Value) -> String {
+    let Some(items) = answer["stopped"].as_array() else {
+        return "No dev servers were running for this session.".to_owned();
+    };
+    if items.is_empty() {
+        return "No dev servers were running for this session.".to_owned();
+    }
+    let names: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let id = item["terminal_id"].as_str().unwrap_or("?");
+            let name = item["name"].as_str().unwrap_or("Dev server");
+            match item["url"].as_str() {
+                Some(url) => format!("`{name}` ({id}, {url})"),
+                None => format!("`{name}` ({id})"),
+            }
+        })
+        .collect();
+    format!("Stopped dev server{}: {}.", if names.len() == 1 { "" } else { "s" }, names.join(", "))
+}
+
+/// What altond said back in words, for a call that answers so.
+pub(super) fn words(answer: Value) -> String {
+    answer["told"].as_str().unwrap_or_default().to_owned()
+}
+
+pub(super) fn told(errand: &Errand) -> String {
+    let Errand { id, computer, says, .. } = errand;
+    let again = format!("Call {WAIT} with errand \"{id}\" to go on waiting for it.");
+    let session = match &errand.session {
+        Some(session) => format!(" The session is {} on {computer}.", session.0),
+        None => String::new(),
+    };
+    match errand.state {
+        ErrandState::Asking => format!(
+            "The person is being asked whether to allow this, and has not answered yet. Nothing has been passed \
+             on. {again}"
+        ),
+        ErrandState::Reaching => format!("{computer} is being reached. {again}"),
+        ErrandState::Working | ErrandState::Unknown => {
+            format!("It is being worked on, on {computer}. It says: {says}{session} {again}")
+        }
+        ErrandState::NeedsYou => format!(
+            "The agent there is waiting for the person to allow something: {says} They can answer it in Alton, \
+             where {computer}'s sessions are listed.{session} {again}"
+        ),
+        ErrandState::Refused | ErrandState::Failed => says.clone(),
+        ErrandState::Done => {
+            let said = errand.answer.as_deref().unwrap_or(says).trim();
+            let mut all = format!("It is done, on {computer}.{session} Its agent said:\n\n{said}");
+            if !errand.files.is_empty() {
+                all.push_str("\n\nThe files it handed over are now on this computer:");
+                for file in &errand.files {
+                    all.push_str(&format!("\n- {file}"));
+                }
+            }
+            all
+        }
+    }
+}
+
+pub(super) fn told_job(job: &RemoteJob) -> String {
+    let RemoteJob { id, computer, says, .. } = job;
+    let again = format!("Call {REMOTE_JOB} with job \"{id}\" to keep waiting, or with action \"stop\" to cancel it.");
+    match job.state {
+        ErrandState::Asking => format!(
+            "The person is being asked whether to allow this command on {computer}, and has not answered yet. {again}"
+        ),
+        ErrandState::Reaching => format!("{computer} is being reached. {again}"),
+        ErrandState::Working | ErrandState::NeedsYou | ErrandState::Unknown => {
+            let mut out = format!("Running on {computer}: {says} {again}");
+            if !job.tail.trim().is_empty() {
+                out.push_str(&format!("\n\nLatest output:\n```\n{}\n```", job.tail.trim_end()));
+            }
+            out
+        }
+        ErrandState::Refused => says.clone(),
+        ErrandState::Done | ErrandState::Failed => {
+            let mut out = says.clone();
+            if !job.tail.trim().is_empty() {
+                let heading = if job.cut { "Output (tail):" } else { "Output:" };
+                out.push_str(&format!("\n\n{heading}\n```\n{}\n```", job.tail.trim_end()));
+            }
+            if !job.files.is_empty() {
+                out.push_str("\n\nFiles brought back to this computer:");
+                for file in &job.files {
+                    out.push_str(&format!("\n- {file}"));
+                }
+            }
+            out
+        }
+    }
+}
+
+fn standing(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Running => "working",
+        SessionState::Waiting => "waiting for the person",
+        SessionState::Done => "done",
+        SessionState::Stopped => "stopped",
+    }
+}
+
+fn described_agent_line(agent: &DescribedAgent) -> String {
+    let mut parts = Vec::new();
+    if !agent.id.is_empty() && !agent.id.eq_ignore_ascii_case(&agent.name) {
+        parts.push(agent.id.clone());
+    }
+    if agent.usual {
+        parts.push("usual".to_owned());
+    }
+    if agent.signed_in == Some(false) {
+        parts.push("signed out".to_owned());
+    } else if !agent.default_model.is_empty() {
+        parts.push(format!("default: {}", agent.default_model));
+    }
+    if let Some(quota) = &agent.quota {
+        if quota.is_spent() {
+            parts.push("quota spent".to_owned());
+        } else if let Some(win) = quota.glance_window((!agent.default_model.is_empty()).then_some(&agent.default_model))
+        {
+            let label = if win.label.is_empty() { "quota" } else { win.label.as_str() };
+            parts.push(format!("{label}: {}%", win.remaining_pct));
+        }
+    }
+    if parts.is_empty() { agent.name.clone() } else { format!("{} ({})", agent.name, parts.join(", ")) }
+}
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn format_elapsed(now_ms: u64, since_ms: u64) -> Option<String> {
+    if since_ms == 0 || now_ms < since_ms {
+        return None;
+    }
+    let secs = (now_ms - since_ms) / 1000;
+    if secs < 60 {
+        Some(format!("{secs}s"))
+    } else if secs < 3600 {
+        Some(format!("{}m", secs / 60))
+    } else if secs < 86_400 {
+        Some(format!("{}h", secs / 3600))
+    } else {
+        Some(format!("{}d", secs / 86_400))
+    }
+}
+
+fn is_active_session(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Running | SessionState::Waiting)
+}
+
+fn load_badge(active_sessions: usize, active_jobs: usize) -> String {
+    let mut parts = Vec::new();
+    if active_sessions > 0 {
+        let word = if active_sessions == 1 { "session" } else { "sessions" };
+        parts.push(format!("{active_sessions} {word}"));
+    }
+    if active_jobs > 0 {
+        let word = if active_jobs == 1 { "job" } else { "jobs" };
+        parts.push(format!("{active_jobs} {word}"));
+    }
+    if parts.is_empty() { "[idle]".to_owned() } else { format!("[busy: {}]", parts.join(", ")) }
+}
+
+fn described_config_line(config: &DescribedConfig) -> String {
+    let mut parts = Vec::new();
+    if config.auto_allow {
+        if config.errand_defaults_only {
+            parts.push("auto-allow (defaults only)".to_owned());
+        } else {
+            parts.push("auto-allow".to_owned());
+        }
+    } else {
+        parts.push("asks before starting".to_owned());
+    }
+    let awake = if config.awake_now { " (awake)" } else { "" };
+    parts.push(format!("keep-awake: {}{awake}", config.keep_awake.as_str()));
+    if config.allow_tunnels {
+        parts.push("tunnels".to_owned());
+    }
+    if config.guardian {
+        parts.push("guardian".to_owned());
+    }
+    if config.auto_failover {
+        parts.push("auto-failover".to_owned());
+    }
+    parts.join(", ")
+}
+
+fn session_line(session: &SessionSummary, now_ms: u64, active: bool) -> String {
+    let title = session.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = session.says.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut meta = vec![standing(session.state).to_owned()];
+    if let Some(paused) = &session.paused {
+        let why = paused.why.split_whitespace().collect::<Vec<_>>().join(" ");
+        if why.is_empty() {
+            meta.push("paused".to_owned());
+        } else {
+            meta.push(format!("paused: {why}"));
+        }
+    }
+    if !session.agent.is_empty() {
+        meta.push(session.agent.clone());
+    }
+    if active && !session.projects.is_empty() {
+        meta.push(format!("in {}", session.projects.join(", ")));
+    }
+    if active && let Some(elapsed) = format_elapsed(now_ms, session.since_ms) {
+        meta.push(elapsed);
+    }
+    let prefix = if active { "session " } else { "" };
+    if says.is_empty() {
+        format!("  - {prefix}{} \u{201c}{title}\u{201d} ({})", session.id.0, meta.join(", "))
+    } else {
+        format!("  - {prefix}{} \u{201c}{title}\u{201d} ({}): {says}", session.id.0, meta.join(", "))
+    }
+}
+
+fn job_line(job: &JobSummary, now_ms: u64) -> String {
+    let mut meta = vec!["running".to_owned()];
+    if let Some(folder) = job.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        meta.push(format!("in {folder}"));
+    }
+    if let Some(elapsed) = format_elapsed(now_ms, job.started_ms) {
+        meta.push(elapsed);
+    }
+    let cmd = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cmd.is_empty() {
+        format!("  - job {} ({})", job.id.0, meta.join(", "))
+    } else {
+        format!("  - job {} ({}): {cmd}", job.id.0, meta.join(", "))
+    }
+}
+
+#[cfg(test)]
+#[cfg(test)]
+pub(super) fn listed(computers: &[Described]) -> String {
+    listed_with_options(computers, now_ms(), false, false)
+}
+
+pub(super) fn listed_with_options(computers: &[Described], now_ms: u64, filtered_single: bool, running_only: bool) -> String {
+    let mut all = Vec::new();
+    for computer in computers {
+        let who = if computer.here { format!("{} (this computer)", computer.name) } else { computer.name.clone() };
+        let Some(why) = &computer.unreached else {
+            let active_sessions: Vec<&SessionSummary> =
+                computer.sessions.iter().filter(|session| is_active_session(session)).collect();
+            let recent_sessions: Vec<&SessionSummary> =
+                computer.sessions.iter().filter(|session| !is_active_session(session)).collect();
+            let badge = load_badge(active_sessions.len(), computer.jobs.len());
+            let spec = computer.machine.summary(&computer.system);
+            let mut told = vec![format!("{who} {badge}, {spec}")];
+            if !computer.machine.capabilities.is_empty() {
+                told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
+            }
+            if !computer.machine.note.trim().is_empty() {
+                told.push(format!("  Note: {}", computer.machine.note.trim()));
+            }
+            if let Some(config) = &computer.config {
+                told.push(format!("  Config: {}", described_config_line(config)));
+                if !config.roles.is_empty() {
+                    let roles: Vec<String> = config.roles.iter().map(|r| format!("@{r}")).collect();
+                    told.push(format!("  Roles: {}", roles.join(", ")));
+                }
+                if !config.plugins.is_empty() {
+                    told.push(format!("  Plugins: {}", config.plugins.join(", ")));
+                }
+            }
+            if !running_only {
+                if !computer.agent_details.is_empty() {
+                    let agents: Vec<String> = computer.agent_details.iter().map(described_agent_line).collect();
+                    told.push(format!("  Agents: {}", agents.join(", ")));
+                } else {
+                    let agents: Vec<String> = computer
+                        .agents
+                        .iter()
+                        .map(|agent| {
+                            if computer.usual.as_ref() == Some(agent) {
+                                format!("{agent} (its usual)")
+                            } else {
+                                agent.clone()
+                            }
+                        })
+                        .collect();
+                    told.push(match agents.as_slice() {
+                        [] => "  Agents: none installed".to_owned(),
+                        agents => format!("  Agents: {}", agents.join(", ")),
+                    });
+                }
+                if computer.runs_jobs {
+                    told.push(format!("  Remote commands: supported ({RUN_ON_COMPUTER})"));
+                }
+            }
+            if !active_sessions.is_empty() || !computer.jobs.is_empty() {
+                told.push("  Running now:".to_owned());
+                told.extend(active_sessions.iter().map(|session| session_line(session, now_ms, true)));
+                told.extend(computer.jobs.iter().map(|job| job_line(job, now_ms)));
+            } else if running_only {
+                told.push("  Running now: none".to_owned());
+            }
+            let claims: Vec<String> = computer
+                .sessions
+                .iter()
+                .flat_map(|session| {
+                    session.claims.iter().map(|claim| format!("  - {}, by {}: {}", claim.what, session.id.0, claim.why))
+                })
+                .collect();
+            if !claims.is_empty() {
+                told.push(format!("  Claimed, for one session at a time ({CLAIM} waits for them):"));
+                told.extend(claims);
+            }
+            if !running_only {
+                if computer.projects.is_empty() {
+                    told.push("  Projects: none".to_owned());
+                } else {
+                    told.push("  Projects:".to_owned());
+                    told.extend(
+                        computer.projects.iter().map(|project| format!("  - {}: {}", project.name, project.path)),
+                    );
+                }
+                if !recent_sessions.is_empty() {
+                    told.push("  Recent sessions:".to_owned());
+                    told.extend(recent_sessions.iter().map(|session| session_line(session, now_ms, false)));
+                }
+            }
+            all.push(told.join("\n"));
+            continue;
+        };
+        let has_cached = !computer.machine.is_empty() || !computer.system.trim().is_empty();
+        if has_cached {
+            let seen = format_elapsed(now_ms, computer.last_seen_ms)
+                .map_or_else(|| "offline".to_owned(), |ago| format!("offline, last seen {ago} ago"));
+            let spec = computer.machine.summary(&computer.system);
+            let mut told = vec![format!("{who} [{seen}], {spec}")];
+            if !computer.machine.capabilities.is_empty() {
+                told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
+            }
+            if !computer.machine.note.trim().is_empty() {
+                told.push(format!("  Note: {}", computer.machine.note.trim()));
+            }
+            told.push(format!("  Status: {why}"));
+            all.push(told.join("\n"));
+        } else {
+            all.push(format!("{who}: not reached. {why}"));
+        }
+    }
+    let more = if filtered_single || computers.iter().any(|computer| !computer.here) {
+        String::new()
+    } else {
+        "\n\nNo other computer is paired with this one. The person pairs one in Alton's Settings, under Devices."
+            .to_owned()
+    };
+    format!(
+        "{}{more}\n\nInspect full model lists and options with {LIST_AGENTS}, start work with {START}, run a command \
+         with {RUN_ON_COMPUTER}, or say something to a session with {MESSAGE}.",
+        all.join("\n\n")
+    )
+}
