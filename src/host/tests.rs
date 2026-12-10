@@ -260,3 +260,62 @@ fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_o
     assert!(cache.list_loading && cache.detail_loading);
     assert!(!cache.list_interrupted && !cache.detail_interrupted);
 }
+
+fn session_summary(id: &str, state: SessionState, turns: u64, next: Option<&str>) -> SessionSummary {
+    SessionSummary {
+        id: SessionId(id.to_owned()),
+        state,
+        turns,
+        next: next.map(str::to_owned),
+        ..pending_start(0, true).summary
+    }
+}
+
+#[test]
+fn pending_follow_up_sends_survive_stale_updates_and_clear_on_active_turn_or_rollback() {
+    let w1 = SessionId("w1".to_owned());
+    let mut pending = HashMap::new();
+
+    // Already running or waiting sessions do not need optimistic follow-up tracking.
+    let running = session_summary("w1", SessionState::Running, 3, None);
+    assert!(!record_pending_send(&mut pending, &running));
+    assert!(pending.is_empty());
+
+    // A resting Done session with a prompt suggestion records the pending follow-up.
+    let done = session_summary("w1", SessionState::Done, 3, Some("Run tests"));
+    assert!(record_pending_send(&mut pending, &done));
+    assert_eq!(pending.get(&w1), Some(&PendingFollowUp { turns_before: 3, in_flight: 1 }));
+
+    // An unrelated Update::Sessions before the host processes Call::Send keeps it active.
+    assert!(!has_settled_pending_sends(&pending, std::slice::from_ref(&done)));
+    reconcile_pending_sends(&mut pending, std::slice::from_ref(&done));
+    assert!(pending.contains_key(&w1));
+
+    // Once the host reports the session running, reconciliation clears the optimistic entry.
+    let started = session_summary("w1", SessionState::Running, 4, None);
+    assert!(has_settled_pending_sends(&pending, std::slice::from_ref(&started)));
+    reconcile_pending_sends(&mut pending, std::slice::from_ref(&started));
+    assert!(pending.is_empty());
+
+    // Fast-finishing turn (already Done on a higher turn count) also clears the optimistic entry.
+    assert!(record_pending_send(&mut pending, &done));
+    let fast_done = session_summary("w1", SessionState::Done, 4, Some("Ship it"));
+    assert!(has_settled_pending_sends(&pending, std::slice::from_ref(&fast_done)));
+    reconcile_pending_sends(&mut pending, std::slice::from_ref(&fast_done));
+    assert!(pending.is_empty());
+
+    // Concurrent follow-ups decrement cleanly on rollback and clear once all fail.
+    assert!(record_pending_send(&mut pending, &done));
+    assert!(record_pending_send(&mut pending, &done));
+    assert_eq!(pending.get(&w1), Some(&PendingFollowUp { turns_before: 3, in_flight: 2 }));
+    rollback_pending_send(&mut pending, &w1);
+    assert_eq!(pending.get(&w1), Some(&PendingFollowUp { turns_before: 3, in_flight: 1 }));
+    rollback_pending_send(&mut pending, &w1);
+    assert!(pending.is_empty());
+
+    // Removed sessions clear any pending entry.
+    assert!(record_pending_send(&mut pending, &done));
+    assert!(has_settled_pending_sends(&pending, &[]));
+    reconcile_pending_sends(&mut pending, &[]);
+    assert!(pending.is_empty());
+}

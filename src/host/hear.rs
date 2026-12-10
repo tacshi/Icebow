@@ -112,6 +112,9 @@ impl Host {
         self.asking.set(false);
         self.activity.set(HostActivity::default());
         self.fleeting.set(HashMap::new());
+        if self.pending_sends.with_untracked(|pending| !pending.is_empty()) {
+            self.pending_sends.set(HashMap::new());
+        }
         if self.github.with_untracked(|g| {
             g.list_loading
                 || g.detail_loading
@@ -214,6 +217,9 @@ impl Host {
             if started_known {
                 self.starting.set(None);
                 self.chosen_used.set(true);
+            }
+            if self.pending_sends.with_untracked(|pending| has_settled_pending_sends(pending, &sessions)) {
+                self.pending_sends.update(|pending| reconcile_pending_sends(pending, &sessions));
             }
             self.sessions.set(sessions);
             self.sessions_heard.set(true);

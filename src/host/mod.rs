@@ -205,6 +205,7 @@ struct Outgoing {
     line: LineOf,
     said: Unsent,
     branching: Option<Branching>,
+    optimistic_follow_up: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -456,6 +457,50 @@ impl ShownPage {
     }
 }
 
+/// Optimistic follow-up send in flight for a resting existing session, kept until the host reports
+/// the session active or on a new turn (or the send fails and is put back).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingFollowUp {
+    turns_before: u64,
+    in_flight: usize,
+}
+
+fn pending_send_remains(entry: &PendingFollowUp, summary: &SessionSummary) -> bool {
+    !matches!(summary.state, SessionState::Running | SessionState::Waiting) && summary.turns == entry.turns_before
+}
+
+fn record_pending_send(pending: &mut HashMap<SessionId, PendingFollowUp>, session: &SessionSummary) -> bool {
+    if matches!(session.state, SessionState::Running | SessionState::Waiting) {
+        return false;
+    }
+    pending
+        .entry(session.id.clone())
+        .and_modify(|entry| entry.in_flight += 1)
+        .or_insert(PendingFollowUp { turns_before: session.turns, in_flight: 1 });
+    true
+}
+
+fn rollback_pending_send(pending: &mut HashMap<SessionId, PendingFollowUp>, session: &SessionId) {
+    if let Some(entry) = pending.get_mut(session) {
+        entry.in_flight = entry.in_flight.saturating_sub(1);
+        if entry.in_flight == 0 {
+            pending.remove(session);
+        }
+    }
+}
+
+fn has_settled_pending_sends(pending: &HashMap<SessionId, PendingFollowUp>, sessions: &[SessionSummary]) -> bool {
+    pending.iter().any(|(id, entry)| {
+        !sessions.iter().find(|s| s.id == *id).is_some_and(|summary| pending_send_remains(entry, summary))
+    })
+}
+
+fn reconcile_pending_sends(pending: &mut HashMap<SessionId, PendingFollowUp>, sessions: &[SessionSummary]) {
+    pending.retain(|id, entry| {
+        sessions.iter().find(|s| s.id == *id).is_some_and(|summary| pending_send_remains(entry, summary))
+    });
+}
+
 #[derive(Clone, PartialEq)]
 struct PendingStart {
     /// Monotonic sequence identifying this optimistic start's page so it keeps the same
@@ -572,6 +617,9 @@ pub(crate) struct Host {
     trouble: Signal<Option<SharedString>>,
     sending: Signal<bool>,
     outgoing: Stored<HashMap<Said, Outgoing>>,
+    /// Resting existing sessions with a follow-up send in flight, so the composer immediately
+    /// drops stale prompt predictions and shows the working placeholder before `Update::Sessions`.
+    pending_sends: Signal<HashMap<SessionId, PendingFollowUp>>,
     /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) or follow-up
     /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
     /// hijack the main open session.
@@ -678,6 +726,7 @@ impl Host {
                 trouble: shared.trouble,
                 sending: shared.sending,
                 outgoing: stored(HashMap::new()),
+                pending_sends: signal(HashMap::new()),
                 quiet_sends: stored(Vec::new()),
                 starting: signal(None),
                 start_seq: stored(0),
@@ -811,6 +860,7 @@ impl Host {
         self.starting.set(None);
         self.started_view.set(None);
         self.outgoing.with(HashMap::clear);
+        self.pending_sends.set(HashMap::new());
         self.quiet_sends.with(Vec::clear);
     }
 
