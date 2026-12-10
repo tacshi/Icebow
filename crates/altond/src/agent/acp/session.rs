@@ -1,0 +1,401 @@
+//! Opening, probing, checking, and forking ACP sessions: capability greeting, terminal login
+//! discovery, capturing early session-open notifications, and resuming or creating a session.
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use alton_proto::{AgentCommand, AgentOption, ContextUsage, Point, SignIn};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+
+use super::{
+    guess::PREDICT,
+    now_ms,
+    wire::{HELLO, Heard, OPEN, Wire, unable},
+};
+use crate::agent::{Browser, Start, out::Out, shape, tool};
+
+const READY: &str = "This is Alton, checking that you can work. Reply with the one word: ready. Use no tools.";
+const LISTEN: Duration = Duration::from_secs(3);
+
+/// Whether the agent can work: what keeps it from working when something does, as it says when
+/// asked one short thing in a session of its own. A turn that ends any other way says it can.
+pub(crate) async fn works(command: &[String], folder: &Path) -> Result<Option<(Out, String)>> {
+    let mut wire = Wire::start(command, Some(folder), &[])?;
+    let tried = async {
+        wire.greet(hello()).await?;
+        let session = wire.call("session/new", json!({ "cwd": folder, "mcpServers": [] }), OPEN).await?;
+        let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?;
+        let prompt = json!({ "sessionId": id, "prompt": [{ "type": "text", "text": READY }] });
+        wire.call("session/prompt", prompt, OPEN).await
+    };
+    match tried.await {
+        Ok(_) => Ok(None),
+        Err(why) => unable(&why).map(Some).ok_or(why),
+    }
+}
+
+/// A way an agent signs in that ACP calls terminal auth: its own program with `args` added, run
+/// where the person can answer it, signed in once it exits with 0.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TerminalLogin {
+    pub way: SignIn,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+fn terminal_logins(agent: &Value) -> Vec<TerminalLogin> {
+    let methods = agent["authMethods"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let words = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .map(|all| all.iter().filter_map(|one| one.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+    let login = |method: &Value| {
+        let id = method["id"].as_str().map(str::trim).filter(|id| !id.is_empty())?;
+        let text = |key: &str| method[key].as_str().unwrap_or_default().trim().to_owned();
+        let env = method["env"].as_object().into_iter().flatten();
+        Some(TerminalLogin {
+            way: SignIn {
+                id: id.to_owned(),
+                name: Some(text("name")).filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned()),
+                about: text("description"),
+            },
+            args: words(&method["args"]),
+            env: env.filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect(),
+        })
+    };
+    methods.iter().filter(|method| method["type"] == "terminal").filter_map(login).collect()
+}
+
+/// Notifications an ACP agent can emit while `session/new` or `session/load` is still in flight.
+#[derive(Default)]
+struct EarlyUpdates {
+    options: Vec<AgentOption>,
+    commands: Vec<AgentCommand>,
+    mode: Option<String>,
+    name: Option<String>,
+    usage: Option<ContextUsage>,
+}
+
+impl EarlyUpdates {
+    fn hear(&mut self, update: &Value) {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        if kind == "config_option_update" {
+            let now = shape::options(update);
+            if !now.is_empty() {
+                self.options = now;
+            }
+        }
+        if let Some(mode) = shape::current_mode_update(update) {
+            self.mode = Some(mode);
+        }
+        if kind == "available_commands_update" {
+            self.commands = shape::commands(update);
+        }
+        if let Some(name) = shape::session_name(update) {
+            self.name = Some(name);
+        }
+        if let Some(usage) = shape::context_usage(update, now_ms()) {
+            self.usage = Some(usage);
+        }
+    }
+}
+
+pub(super) fn is_mode_option(options: &[AgentOption], id: &str) -> bool {
+    options.iter().find(|option| option.id == id).map_or_else(
+        || id.eq_ignore_ascii_case("mode"),
+        |option| option.id == "mode" || option.category.eq_ignore_ascii_case("mode"),
+    )
+}
+
+pub(super) fn is_model_option(options: &[AgentOption], id: &str) -> bool {
+    options.iter().find(|option| option.id == id).map_or_else(
+        || id.eq_ignore_ascii_case("model"),
+        |option| option.id == "model" || option.category.eq_ignore_ascii_case("model"),
+    )
+}
+
+/// Applies a `current_mode_update` mode id to the mode option in `options`, returning its option id
+/// and whether its active value actually changed.
+pub(super) fn apply_mode_update(options: &mut [AgentOption], mode_id: &str) -> Option<(String, bool)> {
+    let option = options
+        .iter_mut()
+        .find(|option| option.id.eq_ignore_ascii_case("mode") || option.category.eq_ignore_ascii_case("mode"))?;
+    let changed = option.current != mode_id;
+    option.current = mode_id.to_owned();
+    Some((option.id.clone(), changed))
+}
+
+pub(super) struct Opened {
+    pub(super) wire: Wire,
+    pub(super) id: String,
+    pub(super) options: Vec<AgentOption>,
+    pub(super) commands: Vec<AgentCommand>,
+    pub(super) name: Option<String>,
+    pub(super) usage: Option<ContextUsage>,
+    pub(super) legacy_modes: bool,
+    pub(super) legacy_models: bool,
+    pub(super) over: Option<String>,
+    pub(super) forks: bool,
+    pub(super) replayed: Vec<(String, Point)>,
+}
+
+fn hello() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "elicitation": { "form": {} },
+            "auth": { "terminal": true },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
+            "_meta": {
+                "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
+                "terminal_output": true,
+                "terminal_output_delta": true
+            }
+        },
+        "clientInfo": { "name": "alton", "title": "Alton", "version": env!("CARGO_PKG_VERSION") }
+    })
+}
+
+/// What an agent says of itself before its first session: what it lets the person choose, its
+/// commands, the ways it signs in from a terminal, and whether it is signed in.
+pub(crate) struct Probed {
+    pub options: Vec<AgentOption>,
+    pub commands: Vec<AgentCommand>,
+    pub logins: Vec<TerminalLogin>,
+    /// It opened a session: not when it said it must be signed in first.
+    pub signed_in: bool,
+}
+
+pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
+    let mut wire = Wire::start(command, Some(folder), &[])?;
+    let agent = wire.greet(hello()).await?;
+    let logins = terminal_logins(&agent);
+    let place = json!({ "cwd": folder, "mcpServers": [] });
+    let mut early = EarlyUpdates::default();
+    let session = match wire.call_hearing("session/new", place, OPEN, |update| early.hear(update)).await {
+        Ok(session) => session,
+        Err(why) if matches!(unable(&why), Some((Out::Refused, _))) => {
+            return Ok(Probed { options: Vec::new(), commands: Vec::new(), logins, signed_in: false });
+        }
+        Err(why) => return Err(why.context("The agent could not open its own session")),
+    };
+    let mut options = shape::options(&session);
+    if options.is_empty() {
+        options = early.options;
+    }
+    if let Some(mode) = early.mode.as_deref() {
+        apply_mode_update(&mut options, mode);
+    }
+    let mut commands = early.commands;
+    if commands.is_empty() {
+        let heard = async {
+            loop {
+                match wire.hear().await? {
+                    Heard::Told { method, params }
+                        if method == "session/update"
+                            && params["update"]["sessionUpdate"] == "available_commands_update" =>
+                    {
+                        return anyhow::Ok(shape::commands(&params["update"]));
+                    }
+                    Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                    Heard::Answer { .. } | Heard::Told { .. } => {}
+                }
+            }
+        };
+        if let Ok(Ok(said)) = tokio::time::timeout(LISTEN, heard).await {
+            commands = said;
+        }
+    }
+    Ok(Probed { options, commands, logins, signed_in: true })
+}
+
+pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
+    let mut env: Vec<(&str, OsString)> = start.browser.as_ref().map(Browser::env).unwrap_or_default().to_vec();
+    if let Some(desktop) = &start.desktop {
+        env.extend(desktop.env().iter().cloned());
+    }
+    for (k, v) in &start.env {
+        env.push((k.as_str(), OsString::from(v)));
+    }
+    let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), &env)?;
+    let agent = wire.greet(hello()).await?;
+    let can = &agent["agentCapabilities"]["sessionCapabilities"];
+    let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
+    let tools = start.tool.as_deref().and_then(<[String]>::split_first);
+    let mcp_env: Vec<Value> = if start.disabled_tools.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({ "name": tool::DISABLED_TOOLS_ENV, "value": start.disabled_tools.join(",") })]
+    };
+    let tools: Vec<Value> = tools
+        .map(|(program, arguments)| {
+            json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": mcp_env })
+        })
+        .into_iter()
+        .collect();
+    let mut place = json!({ "cwd": first, "mcpServers": tools });
+    let more: Vec<&std::path::PathBuf> = more.iter().chain([&start.outbox, &start.inbox, &start.attached]).collect();
+    if !can["additionalDirectories"].is_null() {
+        place["additionalDirectories"] = json!(more);
+    }
+    let forks = !can["fork"].is_null();
+    let mut over = None;
+    if let Some(session) = &start.agent_session {
+        let method = if forks || can["resume"].is_null() { "session/load" } else { "session/resume" };
+        let mut again = place.clone();
+        again["sessionId"] = json!(session);
+        let mut replay = shape::Replay::default();
+        let mut early = EarlyUpdates::default();
+        if let Ok(resumed) = wire
+            .call_hearing(method, again, OPEN, |update| {
+                replay.hear(update);
+                early.hear(update);
+            })
+            .await
+        {
+            let (legacy_modes, legacy_models) = shape::legacy_option_kinds(&resumed);
+            let mut options = shape::options(&resumed);
+            if options.is_empty() {
+                options = early.options;
+            }
+            if let Some(mode) = early.mode.as_deref() {
+                apply_mode_update(&mut options, mode);
+            }
+            let replayed = replay.points(PREDICT);
+            return Ok(Opened {
+                wire,
+                id: session.clone(),
+                options,
+                commands: early.commands,
+                name: early.name,
+                usage: early.usage,
+                legacy_modes,
+                legacy_models,
+                over: None,
+                forks,
+                replayed,
+            });
+        }
+        over = Some("The agent could not pick up its earlier session, so it is starting over".to_owned());
+    }
+    wire.apply_system_prompt(&mut place, &start.told);
+    let mut early = EarlyUpdates::default();
+    let session = wire
+        .call_hearing("session/new", place, OPEN, |update| early.hear(update))
+        .await
+        .context("The agent could not open its own session")?;
+    let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?.to_owned();
+    let (legacy_modes, legacy_models) = shape::legacy_option_kinds(&session);
+    let mut options = shape::options(&session);
+    if options.is_empty() {
+        options = early.options;
+    }
+    if let Some(mode) = early.mode.as_deref() {
+        apply_mode_update(&mut options, mode);
+    }
+    if let Ok(mode) = std::env::var("ALTON_MODE")
+        && !start.read_only
+    {
+        let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
+    }
+    Ok(Opened {
+        wire,
+        id,
+        options,
+        commands: early.commands,
+        name: early.name,
+        usage: early.usage,
+        legacy_modes,
+        legacy_models,
+        over,
+        forks,
+        replayed: Vec::new(),
+    })
+}
+
+pub(in crate::agent) async fn fork(
+    command: &[String],
+    folder: &Path,
+    session: &str,
+    cursor: Option<&str>,
+) -> Result<String> {
+    let mut wire = Wire::start(command, Some(folder), &[])?;
+    wire.greet(hello()).await?;
+    let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
+    if let Some(cursor) = cursor {
+        asked["cursorId"] = json!(cursor);
+    }
+    let forked = wire.call("session/fork", asked, OPEN).await.context("The agent could not fork its session")?;
+    let id = forked["sessionId"].as_str().context("The agent forked its session and gave the fork no id.")?;
+    Ok(id.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_signs_in_from_a_terminal_with_the_words_it_offers_and_alton_asks_it_for_them() {
+        assert_eq!(hello()["clientCapabilities"]["auth"]["terminal"], true);
+        let claude = json!({ "authMethods": [
+            { "id": "claude-ai-login", "name": "Claude Subscription", "description": "Use Claude subscription ",
+              "type": "terminal", "args": ["--cli", "auth", "login", "--claudeai"] },
+            { "id": "console-login", "name": "Anthropic Console", "type": "terminal",
+              "args": ["--cli", "auth", "login", "--console"], "env": { "NO_BROWSER": "1", "SKIPPED": 3 } },
+        ] });
+        let logins = terminal_logins(&claude);
+        assert_eq!(logins.len(), 2);
+        let way = SignIn {
+            id: "claude-ai-login".into(),
+            name: "Claude Subscription".into(),
+            about: "Use Claude subscription".into(),
+        };
+        assert_eq!(logins[0].way, way);
+        assert_eq!(logins[0].args, ["--cli", "auth", "login", "--claudeai"]);
+        assert_eq!(logins[1].env, std::collections::BTreeMap::from([("NO_BROWSER".to_owned(), "1".to_owned())]));
+        let agy = json!({ "authMethods": [
+            { "id": "oauth-personal", "name": "Log in with Google" },
+            { "id": "terminal-login", "name": "Log in from the terminal", "type": "terminal", "args": ["--login"] },
+            { "id": "", "type": "terminal" },
+        ] });
+        let logins = terminal_logins(&agy);
+        assert_eq!(logins.iter().map(|login| login.way.id.as_str()).collect::<Vec<_>>(), ["terminal-login"]);
+        assert!(terminal_logins(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn early_updates_capture_commands_options_mode_and_title_during_session_open() {
+        let mut early = EarlyUpdates::default();
+        early.hear(&json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{ "name": "/review", "description": "Review changes" }]
+        }));
+        early.hear(&json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{
+                "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": "plan",
+                "options": [{ "value": "plan", "name": "Plan" }, { "value": "code", "name": "Code" }]
+            }]
+        }));
+        early.hear(&json!({ "sessionUpdate": "current_mode_update", "currentModeId": "code" }));
+        early.hear(&json!({ "sessionUpdate": "session_info_update", "title": "Fix ACP quirks" }));
+
+        assert_eq!(early.commands.len(), 1);
+        assert_eq!(early.commands[0].name, "review");
+        assert_eq!(early.name.as_deref(), Some("Fix ACP quirks"));
+        let mut opts = early.options;
+        assert_eq!(apply_mode_update(&mut opts, early.mode.as_deref().unwrap()), Some(("mode".to_owned(), true)));
+        assert_eq!(opts[0].current, "code");
+        assert_eq!(apply_mode_update(&mut opts, "code"), Some(("mode".to_owned(), false)));
+    }
+}
