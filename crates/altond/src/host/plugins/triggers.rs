@@ -178,7 +178,7 @@ impl Schedules {
     /// Sets a schedule a running plugin asked for, first due at `next_ms`, and wakes the loop.
     pub(super) fn set(&self, plugin: &str, spec: &ScheduleSpec, next_ms: u64) -> Result<()> {
         let spec_json = serde_json::to_string(spec)?;
-        self.shared.store().write(|tx| tx.execute(SET, params![plugin, spec.id, spec_json, 0, sql(next_ms)]))?;
+        self.shared.store().write(|tx| Ok(tx.execute(SET, params![plugin, spec.id, spec_json, 0, sql(next_ms)])?))?;
         self.nudge();
         Ok(())
     }
@@ -218,21 +218,23 @@ impl Schedules {
                      last_status = ?6
                  WHERE plugin = ?1 AND schedule_id = ?2",
                 params![due.plugin, due.id, sql(ran_ms), sql(due.next_run_ms), sql(next_ms), status],
-            )
+            )?;
+            Ok(())
         });
     }
 
     /// Removes one schedule, saying whether there was one.
     pub(super) fn cancel(&self, plugin: &str, id: &str) -> Result<bool> {
         let removed = self.shared.store().write(|tx| {
-            tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1 AND schedule_id = ?2", params![plugin, id])
+            Ok(tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1 AND schedule_id = ?2", params![plugin, id])?)
         })?;
         Ok(removed > 0)
     }
 
     /// Removes every schedule of a removed plugin.
     pub(super) fn forget(&self, plugin: &str) {
-        let _ = self.shared.store().write(|tx| tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1", [plugin]));
+        let _ =
+            self.shared.store().write(|tx| Ok(tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1", [plugin])?));
     }
 
     /// `plugin`'s schedules, by id.
@@ -240,7 +242,8 @@ impl Schedules {
         self.shared.store().read(|db| {
             db.prepare(&format!("{COLUMNS} WHERE plugin = ?1 ORDER BY schedule_id ASC"))?
                 .query_map([plugin], stored)?
-                .collect()
+                .collect::<rusqlite::Result<_>>()
+                .map_err(Into::into)
         })
     }
 
@@ -249,7 +252,8 @@ impl Schedules {
         self.shared.store().read(|db| {
             db.prepare(&format!("{COLUMNS} WHERE next_run_ms <= ?1 ORDER BY next_run_ms ASC LIMIT 32"))?
                 .query_map([sql(now)], stored)?
-                .collect()
+                .collect::<rusqlite::Result<_>>()
+                .map_err(Into::into)
         })
     }
 }

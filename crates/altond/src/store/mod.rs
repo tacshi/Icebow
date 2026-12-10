@@ -497,28 +497,6 @@ impl Store {
         Ok(Self { db, branches: HashMap::new() })
     }
 
-    /// Reads tables a subsystem keeps for itself, outside the session timeline, as of one moment.
-    pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
-        self.within(rusqlite::TransactionBehavior::Deferred, f)
-    }
-
-    /// Changes tables a subsystem keeps for itself in one transaction, committed only when `f`
-    /// succeeds.
-    pub(crate) fn write<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
-        self.within(rusqlite::TransactionBehavior::Immediate, f)
-    }
-
-    fn within<T>(
-        &mut self,
-        behavior: rusqlite::TransactionBehavior,
-        f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
-    ) -> Result<T> {
-        let tx = self.db.transaction_with_behavior(behavior)?;
-        let out = f(&tx)?;
-        tx.commit()?;
-        Ok(out)
-    }
-
     pub(crate) fn snapshot(&self) -> Result<Event> {
         let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
         let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
@@ -920,12 +898,15 @@ impl Store {
             .unwrap_or(false))
     }
 
-    pub(super) fn read_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    /// Reads tables kept apart from the session timeline, as of one moment.
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let tx = self.db.unchecked_transaction()?;
         f(&tx)
     }
 
-    pub(super) fn write_tx<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    /// Changes tables kept apart from the session timeline in one transaction, committed only
+    /// when `f` succeeds.
+    pub(crate) fn write<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let out = f(&tx)?;
         tx.commit()?;

@@ -77,7 +77,7 @@ impl Stage {
         let key = scope_key(req.scope);
         let mut store = self.shared.store();
         let mut canvas = store
-            .read(|tx| find(tx, &key, req.producer, req.id))?
+            .read(|tx| Ok(find(tx, &key, req.producer, req.id)?))?
             .ok_or_else(|| anyhow!("No canvas `{}` exists in this scope.", req.id))?;
         if let Some(title) = req.title.map(str::trim).filter(|t| !t.is_empty()) {
             canvas.title = title.to_owned();
@@ -120,7 +120,8 @@ impl Stage {
                     req.producer,
                     req.id
                 ],
-            )
+            )?;
+            Ok(())
         })?;
         drop(store);
         self.show(&canvas);
@@ -159,7 +160,7 @@ impl Stage {
 
     pub(in crate::host) fn get(&self, scope: &CanvasScope, producer: &str, id: &str) -> Result<Option<Canvas>> {
         let key = scope_key(scope);
-        self.shared.store().read(|tx| find(tx, &key, producer, id))
+        self.shared.store().read(|tx| Ok(find(tx, &key, producer, id)?))
     }
 
     /// The host's canvases, and the session's too when one is given, oldest change first.
@@ -169,6 +170,7 @@ impl Stage {
             tx.prepare(&format!("{COLUMNS} WHERE scope = ?1 OR scope = 'host' ORDER BY updated_ms ASC, id ASC"))?
                 .query_map([session_key.as_deref().unwrap_or("host")], canvas_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
         })?;
         all.retain(|c| !c.id.is_empty());
         Ok(all)
@@ -216,10 +218,10 @@ impl Stage {
                 "DELETE FROM canvas_events WHERE scope = ?1 AND producer = ?2 AND canvas_id = ?3",
                 params![key, producer, id],
             )?;
-            tx.execute(
+            Ok(tx.execute(
                 "DELETE FROM canvases WHERE scope = ?1 AND producer = ?2 AND id = ?3",
                 params![key, producer, id],
-            )
+            )?)
         })? > 0;
         if removed {
             self.shared.tell(Change::CanvasRemoved {
@@ -236,7 +238,8 @@ impl Stage {
         let key = scope_key(&CanvasScope::session(session.clone()));
         self.shared.store().write(|tx| {
             tx.execute("DELETE FROM canvas_events WHERE scope = ?1", [&key])?;
-            tx.execute("DELETE FROM canvases WHERE scope = ?1", [&key])
+            tx.execute("DELETE FROM canvases WHERE scope = ?1", [&key])?;
+            Ok(())
         })?;
         Ok(())
     }

@@ -18,7 +18,7 @@ pub(crate) fn save_token(
     sandbox: bool,
     key: Option<&str>,
 ) -> Result<()> {
-    store.write_tx(|tx| {
+    store.write(|tx| {
         tx.execute("DELETE FROM push_tokens WHERE token = ?1 AND device != ?2", params![token, device.0])?;
         tx.execute(
             "INSERT INTO push_tokens (device, token, sandbox, key, given_ms) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -30,21 +30,21 @@ pub(crate) fn save_token(
 }
 
 pub(crate) fn drop_device_token(store: &mut Store, device: &DeviceId) -> Result<()> {
-    store.write_tx(|tx| {
+    store.write(|tx| {
         tx.execute("DELETE FROM push_tokens WHERE device = ?1", [&device.0])?;
         Ok(())
     })
 }
 
 pub(crate) fn drop_token(store: &mut Store, token: &str) -> Result<()> {
-    store.write_tx(|tx| {
+    store.write(|tx| {
         tx.execute("DELETE FROM push_tokens WHERE token = ?1", [token])?;
         Ok(())
     })
 }
 
 pub(crate) fn phones(store: &Store) -> Result<Vec<PushPhone>> {
-    store.read_tx(|db| {
+    store.read(|db| {
         let mut given =
             db.prepare("SELECT p.token, p.sandbox, p.key FROM push_tokens p JOIN devices d ON d.id = p.device")?;
         let rows = given

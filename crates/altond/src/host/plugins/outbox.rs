@@ -117,13 +117,15 @@ impl Outbox {
                      ON CONFLICT(plugin) {keep}"
                 ),
                 params![plugin, sql(now_unix_ms())],
-            )
+            )?;
+            Ok(())
         });
     }
 
     /// Forgets a removed plugin's place in the events.
     pub(super) fn forget(&self, plugin: &str) {
-        let _ = self.shared.store().write(|tx| tx.execute("DELETE FROM plugin_cursors WHERE plugin = ?1", [plugin]));
+        let _ =
+            self.shared.store().write(|tx| Ok(tx.execute("DELETE FROM plugin_cursors WHERE plugin = ?1", [plugin])?));
     }
 
     /// Up to `limit` events `plugin` has not taken yet, oldest first.
@@ -147,7 +149,8 @@ impl Outbox {
                     at_ms: r.get::<_, i64>(4)?.max(0) as u64,
                 })
             })?
-            .collect()
+            .collect::<rusqlite::Result<_>>()
+            .map_err(Into::into)
         })
     }
 
@@ -163,7 +166,8 @@ impl Outbox {
                      failed_attempts = 0,
                      updated_ms = excluded.updated_ms",
                 params![plugin, sql(seq), sql(now_unix_ms())],
-            )
+            )?;
+            Ok(())
         });
     }
 
@@ -179,9 +183,9 @@ impl Outbox {
                      updated_ms = ?3",
                 params![plugin, sql(seq), sql(now_unix_ms())],
             )?;
-            tx.query_row("SELECT failed_attempts FROM plugin_cursors WHERE plugin = ?1", [plugin], |r| {
+            Ok(tx.query_row("SELECT failed_attempts FROM plugin_cursors WHERE plugin = ?1", [plugin], |r| {
                 r.get::<_, i64>(0)
-            })
+            })?)
         });
         attempts.map_or(1, |n| n.max(1) as u32)
     }

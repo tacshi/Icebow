@@ -625,7 +625,8 @@ async fn ops_pulse_schedules_scoped_quotas_openers_mcp_camel_case_and_toctou_sta
             tx.execute(
                 "UPDATE plugin_schedules SET next_run_ms = 1 WHERE plugin = 'ops-pulse' AND schedule_id = 'heartbeat'",
                 [],
-            )
+            )?;
+            Ok(())
         })
         .unwrap();
     mgr.tick_due_schedules_once().await;

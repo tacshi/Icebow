@@ -144,7 +144,7 @@ fn query_reviewed_shas(db: &Transaction<'_>, repo: &str) -> Result<HashMap<u64, 
 
 pub(crate) fn link_item(store: &mut Store, session: &SessionId, link: &GitHubLink) -> Result<Event> {
     let id = row(session)?;
-    store.write_tx(|tx| {
+    store.write(|tx| {
         upsert_link(tx, id, link)?;
         changed(tx, id)
     })
@@ -157,7 +157,7 @@ pub(crate) fn unlink_item(
     number: u64,
 ) -> Result<Option<Event>> {
     let id = row(session)?;
-    store.write_tx(|tx| {
+    store.write(|tx| {
         if delete_link(tx, id, kind, number)? == 0 {
             return Ok(None);
         }
@@ -173,7 +173,7 @@ pub(crate) fn update_link_state(
     state: &str,
     head_sha: Option<&str>,
 ) -> Result<(Vec<SessionId>, Vec<Event>)> {
-    store.write_tx(|tx| {
+    store.write(|tx| {
         let ids = query_link_session_ids(tx, repo, kind, number)?;
         if ids.is_empty() {
             return Ok((Vec::new(), Vec::new()));
@@ -186,16 +186,16 @@ pub(crate) fn update_link_state(
 
 pub(crate) fn all_pull_links_merged(store: &Store, session: &SessionId) -> bool {
     let Ok(id) = row(session) else { return false };
-    store.read_tx(|db| Ok(count_pull_links(db, id))).unwrap_or(false)
+    store.read(|db| Ok(count_pull_links(db, id))).unwrap_or(false)
 }
 
 pub(crate) fn open_pull_links(store: &Store, session: &SessionId) -> Vec<(String, u64)> {
     let Ok(id) = row(session) else { return Vec::new() };
-    store.read_tx(|db| Ok(read_open_pulls(db, id))).unwrap_or_default()
+    store.read(|db| Ok(read_open_pulls(db, id))).unwrap_or_default()
 }
 
 pub(crate) fn linked_sessions_map(store: &Store, repo: &str, kind: GitHubKind) -> Result<HashMap<u64, Vec<SessionId>>> {
-    store.read_tx(|db| read_linked_map(db, repo, kind))
+    store.read(|db| read_linked_map(db, repo, kind))
 }
 
 pub(crate) fn record_pr_review(
@@ -206,16 +206,16 @@ pub(crate) fn record_pr_review(
     session: Option<&SessionId>,
 ) -> Result<()> {
     let sid = session.and_then(|s| row(s).ok()).unwrap_or(0);
-    store.write_tx(|tx| upsert_pr_review(tx, repo, number, head_sha, sid))
+    store.write(|tx| upsert_pr_review(tx, repo, number, head_sha, sid))
 }
 
 pub(crate) fn reviewed_shas(store: &Store, repo: &str) -> Result<HashMap<u64, String>> {
-    store.read_tx(|db| query_reviewed_shas(db, repo))
+    store.read(|db| query_reviewed_shas(db, repo))
 }
 
 pub(crate) fn pr_watch_json<T: DeserializeOwned>(store: &Store, session: &SessionId) -> Result<Option<T>> {
     let id = row(session)?;
-    store.read_tx(|db| {
+    store.read(|db| {
         let kept: Option<Option<String>> =
             db.query_row("SELECT pr_watch FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         Ok(parse_pr_watch(kept.flatten()))
@@ -229,7 +229,7 @@ pub(crate) fn save_pr_watch_json(
     alert: Option<Failed<'_>>,
 ) -> Result<Event> {
     let id = row(session)?;
-    store.write_tx(|tx| {
+    store.write(|tx| {
         tx.execute("UPDATE sessions SET pr_watch = ?2 WHERE id = ?1", params![id, kept])?;
         if let Some(alert) = alert {
             write_pr_alert(tx, id, alert)?;
@@ -239,7 +239,7 @@ pub(crate) fn save_pr_watch_json(
 }
 
 pub(crate) fn active_pr_watches_json<T: DeserializeOwned>(store: &Store) -> Result<Vec<(SessionId, T)>> {
-    store.read_tx(|db| {
+    store.read(|db| {
         let mut stmt = db.prepare("SELECT id, pr_watch FROM sessions WHERE pr_watch IS NOT NULL AND archived = 0")?;
         let rows = stmt.query_map([], |r| Ok((session_id(r.get::<_, i64>(0)?), parse_pr_watch(r.get(1)?))))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|(s, r)| Some((s, r?))).collect())
