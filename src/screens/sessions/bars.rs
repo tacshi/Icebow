@@ -200,7 +200,7 @@ impl Bars {
             move || quota_button_spoken(&quota_entries(desk)),
             move || quota.set(true),
         )
-        .shown_when(move || quota_entries(desk).iter().any(|entry| entry.quota.is_some()))
+        .shown_when(move || !quota_entries(desk).is_empty())
     }
 
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {

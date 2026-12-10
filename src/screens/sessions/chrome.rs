@@ -208,7 +208,8 @@ pub(super) fn updates_of(settings: &HostSettings) -> Updates {
 pub(super) fn show_in_quota_strip(agent: &alton_proto::AgentOffer) -> bool {
     agent.found
         && !agent.disabled
-        && (agent.signed_in == Some(true) || (agent.signed_in != Some(false) && agent.quota.is_some()))
+        && agent.signed_in != Some(false)
+        && (agent.quota.is_some() || (agent.signed_in == Some(true) && agent.quota_supported))
 }
 
 pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {

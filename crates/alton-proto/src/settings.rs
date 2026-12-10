@@ -292,6 +292,9 @@ pub struct AgentOffer {
     /// Current quota windows, reset timers, and reset tickets for this agent, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<AgentQuota>,
+    /// Whether this agent supports live quota readings from Alton (even if a fetch failed or is pending).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_supported: bool,
     /// Whether the person turned this agent off in Alton.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,

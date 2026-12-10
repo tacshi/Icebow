@@ -54,17 +54,24 @@ pub(crate) enum QuotaOutcome {
     Available(AgentQuota),
     /// The agent explicitly reported that no account is signed in.
     SignedOut,
-    /// Quota is unsupported, or the live check failed transiently.
+    /// The agent or its active account explicitly does not expose live quota readings.
+    Unsupported,
+    /// Quota is supported, but the live check failed transiently.
     Unavailable,
+}
+
+/// Whether Alton supports live quota polling for the built-in agent `id`.
+pub(crate) fn supports(id: &str) -> bool {
+    matches!(id, CODEX | CLAUDE | AGY)
 }
 
 /// Asks an agent for its current quota snapshot when supported.
 pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool) -> QuotaOutcome {
     match id {
         CODEX => codex(server, prefer_global).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
-        CLAUDE => claude(server, prefer_global).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        CLAUDE => claude(server, prefer_global).await,
         AGY => antigravity(server).await,
-        _ => QuotaOutcome::Unavailable,
+        _ => QuotaOutcome::Unsupported,
     }
 }
 
@@ -462,15 +469,15 @@ enum ClaudeCliOutcome {
 /// Queries Claude Code's quota via its own CLI stdio `get_usage` control request (so Claude itself
 /// handles Keychain access and OAuth token refresh), ordering global `claude` vs `claude-agent-acp --cli`
 /// according to `prefer_global`, and falling back to `/api/oauth/usage` only if neither supports `get_usage`.
-async fn claude(server: &[String], prefer_global: bool) -> Option<AgentQuota> {
+async fn claude(server: &[String], prefer_global: bool) -> QuotaOutcome {
     for candidate in claude_cli_candidates(server, prefer_global) {
         match claude_cli_quota(&candidate).await {
-            ClaudeCliOutcome::Available(quota) => return Some(quota),
-            ClaudeCliOutcome::Unavailable => return None,
+            ClaudeCliOutcome::Available(quota) => return QuotaOutcome::Available(quota),
+            ClaudeCliOutcome::Unavailable => return QuotaOutcome::Unsupported,
             ClaudeCliOutcome::Failed => {}
         }
     }
-    claude_oauth_fallback().await
+    claude_oauth_fallback().await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available)
 }
 
 fn has_managed_claude_mcp() -> bool {
@@ -1105,6 +1112,16 @@ pub(crate) fn parse_antigravity_cli_usage(text: &str, now_ms: u64) -> Option<Age
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supports_only_agents_with_live_quota_polling() {
+        assert!(supports(CODEX));
+        assert!(supports(CLAUDE));
+        assert!(supports(AGY));
+        assert!(!supports("opencode"));
+        assert!(!supports("gemini"));
+        assert!(!supports("copilot"));
+    }
 
     #[test]
     fn http_client_builds_with_preconfigured_rustls_ring() {
