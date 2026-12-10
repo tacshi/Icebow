@@ -1,12 +1,12 @@
 //! MCP JSON schema declarations and environment-based filtering for Alton's built-in tools.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::{
-    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONFIGURE_ROLE, DISABLED_TOOLS_ENV, DRAW,
-    GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_ROLE_CONFIGS, LIST_ROLES, LIST_TERMINALS, MESSAGE, PREVIEW_ACT,
-    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_ROLE_RESULT, READ_TERMINAL, RELEASE, REMOTE_JOB,
-    RUN_ON_COMPUTER, START, START_DEV_SERVER, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
+    plugin_mcp, ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONFIGURE_ROLE, DISABLED_TOOLS_ENV,
+    DRAW, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_ROLES, LIST_ROLE_CONFIGS, LIST_TERMINALS, MESSAGE,
+    PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_ROLE_RESULT, READ_TERMINAL, RELEASE, REMOTE_JOB,
+    RUN_ON_COMPUTER, START, START_DEV_SERVER, STOP_DEV_SERVER, WAIT, WATCH_PR,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -421,6 +421,10 @@ pub(super) fn tools() -> Value {
                 "properties": {
                     "computer": computer,
                     "command": { "type": "string", "description": "Shell command to run." },
+                    "summary": {
+                        "type": "string",
+                        "description": "Short 2-6 word label shown in the activity timeline (e.g. \"Inspect host logs\", \"Run Windows tests\")."
+                    },
                     "folder": {
                         "type": "string",
                         "description": "Remote path (with `sync: true`, reuses a warm worktree if it's a git repo)."

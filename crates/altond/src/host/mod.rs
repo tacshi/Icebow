@@ -28,7 +28,7 @@ use std::{
 
 use alton_proto::{
     Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
-    SessionSummary, Shell, Simulator,
+    SessionSummary, Shell, Simulator, StepDetail,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -996,6 +996,14 @@ impl Host {
 
     pub(crate) fn step(&self, session: &SessionId, text: &str) {
         self.sessions.step(session, text);
+    }
+
+    pub(crate) fn step_detail(&self, session: &SessionId, text: &str, detail: Option<StepDetail>, update: bool) {
+        self.sessions.step_detail(session, text, detail, update);
+    }
+
+    pub(crate) fn set_job_busy(&self, session: &SessionId, text: Option<String>) {
+        self.sessions.set_job_busy(session, text);
     }
 
     pub(crate) fn record_spawned(&self, session: &SessionId, item: alton_proto::Item) {

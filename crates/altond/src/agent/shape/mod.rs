@@ -14,6 +14,7 @@ use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, Todo, TodoSta
 use serde_json::{Value, json};
 
 pub(super) use self::calls::call_title;
+pub(crate) use self::calls::cap_step_output;
 use self::calls::{Call, EmittedStep};
 pub(crate) use self::requests::ALLOW_WHILE_PLANNING;
 #[cfg(test)]

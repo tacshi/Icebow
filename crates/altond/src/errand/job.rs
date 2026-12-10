@@ -11,7 +11,7 @@ use std::{
 use alton_client::{Client, Link, Update};
 use alton_proto::{
     Call, Choice, ChoiceKind, ErrandState, Event, HostId, JobId, JobShell, JobState, JobStatus, JobSync, RemoteJob,
-    Request, SessionId, SessionState, THIS_COMPUTER,
+    Request, SessionId, SessionState, StepDetail, StepStatus, THIS_COMPUTER,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::{
@@ -20,23 +20,150 @@ use tokio::sync::{
     mpsc, watch,
 };
 
-use super::{ALWAYS, LONGEST, NO, Place, REACH, USUAL, YES, brief, door_of, over};
+use super::{ALWAYS, LONGEST, NO, Place, REACH, USUAL, YES, door_of, over};
 use crate::{
+    agent::cap_step_output,
     files::bundle,
     host::{Change, Host},
 };
 
 const POLL_WAIT: u64 = 30;
+const SUMMARY_MAX_CHARS: usize = 96;
+const COMMAND_LABEL_MAX_CHARS: usize = 68;
 
 #[derive(Debug, Clone)]
 pub(crate) struct AskedJob {
     pub computer: String,
     pub command: String,
+    pub summary: Option<String>,
     pub folder: Option<String>,
     pub shell: JobShell,
     pub sync: bool,
     pub artifacts: Vec<String>,
     pub timeout_secs: u64,
+}
+
+fn compact_text(raw: &str, max_chars: usize) -> String {
+    let one = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = one.trim().trim_end_matches('.');
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let cut: String = trimmed.chars().take(max_chars).collect();
+    let kept = cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept);
+    format!("{}\u{2026}", kept.trim_end_matches([',', ';', ':', '.', '|']))
+}
+
+fn script_interpreter(command: &str, shell: JobShell) -> &'static str {
+    let lower = command.to_ascii_lowercase();
+    if lower.contains("python3")
+        || lower.contains("python ")
+        || lower.contains("python\t")
+        || lower.contains("python\n")
+        || lower.ends_with("python")
+        || lower.contains("python -")
+        || lower.contains("import ")
+    {
+        return "Python";
+    }
+    if lower.contains("node ") || lower.contains("node -") || lower.contains("| node") {
+        return "Node";
+    }
+    if lower.contains("ruby ") || lower.contains("| ruby") {
+        return "Ruby";
+    }
+    if lower.contains("pwsh")
+        || lower.contains("powershell")
+        || command.trim_start().starts_with("@'")
+        || command.trim_start().starts_with("@\"")
+    {
+        return "PowerShell";
+    }
+    match shell {
+        JobShell::Powershell => "PowerShell",
+        JobShell::Cmd => "batch",
+        JobShell::Sh => "shell",
+        JobShell::Default => "shell",
+    }
+}
+
+fn is_inline_script(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.starts_with("@'") || trimmed.starts_with("@\"") || trimmed.contains("\n@'") || trimmed.contains("\n@\"")
+    {
+        return true;
+    }
+    if trimmed.contains("<<'") || trimmed.contains("<<\"") || trimmed.contains("<<EOF") || trimmed.contains("<<-") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains('\n')
+        && (lower.contains("python -c")
+            || lower.contains("python3 -c")
+            || lower.contains("node -e")
+            || lower.starts_with("import ")
+            || lower.starts_with("from "))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_header_echo(segment: &str) -> bool {
+    let lower = segment.trim_start().to_ascii_lowercase();
+    lower.starts_with("write-output ") || lower.starts_with("echo ") || lower.starts_with("printf ")
+}
+
+fn first_meaningful_segment(command: &str) -> (&str, bool) {
+    let mut non_comment_lines = command.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let Some(first_line) = non_comment_lines.next() else {
+        return ("", false);
+    };
+    let has_more_lines = non_comment_lines.next().is_some();
+    let parts: Vec<&str> = first_line
+        .split([';'])
+        .flat_map(|p| p.split("&&"))
+        .flat_map(|p| p.split("||"))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return (first_line, has_more_lines);
+    }
+    let chosen_idx = parts.iter().position(|p| !is_header_echo(p)).unwrap_or(0);
+    let chosen = parts[chosen_idx];
+    let has_more = has_more_lines || chosen_idx + 1 < parts.len();
+    if chosen.chars().count() > COMMAND_LABEL_MAX_CHARS
+        && let Some((head, _)) = chosen.split_once(" | ")
+        && !head.trim().is_empty()
+    {
+        return (head.trim(), true);
+    }
+    (chosen, has_more)
+}
+
+pub(crate) fn job_label(asked: &AskedJob) -> String {
+    if let Some(summary) = asked.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return compact_text(summary, SUMMARY_MAX_CHARS);
+    }
+    summarize_command(&asked.command, asked.shell)
+}
+
+pub(crate) fn summarize_command(command: &str, shell: JobShell) -> String {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return "Run command".to_owned();
+    }
+    if is_inline_script(trimmed) {
+        return format!("Run {} script", script_interpreter(trimmed, shell));
+    }
+    let (segment, has_more) = first_meaningful_segment(trimmed);
+    if segment.is_empty() {
+        return "Run command".to_owned();
+    }
+    let prefix = format!("Run {segment}");
+    let compact = compact_text(&prefix, COMMAND_LABEL_MAX_CHARS);
+    if has_more && !compact.ends_with('\u{2026}') { format!("{compact}\u{2026}") } else { compact }
 }
 
 pub(super) struct JobEntry {
@@ -229,7 +356,9 @@ async fn poll_until_done(
     job: &JobId,
     updates: &mut mpsc::UnboundedReceiver<Update>,
     here: &mut broadcast::Receiver<Change>,
+    mut on_tail: impl FnMut(&str, bool),
 ) -> Result<JobStatus> {
+    let mut last_tail = String::new();
     loop {
         if entry.is_cancelled() {
             deliver_stop_job(there, job).await;
@@ -281,6 +410,10 @@ async fn poll_until_done(
         if matches!(status.state, JobState::Done | JobState::Failed | JobState::Stopped) {
             return Ok(status);
         }
+        if !status.tail.trim().is_empty() && status.tail != last_tail {
+            last_tail.clone_from(&status.tail);
+            on_tail(&status.tail, status.cut);
+        }
     }
 }
 
@@ -318,9 +451,27 @@ async fn fetch_job_files(
 }
 
 pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, computer: String, asked: AskedJob) {
-    let failed = |why: anyhow::Error| {
+    let job_errand_id = entry.now.borrow().id.clone();
+    let step_id = format!("job-{job_errand_id}");
+    let label = job_label(&asked);
+    let make_detail = |status: StepStatus, output: Option<String>, cut: bool, exit_code: Option<i32>| StepDetail {
+        id: step_id.clone(),
+        status,
+        computer: Some(computer.clone()),
+        command: Some(asked.command.clone()),
+        cwd: asked.folder.clone(),
+        output,
+        cut,
+        exit_code,
+        file: None,
+    };
+    let mut step_emitted = false;
+    let fail = |why: anyhow::Error, emitted: bool| {
         let why = format!("{why:#}");
-        host.step(&entry.session, &brief(&why));
+        let (capped, was_cut) = cap_step_output(&why);
+        let detail = make_detail(StepStatus::Failed, (!capped.is_empty()).then_some(capped), was_cut, None);
+        host.step_detail(&entry.session, &label, Some(detail), emitted);
+        host.set_job_busy(&entry.session, None);
         entry.stands(ErrandState::Failed, why);
     };
 
@@ -331,7 +482,7 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
 
     let mut here = host.listen();
     if entry.is_cancelled() {
-        return failed(anyhow!("The job was stopped."));
+        return fail(anyhow!("The job was stopped."), step_emitted);
     }
     if host.was_stopped(&entry.session) {
         return entry.stands(
@@ -341,6 +492,7 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     }
 
     entry.stands(ErrandState::Reaching, format!("Reaching {computer}."));
+    host.set_job_busy(&entry.session, Some(format!("Connecting to {computer}\u{2026}")));
     let door = door_for(&host, &place);
     let (heard, mut updates) = mpsc::unbounded_channel();
     let there = Client::connect(door.clone(), move |update| drop(heard.send(update)));
@@ -350,15 +502,15 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         res = connect_and_check(&computer, &mut updates) => res,
     };
     if let Err(why) = connect_outcome {
-        return failed(why);
+        return fail(why, step_emitted);
     }
     if entry.is_cancelled() || host.was_stopped(&entry.session) {
-        return failed(anyhow!("The job was stopped."));
+        return fail(anyhow!("The job was stopped."), step_emitted);
     }
 
-    let job_errand_id = entry.now.borrow().id.clone();
     let sync = if asked.sync {
         entry.stands(ErrandState::Working, format!("Syncing repository to {computer}."));
+        host.set_job_busy(&entry.session, Some(format!("Syncing repository to {computer}\u{2026}")));
         let sync_outcome = tokio::select! {
             biased;
             () = entry.cancel.notified() => Err(anyhow!("The job was stopped.")),
@@ -366,18 +518,20 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         };
         match sync_outcome {
             Ok(sync) => sync,
-            Err(why) => return failed(why),
+            Err(why) => return fail(why, step_emitted),
         }
     } else {
         JobSync::None
     };
 
     if entry.is_cancelled() || host.was_stopped(&entry.session) {
-        return failed(anyhow!("The job was stopped."));
+        return fail(anyhow!("The job was stopped."), step_emitted);
     }
 
-    host.step(&entry.session, &format!("Running on {computer}: {}", brief(&asked.command)));
-    entry.stands(ErrandState::Working, format!("Running on {computer}: {}", brief(&asked.command)));
+    host.step_detail(&entry.session, &label, Some(make_detail(StepStatus::Running, None, false, None)), false);
+    step_emitted = true;
+    host.set_job_busy(&entry.session, None);
+    entry.stands(ErrandState::Working, format!("Running on {computer}: {label}"));
 
     let start_call = Call::StartJob {
         command: asked.command.clone(),
@@ -389,32 +543,40 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         timeout_secs: asked.timeout_secs,
     };
     if !there.ask(start_call) {
-        return failed(anyhow!("The connection to {computer} went."));
+        return fail(anyhow!("The connection to {computer} went."), step_emitted);
     }
 
     let remote_job = match wait_started(&computer, &mut updates).await {
         Ok(id) => id,
-        Err(why) => return failed(why),
+        Err(why) => return fail(why, step_emitted),
     };
     entry.now.send_modify(|r| r.job = Some(remote_job.clone()));
     if entry.is_cancelled() || host.was_stopped(&entry.session) {
         deliver_stop_job(&there, &remote_job).await;
-        return failed(anyhow!("The job was stopped."));
+        return fail(anyhow!("The job was stopped."), step_emitted);
     }
 
-    let status = match poll_until_done(&host, &entry, &computer, &there, &remote_job, &mut updates, &mut here).await {
-        Ok(status) => status,
-        Err(why) => return failed(why),
-    };
+    let status =
+        match poll_until_done(&host, &entry, &computer, &there, &remote_job, &mut updates, &mut here, |tail, cut| {
+            let (capped, was_cut) = cap_step_output(tail);
+            if !capped.is_empty() {
+                let detail = make_detail(StepStatus::Running, Some(capped), cut || was_cut, None);
+                host.step_detail(&entry.session, &label, Some(detail), true);
+            }
+        })
+        .await
+        {
+            Ok(status) => status,
+            Err(why) => return fail(why, step_emitted),
+        };
 
-    let files = if !status.files.is_empty() {
+    let need_fetch = !status.files.is_empty() && (!asked.artifacts.is_empty() || status.cut);
+    let mut fetch_error: Option<String> = None;
+    let files = if need_fetch {
         match fetch_job_files(&host, &entry.session, &computer, &there, &remote_job, &mut updates).await {
             Ok(files) => files,
             Err(why) => {
-                host.step(
-                    &entry.session,
-                    &format!("Job finished on {computer}, but files could not be fetched: {why}"),
-                );
+                fetch_error = Some(format!("Files could not be fetched from {computer}: {why}"));
                 Vec::new()
             }
         }
@@ -422,22 +584,68 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         Vec::new()
     };
 
-    if !files.is_empty() {
-        let what = if files.len() == 1 { "a file".to_owned() } else { format!("{} files", files.len()) };
+    let requested_log = asked.artifacts.iter().any(|pat| pat.contains("output.log"));
+    let user_artifacts: Vec<String> = if asked.artifacts.is_empty() {
+        Vec::new()
+    } else {
+        files
+            .iter()
+            .filter_map(|path| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .filter(|name| requested_log || name != "output.log")
+            .collect()
+    };
+
+    let (final_state, step_status, says) = match status.state {
+        JobState::Done => {
+            let code = status.exit_code.unwrap_or(0);
+            let step_status = if code == 0 { StepStatus::Done } else { StepStatus::Failed };
+            (ErrandState::Done, step_status, format!("Finished on {computer} with exit code {code}."))
+        }
+        JobState::Stopped => (ErrandState::Failed, StepStatus::Failed, format!("Stopped on {computer}.")),
+        _ => (
+            ErrandState::Failed,
+            StepStatus::Failed,
+            status
+                .error
+                .clone()
+                .unwrap_or_else(|| format!("Failed on {computer} with exit code {:?}.", status.exit_code)),
+        ),
+    };
+
+    let (mut output, mut was_cut) = if status.tail.trim().is_empty() {
+        (None, false)
+    } else {
+        let (capped, cut) = cap_step_output(&status.tail);
+        ((!capped.is_empty()).then_some(capped), cut)
+    };
+    if output.is_none() && step_status == StepStatus::Failed {
+        let fallback = status.error.as_deref().unwrap_or(&says);
+        let (capped, cut) = cap_step_output(fallback);
+        output = (!capped.is_empty()).then_some(capped);
+        was_cut |= cut;
+    }
+    if let Some(err) = fetch_error {
+        match &mut output {
+            Some(existing) => {
+                existing.push_str("\n\n");
+                existing.push_str(&err);
+            }
+            None => output = Some(err),
+        }
+    }
+
+    let detail = make_detail(step_status, output, status.cut || was_cut, status.exit_code);
+    host.step_detail(&entry.session, &label, Some(detail), true);
+
+    if !user_artifacts.is_empty() {
+        let what = if user_artifacts.len() == 1 {
+            user_artifacts[0].clone()
+        } else {
+            format!("{} files", user_artifacts.len())
+        };
         host.step(&entry.session, &format!("Brought {what} back from {computer}"));
     }
 
-    let (final_state, says) = match status.state {
-        JobState::Done => {
-            (ErrandState::Done, format!("Finished on {computer} with exit code {}.", status.exit_code.unwrap_or(0)))
-        }
-        JobState::Stopped => (ErrandState::Failed, format!("Stopped on {computer}.")),
-        _ => (
-            ErrandState::Failed,
-            status.error.unwrap_or_else(|| format!("Failed on {computer} with exit code {:?}.", status.exit_code)),
-        ),
-    };
-    host.step(&entry.session, &says);
     entry.now.send_modify(|r| {
         r.state = final_state;
         r.exit_code = status.exit_code;
@@ -454,4 +662,50 @@ pub(super) async fn wait_for(entry: Arc<JobEntry>, wait: u64) -> RemoteJob {
     let done = now.wait_for(|job| over(job.state));
     drop(tokio::time::timeout(wait, done).await);
     entry.now.borrow().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(command: &str, summary: Option<&str>, shell: JobShell) -> AskedJob {
+        AskedJob {
+            computer: "ROCKYPC".into(),
+            command: command.into(),
+            summary: summary.map(str::to_owned),
+            folder: None,
+            shell,
+            sync: false,
+            artifacts: Vec::new(),
+            timeout_secs: 60,
+        }
+    }
+
+    #[test]
+    fn job_label_prefers_explicit_summary_and_cleans_whitespace() {
+        let req = asked("Get-ChildItem ...", Some("  Inspect host logs.  "), JobShell::Powershell);
+        assert_eq!(job_label(&req), "Inspect host logs");
+    }
+
+    #[test]
+    fn summarize_command_condenses_inline_scripts_and_chained_commands() {
+        let py_herestring = "@'\nimport sqlite3, os, json\ndb = sqlite3.connect('state.sqlite')\n'@ | python -";
+        assert_eq!(summarize_command(py_herestring, JobShell::Powershell), "Run Python script");
+
+        let bash_heredoc = "python3 - <<'EOF'\nprint('hi')\nEOF";
+        assert_eq!(summarize_command(bash_heredoc, JobShell::Sh), "Run Python script");
+
+        let header_then_cmd = r#"Write-Output "=== host.log ==="; Get-Content "$env:USERPROFILE\.alton\host.log" -Tail 100; python -c "x""#;
+        let label = summarize_command(header_then_cmd, JobShell::Powershell);
+        assert!(label.starts_with("Run Get-Content"), "label: {label}");
+        assert!(label.ends_with('\u{2026}'), "label: {label}");
+        assert!(label.chars().count() <= COMMAND_LABEL_MAX_CHARS + 2, "label: {label}");
+
+        let piped = r#"Get-ChildItem "$env:USERPROFILE\.alton" -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime; Get-Content foo"#;
+        let piped_label = summarize_command(piped, JobShell::Powershell);
+        assert!(piped_label.starts_with("Run Get-ChildItem"), "label: {piped_label}");
+        assert!(!piped_label.contains("Select-Object"), "label: {piped_label}");
+
+        assert_eq!(summarize_command("cargo test -p altond", JobShell::Default), "Run cargo test -p altond");
+    }
 }

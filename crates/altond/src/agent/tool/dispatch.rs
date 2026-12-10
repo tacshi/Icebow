@@ -24,10 +24,17 @@ use super::{
 
 pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
     let (name, given) = (params["name"].as_str().unwrap_or_default(), &params["arguments"]);
-    let _telling = Telling::busy(home, session, name, call_id(&params["_meta"]));
+    let maybe = |key: &str| given[key].as_str().map(str::to_owned).filter(|value| !value.trim().is_empty());
+    let initial_busy = (name == RUN_ON_COMPUTER)
+        .then(|| maybe("computer"))
+        .flatten()
+        .map(|computer| format!("Connecting to {computer}\u{2026}"));
+    let _telling = match initial_busy.as_deref() {
+        Some(text) => Telling::busy_text(home, session, text, call_id(&params["_meta"])),
+        None => Telling::busy(home, session, name, call_id(&params["_meta"])),
+    };
     let text =
         |key: &str| given[key].as_str().map(str::to_owned).ok_or_else(|| format!("{name} needs `{key}`, as text."));
-    let maybe = |key: &str| given[key].as_str().map(str::to_owned).filter(|value| !value.trim().is_empty());
     let wait = given["seconds"].as_u64().unwrap_or(0);
     let errand = |answer: Value| {
         let errand: Errand = serde_json::from_value(answer["errand"].clone()).map_err(|why| why.to_string())?;
@@ -484,10 +491,12 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 _ => Vec::new(),
             };
             let timeout_secs = given["timeout_seconds"].as_u64().unwrap_or(0);
+            let summary = maybe("summary").or_else(|| maybe("toolSummary")).or_else(|| maybe("description"));
             let call = Call::RunOnComputer {
                 session: session.clone(),
                 computer: text("computer")?,
                 command: text("command")?,
+                summary,
                 folder: maybe("folder"),
                 shell,
                 sync,

@@ -729,6 +729,8 @@ pub enum Call {
         computer: String,
         command: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
         #[serde(default)]
         shell: JobShell,
@@ -1140,6 +1142,9 @@ pub struct StepDetail {
     pub id: String,
     #[serde(default, skip_serializing_if = "is_step_done")]
     pub status: StepStatus,
+    /// Paired computer name when this step ran remotely (rendered as an inline host chip).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
     /// Shell command or tool query shown at the top of an expanded step drawer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -1168,7 +1173,11 @@ impl StepDetail {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.id.is_empty() && self.status == StepStatus::Done && !self.is_expandable() && self.file.is_none()
+        self.id.is_empty()
+            && self.status == StepStatus::Done
+            && self.computer.is_none()
+            && !self.is_expandable()
+            && self.file.is_none()
     }
 }
 
@@ -1448,6 +1457,7 @@ mod tests {
             detail: Some(StepDetail {
                 id: "call_1".into(),
                 status: StepStatus::Done,
+                computer: Some("ROCKYPC".into()),
                 command: Some("rg -n state.sqlite src".into()),
                 cwd: Some("~/Alton".into()),
                 output: Some("src/main.rs:1:state.sqlite".into()),
@@ -1717,6 +1727,7 @@ mod tests {
                 session: SessionId("w1".into()),
                 computer: "MacBook Pro".into(),
                 command: "scripts/build-macos.sh release".into(),
+                summary: Some("Build macOS release".into()),
                 folder: None,
                 shell: JobShell::Default,
                 sync: true,

@@ -604,12 +604,12 @@ async fn run_job(
         _ => (String::new(), false),
     };
 
-    // Collect matched artifacts + output.log into out_dir.
+    // Collect matched artifacts (and output.log only when tail output was truncated) into out_dir.
     let files = tokio::task::spawn_blocking({
         let workdir = workdir.clone();
         let out_dir = out_dir.clone();
         let log_path = log_path.clone();
-        move || collect_artifacts(&workdir, &out_dir, &artifacts, &log_path)
+        move || collect_artifacts(&workdir, &out_dir, &artifacts, &log_path, cut)
     })
     .await
     .ok()
@@ -743,7 +743,13 @@ fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
     pi == pat.len()
 }
 
-fn collect_artifacts(workdir: &Path, out_dir: &Path, patterns: &[String], log_path: &Path) -> Result<Vec<HandedFile>> {
+fn collect_artifacts(
+    workdir: &Path,
+    out_dir: &Path,
+    patterns: &[String],
+    log_path: &Path,
+    include_log: bool,
+) -> Result<Vec<HandedFile>> {
     std::fs::create_dir_all(out_dir)?;
     let normalized: Vec<String> = patterns.iter().map(|p| normalize_glob(p)).collect();
     let mut used = HashSet::new();
@@ -761,7 +767,7 @@ fn collect_artifacts(workdir: &Path, out_dir: &Path, patterns: &[String], log_pa
             let _ = std::fs::copy(&src, out_dir.join(dest_name));
         }
     }
-    if std::fs::metadata(log_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+    if include_log && std::fs::metadata(log_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
         let log_name = unique_name("output.log", &mut used);
         let _ = std::fs::copy(log_path, out_dir.join(log_name));
     }
@@ -892,6 +898,7 @@ mod tests {
         assert_eq!(status.exit_code, Some(0));
         assert!(status.tail.contains("build-ok"), "tail: {:?}", status.tail);
         assert!(status.files.iter().any(|f| f.name == "app.txt"));
+        assert!(!status.files.iter().any(|f| f.name == "output.log"), "uncut output should not add output.log");
 
         let (base, served) = jobs.open_files(&id).unwrap();
         assert!(base.starts_with("http://127.0.0.1:"));

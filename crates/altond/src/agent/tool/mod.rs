@@ -286,8 +286,12 @@ struct Telling<'a> {
 
 impl<'a> Telling<'a> {
     fn busy(home: &'a Path, session: &'a SessionId, tool: &str, call: Option<String>) -> Option<Self> {
+        Self::busy_text(home, session, busy(tool)?, call)
+    }
+
+    fn busy_text(home: &'a Path, session: &'a SessionId, text: &str, call: Option<String>) -> Option<Self> {
         let telling = Self { home, session, call };
-        telling.tell(Some(busy(tool)?));
+        telling.tell(Some(text));
         Some(telling)
     }
 

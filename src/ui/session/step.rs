@@ -252,6 +252,48 @@ fn status_dot(status: impl Fn() -> StepStatus + Copy + 'static) -> impl IntoElem
     }))
 }
 
+pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
+    let host = move || -> SharedString {
+        detail()
+            .and_then(|d| d.computer)
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+            .unwrap_or_default()
+            .into()
+    };
+    when(
+        move || !host().is_empty(),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().muted.opacity(0.65))
+                .border_1()
+                .border_color(|| theme().border.opacity(0.75))
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(|| Icon::Computer, 11.5))
+                .child(label(host, Type::Micro).font_weight(STRONG).number_of_lines(1_u32))
+        },
+    )
+}
+
+fn format_command_prompt(detail: &StepDetail) -> Option<String> {
+    let cmd = detail.command.as_deref().map(str::trim).filter(|c| !c.is_empty())?;
+    let host = detail.computer.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let cwd = detail.cwd.as_deref().map(compact_cwd).filter(|c| !c.is_empty());
+    Some(match (host, cwd) {
+        (Some(host), Some(cwd)) => format!("{host} \u{00b7} {cwd} $ {cmd}"),
+        (Some(host), None) => format!("{host} $ {cmd}"),
+        (None, Some(cwd)) => format!("{cwd} $ {cmd}"),
+        (None, None) => format!("$ {cmd}"),
+    })
+}
+
 fn failure_badge(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
     let says = move || -> SharedString {
         let Some(detail) = detail() else { return SharedString::default() };
@@ -363,14 +405,8 @@ pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'stat
     let arrives = motion().entering(motion::line_arrives());
     let has_command = move || detail().and_then(|d| d.command).is_some_and(|c| !c.trim().is_empty());
     let has_output = move || detail().and_then(|d| d.output).is_some_and(|o| !o.trim().is_empty());
-    let prompt = move || -> SharedString {
-        let Some(d) = detail() else { return SharedString::default() };
-        let Some(cmd) = d.command.filter(|c| !c.trim().is_empty()) else { return SharedString::default() };
-        match d.cwd.as_deref().map(compact_cwd).filter(|c| !c.is_empty()) {
-            Some(cwd) => format!("{cwd} $ {cmd}").into(),
-            None => format!("$ {cmd}").into(),
-        }
-    };
+    let prompt =
+        move || -> SharedString { detail().as_ref().and_then(format_command_prompt).unwrap_or_default().into() };
     let copy_target = move || -> SharedString {
         let Some(d) = detail() else { return SharedString::default() };
         if let Some(cmd) = d.command.filter(|c| !c.trim().is_empty()) {
@@ -566,10 +602,16 @@ pub(super) fn step_row(
         when(expandable, move || {
             let spoken = move || {
                 let text = base();
+                let where_on = detail()
+                    .and_then(|d| d.computer)
+                    .map(|c| c.trim().to_owned())
+                    .filter(|c| !c.is_empty())
+                    .map(|c| format!(" on {c}"))
+                    .unwrap_or_default();
                 Some(SharedString::from(if expanded() {
-                    format!("{text}. Hide details")
+                    format!("{text}{where_on}. Hide details")
                 } else {
-                    format!("{text}. Show details")
+                    format!("{text}{where_on}. Show details")
                 }))
             };
             nsh_base::button()
@@ -591,13 +633,16 @@ pub(super) fn step_row(
                 .accessibility_label(spoken)
                 .on_press(on_toggle)
                 .child(status_dot(status))
-                .child(label(base, Type::Step).flex_shrink(1.0).min_w(px(0.0)).style_with(move |s| {
-                    if expanded() {
-                        s.text_color(|| theme().foreground)
-                    } else {
-                        s.text_color(|| theme().muted_foreground)
-                    }
-                }))
+                .child(computer_chip(detail))
+                .child(label(base, Type::Step).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)).style_with(
+                    move |s| {
+                        if expanded() {
+                            s.text_color(|| theme().foreground)
+                        } else {
+                            s.text_color(|| theme().muted_foreground)
+                        }
+                    },
+                ))
                 .child(diff_badges(words))
                 .child(failure_badge(detail))
                 .child(when(
@@ -614,14 +659,10 @@ pub(super) fn step_row(
         .otherwise(move || {
             view()
                 .flex_row()
-                .items_baseline()
+                .items_center()
                 .gap_1p5()
-                .child(
-                    view()
-                        .w(px(DOT_SLOT))
-                        .items_center()
-                        .child(view().size(px(5.0)).mb_0p5().rounded_full().bg(|| theme().border)),
-                )
+                .child(status_dot(status))
+                .child(computer_chip(detail))
                 .child(
                     view()
                         .flex_1()
@@ -722,6 +763,7 @@ mod tests {
         let cmd_detail = StepDetail {
             id: "cmd-1".into(),
             status: StepStatus::Done,
+            computer: None,
             command: Some(r#"rg -n "state\.sqlite" crates/altond/src src"#.into()),
             cwd: Some("~/dev/projects/rust/Alton".into()),
             output: Some("crates/altond/src/host/plugins/mod.rs\n6://! drains post-hooks from state.sqlite".into()),
@@ -795,5 +837,84 @@ mod tests {
         app.wait_for("text:/#L560-630/").unwrap();
         app.press("label:/Open tests.rs #L560-630/").unwrap();
         app.wait_for("text:Opened crates/altond/src/store/tests.rs#L560-L630").unwrap();
+    }
+
+    #[test]
+    fn format_command_prompt_includes_remote_computer_and_compact_cwd() {
+        let local = StepDetail {
+            command: Some("git status".into()),
+            cwd: Some("~/dev/projects/rust/Alton".into()),
+            ..StepDetail::default()
+        };
+        assert_eq!(format_command_prompt(&local).as_deref(), Some("~/\u{2026}/rust/Alton $ git status"));
+
+        let remote_no_cwd = StepDetail {
+            computer: Some("ROCKYPC".into()),
+            command: Some("Get-Content host.log".into()),
+            ..StepDetail::default()
+        };
+        assert_eq!(format_command_prompt(&remote_no_cwd).as_deref(), Some("ROCKYPC $ Get-Content host.log"));
+
+        let remote_with_cwd = StepDetail {
+            computer: Some("ROCKYPC".into()),
+            command: Some("cargo test".into()),
+            cwd: Some("C:\\Users\\rocky\\Alton".into()),
+            ..StepDetail::default()
+        };
+        assert_eq!(
+            format_command_prompt(&remote_with_cwd).as_deref(),
+            Some("ROCKYPC \u{00b7} C:/\u{2026}/rocky/Alton $ cargo test")
+        );
+    }
+
+    #[component]
+    fn RemoteStepBench() -> impl IntoElement {
+        let expanded = signal(false);
+        let remote_detail = stored(StepDetail {
+            id: "job-7".into(),
+            status: StepStatus::Failed,
+            computer: Some("ROCKYPC".into()),
+            command: Some(r#"Get-Content "$env:USERPROFILE\.alton\host.log" -Tail 100"#.into()),
+            cwd: None,
+            output: Some("File not found: host.log".into()),
+            cut: false,
+            exit_code: Some(1),
+            file: None,
+        });
+        let content = move || {
+            view().size_full().p_4().child(step_row(
+                || SharedString::from("Inspect host logs"),
+                move || Some(remote_detail.get()),
+                SharedString::default,
+                move || expanded.get(),
+                move || expanded.update(|open| *open = !*open),
+                move |_| {},
+            ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn remote_step_row_renders_computer_chip_failure_badge_and_host_drawer() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<RemoteStepBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size { width: px(640.0), height: px(320.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:ROCKYPC").unwrap();
+        app.wait_for("text:Inspect host logs").unwrap();
+        app.wait_for("text:exit 1").unwrap();
+        assert_eq!(app.screen().count("text:/File not found/").unwrap(), 0);
+
+        app.press("label:/Inspect host logs on ROCKYPC. Show details/").unwrap();
+        app.wait_for("text:/ROCKYPC \\$ Get-Content/").unwrap();
+        app.wait_for("text:/File not found: host.log/").unwrap();
+
+        app.press("label:/Inspect host logs on ROCKYPC. Hide details/").unwrap();
+        assert_eq!(app.screen().count("text:/File not found/").unwrap(), 0);
     }
 }
