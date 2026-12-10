@@ -18,7 +18,7 @@ use super::{
     },
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
-    step::{DOT_SLOT, diff_badges, split_step_changes, step_drawer, step_key, step_row},
+    step::{DOT_SLOT, computer_chip, diff_badges, split_step_changes, step_drawer, step_key, step_row},
     words,
 };
 use crate::{
@@ -541,10 +541,16 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
     let row = when(expandable, move || {
         let spoken = move || {
             let text = base();
+            let where_on = detail()
+                .and_then(|d| d.computer)
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty())
+                .map(|c| format!(" on {c}"))
+                .unwrap_or_default();
             Some(SharedString::from(if expanded() {
-                format!("{text}. Hide details")
+                format!("{text}{where_on}. Hide details")
             } else {
-                format!("{text}. Show details")
+                format!("{text}{where_on}. Show details")
             }))
         };
         nsh_base::button()
@@ -566,6 +572,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .accessibility_label(spoken)
             .on_press(on_toggle)
             .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
+            .child(computer_chip(detail))
             .child(
                 label(base, Type::Step)
                     .flex_shrink(1.0)
@@ -592,6 +599,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .gap_1p5()
             .py_1()
             .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
+            .child(computer_chip(detail))
             .child(
                 label(base, Type::Step)
                     .flex_shrink(1.0)

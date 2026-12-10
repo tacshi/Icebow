@@ -35,7 +35,7 @@ pub(crate) use guardian::{
     AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict, is_safe_dev_server_command,
 };
 pub(crate) use out::Out;
-pub(crate) use shape::{ALLOW_WHILE_PLANNING, opening};
+pub(crate) use shape::{ALLOW_WHILE_PLANNING, cap_step_output, opening};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS, sync_plugin_tool_policies};

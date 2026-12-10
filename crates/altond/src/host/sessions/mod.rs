@@ -31,7 +31,7 @@ use std::{
 
 use alton_proto::{
     AGENT_AUTO, Base, Branching, Call, Changes, Event, FolderListing, HandedFile, Item, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, Task, active_option_name, is_model_option,
+    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name, is_model_option,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -1667,6 +1667,20 @@ impl Sessions {
 
     pub(super) fn step(&self, session: &SessionId, text: &str) {
         let _ = self.record(session, Item::Step { text: text.to_owned(), moment: false, detail: None }, Some(text));
+    }
+
+    pub(super) fn step_detail(&self, session: &SessionId, text: &str, detail: Option<StepDetail>, update: bool) {
+        let says = (!update).then_some(text);
+        let _ = self.record(session, Item::Step { text: text.to_owned(), moment: false, detail }, says);
+    }
+
+    pub(super) fn set_job_busy(&self, session: &SessionId, text: Option<String>) {
+        self.busy(session, |busy| {
+            busy.tool = text.clone();
+            if text.is_none() {
+                busy.told = None;
+            }
+        });
     }
 
     pub(super) fn record_spawned(&self, session: &SessionId, item: Item) {

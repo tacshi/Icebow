@@ -680,10 +680,21 @@ impl Connection {
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))
             }
-            Call::RunOnComputer { session, computer, command, folder, shell, sync, artifacts, timeout_secs, wait } => {
+            Call::RunOnComputer {
+                session,
+                computer,
+                command,
+                summary,
+                folder,
+                shell,
+                sync,
+                artifacts,
+                timeout_secs,
+                wait,
+            } => {
                 let errands = errands_only()?;
                 host.reject_if_read_only_role(&session, "run_on_computer")?;
-                let asked = AskedJob { computer, command, folder, shell, sync, artifacts, timeout_secs };
+                let asked = AskedJob { computer, command, summary, folder, shell, sync, artifacts, timeout_secs };
                 let job = errands.ask_job(&host, &session, asked)?;
                 Ok(json!({ "remote_job": errands.job_standing(&job, wait, Some(&session)).await? }))
             }

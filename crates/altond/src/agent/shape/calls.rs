@@ -625,6 +625,10 @@ fn strip_ansi(raw: &str) -> String {
     out
 }
 
+pub(crate) fn cap_step_output(raw: &str) -> (String, bool) {
+    cap_output(&strip_ansi(raw))
+}
+
 fn cap_output(text: &str) -> (String, bool) {
     let trimmed = text.trim_end_matches(['\n', '\r', ' ', '\t']);
     if trimmed.len() <= MAX_STEP_OUTPUT {
@@ -974,6 +978,7 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
     let detail = StepDetail {
         id: call.id.clone(),
         status: call.status,
+        computer: None,
         command,
         cwd: call.cwd.clone(),
         output,
