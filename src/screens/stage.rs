@@ -239,12 +239,12 @@ pub(crate) fn controller(desk: Desk) {
     let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     on_key_with("mod+shift+]", first, move |_| {
         if untracked(|| stage.is_open()) {
-            stage.cycle(1);
+            stage.cycle(1, panes());
         }
     });
     on_key_with("mod+shift+[", first, move |_| {
         if untracked(|| stage.is_open()) {
-            stage.cycle(-1);
+            stage.cycle(-1, panes());
         }
     });
     let split_key = if os() == Os::MacOs { "mod+shift+j" } else { "ctrl+shift+`" };
@@ -315,15 +315,16 @@ fn close_button(label_text: Memo<SharedString>, on_close: impl Fn() + 'static) -
     small_icon_button(Icon::Close, move || label_text.get()).on_press(on_close)
 }
 
-/// Compact top surface switcher shown only when `> 1` surface is open and the Stage is not
-/// vertically split.
+/// Compact top surface switcher shown whenever the top pane has `> 1` open surface (including
+/// while vertically split, where the bottom pane owns its own header).
 fn switcher_bar(
     stage: Stage,
     shown: Shown,
+    split_active: impl Fn() -> bool + Copy + 'static,
     can_split: impl Fn() -> bool + Copy + 'static,
     field: LineField,
 ) -> impl IntoElement {
-    let open = move || shown.open_order();
+    let open = move || shown.switcher_tabs(split_active());
     let primary = move || shown.primary();
     let pills = each(
         open,
@@ -338,15 +339,18 @@ fn switcher_bar(
             let title = spec.as_ref().map(|s| s.title).unwrap_or_else(|| computed(move || fallback_title.clone()));
             let switch_to = chosen.clone();
             let close_id = chosen.clone();
+            let tab_test_id = format!("stage-tab-{}", chosen.as_str());
             let close_aria = spec
                 .as_ref()
                 .map(|s| s.close_label)
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
             crate::ui::pressable()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_1()
                 .h(px(HEAD - 8.0))
+                .max_w(px(180.0))
                 .pl_2()
                 .pr_1()
                 .rounded(|| corner(Corner::Small))
@@ -356,19 +360,21 @@ fn switcher_bar(
                 .style_when(move || selected.get(), |s| s.bg(|| theme().muted))
                 .hover(|s| s.text_color(|| theme().foreground))
                 .accessibility_label(move || Some(title.get()))
+                .test_id(&tab_test_id)
                 .on_press(move || stage.focus_surface(switch_to.clone()))
-                .child(icon_of(move || glyph, 12.0))
-                .child(label(move || title.get(), Type::Meta).number_of_lines(1))
+                .child(view().flex_shrink_0().child(icon_of(move || glyph, 12.0)))
+                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0))
                 .child(
                     small_icon_button(Icon::Close, move || close_aria.get())
                         .size(px(18.0))
+                        .flex_shrink_0()
                         .hit_slop(EdgeInsets::all(px(if is_desktop() { 4.0 } else { 13.0 })))
                         .on_press(move || stage.close_surface(&close_id)),
                 )
         },
     );
     let split_btn = when(
-        move || can_split() && stage.splittable_candidate().is_some(),
+        move || !split_active() && can_split() && stage.splittable_candidate().is_some(),
         move || {
             small_icon_button(Icon::Stacked, || "Split below".into()).on_press(move || {
                 if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
@@ -378,6 +384,12 @@ fn switcher_bar(
             })
         },
     );
+    let unsplit_btn = when(split_active, move || {
+        small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(move || {
+            animate_split();
+            stage.unsplit();
+        })
+    });
     let close_active = move || {
         if let Some(id) = untracked(|| stage.primary()) {
             stage.close_surface(&id);
@@ -409,6 +421,7 @@ fn switcher_bar(
         .bg(|| theme().muted.opacity(0.22))
         .border_b(px(1.0))
         .border_color(|| theme().border.opacity(0.6))
+        .test_id("stage-switcher")
         .child(
             scroll()
                 .horizontal()
@@ -418,6 +431,7 @@ fn switcher_bar(
                 .child(view().flex_row().items_center().gap_1().child(pills)),
         )
         .child(split_btn)
+        .child(unsplit_btn)
         .child(when(move || !compact(), move || fill_button(stage)))
         .child(small_icon_button(Icon::Close, close_label).on_press(close_active))
 }
@@ -484,17 +498,17 @@ fn surface_pane(
     };
 
     // Show the pane's header when:
-    // - single surface open (unified bar with Fill + Close), OR
-    // - split active (each split half owns its own compact bar + Unsplit + Close), OR
-    // - multi-tabbed AND this surface provides its own leading/tools (sub-bar below switcher).
+    // - single top surface (unified bar with Fill + Close, plus Unsplit if split), OR
+    // - bottom split pane (owns its own compact bar + Close), OR
+    // - top pane is multi-tabbed AND this surface provides its own leading/tools (sub-bar below switcher).
+    let top_multi_tabbed = move || !is_split_bottom.get() && shown.switcher_tabs(split_active()).len() > 1;
     let show_header = move || {
         if owns_chrome.get() {
             return false;
         }
-        let multi_tabbed = !split_active() && shown.open_order().len() > 1;
-        !multi_tabbed || has_own_bar_parts
+        !top_multi_tabbed() || has_own_bar_parts
     };
-    let show_stage_actions = move || split_active() || shown.open_order().len() <= 1;
+    let show_stage_actions = move || is_split_bottom.get() || !top_multi_tabbed();
 
     let close_aria = spec.close_label;
     let header = {
@@ -508,7 +522,7 @@ fn surface_pane(
             }
         };
         let unsplit = when(
-            move || split_active() && !is_split_bottom.get(),
+            move || split_active() && show_stage_actions() && !is_split_bottom.get(),
             move || {
                 small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(move || {
                     animate_split();
@@ -601,7 +615,7 @@ fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field
         let pres = shown.presentation_of(&id, panes_active, split_active());
         surface.owns_chrome(pres)
     };
-    let show_switcher = move || !split_active() && shown.open_order().len() > 1 && !primary_owns_chrome();
+    let show_switcher = move || shown.switcher_tabs(split_active()).len() > 1 && !primary_owns_chrome();
 
     let split_grip = move || {
         let began = signal(0.0_f32);
@@ -656,7 +670,13 @@ fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field
         .min_h(px(0.0))
         .style_when(primary_owns_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
         .child(when(show_switcher, move || {
-            switcher_bar(stage, shown, move || panes_active && room.get() >= MIN_SPLIT_TOTAL_HEIGHT, field)
+            switcher_bar(
+                stage,
+                shown,
+                split_active,
+                move || panes_active && room.get() >= MIN_SPLIT_TOTAL_HEIGHT,
+                field,
+            )
         }))
         .child(host)
 }
