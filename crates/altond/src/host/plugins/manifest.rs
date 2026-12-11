@@ -241,6 +241,16 @@ impl PluginsState {
         self.plugins.entry(id.to_owned()).or_default()
     }
 
+    pub(super) fn built_in_record_ids(&self) -> Vec<String> {
+        self.plugins.iter().filter(|(_, rec)| rec.source == PluginSource::BuiltIn).map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(super) fn prune_dismissed_builtins(&mut self, is_builtin: impl Fn(&str) -> bool) -> bool {
+        let before = self.dismissed_builtins.len();
+        self.dismissed_builtins.retain(|id| is_builtin(id));
+        self.dismissed_builtins.len() != before
+    }
+
     pub(super) fn is_enabled(&self, id: &str) -> bool {
         self.plugins.get(id).is_none_or(|r| r.enabled)
     }

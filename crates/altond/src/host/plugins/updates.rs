@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{PluginSummary, PluginUpdatePreview};
+use alton_proto::{CanvasScope, PluginSummary, PluginUpdatePreview};
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use reqwest::{StatusCode, header::HeaderMap};
@@ -723,12 +723,60 @@ impl PluginManager {
     }
 
     /// Auto-updates every unmodified installed built-in plugin when the bundled files embedded in
-    /// `altond` change, while leaving locally customized built-ins untouched (flagging them for
-    /// manual reset) and skipping plugins explicitly installed from a non-built-in source.
+    /// `altond` change, retires unmodified built-ins removed from the bundled catalog (preserving
+    /// locally edited copies as custom plugins), and skips plugins explicitly installed from a
+    /// non-built-in source.
     pub(super) fn sync_built_ins(&self) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = st.take_migrated();
         let now = now_unix_ms();
+
+        // 1. Retire built-ins removed from the bundled catalog.
+        let retired_ids: Vec<String> =
+            st.built_in_record_ids().into_iter().filter(|id| !builtin::is_built_in(id)).collect();
+        for id in retired_ids {
+            let dst = self.plugins_root.join(&id);
+            let rec = st.record(&id).cloned();
+            if !dst.exists() {
+                st.forget(&id, false);
+                changed = true;
+                continue;
+            }
+            let unmodified = rec.as_ref().is_some_and(|r| {
+                !r.installed_hash.is_empty() && hash_plugin_dir(&dst).ok().as_deref() == Some(r.installed_hash.as_str())
+            });
+            if unmodified {
+                if let Ok(manifest) = PluginManifest::load(&dst) {
+                    for canvas in &manifest.canvases {
+                        let _ = self.bridge.canvas_close(&CanvasScope::Host, &id, &canvas.id);
+                    }
+                }
+                let _ = self.bridge.remove_plugin_links(&id);
+                self.secrets.forget_plugin(&id);
+                self.outbox.forget(&id);
+                self.triggers.forget(&id);
+                if let Err(why) = std::fs::remove_dir_all(&dst) {
+                    crate::host_log!("could not retire removed built-in plugin `{id}`: {why}");
+                    continue;
+                }
+                let data_dir = self.data_root.join(&id);
+                if data_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&data_dir);
+                }
+                st.forget(&id, false);
+                changed = true;
+                crate::host_log!("retired removed built-in plugin `{id}`");
+            } else {
+                let entry = st.record_mut(&id);
+                entry.source = PluginSource::Custom;
+                entry.update = None;
+                changed = true;
+                crate::host_log!("detached retired built-in plugin `{id}` as custom plugin (local edits preserved)");
+            }
+        }
+        changed |= st.prune_dismissed_builtins(builtin::is_built_in);
+
+        // 2. Sync currently bundled built-ins.
         for id in builtin::all_ids() {
             let dst = self.plugins_root.join(id);
             if !dst.is_dir() || !dst.join(MANIFEST_FILE).is_file() {
@@ -821,15 +869,17 @@ impl PluginManager {
     pub(super) fn resolved_source(&self, slot: &PluginSlot) -> PluginSource {
         let rec_source =
             self.state.lock().unwrap_or_else(|p| p.into_inner()).record(&slot.manifest.id).map(|r| r.source.clone());
-        if matches!(rec_source, Some(PluginSource::BuiltIn)) {
+        let is_bundled = builtin::is_built_in(&slot.manifest.id);
+        if matches!(rec_source, Some(PluginSource::BuiltIn)) && is_bundled {
             return PluginSource::BuiltIn;
         }
         if let Some(manifest_src) = slot.manifest.update.as_ref().and_then(|u| u.to_source()) {
             return manifest_src;
         }
         match rec_source {
+            Some(PluginSource::BuiltIn) => PluginSource::Custom,
             Some(src) => src,
-            None if builtin::is_built_in(&slot.manifest.id) => PluginSource::BuiltIn,
+            None if is_bundled => PluginSource::BuiltIn,
             None => PluginSource::Custom,
         }
     }
