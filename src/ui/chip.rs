@@ -50,7 +50,7 @@ fn place_named(
         move || {
             view()
                 .flex_row()
-                .flex_shrink(1.0)
+                .flex_shrink(2.0)
                 .min_w(px(0.0))
                 .items_center()
                 .gap_1()
@@ -65,7 +65,9 @@ fn place_named(
         .min_w(px(0.0))
         .items_center()
         .gap_1p5()
-        .child(one_line(move || on(computer(), chosen(&names()))).flex_shrink_0().max_w(px(BRANCH_MOST)))
+        .child(
+            one_line(move || on(computer(), chosen(&names()))).flex_shrink(1.0).min_w(px(0.0)).max_w(px(BRANCH_MOST)),
+        )
         .child(checked_out)
 }
 
@@ -220,7 +222,9 @@ pub fn pull_request_chip(
     nsh_base::button()
         .h(px(tokens::small()))
         .flex_row()
-        .flex_shrink_0()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .max_w(px(180.0))
         .items_center()
         .gap_1p5()
         .px_2()

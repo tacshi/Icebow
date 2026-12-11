@@ -782,16 +782,20 @@ fn render_row(
         let repo_name = label(name, Type::Step)
             .font_weight(STRONG)
             .number_of_lines(1)
-            .flex_shrink_0()
-            .min_w(px(88.0))
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
             .max_w(px(164.0));
         let middle = if path.is_empty() {
             view().flex_1().into_element()
         } else {
             path_line(path).flex_1().min_w(px(0.0)).into_element()
         };
-        let host_label =
-            label(computer, Type::Micro).number_of_lines(1).flex_shrink_0().text_color(|| theme().muted_foreground);
+        let host_label = label(computer, Type::Micro)
+            .number_of_lines(1)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .max_w(px(120.0))
+            .text_color(|| theme().muted_foreground);
         let trailing = if !shortcut.is_empty() {
             Some(shortcut_cap(shortcut))
         } else if reserve_repo_shortcut {
@@ -1235,8 +1239,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let footer = view()
             .flex_shrink_0()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_2()
             .px_3p5()
             .py_2()
             .border_t(px(1.0))

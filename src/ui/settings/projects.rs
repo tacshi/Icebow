@@ -92,7 +92,8 @@ where
                 move || folder.with(|folder| folder.project),
                 || label("A project already", Type::Meta).text_color(|| theme().muted_foreground),
             );
-            let opens = view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0));
+            let opens =
+                view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0));
             tile_row(glyph_tile(glyph), move || folder.with(|folder| folder.name.clone()), under, opens)
                 .on_press(move || on_open(Some(path.clone())))
         };
@@ -127,7 +128,7 @@ where
                         format!("Add {}", at().map(|at| named(&at)).unwrap_or_default())
                     })
                 };
-                view().pt_1().child(button(Variant::Primary, Size::Md, says).on_press(move || {
+                view().pt_1().child(button(Variant::Primary, Size::Md, says).max_w(relative(1.0)).on_press(move || {
                     if let Some(at) = at() {
                         on_take(at);
                         on_leave();

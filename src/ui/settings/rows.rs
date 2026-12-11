@@ -16,7 +16,13 @@ use crate::ui::{
 pub(super) fn card<M>(rows: impl IntoChild<M>) -> View {
     let rows = view().child(rows);
     if grouped() {
-        rows.px_4().py_1p5().rounded(|| tokens::corner(Corner::Large)).bg(tokens::grouped_card)
+        rows.w_full()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .px_4()
+            .py_1p5()
+            .rounded(|| tokens::corner(Corner::Large))
+            .bg(tokens::grouped_card)
     } else {
         rows
     }
@@ -148,7 +154,7 @@ pub fn status_note(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReac
                 .flex_shrink_0()
                 .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border }),
         )
-        .child(label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground))
+        .child(label(says, Type::Step).flex_1().min_w(px(0.0)).text_pretty().text_color(|| theme().muted_foreground))
 }
 
 /// A word or two marking a row: the agent new sessions start with, words the person changed,
@@ -229,9 +235,17 @@ pub(super) fn named_row<E>(
     let named = view()
         .flex_1()
         .min_w(px(0.0))
+        .overflow_hidden()
         .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
         .child(under);
-    view().flex_row().items_center().gap_2p5().py_1p5().child(lead).child(named).child(end)
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .py_1p5()
+        .child(lead)
+        .child(named)
+        .child(view().flex_shrink_0().child(end))
 }
 
 pub fn listed<E>(

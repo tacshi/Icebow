@@ -467,7 +467,8 @@ fn parallel_in_flight_non_execute_calls_and_subagents_show_what_is_running() {
 fn active_todos_are_shown_while_quiet_and_update_as_items_finish() {
     let mut turn = Turn::default();
     let steps = |items: &[(&str, &str)]| {
-        let list: Vec<Value> = items.iter().map(|(title, status)| json!({ "title": title, "status": status })).collect();
+        let list: Vec<Value> =
+            items.iter().map(|(title, status)| json!({ "title": title, "status": status })).collect();
         json!({
             "sessionUpdate": "tool_call",
             "toolCallId": "u1",
@@ -1259,4 +1260,89 @@ fn subagent_tool_calls_show_distinct_roles_and_briefs_across_providers() {
 
     // Permission approval title also uses the shaped subagent label.
     assert_eq!(call_title(&agy_start, None).as_deref(), Some("Subagent \u{00b7} Split src/desk/mod.rs"));
+}
+
+#[test]
+fn async_subagents_stay_running_on_receipt_and_fold_manage_subagents_polls_in_place() {
+    let mut turn = Turn::default();
+
+    let spawn = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_async_1",
+        "name": "invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "invoke_subagent",
+        "rawInput": {
+            "TypeName": "research",
+            "Role": "Settings Overflow Auditor",
+            "Prompt": "Audit Settings for mobile overflow."
+        }
+    });
+    let started = turn.shown(&spawn);
+    let Shown::Step { detail: Some(detail), .. } = &started[0] else { panic!("expected subagent step") };
+    assert_eq!(detail.status, StepStatus::Running);
+    let sub = detail.subagent.as_ref().expect("structured StepSubagent");
+    assert_eq!(sub.role, "Settings Overflow Auditor");
+    assert_eq!(sub.kind.as_deref(), Some("research"));
+    assert_eq!(sub.brief.as_deref(), Some("Audit Settings for mobile overflow."));
+
+    // Antigravity async spawn receipt must keep the subagent Running and capture its conversationId.
+    let receipt = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_async_1",
+        "status": "completed",
+        "rawOutput": "Created the following subagent:\n{\n  \"conversationId\": \"conv-auditor-1\"\n}\nThe subagent will send you a message when done."
+    });
+    let after_receipt = turn.shown(&receipt);
+    let Shown::Step { detail: Some(detail), update: true, .. } = &after_receipt[0] else {
+        panic!("expected in-place receipt update")
+    };
+    assert_eq!(detail.status, StepStatus::Running, "async spawn receipt should keep subagent running");
+    assert_eq!(detail.subagent.as_ref().and_then(|s| s.agent_id.as_deref()), Some("conv-auditor-1"));
+
+    // Routine manage_subagents(list) poll suppresses "Check on subagents" and updates live activity.
+    let poll_start = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "poll_1",
+        "name": "manage_subagents",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "manage_subagents",
+        "rawInput": { "Action": "list" }
+    });
+    assert!(new_step_texts(&turn.shown(&poll_start)).is_empty(), "poll should not spam timeline");
+
+    let poll_done = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "poll_1",
+        "status": "completed",
+        "rawOutput": "You have 1 active subagent(s):\n[{\"role\":\"Settings Overflow Auditor\",\"conversationId\":\"conv-auditor-1\",\"state\":\"running\",\"stateDetail\":\"read_file: Analyzed plugins.rs\"}]"
+    });
+    let polled = turn.shown(&poll_done);
+    let Shown::Step { detail: Some(live_detail), update: true, .. } = &polled[0] else {
+        panic!("expected live activity update on tracked subagent: {polled:?}")
+    };
+    assert_eq!(live_detail.id, "sub_async_1");
+    assert_eq!(live_detail.status, StepStatus::Running);
+    assert_eq!(live_detail.subagent.as_ref().and_then(|s| s.activity.as_deref()), Some("Analyzed plugins.rs"));
+
+    // Subsequent poll showing idle completes the tracked subagent in place.
+    let poll_idle = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "poll_2",
+        "name": "manage_subagents",
+        "kind": "other",
+        "status": "completed",
+        "title": "manage_subagents",
+        "rawInput": { "Action": "list" },
+        "rawOutput": "You have 1 active subagent(s):\n[{\"role\":\"Settings Overflow Auditor\",\"conversationId\":\"conv-auditor-1\",\"state\":\"idle\"}]"
+    });
+    let completed = turn.shown(&poll_idle);
+    let Shown::Step { detail: Some(done_detail), update: true, .. } = &completed[0] else {
+        panic!("expected completion update on tracked subagent: {completed:?}")
+    };
+    assert_eq!(done_detail.id, "sub_async_1");
+    assert_eq!(done_detail.status, StepStatus::Done);
+    assert_eq!(done_detail.subagent.as_ref().and_then(|s| s.activity.as_deref()), None);
 }

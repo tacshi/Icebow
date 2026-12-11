@@ -200,7 +200,7 @@ fn switcher(
         .items_center()
         .gap_2()
         .child(reach_dot(here))
-        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1));
+        .child(label(name, Type::Step).flex_1().min_w(px(0.0)).font_weight(STRONG).number_of_lines(1));
     let switch_to = view()
         .flex_row()
         .flex_shrink_0()

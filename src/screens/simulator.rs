@@ -79,7 +79,9 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
     let name =
         move || -> SharedString { simulators.current().map(|simulator| simulator.name).unwrap_or_default().into() };
     let several = move || simulators.running().len() > 1;
-    let plain = move || label(name, kind).number_of_lines(1).flex_shrink(1.0).pointer_events(PointerEvents::None);
+    let plain = move || {
+        label(name, kind).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)).pointer_events(PointerEvents::None)
+    };
     let listed = signal(false);
     let menu = move || {
         let pick = move |key: &str| simulators.choose(SimulatorId(key.to_owned()));
@@ -95,8 +97,13 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
             .hover(|s| s.bg(|| theme().muted))
             .accessibility_label(move || Some(SharedString::from(format!("Simulator: {}", name()))))
             .test_id("simulator-picker")
-            .child(label(name, kind).number_of_lines(1).flex_shrink(1.0))
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
+            .child(label(name, kind).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(|| Icon::ChevronDown, 11.0)),
+            );
         if !is_desktop() {
             let items = move || {
                 let shown = simulators.current().map(|simulator| simulator.id);
@@ -367,22 +374,24 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .child(tool(Icon::Close, "Hide the simulator").on_press(move || stage.close_surface(&SurfaceId::simulator())));
     let title = view()
         .flex_row()
+        .flex_1()
         .items_center()
         .gap_2()
         .min_w(px(0.0))
-        .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 15.0)))
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 15.0)))
         .child(picker(simulators, Type::Step))
         .child(when(
             move || !system_badge().is_empty(),
             move || {
                 view()
+                    .flex_shrink_0()
                     .px_1p5()
                     .py(px(1.0))
                     .rounded_full()
                     .bg(|| theme().card)
                     .border_1()
                     .border_color(|| theme().border)
-                    .child(label(system_badge, Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(label(system_badge, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
             },
         ));
     view()
@@ -394,7 +403,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .h(px(STAGE_HEAD))
         .px_4()
         .child(title)
-        .child(controls)
+        .child(controls.flex_shrink_0())
 }
 
 /// Studio fullscreen presentation (`Presentation::Full`).

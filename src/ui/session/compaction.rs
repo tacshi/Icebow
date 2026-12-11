@@ -59,26 +59,40 @@ pub(super) fn compaction_divider(
 
     let pill_content = view()
         .flex_row()
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
         .items_center()
         .gap_1p5()
-        .child(lead)
-        .child(label(label_text, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1).style_with(move |s| {
-            if is_failed() {
-                s.text_color(|| theme().destructive)
-            } else if is_running() {
-                s.text_color(|| theme().foreground)
-            } else {
-                s.text_color(|| theme().muted_foreground)
-            }
-        }))
+        .child(view().flex_shrink_0().child(lead))
+        .child(
+            label(label_text, Type::Micro)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .style_with(move |s| {
+                    if is_failed() {
+                        s.text_color(|| theme().destructive)
+                    } else if is_running() {
+                        s.text_color(|| theme().foreground)
+                    } else {
+                        s.text_color(|| theme().muted_foreground)
+                    }
+                }),
+        )
         .child(when(has_summary, move || {
             view()
+                .flex_shrink_0()
                 .text_color(|| theme().muted_foreground)
                 .child(icon_of(move || if expanded.get() { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0))
         }));
 
     let center = nsh_base::button()
         .flex_row()
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
+        .max_w(relative(1.0))
+        .overflow_hidden()
         .items_center()
         .px_2p5()
         .py_1()

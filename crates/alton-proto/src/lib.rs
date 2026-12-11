@@ -20,7 +20,7 @@ pub use canvas::{
 };
 pub use control::{
     Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
-    StepStatus, Todo, TodoState,
+    StepStatus, StepSubagent, Todo, TodoState,
 };
 pub use device::{
     Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,

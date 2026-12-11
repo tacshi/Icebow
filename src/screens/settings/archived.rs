@@ -127,6 +127,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             set_interval(LOG_POLL, refresh);
             let controls = view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_1p5()
                 .child(
@@ -160,6 +161,8 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                     drop(open_path(path.to_string_lossy().into_owned()));
                 }));
             let log_view = scroll()
+                .w_full()
+                .min_w(px(0.0))
                 .max_h(px(260.0))
                 .rounded(|| corner(Corner::Medium))
                 .border_1()
@@ -189,7 +192,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                             }
                         },
                         controls,
-                        false,
+                        crate::ui::compact(),
                     ))
                     .child(spaced(log_view)),
             )

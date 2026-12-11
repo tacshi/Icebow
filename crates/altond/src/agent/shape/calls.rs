@@ -1,7 +1,7 @@
 //! Shaping ACP tool calls into concise human-readable steps and expandable step details: file
 //! verbs, line-change counts, diff previews, ANSI-stripped capped output, and exit codes.
 
-use alton_proto::{StepDetail, StepFile, StepStatus};
+use alton_proto::{StepDetail, StepFile, StepStatus, StepSubagent};
 use serde_json::Value;
 
 use super::{STEP, line};
@@ -37,6 +37,9 @@ pub(super) struct Call {
     cwd: Option<String>,
     brief: Option<String>,
     subagent: bool,
+    subagent_meta: Option<StepSubagent>,
+    subagent_poll: bool,
+    async_spawned: bool,
     output: String,
     output_cut: bool,
     exit_code: Option<i32>,
@@ -67,6 +70,72 @@ impl Call {
         }
         self.own = Some(busy.to_owned());
         announced.then(|| self.title.clone())
+    }
+
+    pub(super) fn is_subagent_spawn(&self) -> bool {
+        self.subagent_meta.is_some()
+    }
+
+    pub(super) fn is_subagent_poll(&self) -> bool {
+        self.subagent_poll
+    }
+
+    pub(super) fn raw_output(&self) -> &str {
+        &self.output
+    }
+
+    pub(super) fn update_subagent_live(
+        &mut self,
+        agent_id: Option<&str>,
+        role: Option<&str>,
+        status: StepStatus,
+        activity: Option<String>,
+    ) -> Option<EmittedStep> {
+        let meta = self.subagent_meta.as_mut()?;
+        let id_matches = agent_id.is_some_and(|id| !id.is_empty() && meta.agent_id.as_deref() == Some(id));
+        let role_matches = role.is_some_and(|r| !r.is_empty() && meta.role.eq_ignore_ascii_case(r));
+        if !id_matches && !role_matches {
+            return None;
+        }
+        if meta.agent_id.is_none()
+            && let Some(id) = agent_id.filter(|id| !id.is_empty())
+        {
+            meta.agent_id = Some(id.to_owned());
+        }
+        self.status = status;
+        meta.activity = if status == StepStatus::Running { activity } else { None };
+        if !self.shown {
+            return None;
+        }
+        let text = step(self)?;
+        let detail = call_detail(self);
+        let next = (text.clone(), detail.clone());
+        if self.last_emitted.as_ref() == Some(&next) {
+            return None;
+        }
+        self.last_emitted = Some(next);
+        Some(EmittedStep { text, detail, update: true })
+    }
+
+    pub(super) fn finish_async_subagent(&mut self) -> Option<EmittedStep> {
+        if !self.async_spawned || self.status != StepStatus::Running {
+            return None;
+        }
+        self.status = StepStatus::Done;
+        if let Some(meta) = self.subagent_meta.as_mut() {
+            meta.activity = None;
+        }
+        if !self.shown {
+            return None;
+        }
+        let text = step(self)?;
+        let detail = call_detail(self);
+        let next = (text.clone(), detail.clone());
+        if self.last_emitted.as_ref() == Some(&next) {
+            return None;
+        }
+        self.last_emitted = Some(next);
+        Some(EmittedStep { text, detail, update: true })
     }
 
     /// Marks the plan written by this call as emitted, returning true only the first time.
@@ -185,6 +254,7 @@ impl Call {
         }
         if let Some(sub) = super::subagent::describe(update, &self.name, &self.title) {
             self.subagent = true;
+            self.subagent_poll |= sub.is_poll;
             if let Some(label) = sub.label {
                 self.purpose = Some(label);
             } else if self.purpose.is_none() {
@@ -192,6 +262,31 @@ impl Call {
             }
             if let Some(brief) = sub.brief {
                 self.brief = Some(brief);
+            }
+            if let Some(incoming) = sub.detail {
+                match &mut self.subagent_meta {
+                    Some(existing) => {
+                        if !incoming.role.is_empty() {
+                            existing.role = incoming.role;
+                        }
+                        if incoming.kind.is_some() {
+                            existing.kind = incoming.kind;
+                        }
+                        if incoming.model.is_some() {
+                            existing.model = incoming.model;
+                        }
+                        if incoming.workspace.is_some() {
+                            existing.workspace = incoming.workspace;
+                        }
+                        if incoming.brief.is_some() {
+                            existing.brief = incoming.brief;
+                        }
+                        if incoming.count.is_some() {
+                            existing.count = incoming.count;
+                        }
+                    }
+                    None => self.subagent_meta = Some(incoming),
+                }
             }
         }
         if let Some(read) = call_path(update) {
@@ -236,12 +331,26 @@ impl Call {
             }
             None => {}
         }
+        if self.subagent_meta.is_some()
+            && let Some(agent_id) = super::subagent::parse_spawn_receipt(&self.output)
+        {
+            self.async_spawned = true;
+            if let Some(meta) = self.subagent_meta.as_mut() {
+                meta.agent_id = Some(agent_id);
+            }
+            self.output.clear();
+            self.output_cut = false;
+        }
         match status_str {
             Some("in_progress" | "pending") => self.status = StepStatus::Running,
             Some("failed") => self.status = StepStatus::Failed,
             Some("completed") => {
-                self.status =
-                    if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                if self.async_spawned && self.exit_code.is_none_or(|c| c == 0) {
+                    self.status = StepStatus::Running;
+                } else {
+                    self.status =
+                        if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                }
             }
             _ if terminal_exited => {
                 self.status =
@@ -975,6 +1084,14 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         let (capped, was_cut) = cap_output(&call.output);
         (Some(capped), call.output_cut || was_cut)
     };
+    let subagent = call.subagent_meta.as_ref().map(|meta| {
+        let mut cloned = meta.clone();
+        if let Some(brief) = cloned.brief.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            let (capped, _) = cap_output(brief);
+            cloned.brief = Some(capped);
+        }
+        Box::new(cloned)
+    });
     let detail = StepDetail {
         id: call.id.clone(),
         status: call.status,
@@ -985,8 +1102,15 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         cut,
         exit_code: call.exit_code,
         file: call.file.clone(),
+        subagent,
     };
-    if !detail.is_expandable() && detail.file.is_none() && detail.status == StepStatus::Done {
+    let had_detail = call.last_emitted.as_ref().is_some_and(|(_, prev)| prev.is_some());
+    if !had_detail
+        && !detail.is_expandable()
+        && detail.file.is_none()
+        && detail.subagent.is_none()
+        && detail.status == StepStatus::Done
+    {
         return None;
     }
     Some(detail)
@@ -1032,5 +1156,35 @@ mod tests {
         assert!(capped.starts_with("HEAD_MARKER"));
         assert!(capped.ends_with("TAIL_MARKER"));
         assert!(capped.contains("output truncated"));
+    }
+
+    #[test]
+    fn non_expandable_running_call_keeps_detail_id_on_completion() {
+        let mut call = Call::new("sub_check_1".into(), 0);
+        let start = serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "sub_check_1",
+            "name": "manage_subagents",
+            "kind": "other",
+            "status": "in_progress",
+            "title": "manage_subagents",
+            "rawInput": { "Action": "list" }
+        });
+        let first = call.hear("tool_call", &start, false).expect("in-progress call emits step");
+        assert!(!first.update);
+        let first_detail = first.detail.expect("in-progress call carries Running detail");
+        assert_eq!(first_detail.id, "sub_check_1");
+        assert_eq!(first_detail.status, StepStatus::Running);
+
+        let end = serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "sub_check_1",
+            "status": "completed"
+        });
+        let finished = call.hear("tool_call_update", &end, false).expect("completion updates existing step");
+        assert!(finished.update);
+        let done_detail = finished.detail.expect("completion must keep StepDetail id so client folds in place");
+        assert_eq!(done_detail.id, "sub_check_1");
+        assert_eq!(done_detail.status, StepStatus::Done);
     }
 }

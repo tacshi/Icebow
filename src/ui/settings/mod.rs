@@ -71,8 +71,9 @@ pub fn settings_list(
 ) -> View {
     let last = parts.len().saturating_sub(1);
     let row = move |(at, part): (usize, Part)| {
-        let opens =
-            (!beside).then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0)));
+        let opens = (!beside).then(|| {
+            view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0))
+        });
         let named = view()
             .flex_1()
             .min_w(px(0.0))
@@ -81,7 +82,7 @@ pub fn settings_list(
             .items_center()
             .gap_3()
             .style_when(move || at < last, |s| s.border_b(px(0.5)).border_color(|| theme().border))
-            .child(label(part.name, Type::Body).flex_1().number_of_lines(1))
+            .child(label(part.name, Type::Body).flex_1().min_w(px(0.0)).number_of_lines(1))
             .child(opens);
         nsh_base::button()
             .flex_row()
@@ -106,6 +107,8 @@ const ROW: f32 = 52.0;
 /// A page of the sheet: it scrolls, and the keyboard goes as it does.
 pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
     let inner = view()
+        .w_full()
+        .min_w(px(0.0))
         .pt_2()
         .style_with(|s| {
             let edges = safe_area();
@@ -164,9 +167,15 @@ pub fn settings_frame<B>(
         .flex_row()
         .items_center()
         .gap_2()
-        .child(quiet("Settings"))
-        .child(quiet("/"))
-        .child(label(section.clone(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1));
+        .child(quiet("Settings").flex_shrink_0())
+        .child(quiet("/").flex_shrink_0())
+        .child(
+            label(section.clone(), Type::Body)
+                .flex_1()
+                .min_w(px(0.0))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1),
+        );
     let head = view()
         .flex_row()
         .flex_shrink_0()
@@ -185,7 +194,15 @@ pub fn settings_frame<B>(
         .keyboard_taps(KeyboardTaps::Handled)
         .test_id("settings-body")
         .label(section)
-        .child(view().px(px(sides)).pt_7().pb_8().child(view().w_full().max_w(px(MEASURE)).child(body)));
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .px(px(sides))
+                .pt_7()
+                .pb_8()
+                .child(view().w_full().max_w(px(MEASURE)).child(body)),
+        );
     let (side, across) = if wide {
         (Some(beside(parts, shown, on_show, status, on_status)), None)
     } else {
@@ -297,6 +314,7 @@ fn beside(
             .child(
                 view()
                     .size(px(28.0))
+                    .flex_shrink_0()
                     .rounded(|| tokens::corner(Corner::Small))
                     .bg(|| theme().muted)
                     .items_center()

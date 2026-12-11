@@ -306,7 +306,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     group_of(
         "Proxy",
         view()
-            .child(setting("Outbound proxy", about, mode_control, false))
+            .child(setting("Outbound proxy", about, mode_control, crate::ui::compact()))
             .child(rule())
             .child(status_note(move || status().0, move || SharedString::from(status().1)))
             .child(custom_editor),
@@ -403,7 +403,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
             move |mode| own.set("keep_awake", mode),
         );
         let sleep = view()
-            .child(setting("Keep awake", "Display may still sleep.", sleep_control, false))
+            .child(setting("Keep awake", "Display may still sleep.", sleep_control, crate::ui::compact()))
             .child(rule())
             .child(status_note(awake_now, move || wake_status(keep_awake(), awake_now(), active_sessions())));
         let allow_tunnels = move || own.settings().is_some_and(|settings| settings.allow_tunnels);
@@ -807,7 +807,12 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     view()
         .child(group_of(
             "Theme",
-            setting("Light or dark", "", segmented("Theme", SegmentedStyle::Standard, looks, chosen, choose), false),
+            setting(
+                "Light or dark",
+                "",
+                segmented("Theme", SegmentedStyle::Standard, looks, chosen, choose),
+                crate::ui::compact(),
+            ),
         ))
         .child(presence::can_change_icon().then(|| app_icons(desk)))
         .child(notifications(desk))

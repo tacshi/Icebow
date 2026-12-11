@@ -14,6 +14,7 @@ mod notice;
 mod plugin_card;
 pub(super) mod prose;
 mod step;
+mod subagents;
 mod tile;
 pub(super) mod todos;
 pub(super) mod turn;

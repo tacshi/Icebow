@@ -371,7 +371,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let (there, project, _) = known.get_untracked();
         let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
         let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
-        let path = path_line(there.written(&project.path)).flex_shrink(1.0);
+        let path = path_line(there.written(&project.path)).flex_shrink(1.0).min_w(px(0.0));
         let under = view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path);
         let used = move || {
             let at = known.with(|known| known.2);

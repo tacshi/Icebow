@@ -98,6 +98,7 @@ fn segmented_text_bar(
         let at = keys.clone();
         let items: Vec<_> = ways.iter().map(|(_, _, says)| SegmentedControlItem::new(*says)).collect();
         let control = segmented_control()
+            .max_w(relative(1.0))
             .items(items)
             .selected_index(move || at.iter().position(|key| *key == chosen()).unwrap_or_default() as u32)
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
@@ -112,6 +113,8 @@ fn segmented_text_bar(
             .selected(on)
             .on_press(move || on_choose(key))
             .flex_row()
+            .min_w(px(0.0))
+            .flex_shrink(1.0)
             .when(fill, |t| t.flex_grow(1.0))
             .items_center()
             .justify_center()
@@ -128,13 +131,21 @@ fn segmented_text_bar(
             .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
             .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
-            .child(glyph.map(|glyph| icon(glyph, if compact { 12.5 } else { 14.0 })))
-            .child(label(says, text_step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+            .child(glyph.map(|glyph| view().flex_shrink_0().child(icon(glyph, if compact { 12.5 } else { 14.0 }))))
+            .child(
+                label(says, text_step)
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0)),
+            )
     };
     tabs()
         .orientation(Some(Axis::Horizontal))
         .accessibility_label(name)
         .flex_row()
+        .max_w(relative(1.0))
+        .overflow_hidden()
         .when(!fill, |t| t.self_start())
         .when(fill, |t| t.self_stretch())
         .gap_0p5()
@@ -166,6 +177,8 @@ pub fn scope_pick(
             let items = move || all().into_iter().map(|one| SegmentedControlItem::new(one.name)).collect::<Vec<_>>();
             let index = move || all().iter().position(|one| one.key == chosen()).unwrap_or_default() as u32;
             return segmented_control()
+                .w_full()
+                .max_w(relative(1.0))
                 .items(items)
                 .selected_index(index)
                 .on_change(move |at: &u32| {
@@ -203,7 +216,9 @@ pub fn scope_pick(
                 .child(
                     label(move || one.with(|one| one.name.clone()), Type::Step)
                         .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1),
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
                 )
         };
         tabs()
@@ -351,13 +366,13 @@ pub fn ways(
                     .bg(|| tokens::ink(Ink::Live))
                     .style_when(move || !on.get(), |s| s.opacity(0.0)),
             );
-        let glyph = way.with_untracked(|way| way.glyph).map(|glyph| icon(glyph, 16.0));
-        let name = view()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .child(glyph)
-            .child(label(move || way.with(|way| way.name.clone()), Type::Body).font_weight(FontWeight::MEDIUM));
+        let glyph = way.with_untracked(|way| way.glyph).map(|glyph| view().flex_shrink_0().child(icon(glyph, 16.0)));
+        let name = view().flex_row().items_center().gap_1p5().child(glyph).child(
+            label(move || way.with(|way| way.name.clone()), Type::Body)
+                .flex_1()
+                .min_w(px(0.0))
+                .font_weight(FontWeight::MEDIUM),
+        );
         let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(name).child(when(
             move || way.with(|way| !way.about.is_empty()),
             move || {
@@ -391,6 +406,7 @@ pub fn ways(
             move || {
                 let key = way.with_untracked(|way| way.key.clone());
                 view()
+                    .flex_shrink_0()
                     .pr(px(10.0))
                     .child(row_button(move || way.with(|way| way.act.clone()), false).on_press(move || on_act(&key)))
             },
@@ -466,9 +482,17 @@ pub fn pick(
             .items_center()
             .gap_1()
             .min_h(px(32.0))
+            .max_w(px(190.0))
+            .min_w(px(0.0))
             .text_color(|| theme().muted_foreground)
-            .child(label(says, Type::Body).number_of_lines(1).text_color(|| theme().muted_foreground))
-            .child(icon(Icon::ChevronDown, 14.0));
+            .child(
+                label(says, Type::Body)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)));
         return system_menu(spoken, items, choose, trigger).into_element();
     }
     let trigger = pick_trigger(style, says, spoken, listed, disabled);
@@ -489,6 +513,8 @@ fn pick_trigger(
         let scale = motion::press_scale(false);
         let trigger = nsh_base::button()
             .h(px(Size::Sm.height()))
+            .max_w(px(220.0))
+            .min_w(px(0.0))
             .flex_row()
             .flex_shrink_0()
             .items_center()
@@ -512,7 +538,7 @@ fn pick_trigger(
             .selected(move || listed.get())
             .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
             .accessibility_label(move || Some(spoken()))
-            .child(label(says, Type::Step).number_of_lines(1))
+            .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
             .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
         return if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
     }

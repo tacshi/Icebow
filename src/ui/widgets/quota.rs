@@ -460,6 +460,7 @@ fn ticket_strip(
         .flex_row()
         .items_center()
         .min_h(px(strip_h))
+        .overflow_hidden()
         .rounded(|| tokens::corner(Corner::Small))
         .border_1()
         .transition_all()
@@ -511,11 +512,14 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
             .gap_1p5()
             .child(
                 view()
+                    .flex_shrink_0()
                     .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
                     .child(icon(Icon::Ticket, 13.0)),
             )
             .child(
                 label(count, Type::Micro)
+                    .flex_1()
+                    .min_w(px(0.0))
                     .font_weight(STRONG)
                     .tabular_nums()
                     .number_of_lines(1)
@@ -560,19 +564,25 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
         .gap_1p5()
         .child(
             view()
+                .flex_shrink_0()
                 .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
                 .child(icon(Icon::Ticket, 13.0)),
         )
         .child(
             label(count, Type::Micro)
+                .flex_1()
+                .min_w(px(0.0))
                 .font_weight(STRONG)
                 .tabular_nums()
                 .number_of_lines(1)
                 .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground }),
         )
-        .child(view().flex_1())
         .child(header_expiry.map(|says| {
-            label(says, Type::Micro).tabular_nums().number_of_lines(1).text_color(|| theme().muted_foreground)
+            label(says, Type::Micro)
+                .flex_shrink_0()
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(|| theme().muted_foreground)
         }));
 
     let named_items: Vec<View> = tickets

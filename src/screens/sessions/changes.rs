@@ -666,6 +666,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             );
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_1()
                 .px_2p5()
@@ -760,8 +761,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                         .text_color(|| theme().muted_foreground)
                         .child(icon_of(move || Icon::of_file(&title()), 14.0)),
                 )
-                .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).flex_1().number_of_lines(1))
-                .child(label(stats, Type::Meta).text_color(|| theme().muted_foreground))
+                .child(
+                    label(title, Type::Step).font_weight(FontWeight::MEDIUM).flex_1().min_w(px(0.0)).number_of_lines(1),
+                )
+                .child(label(stats, Type::Meta).flex_shrink_0().text_color(|| theme().muted_foreground))
                 .child(prev)
                 .child(next)
                 .child(mark)

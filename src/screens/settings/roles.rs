@@ -170,6 +170,8 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             )
             .child(
                 label(move || if is_open() { "Hide" } else { "Edit" }, Type::Meta)
+                    .flex_shrink_0()
+                    .number_of_lines(1)
                     .text_color(|| theme().muted_foreground),
             );
 
@@ -424,7 +426,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                         "Minimum diff",
                         "Skip tiny edits so the role only triggers on meaningful changes.",
                         control,
-                        false,
+                        crate::ui::compact(),
                     )
                 },
             );
@@ -451,6 +453,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 sync::save_synced_role(desk, &h, None);
             });
 
+            let narrow = crate::ui::compact();
             view()
                 .gap_3()
                 .pt_2()
@@ -464,26 +467,26 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 .child(model_row)
                 .child(effort_row)
                 .child(unprobed_note)
-                .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control, false))
-                .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control, false))
+                .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control, narrow))
+                .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control, narrow))
                 .child(setting(
                     "After changes",
                     "When a turn of the session changes files: offer a one-tap run, or run it at once.",
                     after_changes,
-                    false,
+                    narrow,
                 ))
                 .child(min_diff)
                 .child(setting(
                     "On a plan",
                     "When the session's agent puts forward a plan, before you approve it.",
                     on_plan,
-                    false,
+                    narrow,
                 ))
                 .child(setting(
                     "On CI fail",
                     "When PR Watch sees a check fail on the session's pull request.",
                     on_ci_fail,
-                    false,
+                    narrow,
                 ))
                 .child(
                     view().gap_1p5().child(label("Default prompt", Type::Meta).font_weight(STRONG)).child(default_ask),
@@ -533,7 +536,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             .auto_capitalize(AutoCapitalize::None)
             .auto_correct(false)
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(px(130.0))
             .h(px(34.0))
             .px_3()
             .rounded(|| corner(Corner::Medium))
@@ -549,7 +552,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             .caret_color(|| color(theme().ring))
             .label("New role label")
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(px(130.0))
             .h(px(34.0))
             .px_3()
             .rounded(|| corner(Corner::Medium))
@@ -561,6 +564,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             .child(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(handle_input)

@@ -197,6 +197,8 @@ fn mcp_text_field(
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
         .label(a11y)
+        .w_full()
+        .min_w_0()
         .h(px(34.0))
         .px_2p5()
         .text_size(px(size))
@@ -571,40 +573,54 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
 
         let row_desc = move || plugin.with(|p| SharedString::from(p.description.clone()));
         let has_row_desc = move || plugin.with(|p| !p.description.is_empty());
+        let narrow = crate::ui::compact();
 
         let header_left = pressable()
             .flex_1()
             .min_w_0()
+            .flex_row()
+            .items_start()
+            .gap_2()
             .py_2p5()
-            .gap_0p5()
             .test_id(&format!("settings-plugin-{id}"))
             .on_press(toggle_open)
             .child(
                 view()
-                    .flex_row()
+                    .w(px(7.0))
+                    .h(px(18.0))
                     .items_center()
-                    .gap_2()
-                    .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
-                    .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                    .child(label(summary, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(view().size(px(7.0)).rounded_full().bg(dot_color)),
             )
-            .child(when(has_row_desc, move || view().pl(px(15.0)).child(note(row_desc))))
-            .child(view().pl(px(15.0)).child(badges));
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_1p5()
+                    .child(label(title, Type::Step).font_weight(STRONG))
+                    .child(label(summary, Type::Micro).text_color(|| theme().muted_foreground)),
+            );
 
         let pid_stage = stored(id.clone());
-        let quick_stage = when(
-            move || plugin.with(|p| p.enabled && !p.canvases.is_empty()),
-            move || {
-                let p_id = pid_stage.get();
-                button(Variant::Soft, Size::Xs, "Open Stage").on_press(move || {
-                    if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
-                        desk.show(&host);
-                        open.set(None);
-                        desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
-                    }
-                })
-            },
-        );
+        let make_quick_stage = move || {
+            when(
+                move || plugin.with(|p| p.enabled && !p.canvases.is_empty()),
+                move || {
+                    let p_id = pid_stage.get();
+                    button(Variant::Soft, Size::Xs, "Open Stage").on_press(move || {
+                        if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
+                            desk.show(&host);
+                            open.set(None);
+                            desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
+                        }
+                    })
+                },
+            )
+        };
 
         let pid_toggle = stored(id.clone());
         let enabled_switch = toggle(
@@ -615,20 +631,32 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             },
         );
 
-        let header = view().flex_row().items_center().justify_between().gap_3().child(header_left).child(
+        let header = view().flex_row().items_center().justify_between().gap_2p5().child(header_left).child(
             view()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .gap_2()
-                .child(quick_stage)
+                .child((!narrow).then(make_quick_stage))
                 .child(
-                    pressable().px_1p5().py_1().on_press(toggle_open).child(
+                    pressable().flex_shrink_0().px_1p5().py_1().on_press(toggle_open).child(
                         label(move || if is_open() { "Hide" } else { "Details" }, Type::Meta)
+                            .number_of_lines(1)
                             .text_color(|| theme().muted_foreground),
                     ),
                 )
                 .child(enabled_switch),
         );
+
+        let row_body =
+            view().pl(px(15.0)).pb_2p5().gap_1().child(when(has_row_desc, move || note(row_desc))).child(badges).child(
+                narrow.then(move || {
+                    when(
+                        move || plugin.with(|p| p.enabled && !p.canvases.is_empty()),
+                        move || view().pt_1().child(make_quick_stage()),
+                    )
+                }),
+            );
 
         let trouble = move || plugin.with(|p| SharedString::from(p.trouble.clone()));
         let has_trouble = move || plugin.with(|p| !p.trouble.is_empty());
@@ -774,7 +802,8 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                 .into_element(),
                                 PluginConfigKind::Unknown => note("Requires a newer Alton app.").into_element(),
                             };
-                            setting(lbl_reactive, about_reactive, control, false)
+                            let stack_field = matches!(kind, PluginConfigKind::String);
+                            setting(lbl_reactive, about_reactive, control, stack_field)
                         };
                         view().gap_2p5().child(each(schema, |f: &PluginConfigField| f.key.clone(), one_field))
                     },
@@ -843,8 +872,10 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             let pid_remove = stored(pid);
             let actions = view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .pt_1()
                 .child(
                     row_button("Reload plugin", false)
@@ -868,7 +899,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .child(actions)
         });
 
-        view().child(header).child(trouble_banner).child(details).child(rule())
+        view().child(header).child(row_body).child(trouble_banner).child(details).child(rule())
     };
 
     // 5. Optional and removed built-in plugins available to install in one tap
@@ -1004,5 +1035,87 @@ mod tests {
             vec!["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/ada/My Docs"]
         );
         assert_eq!(split_command_line("   "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn plugin_row_wraps_cleanly_within_ios_card_without_overflow() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn PluginRowBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                crate::ui::grouped_here();
+                let header_left = pressable()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .py_2p5()
+                    .child(
+                        view()
+                            .w(px(7.0))
+                            .h(px(18.0))
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(view().size(px(7.0)).rounded_full().bg(|| theme().muted_foreground)),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_1p5()
+                            .child(label("Linear Issues & Triage \u{00b7} v0.1.0", Type::Step).font_weight(STRONG))
+                            .child(
+                                label("Built-in \u{00b7} Subprocess \u{00b7} Disabled", Type::Micro)
+                                    .text_color(|| theme().muted_foreground),
+                            ),
+                    );
+                let header = view().flex_row().items_center().justify_between().gap_2p5().child(header_left).child(
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .child(label("Details", Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground))
+                        .child(toggle("Enable linear", || false, |_| {})),
+                );
+                let desc = view().pl(px(15.0)).pb_2p5().child(note(
+                    "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards.",
+                ));
+                crate::ui::grouped_page(
+                    group_of("Installed plugins", spaced(view().child(header).child(desc))).test_id("plugin-group"),
+                )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PluginRowBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size::new(Points(375.0), Points(812.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:/Linear Issues/")?;
+
+        let group = app.screen().layout("id:plugin-group")?.ok_or("missing plugin-group")?.bounds;
+        let summary = app.screen().layout("text:/Built-in/")?.ok_or("missing summary")?.bounds;
+        let details = app.screen().layout("text:/^Details$/")?.ok_or("missing Details")?.bounds;
+        let desc = app.screen().layout("text:/Search @linear/")?.ok_or("missing desc")?.bounds;
+
+        let card_right = group.origin.x.0 + group.size.width.0;
+        assert!(
+            summary.origin.x.0 + summary.size.width.0 <= card_right + 0.5,
+            "summary must not overflow the card edge: summary={summary:?}, group={group:?}"
+        );
+        assert!(
+            summary.origin.x.0 + summary.size.width.0 <= details.origin.x.0 + 0.5,
+            "summary must stay left of Details: summary={summary:?}, details={details:?}"
+        );
+        assert!(desc.size.width.0 >= 250.0, "description should span full card width below header: desc={desc:?}");
+        Ok(())
     }
 }

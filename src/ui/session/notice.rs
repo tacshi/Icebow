@@ -528,6 +528,7 @@ pub(super) fn automated_card(
 
     let header = view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_2()
@@ -539,7 +540,12 @@ pub(super) fn automated_card(
                 .gap_1p5()
                 .min_w_0()
                 .flex_1()
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(move || notice().icon, 13.0)))
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon_of(move || notice().icon, 13.0)),
+                )
                 .child(label(source, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
                 .child(when(
                     move || subject().is_some(),
@@ -566,10 +572,17 @@ pub(super) fn automated_card(
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .max_w(relative(1.0))
                 .flex_shrink_0()
                 .child(when(
                     move || !tag().is_empty(),
-                    move || label(tag, Type::Micro).text_color(|| theme().muted_foreground),
+                    move || {
+                        label(tag, Type::Micro)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(|| theme().muted_foreground)
+                    },
                 ))
                 .child(open_it.map(|open_it| card_action_button(action, source, active, open_it))),
         );

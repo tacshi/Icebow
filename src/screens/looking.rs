@@ -506,9 +506,11 @@ fn typed_in(
                     .flex_row()
                     .items_center()
                     .gap_1p5()
+                    .max_w(relative(1.0))
+                    .px_3()
                     .text_color(|| nsh_base::theme().muted_foreground)
-                    .child(glyph)
-                    .child(label(heading, Type::Step).number_of_lines(1)),
+                    .child(view().flex_shrink_0().child(glyph))
+                    .child(label(heading, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))),
             )
             .child(controls)
             .child(face_id)

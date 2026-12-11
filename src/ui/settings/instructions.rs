@@ -91,6 +91,9 @@ fn habit(
             label(name.clone(), Type::Body)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(relative(1.0))
                 .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
         )
         .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours", false)))

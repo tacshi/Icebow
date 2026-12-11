@@ -1,12 +1,24 @@
 //! Shaping subagent and multi-agent tool calls across ACP providers (Antigravity, Claude Code,
 //! Codex) into readable timeline labels and expandable prompt/brief details.
 
+use alton_proto::{StepStatus, StepSubagent};
 use serde_json::Value;
 
 pub(super) struct Subagent {
     pub(super) label: Option<String>,
     pub(super) fallback: &'static str,
     pub(super) brief: Option<String>,
+    /// Structured metadata when this tool call launches a subagent or swarm worker.
+    pub(super) detail: Option<StepSubagent>,
+    /// True for routine status polls (`manage_subagents(list)`) folded into active subagent cards.
+    pub(super) is_poll: bool,
+}
+
+pub(super) struct PollEntry {
+    pub(super) id: String,
+    pub(super) role: String,
+    pub(super) status: StepStatus,
+    pub(super) activity: Option<String>,
 }
 
 fn input_str<'a>(update: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -50,16 +62,35 @@ fn prefixed_subagent(label: &str) -> String {
     }
 }
 
-fn spawn_label(update: &Value) -> Option<String> {
-    let primary = input_str(update, &["Role", "role", "description", "Description", "name", "Name"])
+fn spawn_role(update: &Value) -> Option<String> {
+    input_str(update, &["Role", "role", "description", "Description", "name", "Name"])
         .or_else(|| {
             input_str(update, &["subagent_type", "TypeName", "type_name", "agent_type"])
                 .filter(|kind| !kind.eq_ignore_ascii_case("self"))
         })
-        .or_else(|| {
-            input_str(update, &["Prompt", "prompt", "message", "Message", "task", "Task"]).and_then(first_line)
-        });
-    primary.map(prefixed_subagent)
+        .or_else(|| input_str(update, &["Prompt", "prompt", "message", "Message", "task", "Task"]).and_then(first_line))
+        .map(str::to_owned)
+}
+
+fn spawn_label(update: &Value) -> Option<String> {
+    spawn_role(update).as_deref().map(prefixed_subagent)
+}
+
+fn spawn_detail(update: &Value, role_like: Option<&str>) -> StepSubagent {
+    let role = spawn_role(update).unwrap_or_default();
+    let kind = input_str(update, &["TypeName", "subagent_type", "type_name", "agent_type"])
+        .filter(|k| !k.eq_ignore_ascii_case("self"))
+        .filter(|k| role_like.is_none_or(|r| !r.eq_ignore_ascii_case(k)))
+        .filter(|k| !role.eq_ignore_ascii_case(k))
+        .map(str::to_owned);
+    let model =
+        input_str(update, &["Model", "model"]).filter(|m| !m.eq_ignore_ascii_case("inherit")).map(str::to_owned);
+    let workspace = input_str(update, &["Workspace", "workspace", "isolation"])
+        .filter(|w| !w.eq_ignore_ascii_case("inherit"))
+        .map(str::to_owned);
+    let brief =
+        input_str(update, &["Prompt", "prompt", "Message", "message", "brief", "task", "Task"]).map(str::to_owned);
+    StepSubagent { role, kind, model, workspace, brief, activity: None, agent_id: None, count: None }
 }
 
 fn spawn_brief(update: &Value, role_like: Option<&str>) -> Option<String> {
@@ -149,46 +180,136 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
                 label: spawn_label(update),
                 fallback: "Start subagent",
                 brief: spawn_brief(update, role_like),
+                detail: Some(spawn_detail(update, role_like)),
+                is_poll: false,
             })
         }
         "define_subagent" => {
             let label = input_str(update, &["Name", "name"]).map(|n| format!("Define subagent \u{00b7} {n}"));
             let brief = input_str(update, &["Description", "description"]).map(str::to_owned);
-            Some(Subagent { label, fallback: "Define subagent", brief })
+            Some(Subagent { label, fallback: "Define subagent", brief, detail: None, is_poll: false })
         }
         "send_message" | "send_input" => {
             let recipient = input_str(update, &["Recipient", "recipient", "name", "Name", "target"])
                 .filter(|r| !looks_like_opaque_id(r));
             let label = recipient.map(|r| format!("Message subagent \u{00b7} {r}"));
             let brief = input_str(update, &["Message", "message", "input", "Input"]).map(str::to_owned);
-            Some(Subagent { label, fallback: "Message subagent", brief })
+            Some(Subagent { label, fallback: "Message subagent", brief, detail: None, is_poll: false })
         }
         "manage_subagents" => {
-            let label = input_str(update, &["Action", "action"]).map(|action| {
+            let action = input_str(update, &["Action", "action"]);
+            let is_poll = !matches!(action, Some("kill" | "kill_all"));
+            let label = action.map(|action| {
                 match action {
                     "kill" | "kill_all" => "Stop subagents",
                     _ => "Check on subagents",
                 }
                 .to_owned()
             });
-            Some(Subagent { label, fallback: "Check on subagents", brief: None })
+            Some(Subagent { label, fallback: "Check on subagents", brief: None, detail: None, is_poll })
         }
-        "close_agent" => {
-            Some(Subagent { label: Some("Stop subagent".to_owned()), fallback: "Stop subagent", brief: None })
-        }
-        "wait" if has_agent_wait_ids(update) => {
-            Some(Subagent { label: Some("Wait for subagents".to_owned()), fallback: "Wait for subagents", brief: None })
-        }
+        "close_agent" => Some(Subagent {
+            label: Some("Stop subagent".to_owned()),
+            fallback: "Stop subagent",
+            brief: None,
+            detail: None,
+            is_poll: false,
+        }),
+        "wait" if has_agent_wait_ids(update) => Some(Subagent {
+            label: Some("Wait for subagents".to_owned()),
+            fallback: "Wait for subagents",
+            brief: None,
+            detail: None,
+            is_poll: false,
+        }),
         "run_workflow" => {
             let label = input_str(update, &["Description", "description"]).map(|d| format!("Workflow \u{00b7} {d}"));
-            Some(Subagent { label, fallback: "Run workflow", brief: None })
+            Some(Subagent { label, fallback: "Run workflow", brief: None, detail: None, is_poll: false })
         }
         "swarm" => {
             let brief = input_str(update, &["brief", "Brief"]).map(str::to_owned);
-            Some(Subagent { label: swarm_label(update), fallback: "Swarm", brief })
+            let detail = (input_str(update, &["action", "Action"]) == Some("add")).then(|| StepSubagent {
+                role: input_str(update, &["name", "Name"]).unwrap_or("worker").to_owned(),
+                kind: Some("swarm".to_owned()),
+                model: input_str(update, &["model", "Model"]).map(str::to_owned),
+                workspace: input_str(update, &["workspace", "Workspace"])
+                    .filter(|w| !w.eq_ignore_ascii_case("inherit"))
+                    .map(str::to_owned),
+                brief: brief.clone(),
+                activity: None,
+                agent_id: None,
+                count: swarm_count(update).and_then(|n| u32::try_from(n).ok()),
+            });
+            Some(Subagent { label: swarm_label(update), fallback: "Swarm", brief, detail, is_poll: false })
         }
         _ => None,
     }
+}
+
+/// Detects an asynchronous subagent creation receipt (e.g. Antigravity's
+/// `"Created the following subagent:\n{ \"conversationId\": ... }"`) and returns its `conversationId`.
+pub(super) fn parse_spawn_receipt(output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    if !trimmed.starts_with("Created the following subagent") {
+        return None;
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
+    parsed["conversationId"].as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+fn clean_activity(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("thinking") {
+        return Some("Thinking\u{2026}".to_owned());
+    }
+    if let Some((_, detail)) = trimmed.split_once(": ") {
+        let clean = detail.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_owned());
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Parses `manage_subagents(list)` JSON output into live subagent status entries.
+pub(super) fn parse_poll_output(output: &str) -> Vec<PollEntry> {
+    let trimmed = output.trim();
+    let Some(start) = trimmed.find('[') else { return Vec::new() };
+    let Some(end) = trimmed.rfind(']') else { return Vec::new() };
+    if end <= start {
+        return Vec::new();
+    }
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&trimmed[start..=end]) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let id = item["conversationId"].as_str().unwrap_or_default().trim().to_owned();
+            let role = item["role"].as_str().unwrap_or_default().trim().to_owned();
+            if id.is_empty() && role.is_empty() {
+                return None;
+            }
+            let state = item["state"].as_str().unwrap_or_default().to_ascii_lowercase();
+            let status = match state.as_str() {
+                "running" | "working" | "in_progress" | "pending" => StepStatus::Running,
+                "failed" | "error" => StepStatus::Failed,
+                _ => StepStatus::Done,
+            };
+            let activity = (status == StepStatus::Running)
+                .then(|| item["stateDetail"].as_str().and_then(clean_activity))
+                .flatten();
+            Some(PollEntry { id, role, status, activity })
+        })
+        .collect()
 }
 
 /// Human-readable title for a subagent tool call (used by permission approval cards).
