@@ -158,18 +158,70 @@ impl Default for PluginRecord {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct RawPluginsState {
+    #[serde(default)]
+    plugins: BTreeMap<String, PluginRecord>,
+    #[serde(default)]
+    dismissed_builtins: BTreeSet<String>,
+    /// Legacy pre-#295 schema fields migrated on load and never written back.
+    #[serde(default)]
+    disabled: BTreeSet<String>,
+    #[serde(default)]
+    seeded_builtins: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct PluginsState {
     #[serde(default)]
     plugins: BTreeMap<String, PluginRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     dismissed_builtins: BTreeSet<String>,
+    #[serde(skip)]
+    migrated: bool,
 }
 
 impl PluginsState {
-    pub(super) fn load(plugins_root: &Path) -> Self {
+    pub(super) fn load(plugins_root: &Path, is_builtin: impl Fn(&str) -> bool) -> Self {
         let path = plugins_root.join(STATE_FILE);
-        std::fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
+        let Some(raw) =
+            std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<RawPluginsState>(&s).ok())
+        else {
+            return Self::default();
+        };
+        let mut state = Self {
+            plugins: raw.plugins,
+            dismissed_builtins: raw.dismissed_builtins,
+            migrated: !raw.disabled.is_empty() || !raw.seeded_builtins.is_empty(),
+        };
+        for id in raw.seeded_builtins {
+            if !plugins_root.join(&id).exists() {
+                state.dismissed_builtins.insert(id);
+            } else {
+                let enabled = !raw.disabled.contains(&id);
+                state.plugins.entry(id).or_insert_with(|| PluginRecord {
+                    enabled,
+                    source: PluginSource::BuiltIn,
+                    ..PluginRecord::default()
+                });
+            }
+        }
+        for id in raw.disabled {
+            if state.dismissed_builtins.contains(&id) {
+                continue;
+            }
+            let source = if is_builtin(&id) { PluginSource::BuiltIn } else { PluginSource::Custom };
+            state.plugins.entry(id).or_insert_with(|| PluginRecord {
+                enabled: false,
+                source,
+                ..PluginRecord::default()
+            });
+        }
+        state
+    }
+
+    pub(super) fn take_migrated(&mut self) -> bool {
+        std::mem::take(&mut self.migrated)
     }
 
     pub(super) fn save(&self, plugins_root: &Path) -> Result<()> {

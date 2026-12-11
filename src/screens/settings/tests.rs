@@ -115,6 +115,24 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         host_sidebar_detail(None, true, &alton_client::Link::Unreachable, false),
         (false, "Reconnecting\u{2026}".to_owned())
     );
+    let cached = HostSettings { build: "0.1.0".into(), ..HostSettings::default() };
+    assert_eq!(
+        host_sidebar_detail(Some(&cached), false, &alton_client::Link::Connected, false),
+        (true, "Running \u{00b7} 0.1.0".to_owned())
+    );
+    assert_eq!(host_sidebar_detail(None, false, &alton_client::Link::Connected, false), (true, "Running".to_owned()));
+    assert_eq!(
+        host_sidebar_detail(Some(&cached), false, &alton_client::Link::NoHost, false),
+        (false, "Starting\u{2026}".to_owned())
+    );
+    assert_eq!(
+        host_sidebar_detail(Some(&cached), false, &alton_client::Link::NoHost, true),
+        (false, "Not running".to_owned())
+    );
+    assert_eq!(
+        host_sidebar_detail(Some(&cached), false, &alton_client::Link::Lost("gone".into()), false),
+        (false, "Reconnecting\u{2026}".to_owned())
+    );
 }
 
 #[test]

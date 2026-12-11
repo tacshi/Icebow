@@ -69,11 +69,15 @@ fn collect_plugin_entries(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(collected)
 }
 
+fn is_ignored_plugin_entry(name: &std::ffi::OsStr) -> bool {
+    name == ".git" || name == "target" || name == ".DS_Store" || name == "Thumbs.db"
+}
+
 fn walk_dir_entries(root: &Path, cur: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
     for entry in std::fs::read_dir(cur).with_context(|| format!("could not read {}", cur.display()))? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".git" || name == "target" {
+        if is_ignored_plugin_entry(&name) {
             continue;
         }
         let ftype = entry.file_type()?;
@@ -491,7 +495,7 @@ pub(super) fn extract_tar_gz_bytes(bytes: &[u8], subdir: Option<&str>, staging_d
                 std::path::Component::CurDir => {}
                 std::path::Component::Normal(p) => {
                     let s = p.to_str().ok_or_else(|| anyhow!("non-UTF-8 path in plugin archive"))?;
-                    if s == ".git" || s == "target" || s == "node_modules" {
+                    if s == ".git" || s == "target" || s == "node_modules" || s == ".DS_Store" || s == "Thumbs.db" {
                         parts.clear();
                         break;
                     }
@@ -632,7 +636,7 @@ pub(super) fn copy_plugin_source_to_staging(src: &Path, dst: &Path) -> Result<()
     for entry in std::fs::read_dir(src).with_context(|| format!("could not read {}", src.display()))? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".git" || name == "target" {
+        if is_ignored_plugin_entry(&name) {
             continue;
         }
         let ftype = entry.file_type()?;
@@ -723,7 +727,7 @@ impl PluginManager {
     /// manual reset) and skipping plugins explicitly installed from a non-built-in source.
     pub(super) fn sync_built_ins(&self) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let mut changed = false;
+        let mut changed = st.take_migrated();
         let now = now_unix_ms();
         for id in builtin::all_ids() {
             let dst = self.plugins_root.join(id);
