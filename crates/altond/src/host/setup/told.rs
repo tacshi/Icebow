@@ -55,8 +55,8 @@ const PIECES: [Piece; 8] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
-        words: "You are in Alton; the person may follow from a phone. Your reply\u{2019}s first sentence summarizes \
-                the session.",
+        words: "You are in Alton; the person may follow from a phone. Alton shows your reply\u{2019}s first sentence as \
+                the session summary.",
         goes: Goes::Every,
         then: None,
         changeable: false,
@@ -65,15 +65,15 @@ const PIECES: [Piece; 8] = [
     working(
         "handing",
         "Handing over files",
-        "Copy files to hand over (builds, exports, reports) into this folder for any-device access:",
+        "Copy files to hand over (e.g., builds, exports, reports) into this folder for any-device access:",
         Goes::Every,
         Tail::Handed,
     ),
     working(
         "others",
         "Other sessions",
-        "Reference other sessions by id (`w7`, or `w7 on The studio PC`) to link them. Files from other sessions \
-         arrive in:",
+        "Reference other sessions by id (e.g., `w7`, or `w7 on The studio PC`) to link them. Files from other \
+         sessions and remote jobs arrive in:",
         Goes::Tools,
         Tail::Received,
     ),
@@ -93,15 +93,16 @@ const PIECES: [Piece; 8] = [
     theirs(
         "tools",
         "Alton\u{2019}s tools",
-        "The `alton` MCP server extends this session across devices and Alton\u{2019}s UI: `canvas_*` and \
-         `preview_*` open live side-by-side panes, and `http://localhost:<port>` links open previews.",
+        "The `alton` MCP server extends this session across devices, sessions, and Alton\u{2019}s UI (check its tools \
+         as needed). For UI panes, use `canvas_*` and `preview_*`; `http://localhost:<port>` links also open \
+         previews.",
         Goes::Tools,
     ),
     theirs(
         "tidying",
         "Tidying up after a merge",
-        "Alton removes this session\u{2019}s worktree after merge; delete its remote branch and any extra \
-         branches/worktrees you created once clean, never a user-selected branch.",
+        "If this session uses an Alton worktree, Alton removes it after merge; once merged, delete its remote branch \
+         and any extra branches/worktrees you created, never a user-selected branch.",
         Goes::Git,
     ),
 ];
