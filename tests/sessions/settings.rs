@@ -506,6 +506,53 @@ fn role_model_picker_appears_when_provider_pinned_and_hides_on_auto() -> Result<
 }
 
 #[test]
+fn role_advanced_disclosure_explains_starting_context_and_workspace_drift() -> Result<(), String> {
+    let bench = Bench::new("roles-advanced-ui");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+
+    app.press("label:Settings")?;
+    app.wait_for("id:settings >> text:/^Roles$/")?;
+    app.press("id:settings >> text:/^Roles$/")?;
+    app.wait_for("id:settings-role-reviewer")?;
+
+    // Expand @reviewer: grouped basics and collapsed Advanced summary are visible; Advanced controls stay hidden.
+    app.press("id:settings-role-reviewer")?;
+    app.wait_for("text:/^Auto-triggers$/")?;
+    app.wait_for("text:/^Instructions$/")?;
+    app.wait_for("id:settings-role-advanced-reviewer")?;
+    app.wait_for("text:/^Read-only \u{00b7} Diff & goal$/")?;
+    assert_eq!(app.screen().count("text:/^Starting context$/")?, 0);
+    assert_eq!(app.screen().count("text:/^Default prompt$/")?, 0);
+
+    // Open Advanced: Starting context shows an inline explanation for Diff & goal, plus Permissions and Default prompt.
+    app.press("id:settings-role-advanced-reviewer")?;
+    app.wait_for("text:/^Starting context$/")?;
+    app.wait_for("text:/Sends your goal, current git diff, and untracked files/")?;
+    app.wait_for("text:/^Permissions$/")?;
+    app.wait_for("text:/Sent when you type @reviewer with no extra message\\./")?;
+
+    // Changing Starting context updates the inline explanation.
+    app.press("id:settings >> label:/^Starting context:/ >> nth=0")?;
+    app.wait_for("text:/^Recent chat$/")?;
+    app.press("text:/^Recent chat$/")?;
+    app.wait_for("text:/Sends a short recap of recent messages from the main session\\./")?;
+
+    // Switching Permissions to Workspace on the built-in read-only prompt surfaces the drift note.
+    app.press("id:settings >> text:/^Workspace$/")?;
+    app.wait_for(
+        "text:/Permissions are set to Workspace, but these instructions still tell the role to stay read-only\\./",
+    )?;
+
+    // Collapsing Advanced reflects the updated values in its summary.
+    app.press("id:settings-role-advanced-reviewer")?;
+    app.wait_for_gone("text:/^Starting context$/", GONE)?;
+    app.wait_for("text:/^Workspace \u{00b7} Recent chat$/")?;
+    Ok(())
+}
+
+#[test]
 fn command_palette_scrolls_to_keep_keyboard_selection_in_view() -> Result<(), String> {
     let bench = Bench::new("palette-scroll");
     let _host = bench.host(5);

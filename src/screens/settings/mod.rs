@@ -104,7 +104,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "Roles",
         Icon::At,
         agents,
-        "roles team reviewer brainstormer @role sidecar provider read only",
+        "roles team reviewer brainstormer debugger @role sidecar provider triggers context permissions prompt read only",
     ));
     parts.push(part(
         INSTRUCTIONS,
