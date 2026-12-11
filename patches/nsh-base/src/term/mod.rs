@@ -171,6 +171,9 @@ struct Term {
     /// The size the latest layout gave while it waits to be applied, and
     /// when: a drag of the box's edge lays it out every frame.
     pending: Rc<Cell<Option<(TerminalSize, Instant)>>>,
+    /// Whether the view was collapsed (`display: none`), so its first non-empty
+    /// layout on reveal applies immediately without the drag settle delay.
+    hidden: Rc<Cell<bool>>,
     rev: Signal<u64>,
     cx: Scope<TerminalEvent>,
     sink: ElementRef,
@@ -356,14 +359,15 @@ impl Term {
         }
     }
 
-    /// A layout gave the cells `size`. The first one applies at once;
-    /// later ones wait until the size has held [`RESIZE_SETTLE`], so a drag
-    /// (a split's handle, a window's edge) neither re-wraps the emulator
-    /// and redraws every row nor has the program redraw its screen at each
-    /// column it crosses: the rows are clipped to the box meanwhile, as
-    /// terminals do.
-    fn resize(&self, size: TerminalSize) {
-        if self.size.get().is_none() {
+    /// A layout gave the cells `size`. The first one (and the first layout
+    /// after returning from `display: none`) applies at once; later ones wait
+    /// until the size has held [`RESIZE_SETTLE`], so a drag (a split's handle,
+    /// a window's edge) neither re-wraps the emulator and redraws every row nor
+    /// has the program redraw its screen at each column it crosses: the rows
+    /// are clipped to the box meanwhile, as terminals do.
+    fn resize(&self, size: TerminalSize, immediate: bool) {
+        if self.size.get().is_none() || immediate {
+            self.pending.set(None);
             return self.apply_size(size);
         }
         if self.size.get() == Some(size) {
@@ -542,15 +546,17 @@ fn fit_cells(term: &Term, frame: Bounds<Points>, cell_width: Points, line_height
     // into one cell, which what the program prints meanwhile would be drawn
     // into, to be unfolded wrong when it shows again.
     if frame.size.width.0 < cell_width.0 || frame.size.height.0 < line_height.0 {
+        term.hidden.set(true);
         return;
     }
+    let revealed = term.hidden.replace(false);
     let cols = (frame.size.width.0 / cell_width.0)
         .floor()
         .min(u16::MAX as f32) as u16;
     let rows = (frame.size.height.0 / line_height.0)
         .floor()
         .min(u16::MAX as f32) as u16;
-    term.resize(TerminalSize::new(cols, rows));
+    term.resize(TerminalSize::new(cols, rows), revealed);
 }
 
 /// A terminal: a program's output drawn with the platform's text engine,
@@ -578,6 +584,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         answers: props.answers,
         size: Rc::new(Cell::new(None)),
         pending: Rc::new(Cell::new(None)),
+        hidden: Rc::new(Cell::new(false)),
         rev: signal(0),
         cx,
         sink: element_ref(),
@@ -615,7 +622,6 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         row(row_term.clone(), props, font, cell_width, lh, at)
     })
     .element_ref(&term.rows)
-    .alignment(ListAlignment::Bottom)
     .follow_end(move || lh.get() * 2.0)
     .estimated_item_size(lh.get_untracked())
     // A tap on the lines reaches the press that focuses the sink, while
@@ -1115,11 +1121,17 @@ fn sink(
                 return point(Points::ZERO, Points::ZERO);
             }
             term.rev.get();
-            let at = term.emu.borrow().cursor_position();
+            let emu = term.emu.borrow();
+            let at = emu.cursor_position();
             let frame = term.rows_frame.get();
             let lh = lh.get();
             let rows = term.size.get().unwrap_or_default().rows as f32;
-            let above = (frame.size.height - lh * rows).max(Points(0.0));
+            let total = lh * emu.line_count() as f32;
+            let above = if total > frame.size.height {
+                (frame.size.height - lh * rows).max(Points(0.0))
+            } else {
+                Points(0.0)
+            };
             let max_x = frame.origin.x + (frame.size.width - Points(1.0)).max(Points(0.0));
             let max_y = frame.origin.y + (frame.size.height - lh).max(Points(0.0));
             point(

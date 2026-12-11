@@ -422,15 +422,17 @@ fn agent_items(agents: &[Shell], name: impl Fn(&Shell) -> SharedString) -> Vec<M
 
 /// Picker at the leading end of the terminal bar so the person can open or switch to a shell on
 /// any paired computer without opening a repo or session there first.
-fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
+fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
     let listed = signal(false);
-    let computers =
-        move || desk.hosts().into_iter().filter(|host| host.has_host() || *host == active).collect::<Vec<_>>();
-    let active_name = move || active.computer_name();
+    let computers = move || {
+        let active = active.get();
+        desk.hosts().into_iter().filter(|host| host.has_host() || *host == active).collect::<Vec<_>>()
+    };
+    let active_name = move || active.get().computer_name();
     let on_pick_row = on_pick.clone();
     let row = move |host: ReadSignal<Host>, _| {
         let host = host.get_untracked();
-        let chosen = host == active;
+        let chosen = move || active.get() == host;
         let name = move || host.computer_name();
         let here = move || host.connected();
         let state = move || -> SharedString { if here() { SharedString::default() } else { "Away".into() } };
@@ -454,10 +456,7 @@ fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl I
                 move || !state().is_empty(),
                 move || label(state, Type::Micro).text_color(|| theme().muted_foreground),
             ))
-            .child(when(
-                move || chosen,
-                || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
-            ))
+            .child(when(chosen, || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))))
     };
     let trigger = move || {
         let on_pick_menu = on_pick.clone();
@@ -499,10 +498,11 @@ fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl I
             .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
         if !is_desktop() {
             let items = move || {
+                let current = active.get();
                 let entries = computers().into_iter().map(|host| {
                     let name = host.computer_name();
                     let label = if host.connected() { name } else { format!("{name} (Away)").into() };
-                    MenuButtonItem::new(host.key(), label).checked(host == active)
+                    MenuButtonItem::new(host.key(), label).checked(host == current)
                 });
                 vec![MenuButtonItem::section("Computer", entries).single_selection(true)]
             };
@@ -530,20 +530,39 @@ fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl I
     when(move || desk.several(), trigger)
 }
 
-fn leading_bar(desk: Desk, host: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
-    let shells = host.shells();
-    let start = move || if host == desk.current() { host.shell_start() } else { Start::default() };
-    let heads = move || shells.heads();
-    let titles = computed(move || resolved_titles(shells));
-    let shown = move || shells.shown_tab();
+fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
+    let start = move || {
+        let host = active_host.get_untracked();
+        if host == desk.current() { host.shell_start() } else { Start::default() }
+    };
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).label("Shells").child(
         view()
             .flex_row()
             .items_center()
             .gap_1()
-            .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown, titles)))
-            .child(tool(Icon::Plus, "New shell").on_press(move || shells.new_tab(start()))),
+            .child(dynamic(move || {
+                let host = active_host.get();
+                untracked(|| {
+                    let shells = host.shells();
+                    let heads = move || shells.heads();
+                    let titles = computed(move || resolved_titles(shells));
+                    let shown = move || shells.shown_tab();
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(each(
+                            heads,
+                            |head: &TabHead| head.first,
+                            move |head, _| tab(shells, head, shown, titles),
+                        ))
+                        .into_element()
+                })
+            }))
+            .child(
+                tool(Icon::Plus, "New shell").on_press(move || active_host.get_untracked().shells().new_tab(start())),
+            ),
     );
     view()
         .flex_row()
@@ -551,21 +570,33 @@ fn leading_bar(desk: Desk, host: Host, on_pick: Rc<dyn Fn(Host)>) -> impl IntoEl
         .min_w(px(0.0))
         .items_center()
         .gap_1()
-        .child(machine_picker(desk, host, on_pick))
+        .child(machine_picker(desk, active_host, on_pick))
         .child(tabs)
 }
 
-fn tools_bar(desk: Desk, host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
-    let shells = host.shells();
-    let start = move || if host == desk.current() { host.shell_start() } else { Start::default() };
+fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
+    let start = move || {
+        let host = active_host.get_untracked();
+        if host == desk.current() { host.shell_start() } else { Start::default() }
+    };
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     view()
         .flex_row()
         .items_center()
         .gap_1()
-        .child(elsewhere(host, visit))
-        .child(tool(Icon::SideBySide, "Split right").on_press(move || shells.split(Across::Right, start())))
-        .child(tool(Icon::Stacked, "Split down").on_press(move || shells.split(Across::Down, start())))
+        .child(dynamic(move || {
+            let host = active_host.get();
+            let visit = visit.clone();
+            untracked(|| elsewhere(host, visit).into_element())
+        }))
+        .child(
+            tool(Icon::SideBySide, "Split right")
+                .on_press(move || active_host.get_untracked().shells().split(Across::Right, start())),
+        )
+        .child(
+            tool(Icon::Stacked, "Split down")
+                .on_press(move || active_host.get_untracked().shells().split(Across::Down, start())),
+        )
 }
 
 /// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
@@ -710,6 +741,9 @@ fn shell_view(
                 .leaves_on_escape(true)
                 .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
                 .on_data(move |data: &SharedString| {
+                    if !slot.get_untracked().shown || !untracked(|| shells.is_visible()) {
+                        return;
+                    }
                     if shells.shell(&typing).is_some_and(|shell| shell.agent) {
                         return;
                     }
@@ -934,31 +968,11 @@ impl Surface for TerminalSurface {
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
-        let active_host = self.active_host;
-        let on_pick = self.on_pick.clone();
-        Some(
-            dynamic(move || {
-                let host = active_host.get();
-                let on_pick = on_pick.clone();
-                untracked(|| leading_bar(desk, host, on_pick).into_element())
-            })
-            .into_element(),
-        )
+        Some(leading_bar(self.desk, self.active_host, self.on_pick.clone()).into_element())
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let desk = self.desk;
-        let active_host = self.active_host;
-        let visit = self.visit.clone();
-        Some(
-            dynamic(move || {
-                let host = active_host.get();
-                let visit = visit.clone();
-                untracked(|| tools_bar(desk, host, visit).into_element())
-            })
-            .into_element(),
-        )
+        Some(tools_bar(self.desk, self.active_host, self.visit.clone()).into_element())
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
@@ -1020,13 +1034,37 @@ impl Surface for TerminalSurface {
             });
         });
 
+        // Keep every paired host's terminal tree mounted and hide inactive ones, just like tabs
+        // within a host: switching computers never unmounts a focused terminal (which would drop
+        // the iOS keyboard) or forces a blank AttachTerminal replay round-trip.
+        let hosts = move || {
+            let active = active_host.get();
+            let mut all = desk.hosts();
+            if !all.contains(&active) {
+                all.push(active);
+            }
+            all
+        };
         let on_quote = self.on_quote.clone();
-        dynamic(move || {
-            let host = active_host.get();
-            let on_quote = on_quote.clone();
-            untracked(|| body(ctx.stage, host.shells(), on_quote).into_element())
-        })
-        .into_element()
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .relative()
+            .child(each(
+                hosts,
+                |host: &Host| host.key(),
+                move |host, _| {
+                    let host = host.get_untracked();
+                    let on_quote = on_quote.clone();
+                    view()
+                        .absolute()
+                        .inset(px(0.0))
+                        .overflow_hidden()
+                        .style_when(move || active_host.get() != host, |s| s.hidden())
+                        .child(body(ctx.stage, host.shells(), on_quote))
+                },
+            ))
+            .into_element()
     }
 }
 

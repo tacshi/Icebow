@@ -782,6 +782,10 @@ pub(crate) struct Mounter {
     /// The inputs of the current batch that focus themselves (`autoFocus`),
     /// focused once it has laid them out ([`Mounter::focus_new_inputs`]).
     focusing: Vec<NodeId>,
+    /// Explicit `Command::Focus` targets in the current batch, applied after
+    /// the batch's style (`setHidden`) and frame updates commit so unhiding a
+    /// view and focusing its input hands off first responder in the same turn.
+    focus_commands: Vec<NodeId>,
     /// Height of the software keyboard over the surface.
     keyboard: f32,
     /// How the keyboard last moved (`LayoutCurve::Keyboard`).
@@ -979,6 +983,7 @@ impl Mounter {
                 == UIUserInterfaceIdiom::Mac,
             focused: None,
             focusing: Vec::new(),
+            focus_commands: Vec::new(),
             keyboard: 0.0,
             keyboard_motion: KeyboardMotion {
                 start: f64::NEG_INFINITY,
@@ -1077,6 +1082,7 @@ impl Mounter {
             animation_changed |= self.apply_item(item, &initial_inputs);
         }
         self.focus_new_inputs();
+        self.apply_focus_commands();
         if let Some(animation) = self.layout_animation.take() {
             self.animate_appearing(&animation);
         }
@@ -1583,6 +1589,7 @@ impl Mounter {
                     Some((self.root_view_of(view)?, view.window()?))
                 });
                 self.remove_hosted(id);
+                self.focus_commands.retain(|&f| f != id);
                 self.tree_changed = true;
                 self.sticky.remove(&id);
                 self.split_deleted(id);
@@ -2356,6 +2363,20 @@ impl Mounter {
         if matches!(command, Command::SetSelection { .. }) && self.stale_values.contains(&id) {
             return;
         }
+        if matches!(command, Command::Focus) && id != nsh_core::ROOT_ID {
+            if self.slot(id).is_some() {
+                self.focus_commands.retain(|&f| f != id);
+                self.focus_commands.push(id);
+            }
+            return;
+        }
+        if matches!(command, Command::Blur) {
+            if id == nsh_core::ROOT_ID {
+                self.focus_commands.clear();
+            } else {
+                self.focus_commands.retain(|&f| f != id);
+            }
+        }
         let Some(s) = self.slot(id) else { return };
         match (command, &s.native) {
             (
@@ -2372,22 +2393,10 @@ impl Mounter {
             ) => web.command(&c),
             (Command::WebViewRequest(request), Native::Web(web)) => web.web_request(&request),
             (Command::Seek(seconds), Native::Video(video)) => video.seek(seconds),
-            (Command::Focus, Native::Input(input)) => {
-                input.editor_view().becomeFirstResponder();
-                crate::keyboard::request_focus(input.editor_view());
-            }
             (Command::Blur, Native::Input(input)) => {
                 input.editor_view().resignFirstResponder();
             }
-            // `ref.focus()` / `ref.blur()` on a view that is not an input:
-            // the keyboard focus moves to it as Tab does, if it is a stop.
-            (Command::Focus, native) if id != nsh_core::ROOT_ID => {
-                if let Some(view) = native.focus_view()
-                    && view.becomeFirstResponder()
-                {
-                    crate::keyboard::request_focus(view);
-                }
-            }
+            // `ref.blur()` on a view that is not an input.
             (Command::Blur, native) if id != nsh_core::ROOT_ID => {
                 if let Some(view) = native.focus_view() {
                     view.resignFirstResponder();
@@ -3109,6 +3118,29 @@ impl Mounter {
             }) = self.slot(id)
             {
                 input.auto_focus();
+            }
+        }
+    }
+
+    /// Runs explicit `Command::Focus` calls queued during `apply_batch`, now
+    /// that all `ViewStyle` (`setHidden`) and `Frame` updates in the batch have
+    /// been applied.
+    fn apply_focus_commands(&mut self) {
+        for id in std::mem::take(&mut self.focus_commands) {
+            let Some(s) = self.slot(id) else { continue };
+            match &s.native {
+                Native::Input(input) => {
+                    input.editor_view().becomeFirstResponder();
+                    crate::keyboard::request_focus(input.editor_view());
+                }
+                native if id != nsh_core::ROOT_ID => {
+                    if let Some(view) = native.focus_view()
+                        && view.becomeFirstResponder()
+                    {
+                        crate::keyboard::request_focus(view);
+                    }
+                }
+                _ => {}
             }
         }
     }
