@@ -10,15 +10,57 @@ use crate::{
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Icon, Ink, LineField, STRONG, Type, action_tooltip, bindable, corner, icon, ink, label, mono,
-        overlay_presence, palette_closes, palette_opens, small_icon_button,
+        Corner, Icon, Ink, LineField, STRONG, SegmentedStyle, Type, action_tooltip, bindable, corner, icon, ink, label,
+        mono, overlay_presence, palette_closes, palette_opens, path_line, project_mark, segmented, small_icon_button,
     },
 };
 
+const EMPTY_SESSIONS_CAP: usize = 4;
+const EMPTY_REPOS_CAP: usize = 4;
+const SEARCH_SESSIONS_CAP: usize = 12;
+const SEARCH_REPOS_CAP: usize = 6;
+const QUICK_KEYS: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
+    All,
+    Repos,
     Commands,
-    Sessions,
+}
+
+impl Mode {
+    fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Repos => "repos",
+            Self::Commands => "commands",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "all" => Some(Self::All),
+            "repos" => Some(Self::Repos),
+            "commands" => Some(Self::Commands),
+            _ => None,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Repos,
+            Self::Repos => Self::Commands,
+            Self::Commands => Self::All,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Commands,
+            Self::Repos => Self::All,
+            Self::Commands => Self::Repos,
+        }
+    }
 }
 
 pub(crate) type Open = Signal<Option<Mode>>;
@@ -58,7 +100,7 @@ enum CommandId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKind {
-    Project { host_idx: usize, id: ProjectId },
+    Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
     CreateSession(String),
     Command(CommandId),
@@ -99,7 +141,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Commands => "Commands",
-            Self::Repos => "Repos",
+            Self::Repos => "New session in",
             Self::Sessions => "Sessions",
         }
     }
@@ -126,12 +168,110 @@ struct Entry {
     kind: EntryKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaletteView {
+    entries: Vec<Entry>,
+    total_sessions: usize,
+    total_repos: usize,
+}
+
+fn quick_shortcut(index: usize) -> &'static str {
+    if cfg!(target_os = "macos") {
+        match index {
+            0 => "\u{2318}1",
+            1 => "\u{2318}2",
+            2 => "\u{2318}3",
+            3 => "\u{2318}4",
+            _ => "",
+        }
+    } else {
+        match index {
+            0 => "Ctrl+1",
+            1 => "Ctrl+2",
+            2 => "Ctrl+3",
+            3 => "Ctrl+4",
+            _ => "",
+        }
+    }
+}
+
 fn matches_query(query: &str, haystack: &[&str]) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
     q.split_whitespace().all(|token| haystack.iter().any(|field| field.to_lowercase().contains(token)))
+}
+
+/// Scores how specifically `query` matches `project`:
+/// - `0`: exact or prefix match on the repo name (with any extra tokens matching the computer)
+/// - `1`: substring match on the repo name (with any extra tokens matching the computer)
+/// - `2`: computer-only match
+/// - `3`: path fallback match
+fn project_match_tier(query: &str, project: &ProjectEntry) -> Option<u8> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let name = project.name.to_lowercase();
+    let computer = project.computer.to_lowercase();
+    let tokens: Vec<&str> = q.split_whitespace().collect();
+    if tokens.iter().all(|t| name.contains(t) || computer.contains(t)) {
+        let hits_name = tokens.iter().any(|t| name.contains(t));
+        if hits_name && (name == q || tokens.iter().any(|t| name.starts_with(t))) {
+            return Some(0);
+        }
+        if hits_name {
+            return Some(1);
+        }
+        return Some(2);
+    }
+    let path = project.path.to_lowercase();
+    if tokens.iter().all(|t| name.contains(t) || computer.contains(t) || path.contains(t)) {
+        return Some(3);
+    }
+    None
+}
+
+fn project_entry(project: &ProjectEntry) -> Entry {
+    let subtitle = if project.path.is_empty() {
+        project.computer.clone()
+    } else {
+        format!("{} \u{00b7} {}", project.computer, project.path)
+    };
+    Entry {
+        key: format!("project:{}:{}", project.host_idx, project.id.0),
+        title: project.name.clone(),
+        subtitle,
+        shortcut: "",
+        glyph: Icon::Folder,
+        kind: EntryKind::Project {
+            host_idx: project.host_idx,
+            id: project.id.clone(),
+            name: project.name.clone(),
+            path: project.path.clone(),
+            computer: project.computer.clone(),
+        },
+    }
+}
+
+fn session_entry(row: &SessionRow) -> Entry {
+    let folder = row.folder.as_deref().unwrap_or("Chat");
+    let subtitle = format!("{folder} \u{00b7} {} \u{00b7} {}", row.id.0, row.computer);
+    Entry {
+        key: format!("session:{}:{}", row.host_idx, row.id.0),
+        title: if row.title.is_empty() { row.id.0.clone() } else { row.title.clone() },
+        subtitle,
+        shortcut: "",
+        glyph: Icon::Chat,
+        kind: EntryKind::Session {
+            host_idx: row.host_idx,
+            id: row.id.clone(),
+            state: row.state,
+            muted: row.muted,
+            pinned: row.pinned,
+        },
+    }
 }
 
 fn session_rank(state: SessionState, archived: bool, pinned: bool) -> u8 {
@@ -379,7 +519,7 @@ fn build_entries(
     open_muted: bool,
     github_shown: bool,
     results: &SessionResults,
-) -> Vec<Entry> {
+) -> PaletteView {
     let trimmed = query.trim();
 
     // Commands mode (⇧⌘P): all matching commands, with title matches before subtitle-only matches.
@@ -391,32 +531,31 @@ fn build_entries(
         if !trimmed.is_empty() {
             commands.sort_by_key(|command| !matches_query(trimmed, &[&command.title]));
         }
-        return commands;
+        return PaletteView { entries: commands, total_sessions: 0, total_repos: 0 };
     }
 
-    let mut entries = Vec::new();
-
-    // Repos to start a new session in, by name or computer (most recent first).
-    let mut repos: Vec<Entry> = projects
+    // Repos matched by name/computer (tiers 0..=2) or path fallback (tier 3), preserving recency within each tier.
+    let mut matched_repos: Vec<(u8, &ProjectEntry)> = projects
         .iter()
-        .filter(|project| matches_query(trimmed, &[&project.name, &project.computer]))
-        .take(6)
-        .map(|project| {
-            let subtitle = if project.path.is_empty() {
-                project.computer.clone()
-            } else {
-                format!("{} · {}", project.computer, project.path)
-            };
-            Entry {
-                key: format!("project:{}:{}", project.host_idx, project.id.0),
-                title: format!("New session in {}", project.name),
-                subtitle,
-                shortcut: "",
-                glyph: Icon::Folder,
-                kind: EntryKind::Project { host_idx: project.host_idx, id: project.id.clone() },
-            }
-        })
+        .filter_map(|project| project_match_tier(trimmed, project).map(|tier| (tier, project)))
         .collect();
+    if !trimmed.is_empty() {
+        matched_repos.sort_by_key(|(tier, _)| *tier);
+    }
+
+    // Repos mode (Tab from All): every matching repo uncapped, with ⌘1–⌘4 on top when empty.
+    if mode == Mode::Repos {
+        let mut entries: Vec<Entry> = matched_repos.into_iter().map(|(_, p)| project_entry(p)).collect();
+        if trimmed.is_empty() {
+            for (pos, entry) in entries.iter_mut().take(QUICK_KEYS).enumerate() {
+                entry.shortcut = quick_shortcut(pos);
+            }
+        }
+        return PaletteView { entries, total_sessions: 0, total_repos: projects.len() };
+    }
+
+    let total_sessions = sessions.len();
+    let total_repos = projects.len();
 
     // Sessions (ranked: Needs you -> Pinned -> Working -> Recent -> Archived)
     let mut ranked: Vec<&SessionRow> = sessions
@@ -427,62 +566,40 @@ fn build_entries(
         })
         .collect();
     ranked.sort_by_key(|row| (session_rank(row.state, row.archived, row.pinned), std::cmp::Reverse(row.updated_ms)));
-    // When empty, list recent repos after sessions (matching the placeholder order and keeping ⌘1–⌘9 on top).
-    // When typing, a query naming a session by its title looks for that session; otherwise for a repo.
-    let repos_before_sessions = !trimmed.is_empty() && !ranked.iter().any(|row| matches_query(trimmed, &[&row.title]));
-    if repos_before_sessions {
+
+    let session_cap = if trimmed.is_empty() { EMPTY_SESSIONS_CAP } else { SEARCH_SESSIONS_CAP };
+    let repo_cap = if trimmed.is_empty() { EMPTY_REPOS_CAP } else { SEARCH_REPOS_CAP };
+    let repo_name_matched = !trimmed.is_empty() && matched_repos.iter().any(|(tier, _)| *tier <= 1);
+
+    let mut repos: Vec<Entry> = matched_repos.into_iter().take(repo_cap).map(|(_, p)| project_entry(p)).collect();
+    let mut session_entries: Vec<Entry> = ranked.into_iter().take(session_cap).map(session_entry).collect();
+
+    let mut entries = Vec::with_capacity(session_entries.len() + repos.len() + 1);
+    if repo_name_matched {
+        entries.append(&mut repos);
+        entries.append(&mut session_entries);
+    } else {
+        entries.append(&mut session_entries);
         entries.append(&mut repos);
     }
 
-    for (pos, row) in ranked.into_iter().take(14).enumerate() {
-        let folder = row.folder.as_deref().unwrap_or("Chat");
-        let subtitle = format!("{folder} · {} · {}", row.id.0, row.computer);
-        let shortcut = if trimmed.is_empty() {
-            match pos {
-                0 => "⌘1",
-                1 => "⌘2",
-                2 => "⌘3",
-                3 => "⌘4",
-                4 => "⌘5",
-                5 => "⌘6",
-                6 => "⌘7",
-                7 => "⌘8",
-                8 => "⌘9",
-                _ => "",
-            }
-        } else {
-            ""
-        };
-        entries.push(Entry {
-            key: format!("session:{}:{}", row.host_idx, row.id.0),
-            title: if row.title.is_empty() { row.id.0.clone() } else { row.title.clone() },
-            subtitle,
-            shortcut,
-            glyph: Icon::Chat,
-            kind: EntryKind::Session {
-                host_idx: row.host_idx,
-                id: row.id.clone(),
-                state: row.state,
-                muted: row.muted,
-                pinned: row.pinned,
-            },
-        });
-    }
-    entries.append(&mut repos);
-
-    // Create session on the fly when user typed a query
-    if !trimmed.is_empty() {
+    if trimmed.is_empty() {
+        for (pos, entry) in entries.iter_mut().take(QUICK_KEYS).enumerate() {
+            entry.shortcut = quick_shortcut(pos);
+        }
+    } else {
+        // Create session on the fly when user typed a query
         entries.push(Entry {
             key: format!("create:{trimmed}"),
             title: format!("Start session: \u{201c}{trimmed}\u{201d}"),
             subtitle: "Send to the Line on the current computer".to_owned(),
-            shortcut: "↩",
+            shortcut: "\u{21a9}",
             glyph: Icon::Compose,
             kind: EntryKind::CreateSession(trimmed.to_owned()),
         });
     }
 
-    entries
+    PaletteView { entries, total_sessions, total_repos }
 }
 
 /// Readies the Line for a new session, in `there`'s repo or on the current computer: Glance ends, the
@@ -504,7 +621,7 @@ fn fresh_line(desk: Desk, composing: Signal<bool>, field: LineField, there: Opti
 fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
     let Actions { desk, field, settings: settings_open, gh, composing, terminal_host } = actions;
     match &entry.kind {
-        EntryKind::Project { host_idx, id } => {
+        EntryKind::Project { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx).copied() {
                 fresh_line(desk, composing, field, Some((host, id)));
             }
@@ -621,6 +738,116 @@ pub(crate) fn button(open: Open) -> impl IntoElement {
     )
 }
 
+fn shortcut_cap(shortcut: SharedString) -> View {
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .min_w(px(26.0))
+        .h(px(22.0))
+        .px_1p5()
+        .rounded(|| corner(Corner::Small))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background)
+        .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
+}
+
+fn render_row(
+    index: usize,
+    entry: Entry,
+    shortcut: SharedString,
+    row_ref: &ElementRef,
+    active: impl Fn() -> bool + Copy + 'static,
+    reserve_repo_shortcut: bool,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    let base = crate::ui::pressable()
+        .element_ref(row_ref)
+        .test_id(&format!("palette-row-{index}"))
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .px_2p5()
+        .py_1p5()
+        .rounded(|| corner(Corner::Medium))
+        .style_when(active, |s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+        .on_press(on_press);
+
+    if let EntryKind::Project { name, path, computer, .. } = entry.kind {
+        let mark = project_mark(&SharedString::from(name.clone()), 20.0);
+        let spoken = SharedString::from(format!("New session in {name}, {computer}"));
+        let repo_name = label(name, Type::Step)
+            .font_weight(STRONG)
+            .number_of_lines(1)
+            .flex_shrink_0()
+            .min_w(px(88.0))
+            .max_w(px(164.0));
+        let middle = if path.is_empty() {
+            view().flex_1().into_element()
+        } else {
+            path_line(path).flex_1().min_w(px(0.0)).into_element()
+        };
+        let host_label =
+            label(computer, Type::Micro).number_of_lines(1).flex_shrink_0().text_color(|| theme().muted_foreground);
+        let trailing = if !shortcut.is_empty() {
+            Some(shortcut_cap(shortcut))
+        } else if reserve_repo_shortcut {
+            Some(view().flex_shrink_0().min_w(px(26.0)))
+        } else {
+            None
+        };
+        return base
+            .accessibility_label(spoken)
+            .child(mark)
+            .child(repo_name)
+            .child(middle)
+            .child(host_label)
+            .child(trailing)
+            .into_element();
+    }
+
+    let dot = match entry.kind {
+        EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
+        EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
+        _ => None,
+    };
+    let leading = match dot {
+        Some(color) => view()
+            .w(px(20.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .child(view().size(px(7.0)).rounded_full().bg(color))
+            .into_element(),
+        None => view()
+            .w(px(20.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .text_color(|| theme().muted_foreground)
+            .child(icon(entry.glyph, 14.0))
+            .into_element(),
+    };
+    let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
+    let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
+    base.child(leading)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_0p5()
+                .child(label(entry.title, Type::Step).font_weight(STRONG).number_of_lines(1))
+                .child(label(entry.subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+        )
+        .child(pinned_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))))
+        .child(muted_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))))
+        .child((!shortcut.is_empty()).then(|| shortcut_cap(shortcut)))
+        .into_element()
+}
+
 /// Floating Command Palette & Quick Session Switcher overlay.
 pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
     let is_open = move || open.with(Option::is_some);
@@ -648,6 +875,11 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let close = move || open.set(None);
 
         let mode = move || open.get().unwrap_or_else(|| last_mode.get());
+        let switch_mode = move |next: Mode| {
+            open.set(Some(next));
+            selected.set(0);
+            list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+        };
 
         let snapshot = computed(move || {
             let current_mode = mode();
@@ -664,7 +896,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 if !github_enabled {
                     results.pull_request = None;
                 }
-                let entries = build_entries(
+                let view = build_entries(
                     current_mode,
                     &q,
                     &[],
@@ -675,9 +907,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     github_shown,
                     &results,
                 );
-                return (entries, Vec::new());
+                return (view, Vec::new());
             }
-            let listed = actions.desk.sessions();
             let recent_projects = actions.desk.recent_projects();
             let mut hosts: Vec<Host> = Vec::new();
             let mut host_index = |host: Host| {
@@ -699,22 +930,28 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     }
                 })
                 .collect();
-            let rows: Vec<SessionRow> = listed
-                .into_iter()
-                .map(|item| SessionRow {
-                    host_idx: host_index(item.host),
-                    muted: actions.desk.is_muted(&item.host, &item.session.id),
-                    computer: item.host.computer_name().to_string(),
-                    folder: item.session.projects.into_iter().next(),
-                    id: item.session.id,
-                    title: item.session.title,
-                    state: item.session.state,
-                    archived: item.session.archived,
-                    pinned: item.session.pinned,
-                    updated_ms: item.session.updated_ms,
-                })
-                .collect();
-            let entries = build_entries(
+            let rows: Vec<SessionRow> = if current_mode == Mode::Repos {
+                Vec::new()
+            } else {
+                actions
+                    .desk
+                    .sessions()
+                    .into_iter()
+                    .map(|item| SessionRow {
+                        host_idx: host_index(item.host),
+                        muted: actions.desk.is_muted(&item.host, &item.session.id),
+                        computer: item.host.computer_name().to_string(),
+                        folder: item.session.projects.into_iter().next(),
+                        id: item.session.id,
+                        title: item.session.title,
+                        state: item.session.state,
+                        archived: item.session.archived,
+                        pinned: item.session.pinned,
+                        updated_ms: item.session.updated_ms,
+                    })
+                    .collect()
+            };
+            let view = build_entries(
                 current_mode,
                 &q,
                 &projects,
@@ -725,11 +962,11 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 false,
                 &SessionResults::default(),
             );
-            (entries, hosts)
+            (view, hosts)
         });
 
         effect(move || {
-            let len = snapshot.with(|(e, _)| e.len());
+            let len = snapshot.with(|(v, _)| v.entries.len());
             untracked(|| {
                 let current = selected.get_untracked();
                 if len == 0 {
@@ -766,7 +1003,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         };
 
         let move_selection = move |delta: isize| {
-            let len = snapshot.with_untracked(|(e, _)| e.len());
+            let len = snapshot.with_untracked(|(v, _)| v.entries.len());
             if len == 0 {
                 return;
             }
@@ -783,35 +1020,53 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             reveal_selected(next);
         };
 
-        effect(move || {
-            if palette_open.get() {
-                untracked(|| {
-                    let steps = KeyOptions {
-                        when: When::Always,
-                        repeat: true,
-                        over_focused: true.into(),
-                        ..KeyOptions::default()
-                    };
-                    on_key_with("down", steps, move |_| move_selection(1));
-                    on_key_with("up", steps, move |_| move_selection(-1));
-                });
-            }
-        });
-
         let execute = move |index: usize| {
-            let (entries, hosts) = snapshot.get_untracked();
-            if let Some(entry) = entries.get(index) {
+            let (view, hosts) = snapshot.get_untracked();
+            if let Some(entry) = view.entries.get(index) {
                 close();
                 run_entry(entry, actions, &hosts);
             }
         };
 
+        effect(move || {
+            if palette_open.get() {
+                untracked(|| {
+                    let nav = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
+                    let steps = KeyOptions { repeat: true, ..nav };
+                    on_key_with("down", steps, move |_| move_selection(1));
+                    on_key_with("up", steps, move |_| move_selection(-1));
+                    on_key_with("tab", nav, move |_| switch_mode(untracked(mode).next()));
+                    on_key_with("shift+tab", nav, move |_| switch_mode(untracked(mode).prev()));
+                    for index in 0..QUICK_KEYS {
+                        on_key_with(&format!("mod+{}", index + 1), nav, move |_| {
+                            if untracked(mode) != Mode::Commands {
+                                execute(index);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
         let placeholder = move || -> String {
             match mode() {
+                Mode::All => "Search sessions or repos\u{2026}".to_owned(),
+                Mode::Repos => "Search repos\u{2026}".to_owned(),
                 Mode::Commands => "Search commands\u{2026}".to_owned(),
-                Mode::Sessions => "Search sessions or repos\u{2026}".to_owned(),
             }
         };
+
+        let scope_bar = view().flex_shrink_0().test_id("palette-mode").child(segmented(
+            "Palette scope",
+            SegmentedStyle::Compact,
+            vec![("all", None, "All"), ("repos", None, "Repos"), ("commands", None, "Commands")],
+            move || mode().key(),
+            move |key| {
+                if let Some(next) = Mode::from_key(key) {
+                    switch_mode(next);
+                }
+            },
+        ));
 
         let search_bar = view()
             .flex_shrink_0()
@@ -826,6 +1081,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .child(
                 input()
                     .flex_1()
+                    .min_w(px(0.0))
                     .h(px(30.0))
                     .value(move || query.get())
                     .placeholder(placeholder)
@@ -843,174 +1099,138 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         }
                     }),
             )
-            .child(
-                crate::ui::pressable()
-                    .test_id("palette-mode")
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .h(px(24.0))
-                    .px_2p5()
-                    .rounded(|| corner(Corner::Small))
-                    .bg(|| theme().muted)
-                    .text_color(|| theme().muted_foreground)
-                    .hover(|s| s.text_color(|| theme().foreground))
-                    .on_press(move || {
-                        let next = match untracked(mode) {
-                            Mode::Commands => Mode::Sessions,
-                            Mode::Sessions => Mode::Commands,
-                        };
-                        open.set(Some(next));
-                        selected.set(0);
-                        list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
-                    })
-                    .child(label(
-                        move || -> SharedString {
-                            match mode() {
-                                Mode::Commands => "Commands".into(),
-                                Mode::Sessions => "Sessions".into(),
-                            }
-                        },
-                        Type::Micro,
-                    )),
-            );
+            .child(scope_bar);
 
-        let list =
-            scroll()
-                .flex_shrink(1.0)
-                .min_h(px(0.0))
-                .max_h(px(360.0))
-                .element_ref(&list_scroll)
-                .test_id("palette-list")
-                .child(dynamic(move || {
-                    let (entries, _) = snapshot.get();
-                    if entries.is_empty() {
-                        row_refs.replace(Vec::new());
-                        let empty_copy = match mode() {
-                            Mode::Commands => "No matching commands.",
-                            Mode::Sessions => "No matching sessions or repos.",
-                        };
-                        return view()
-                            .py_8()
-                            .px_4()
-                            .items_center()
-                            .child(label(empty_copy, Type::Meta).text_color(|| theme().muted_foreground))
-                            .into_element();
-                    }
-                    let mut rows = Vec::with_capacity(entries.len() + 3);
-                    let mut refs = Vec::with_capacity(entries.len());
-                    let mut last_section: Option<Section> = None;
-                    for (index, entry) in entries.into_iter().enumerate() {
-                        let section = entry.kind.section();
-                        let mut section_header = None;
-                        if let Some(section) = section
-                            && last_section != Some(section)
-                        {
-                            let first = index == 0;
-                            let header_ref = element_ref();
-                            rows.push(
-                                view()
-                                    .element_ref(&header_ref)
-                                    .px_2p5()
-                                    .pt(px(if first { 4.0 } else { 10.0 }))
-                                    .pb_1()
-                                    .child(
-                                        label(section.title(), Type::Micro)
-                                            .font_weight(STRONG)
-                                            .text_color(|| theme().muted_foreground),
+        let list = scroll()
+            .flex_shrink(1.0)
+            .min_h(px(0.0))
+            .max_h(px(420.0))
+            .element_ref(&list_scroll)
+            .test_id("palette-list")
+            .child(dynamic(move || {
+                let (palette_view, _) = snapshot.get();
+                let current_mode = mode();
+                let query_empty = query.with(|q| q.trim().is_empty());
+                if palette_view.entries.is_empty() {
+                    row_refs.replace(Vec::new());
+                    let empty_copy = match current_mode {
+                        Mode::Commands => "No matching commands.",
+                        Mode::Repos if palette_view.total_repos == 0 => "No repos added yet.",
+                        Mode::Repos => "No matching repos.",
+                        Mode::All => "No matching sessions or repos.",
+                    };
+                    return view()
+                        .py_8()
+                        .px_4()
+                        .items_center()
+                        .child(label(empty_copy, Type::Meta).text_color(|| theme().muted_foreground))
+                        .into_element();
+                }
+                let reserve_repo_shortcut = palette_view
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e.kind, EntryKind::Project { .. }) && !e.shortcut.is_empty());
+                let mut rows = Vec::with_capacity(palette_view.entries.len() + 3);
+                let mut refs = Vec::with_capacity(palette_view.entries.len());
+                let mut last_section: Option<Section> = None;
+                for (index, entry) in palette_view.entries.into_iter().enumerate() {
+                    let section = entry.kind.section();
+                    let mut section_header = None;
+                    if let Some(section) = section
+                        && last_section != Some(section)
+                    {
+                        let first = index == 0;
+                        let header_ref = element_ref();
+                        let trailing = match section {
+                            Section::Sessions
+                                if current_mode == Mode::All
+                                    && query_empty
+                                    && palette_view.total_sessions > EMPTY_SESSIONS_CAP =>
+                            {
+                                Some(
+                                    label(
+                                        format!(
+                                            "Top {EMPTY_SESSIONS_CAP} of {} \u{00b7} type to filter",
+                                            palette_view.total_sessions
+                                        ),
+                                        Type::Micro,
                                     )
+                                    .text_color(|| theme().muted_foreground.opacity(0.8))
                                     .into_element(),
-                            );
-                            section_header = Some(header_ref);
-                            last_section = Some(section);
-                        } else if section.is_none() && index > 0 {
-                            rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border).into_element());
-                        }
-                        let row_ref = element_ref();
-                        refs.push((section_header, row_ref));
-                        let active = move || selected.get() == index;
-                        let dot = match entry.kind {
-                            EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
-                            EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
+                                )
+                            }
+                            Section::Repos if current_mode == Mode::All && query_empty => {
+                                let hint = if palette_view.total_repos > EMPTY_REPOS_CAP {
+                                    format!("All {} \u{00b7} Tab", palette_view.total_repos)
+                                } else {
+                                    "Tab".to_owned()
+                                };
+                                Some(
+                                    crate::ui::pressable()
+                                        .test_id("palette-all-repos")
+                                        .accessibility_label("Show all repos")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(|| corner(Corner::Small))
+                                        .text_color(|| theme().muted_foreground)
+                                        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                                        .on_press(move || switch_mode(Mode::Repos))
+                                        .child(label(hint, Type::Micro))
+                                        .into_element(),
+                                )
+                            }
                             _ => None,
                         };
-                        let leading = match dot {
-                            Some(color) => view()
-                                .w(px(16.0))
-                                .items_center()
-                                .justify_center()
-                                .child(view().size(px(7.0)).rounded_full().bg(color))
-                                .into_element(),
-                            None => view()
-                                .w(px(16.0))
-                                .items_center()
-                                .justify_center()
-                                .text_color(|| theme().muted_foreground)
-                                .child(icon(entry.glyph, 14.0))
-                                .into_element(),
-                        };
-                        let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
-                        let muted_flag = matches!(entry.kind, EntryKind::Session { muted: true, .. });
-                        let live_shortcut = match &entry.kind {
-                            EntryKind::Command(cmd) => command_action(*cmd)
-                                .map(|act| actions.desk.keybindings().palette_shortcut(act))
-                                .unwrap_or_else(|| SharedString::from(entry.shortcut)),
-                            _ => SharedString::from(entry.shortcut),
-                        };
-                        let shortcut = live_shortcut;
-                        let title = entry.title.clone();
-                        let subtitle = entry.subtitle.clone();
-                        let row =
-                            crate::ui::pressable()
-                                .element_ref(&row_ref)
-                                .test_id(&format!("palette-row-{index}"))
-                                .flex_row()
-                                .items_center()
-                                .gap_2p5()
-                                .px_2p5()
-                                .py_2()
-                                .rounded(|| corner(Corner::Medium))
-                                .style_when(active, |s| s.bg(|| theme().muted))
-                                .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
-                                .on_press(move || execute(index))
-                                .child(leading)
+                        rows.push(
+                            view()
+                                .element_ref(&header_ref)
+                                .child((!first).then(|| {
+                                    view().h(px(1.0)).mx_2p5().mt_1p5().mb_1().bg(|| theme().border.opacity(0.6))
+                                }))
                                 .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .gap_0p5()
-                                        .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                                        .child(
-                                            label(subtitle, Type::Micro)
-                                                .number_of_lines(1)
-                                                .text_color(|| theme().muted_foreground),
-                                        ),
-                                )
-                                .child(pinned_flag.then(|| {
-                                    view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))
-                                }))
-                                .child(muted_flag.then(|| {
-                                    view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))
-                                }))
-                                .child((!shortcut.is_empty()).then(|| {
                                     view()
                                         .flex_row()
                                         .items_center()
-                                        .justify_center()
-                                        .min_w(px(22.0))
-                                        .h(px(22.0))
-                                        .px_1p5()
-                                        .rounded(|| corner(Corner::Small))
-                                        .border_1()
-                                        .border_color(|| theme().border)
-                                        .bg(|| theme().background)
-                                        .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
-                                }));
-                        rows.push(row.into_element());
+                                        .justify_between()
+                                        .px_2p5()
+                                        .pt_1()
+                                        .pb_1()
+                                        .child(
+                                            label(section.title(), Type::Micro)
+                                                .font_weight(STRONG)
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .child(trailing),
+                                )
+                                .into_element(),
+                        );
+                        section_header = Some(header_ref);
+                        last_section = Some(section);
+                    } else if section.is_none() && index > 0 {
+                        rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border).into_element());
                     }
-                    row_refs.replace(refs);
-                    view().p_2().gap_0p5().child(rows).into_element()
-                }));
+                    let row_ref = element_ref();
+                    refs.push((section_header, row_ref));
+                    let active = move || selected.get() == index;
+                    let live_shortcut = match &entry.kind {
+                        EntryKind::Command(cmd) => command_action(*cmd)
+                            .map(|act| actions.desk.keybindings().palette_shortcut(act))
+                            .unwrap_or_else(|| SharedString::from(entry.shortcut)),
+                        _ => SharedString::from(entry.shortcut),
+                    };
+                    rows.push(render_row(
+                        index,
+                        entry,
+                        live_shortcut,
+                        &row_ref,
+                        active,
+                        reserve_repo_shortcut,
+                        move || execute(index),
+                    ));
+                }
+                row_refs.replace(refs);
+                view().p_2().gap_0p5().child(rows).into_element()
+            }));
 
         let footer = view()
             .flex_shrink_0()
@@ -1023,17 +1243,20 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .border_color(|| theme().border)
             .bg(|| theme().muted.opacity(0.35))
             .child(
-                label("\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Run \u{00b7} Esc Close", Type::Micro)
-                    .text_color(|| theme().muted_foreground),
+                label(
+                    "\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Open \u{00b7} Tab Scope \u{00b7} Esc Close",
+                    Type::Micro,
+                )
+                .text_color(|| theme().muted_foreground),
             )
             .child(
-                label("\u{21e7}\u{2318}P Commands \u{00b7} \u{2318}K Sessions", Type::Micro)
+                label("\u{2318}K Switch \u{00b7} \u{21e7}\u{2318}P Commands", Type::Micro)
                     .text_color(|| theme().muted_foreground),
             );
 
         let card = view()
             .w_full()
-            .max_w(px(540.0))
+            .max_w(px(560.0))
             .max_h(relative(1.0))
             .overflow_hidden()
             .rounded(|| corner(Corner::Largest))
@@ -1089,18 +1312,77 @@ mod tests {
     }
 
     #[test]
-    fn palette_filters_commands_and_offers_session_creation_in_sessions_mode() {
+    fn mode_cycles_forward_and_backward() {
+        assert_eq!(Mode::All.next(), Mode::Repos);
+        assert_eq!(Mode::Repos.next(), Mode::Commands);
+        assert_eq!(Mode::Commands.next(), Mode::All);
+        assert_eq!(Mode::All.prev(), Mode::Commands);
+        assert_eq!(Mode::Commands.prev(), Mode::Repos);
+        assert_eq!(Mode::Repos.prev(), Mode::All);
+    }
+
+    #[test]
+    fn palette_filters_commands_and_offers_session_creation_in_all_mode() {
         let none = SessionResults::default();
-        let entries = build_entries(Mode::Commands, "diagnostics", &[], &[], false, None, false, true, &none);
-        assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
-        assert!(!entries.iter().any(|e| matches!(e.kind, EntryKind::CreateSession(_))));
+        let view = build_entries(Mode::Commands, "diagnostics", &[], &[], false, None, false, true, &none);
+        assert!(view.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
+        assert!(!view.entries.iter().any(|e| matches!(e.kind, EntryKind::CreateSession(_))));
 
         let no_match = build_entries(Mode::Commands, "settngs", &[], &[], false, None, false, true, &none);
-        assert!(no_match.is_empty());
+        assert!(no_match.entries.is_empty());
 
-        let session_only = build_entries(Mode::Sessions, "fix build", &[], &[], false, None, false, true, &none);
-        assert_eq!(session_only.len(), 1);
-        assert!(matches!(&session_only[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
+        let session_only = build_entries(Mode::All, "fix build", &[], &[], false, None, false, true, &none);
+        assert_eq!(session_only.entries.len(), 1);
+        assert!(matches!(&session_only.entries[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
+    }
+
+    #[test]
+    fn palette_balances_empty_all_view_and_assigns_quick_shortcuts() {
+        let none = SessionResults::default();
+        let projects: Vec<ProjectEntry> = (1..=7)
+            .map(|i| ProjectEntry {
+                host_idx: 0,
+                id: ProjectId(format!("p{i}")),
+                name: format!("Repo{i}"),
+                path: format!("~/code/Repo{i}"),
+                computer: "This Mac".into(),
+            })
+            .collect();
+        let sessions: Vec<SessionRow> = (1..=8)
+            .map(|i| SessionRow {
+                host_idx: 0,
+                id: SessionId(format!("w{i}")),
+                title: format!("Session {i}"),
+                folder: Some("Repo1".into()),
+                computer: "This Mac".into(),
+                state: SessionState::Done,
+                archived: false,
+                updated_ms: i as u64,
+                pinned: false,
+                muted: false,
+            })
+            .collect();
+
+        // Empty All view caps to top 4 sessions + top 4 repos so both sit above the fold.
+        let view = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, &none);
+        assert_eq!(view.total_sessions, 8);
+        assert_eq!(view.total_repos, 7);
+        assert_eq!(view.entries.len(), EMPTY_SESSIONS_CAP + EMPTY_REPOS_CAP);
+        assert!(view.entries[..4].iter().all(|e| matches!(e.kind, EntryKind::Session { .. })));
+        assert!(view.entries[4..].iter().all(|e| matches!(e.kind, EntryKind::Project { .. })));
+        for (i, entry) in view.entries.iter().enumerate().take(QUICK_KEYS) {
+            assert_eq!(entry.shortcut, quick_shortcut(i));
+        }
+        assert!(view.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
+
+        // Repos mode shows every repo uncapped, with ⌘1–⌘4 on the top 4.
+        let repos = build_entries(Mode::Repos, "", &projects, &sessions, false, None, false, true, &none);
+        assert_eq!(repos.entries.len(), 7);
+        assert_eq!(repos.total_repos, 7);
+        for (i, entry) in repos.entries.iter().enumerate().take(QUICK_KEYS) {
+            assert_eq!(entry.shortcut, quick_shortcut(i));
+        }
+        assert!(repos.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
     }
 
     #[test]
@@ -1128,6 +1410,13 @@ mod tests {
                 path: String::new(),
                 computer: "This Mac".into(),
             },
+            ProjectEntry {
+                host_idx: 0,
+                id: ProjectId("p4".into()),
+                name: "mPDF".into(),
+                path: "~/code/Companies/Otter/mPDF".into(),
+                computer: "This Mac".into(),
+            },
         ];
         let sessions = vec![SessionRow {
             host_idx: 0,
@@ -1142,36 +1431,38 @@ mod tests {
             muted: false,
         }];
 
-        // Listed after sessions when query is empty in Sessions mode, keeping ⌘1 on the first session
-        let empty_sessions = build_entries(Mode::Sessions, "", &projects, &sessions, false, None, false, true, &none);
-        assert!(matches!(&empty_sessions[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
-        assert_eq!(empty_sessions[0].shortcut, "⌘1");
-        assert!(matches!(&empty_sessions[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
-        assert_eq!(empty_sessions[1].title, "New session in Alton");
-        assert_eq!(empty_sessions[1].subtitle, "This Mac · ~/code/Alton");
+        // With 1 session, quick shortcuts continue seamlessly into the first repos.
+        let empty = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, &none);
+        assert!(matches!(&empty.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
+        assert_eq!(empty.entries[0].shortcut, quick_shortcut(0));
+        assert!(matches!(&empty.entries[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
+        assert_eq!(empty.entries[1].title, "Alton");
+        assert_eq!(empty.entries[1].subtitle, "This Mac · ~/code/Alton");
+        assert_eq!(empty.entries[1].shortcut, quick_shortcut(1));
 
-        // Matches repo name and appears first with computer + path subtitle
-        let by_name = build_entries(Mode::Sessions, "alton", &projects, &[], false, None, false, true, &none);
-        assert_eq!(by_name[0].title, "New session in Alton");
-        assert_eq!(by_name[0].subtitle, "This Mac · ~/code/Alton");
-        assert_eq!(by_name[1].title, "New session in Alton");
-        assert_eq!(by_name[1].subtitle, r"ROCKYPC · C:\dev\Alton");
+        // Matches repo name and appears first with computer + path subtitle.
+        let by_name = build_entries(Mode::All, "alton", &projects, &[], false, None, false, true, &none);
+        assert_eq!(by_name.entries[0].title, "Alton");
+        assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Alton");
+        assert_eq!(by_name.entries[1].title, "Alton");
+        assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Alton");
 
-        // A path alone does not find a repo
-        let by_path = build_entries(Mode::Sessions, "code", &projects, &[], false, None, false, true, &none);
-        assert!(!by_path.iter().any(|e| matches!(e.kind, EntryKind::Project { .. })));
+        // Path tokens work as a fallback match in Repos and All modes.
+        let by_path = build_entries(Mode::Repos, "otter", &projects, &[], false, None, false, true, &none);
+        assert_eq!(by_path.entries.len(), 1);
+        assert!(matches!(&by_path.entries[0].kind, EntryKind::Project { id, .. } if id.0 == "p4"));
 
-        // Matches repo + computer in Sessions mode too
-        let by_host = build_entries(Mode::Sessions, "alton rockypc", &projects, &[], false, None, false, true, &none);
-        assert!(matches!(&by_host[0].kind, EntryKind::Project { host_idx: 1, id } if id.0 == "p2"));
+        // Matches repo + computer in All mode too.
+        let by_host = build_entries(Mode::All, "alton rockypc", &projects, &[], false, None, false, true, &none);
+        assert!(matches!(&by_host.entries[0].kind, EntryKind::Project { host_idx: 1, id, .. } if id.0 == "p2"));
 
-        // Empty path falls back to computer name only
-        let no_path = build_entries(Mode::Sessions, "scratch", &projects, &[], false, None, false, true, &none);
-        assert_eq!(no_path[0].subtitle, "This Mac");
+        // Empty path falls back to computer name only.
+        let no_path = build_entries(Mode::All, "scratch", &projects, &[], false, None, false, true, &none);
+        assert_eq!(no_path.entries[0].subtitle, "This Mac");
     }
 
     #[test]
-    fn palette_puts_repos_after_sessions_whose_title_matches() {
+    fn palette_keeps_name_matched_repos_ahead_of_sessions_even_when_title_mentions_repo() {
         let none = SessionResults::default();
         let projects = vec![ProjectEntry {
             host_idx: 0,
@@ -1195,17 +1486,20 @@ mod tests {
         let sessions = vec![session("w1", "Bump nsh"), session("w2", "Alton icon refresh")];
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
-        // Only the folder names the repo: the repo comes first, then sessions in it
-        let by_folder =
-            build_entries(Mode::Sessions, "alton", &projects, &sessions[..1], false, None, false, true, &none);
-        assert!(is_repo(&by_folder[0]));
-        assert!(matches!(&by_folder[1].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
+        // Typing a repo name keeps the matching repo first even if an existing session title contains it.
+        let by_repo_name = build_entries(Mode::All, "alton", &projects, &sessions, false, None, false, true, &none);
+        assert!(is_repo(&by_repo_name.entries[0]));
+        assert!(matches!(&by_repo_name.entries[1].kind, EntryKind::Session { .. }));
 
-        // A session's title matches too: the session comes first, the repo after the sessions
-        let by_title = build_entries(Mode::Sessions, "alton", &projects, &sessions, false, None, false, true, &none);
-        assert!(!is_repo(&by_title[0]));
-        let repo_at = by_title.iter().position(is_repo).unwrap();
-        assert_eq!(repo_at, 2);
+        // Narrowing to a session title token puts the session first.
+        let by_session_title =
+            build_entries(Mode::All, "alton icon", &projects, &sessions, false, None, false, true, &none);
+        assert!(matches!(&by_session_title.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w2"));
+
+        // Searching only by computer name puts sessions first and repos after.
+        let by_computer = build_entries(Mode::All, "this mac", &projects, &sessions, false, None, false, true, &none);
+        assert!(matches!(&by_computer.entries[0].kind, EntryKind::Session { .. }));
+        assert!(by_computer.entries.iter().any(is_repo));
     }
 
     #[test]
@@ -1254,8 +1548,9 @@ mod tests {
             row("w3", SessionState::Done, true, 80),
             row("w4", SessionState::Waiting, false, 10),
         ];
-        let entries = build_entries(Mode::Sessions, "", &[], &sessions, false, None, false, true, &none);
-        let ids: Vec<&str> = entries
+        let view = build_entries(Mode::All, "", &[], &sessions, false, None, false, true, &none);
+        let ids: Vec<&str> = view
+            .entries
             .iter()
             .filter_map(|e| match &e.kind {
                 EntryKind::Session { id, .. } => Some(id.0.as_str()),
@@ -1305,26 +1600,25 @@ mod tests {
         // Empty query in Commands mode lists every command uncapped, and omits sessions and repos
         let empty = build_entries(Mode::Commands, "", &projects, &sessions, false, None, false, true, &none);
         let expected_commands = build_commands(false, None, false, true, &none).len();
-        assert_eq!(empty.len(), expected_commands);
-        assert!(empty.iter().all(|e| matches!(e.kind, EntryKind::Command(_))));
-        assert!(empty.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
+        assert_eq!(empty.entries.len(), expected_commands);
+        assert!(empty.entries.iter().all(|e| matches!(e.kind, EntryKind::Command(_))));
+        assert!(empty.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
 
         // Queried Commands mode returns only matching commands (no sessions, repos, or CreateSession)
         let queried =
             build_entries(Mode::Commands, "New session", &projects, &sessions, false, None, false, true, &none);
-        assert_eq!(queried.len(), 1);
-        assert!(matches!(queried[0].kind, EntryKind::Command(CommandId::NewSession)));
+        assert_eq!(queried.entries.len(), 1);
+        assert!(matches!(queried.entries[0].kind, EntryKind::Command(CommandId::NewSession)));
 
         // Title matches rank ahead of subtitle-only command matches
         let dark = build_entries(Mode::Commands, "dark", &projects, &sessions, false, None, false, true, &none);
-        assert!(matches!(dark[0].kind, EntryKind::Command(CommandId::ThemeDark)));
-        assert!(matches!(dark[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
+        assert!(matches!(dark.entries[0].kind, EntryKind::Command(CommandId::ThemeDark)));
+        assert!(matches!(dark.entries[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
-        // Sessions mode still omits commands
-        let sessions_only =
-            build_entries(Mode::Sessions, "New session", &projects, &sessions, false, None, false, true, &none);
-        assert!(!sessions_only.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
-        assert!(matches!(&sessions_only[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
+        // All mode still omits commands
+        let all_only = build_entries(Mode::All, "New session", &projects, &sessions, false, None, false, true, &none);
+        assert!(!all_only.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
+        assert!(matches!(&all_only.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }
 
     #[test]
@@ -1342,7 +1636,7 @@ mod tests {
             updated_ms: 1,
             muted: false,
         }];
-        let found = build_entries(Mode::Sessions, "chat", &[], &sessions, false, None, false, true, &none);
-        assert_eq!(found[0].subtitle, "Chat · w12 · This Mac");
+        let found = build_entries(Mode::All, "chat", &[], &sessions, false, None, false, true, &none);
+        assert_eq!(found.entries[0].subtitle, "Chat · w12 · This Mac");
     }
 }

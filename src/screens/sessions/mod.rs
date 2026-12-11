@@ -578,7 +578,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             true
         });
         kb.register_action(ActionId::NavPaletteSessions, move || {
-            ways.palette.set(Some(palette::Mode::Sessions));
+            ways.palette.set(Some(palette::Mode::All));
             true
         });
         kb.register_action(ActionId::NavGlance, move || {

@@ -257,10 +257,10 @@ fn escape_closes_settings_rather_than_an_open_quote_and_returns_focus_to_the_quo
     app.press_keys(&["shift+1"])?;
     assert_eq!(app.screen().input_text(quote_field)?, Some("why!"));
 
-    // Opening Command Palette and blurring its input (clicking mode pill) still closes on Escape.
+    // Opening Command Palette and blurring its input (clicking a scope tab) still closes on Escape.
     app.press_key("mod+shift+p")?;
     app.wait_for("id:command-palette")?;
-    app.press("id:palette-mode")?;
+    app.press("id:palette-mode >> text:/^Repos$/")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:command-palette", GONE)?;
     app.wait_for(quote_field)?;
@@ -502,7 +502,7 @@ fn command_palette_scrolls_to_keep_keyboard_selection_in_view() -> Result<(), St
     app.wait_for("id:command-palette")?;
     app.wait_for("id:command-palette >> text:/^New session$/")?;
 
-    // Commands mode lists all commands uncapped (11 without GitHub or 12 with GitHub), overflowing the 360pt viewport.
+    // Commands mode lists all commands uncapped (11 without GitHub or 12 with GitHub), overflowing the 420pt viewport.
     let list_bounds = app.screen().layout("id:palette-list")?.ok_or("palette list missing")?.bounds;
     let list_top = list_bounds.origin.y.0;
     let list_bottom = list_top + list_bounds.size.height.0;
@@ -546,6 +546,92 @@ fn command_palette_scrolls_to_keep_keyboard_selection_in_view() -> Result<(), St
     // Filtering resets the scroll position to the top so matching commands are visible.
     app.type_text("id:palette-input", "new")?;
     assert_fully_in_view(&app, "id:palette-row-0", "first matching row after typing a query")?;
+
+    Ok(())
+}
+
+#[test]
+fn command_palette_surfaces_repos_switches_scopes_with_tab_and_runs_cmd_1_to_4() -> Result<(), String> {
+    let bench = Bench::new("palette-repos");
+    let _host = bench.host(5);
+    for name in ["Alton", "Soflover", "mPDF", "Leaflet", "Harbor", "Beacon"] {
+        bench.project(name);
+    }
+    let mut app = bench.mac(PANES);
+    app.wait_for("text:/^Alton$/")?;
+
+    // Create 5 sessions so All mode has more than the 4-session empty-state preview cap.
+    for n in 1..=5 {
+        say(&mut app, &format!("Task {n}"))?;
+        app.wait_until(&format!("session w{n} started"), Duration::from_secs(10), move |s| {
+            s.selected(&format!("id:session-w{n}")).unwrap_or(false)
+        })?;
+        app.wait_for(&format!("text:/^Task {n}$/"))?;
+        if n < 5 {
+            app.press_key("mod+n")?;
+        }
+    }
+
+    // Opening ⌘K lands in All with top 4 sessions + top 4 repos all visible above the fold.
+    app.press_key("mod+k")?;
+    app.wait_for("id:command-palette")?;
+    app.wait_for("id:palette-list >> text:/^Sessions$/")?;
+    app.wait_for("id:palette-list >> text:/^New session in$/")?;
+    app.wait_for("id:palette-all-repos")?;
+    assert_eq!(app.screen().count("id:palette-row-7")?, 1, "expected 4 sessions + 4 repos in All view");
+    assert_eq!(app.screen().count("id:palette-row-8")?, 0, "All empty view should cap to 4 sessions + 4 repos");
+
+    let list_bounds = app.screen().layout("id:palette-list")?.ok_or("palette list missing")?.bounds;
+    let list_top = list_bounds.origin.y.0;
+    let list_bottom = list_top + list_bounds.size.height.0;
+    for (sel, name) in [
+        ("id:palette-list >> text:/^New session in$/", "New session in header"),
+        ("id:palette-row-4", "first repo row"),
+        ("id:palette-row-7", "fourth repo row"),
+    ] {
+        let layout = app.screen().layout(sel)?.ok_or_else(|| format!("{name} missing"))?;
+        let top = layout.bounds.origin.y.0;
+        let bottom = top + layout.bounds.size.height.0;
+        assert!(
+            !layout.clipped && top >= list_top - 0.5 && bottom <= list_bottom + 0.5,
+            "{name} should be visible above the fold inside [{list_top}, {list_bottom}]: {layout:?}"
+        );
+    }
+
+    // Tab switches to Repos scope with every repo uncapped (all 6).
+    app.press_key("tab")?;
+    app.wait_for_gone("id:palette-list >> text:/^Sessions$/", GONE)?;
+    assert_eq!(app.screen().count("id:palette-row-5")?, 1, "Repos mode should list all 6 repos uncapped");
+    assert_eq!(app.screen().count("id:palette-row-6")?, 0);
+
+    // Tab again switches to Commands scope, where ⌘1–⌘4 do not hijack command shortcuts.
+    app.press_key("tab")?;
+    app.wait_for("id:palette-list >> text:/^Commands$/")?;
+    app.press_key("mod+1")?;
+    assert_eq!(app.screen().count("id:command-palette")?, 1, "⌘1 should not fire in Commands scope");
+
+    // Shift+Tab returns to Repos scope, and ⌘2 starts a fresh session in the second repo.
+    app.press_key("shift+tab")?;
+    app.wait_for("id:palette-list >> text:/^New session in$/")?;
+    app.press_key("mod+2")?;
+    app.wait_for_gone("id:command-palette", GONE)?;
+
+    // Back on the Start page (which also binds ⌘1), ⌘K -> ⌘1 runs the palette's first session row.
+    app.press_key("mod+k")?;
+    app.wait_for("id:command-palette")?;
+    app.wait_for("id:palette-list >> text:/^Sessions$/")?;
+    app.press_key("mod+1")?;
+    app.wait_for_gone("id:command-palette", GONE)?;
+    app.wait_for("text:/^Task 5$/")?;
+
+    // Clicking the "All 6 · Tab" header cue jumps straight to the full Repos scope.
+    app.press_key("mod+k")?;
+    app.wait_for("id:palette-all-repos")?;
+    app.press("id:palette-all-repos")?;
+    app.wait_for_gone("id:palette-list >> text:/^Sessions$/", GONE)?;
+    assert_eq!(app.screen().count("id:palette-row-5")?, 1);
+    app.press_key("escape")?;
+    app.wait_for_gone("id:command-palette", GONE)?;
 
     Ok(())
 }

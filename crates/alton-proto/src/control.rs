@@ -538,7 +538,7 @@ pub enum Call {
         producer: String,
         id: String,
     },
-    /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `wrangler deploy --temporary`.
+    /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `cf deploy ./public --temporary-account`.
     #[serde(rename = "canvas.share")]
     CanvasShare {
         #[serde(default, skip_serializing_if = "Option::is_none")]

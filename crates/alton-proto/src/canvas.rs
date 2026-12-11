@@ -97,7 +97,7 @@ pub struct CanvasShareResult {
     /// Estimated Unix timestamp (milliseconds) when the temporary deployment expires (~60 min).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
-    /// CLI runner used to publish (`wrangler`, `bunx`, `npx`, or `pnpm`).
+    /// CLI runner used to publish (`cloudflare`, `cf`, `bunx`, `npx`, or `pnpm`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub runner: String,
 }
