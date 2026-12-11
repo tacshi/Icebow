@@ -21,7 +21,7 @@ fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back_to_done(
     assert_eq!(app.screen().count("label:/^Archived: /")?, 0, "Archived is not shown in the sidebar");
     app.press("label:Settings")?;
     app.wait_for("label:Close Settings")?;
-    app.press("id:settings >> text:/^Archived$/")?;
+    app.press("id:settings >> text:/^Sessions$/")?;
     app.wait_for("id:settings-body >> text:/^Tidy the notes$/")?;
     app.press("label:Bring back Tidy the notes")?;
     app.wait_for("id:settings-body >> text:/No archived sessions/")?;

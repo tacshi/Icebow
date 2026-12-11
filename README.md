@@ -15,7 +15,6 @@ make daemon   # the host on this machine, in this terminal. It runs the agent ch
 make run      # the app on this machine: it starts a host itself when it finds none
 make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please
-make shots    # the home screen, sessions, devices and settings on a real macOS window, to out/*.png
 ```
 
 Nobody needs a terminal to use Alton. The Mac app carries its host (`altond`, beside its own

@@ -1,117 +1,21 @@
 //! Settings → Devices / Computers: paired phones and computers, pairing code entry,
-//! Tailscale and relay reachability, SSH host, and remote unlock password storage.
+//! SSH host, and remote unlock password storage.
 
-use alton_proto::{Call, Device, DeviceId, HostId, HostSettings, THIS_COMPUTER, TailscaleStatus};
+use alton_proto::{Call, Device, DeviceId, HostId, THIS_COMPUTER};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{general::proxy_group, workspace::Open};
+use super::workspace::Open;
 use crate::{
     desk::Desk,
     host::{Host, off_thread},
     scanner::scans,
     ui::{
-        Devices, Icon, MaskedFieldCopy, Paired, SegmentedStyle, Type, Way, glyph_tile, group_of, kept_field, label,
-        listed, masked_secret_field, note, pairing, row_button, segmented, setting, spaced, tile_row, ways,
+        Devices, Icon, MaskedFieldCopy, Paired, SegmentedStyle, Type, glyph_tile, group_of, kept_field, label, listed,
+        masked_secret_field, note, pairing, row_button, segmented, setting, spaced, tile_row,
     },
     unlock,
 };
-
-fn effective_tailscale(settings: &HostSettings) -> TailscaleStatus {
-    if !settings.tailscale.is_empty() {
-        return settings.tailscale.clone();
-    }
-    if !settings.tailnet.is_empty() {
-        return TailscaleStatus {
-            installed: true,
-            running: true,
-            ips: settings.tailnet.clone(),
-            ..TailscaleStatus::default()
-        };
-    }
-    TailscaleStatus::default()
-}
-
-pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> {
-    let way = |key: &str, name: &str, about: &str, says: String| Way {
-        key: key.to_owned().into(),
-        glyph: None,
-        name: name.to_owned().into(),
-        about: about.to_owned().into(),
-        says: says.into(),
-        open: true,
-        act: SharedString::default(),
-    };
-    let own =
-        if owning { "Its address, as alton-relay prints it:" } else { "A relay you run yourself, with alton-relay." };
-    let (ts_about, ts_says) = if tailscale.running {
-        let mut parts = vec!["Connected".to_owned()];
-        if let Some(ip) = tailscale.ips.first() {
-            parts.push(ip.clone());
-        }
-        if let Some(dns) = &tailscale.dns_name {
-            parts.push(dns.clone());
-        }
-        (
-            "No public relays. Devices on your tailnet reach this computer directly through Tailscale, or on the same \
-             network.",
-            parts.join(" \u{00b7} "),
-        )
-    } else if tailscale.installed {
-        (
-            "No public relays. Start Tailscale on this computer so devices on your tailnet can reach it away from home.",
-            "Stopped".to_owned(),
-        )
-    } else {
-        (
-            "No public relays. Install and sign in to Tailscale on this computer and your other devices to connect away \
-             from home.",
-            String::new(),
-        )
-    };
-    vec![
-        way(
-            "public",
-            "Through public relays",
-            "Your devices find this computer from any network, and use your local network directly when available. \
-             Public relays are run by the makers of iroh and carry only encrypted traffic.",
-            String::new(),
-        ),
-        way("tailscale", "Through Tailscale", ts_about, ts_says),
-        way(
-            "off",
-            "Only on the same network",
-            "Nothing leaves your local network. Devices see this computer at home, and not from anywhere else.",
-            String::new(),
-        ),
-        way("own", "Through a relay of your own", own, String::new()),
-    ]
-}
-
-pub(super) fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Option<String> {
-    if chosen == "tailscale" {
-        if tailscale.running {
-            let at = tailscale.ips.first()?;
-            let named = tailscale.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
-            return Some(format!(
-                "Tailscale is active at {at}{named}. Paired devices on the same tailnet connect directly without a relay."
-            ));
-        }
-        if tailscale.installed {
-            return Some(
-                "Tailscale is installed on this computer, but stopped. Start Tailscale so devices away from home can \
-                 reach it."
-                    .to_owned(),
-            );
-        }
-        return Some(
-            "Tailscale was not found on this computer. Install and sign in to Tailscale to reach this computer away \
-             from home."
-                .to_owned(),
-        );
-    }
-    None
-}
 
 pub(super) fn computer_state(
     link: &alton_client::Link,
@@ -423,62 +327,11 @@ pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement
         },
         on_copy: move |long: &alton_link::Ticket| copy_long(own, long),
     };
-    let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
-    let tailscale = move || own.settings().map(|settings| effective_tailscale(&settings)).unwrap_or_default();
-    let owning = signal(false);
-    let chosen = move || {
-        SharedString::from(match relays().as_str() {
-            _ if owning.get() => "own",
-            "public" | "" => "public",
-            "tailscale" => "tailscale",
-            "off" => "off",
-            _ => "own",
-        })
-    };
-    let choose = move |key: &SharedString| {
-        owning.set(key == "own");
-        if key != "own" {
-            own.set("relays", key);
-        }
-    };
-    let address = when(
-        move || chosen() == "own",
-        move || {
-            let kept = move || {
-                SharedString::from(Some(relays()).filter(|relays| relays.starts_with("http")).unwrap_or_default())
-            };
-            kept_field("Relay address", kept, "https://relay.example.com", true, move |address| {
-                owning.set(false);
-                own.set("relays", &address);
-            })
-        },
-    );
-    let ts_note = move || tailscale_says(chosen().as_str(), &tailscale());
     view()
         .child(group_of("Phones and other devices", spaced(view().mx(px(-6.0)).child(devices.rows()))))
         .child(group_of("Computers", spaced(computers(desk, open))))
-        .child(group_of(
-            "Away from home",
-            spaced(
-                view()
-                    .gap_2()
-                    .child(ways(
-                        "How this computer is reached",
-                        move || reach_ways(owning.get(), &tailscale()),
-                        chosen,
-                        choose,
-                        |_| {},
-                    ))
-                    .child(address)
-                    .child(when(
-                        move || ts_note().is_some(),
-                        move || note(move || SharedString::from(ts_note().unwrap_or_default())),
-                    )),
-            ),
-        ))
 }
 
 pub(super) fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
-    let mobile_proxy = (!is_desktop()).then(|| proxy_group(desk));
-    view().child(group_of("Paired with this device", spaced(computers(desk, open)))).child(mobile_proxy)
+    view().child(group_of("Paired with this device", spaced(computers(desk, open))))
 }

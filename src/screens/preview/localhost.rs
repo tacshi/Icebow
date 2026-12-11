@@ -309,7 +309,7 @@ fn warn_allow_tunnels(host: Host) {
     host.look_settings();
     let name = host.computer_name();
     host.say(format!(
-        "Turn on \u{201c}Allow localhost previews\u{201d} in {name}\u{2019}s Settings \u{2192} General to \
+        "Turn on \u{201c}Allow paired computers to preview here\u{201d} in {name}\u{2019}s Settings \u{2192} Network to \
          preview its local servers here."
     ));
 }

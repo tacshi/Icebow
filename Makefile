@@ -13,7 +13,6 @@ make test     unit tests and the headless flows
 make pr       check + test: the full gate
 
 make run      the app on this machine
-make shots    the home screen, sessions, devices and settings on a real macOS window, to out/*.png
 make daemon   the host on this machine in this terminal: what `make run` connects to, or else starts
 make agent-test   the daemon against a real agent in a throwaway repository (a little usage)
 
@@ -23,7 +22,7 @@ and scripts/run-apk.sh.
 endef
 export HELP
 
-.PHONY: help format check check-format lint structure test pr run shots daemon agent-test
+.PHONY: help format check check-format lint structure test pr run daemon agent-test
 
 help:
 	@echo "$$HELP"
@@ -51,9 +50,6 @@ pr: check test
 run:
 	$(CARGO) build -p altond
 	$(CARGO) run
-
-shots:
-	bash tests/shots.sh
 
 daemon:
 	$(CARGO) run -p altond -- serve

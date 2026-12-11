@@ -66,7 +66,7 @@ fn styled_input(placeholder: &'static str, field_label: SharedString) -> Input {
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .bg(|| if tokens::grouped() { theme().card } else { theme().background })
 }
 
 pub fn kept_field(
@@ -84,6 +84,28 @@ pub fn kept_field(
     let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
     let save =
         button(Variant::Default, Size::Md, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
+    view().flex_row().items_center().gap_2().child(field).child(save)
+}
+
+/// Like [`kept_field`], but shows `Save` only when the field has unsaved edits so resting
+/// Settings cards stay uncluttered. Pressing Enter also saves.
+pub fn quiet_kept_field(
+    name: impl Into<SharedString>,
+    kept: impl Fn() -> SharedString + Copy + 'static,
+    invites: &'static str,
+    plain: bool,
+    on_keep: impl Fn(String) + Copy + 'static,
+) -> View {
+    let typing = Typing::new(kept, on_keep);
+    let field = styled_input(invites, name.into())
+        .value(move || typing.shown())
+        .on_change(move |text: &str| typing.type_in(text))
+        .on_submit(move |_: &str| typing.keep());
+    let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
+    let save = when(
+        move || typing.differs(),
+        move || button(Variant::Primary, Size::Md, "Save").on_press(move || typing.keep()),
+    );
     view().flex_row().items_center().gap_2().child(field).child(save)
 }
 

@@ -8,7 +8,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
     app.wait_for("text:/^Saved to Downloads$/")?;
-    assert!(!app.screen().enabled("text:/^Save$/ >> nth=0")?);
+    assert_eq!(app.screen().count("text:/^Save$/")?, 0, "Save stays hidden until a field is edited");
     app.clear("label:Computer name")?;
     app.type_text("label:Computer name", "The studio Mac")?;
     app.press("text:/^Save$/ >> nth=0")?;
@@ -50,9 +50,23 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
     app.wait_for("id:settings >> text:/^Workspace$/")?;
     app.type_text("label:Search settings", "tailscale")?;
     app.wait_for_gone("id:settings >> text:/^Appearance$/", GONE)?;
-    app.press("id:settings >> text:/^Devices$/")?;
-    app.wait_for("text:/^Away from home$/")?;
+    app.press("id:settings >> text:/^Network$/")?;
+    app.wait_for("text:/^Reachability$/")?;
     app.wait_for("text:/^Through Tailscale$/")?;
+    app.wait_for("text:/^Localhost previews$/")?;
+    app.wait_for("text:/^Outbound proxy$/")?;
+    // Custom proxy expands to edit, collapses to summary + Edit once saved, and reopens on Edit.
+    app.press("id:settings-body >> text:/^Custom$/")?;
+    app.wait_for("label:Proxy URL")?;
+    app.type_text("label:Proxy URL", "http://127.0.0.1:7890")?;
+    app.type_text("label:Bypass proxy for", "localhost, .local")?;
+    app.press("id:settings-body >> text:/^Save$/")?;
+    app.wait_for_gone("label:Proxy URL", GONE)?;
+    app.wait_for("text:/Routing through http:\\/\\/127\\.0\\.0\\.1:7890/")?;
+    app.press("label:Edit proxy settings")?;
+    app.wait_for("label:Proxy URL")?;
+    app.press("id:settings-body >> text:/^Cancel$/")?;
+    app.wait_for_gone("label:Proxy URL", GONE)?;
     app.clear("label:Search settings")?;
     app.type_text("label:Search settings", "nothing at all")?;
     app.wait_for("Nothing in Settings goes by that.")?;

@@ -7,12 +7,15 @@ mod rows;
 
 pub use choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways};
 pub(crate) use fields::{MaskedFieldCopy, masked_secret_field};
-pub use fields::{kept_field, kept_words};
+pub use fields::{kept_field, kept_words, quiet_kept_field};
 pub use instructions::{habits, workings};
 pub(crate) use key_recorder::{binding_chips, key_recorder, quick_bind_overlay};
 pub use projects::{FolderBrowser, Kept, Listing, Projects};
 pub(super) use rows::pill;
-pub use rows::{Allowance, allowances, group_of, listed, note, row_button, rule, setting, spaced, status_note, toggle};
+pub use rows::{
+    Allowance, allowances, group_of, listed, note, row_button, rule, setting, setting_with_status, spaced, status_note,
+    toggle,
+};
 
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, prelude::*};

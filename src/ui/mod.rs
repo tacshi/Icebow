@@ -61,14 +61,15 @@ pub(crate) use session::{
 pub(crate) use settings::{
     Allowance, FolderBrowser, HostStatus, Kept, Listing, MaskedFieldCopy, Part, Pick, PickStyle, Projects,
     SegmentedStyle, Way, allowances, binding_chips, group_of, grouped_page, habits, kept_field, kept_words,
-    key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay, row_button, rule, scope_pick, segmented,
-    setting, settings_frame, settings_list, spaced, status_note, swatches, toggle, ways, workings,
+    key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay, quiet_kept_field, row_button, rule,
+    scope_pick, segmented, setting, setting_with_status, settings_frame, settings_list, spaced, status_note, swatches,
+    toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
-    Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, grouped_here, ink,
-    take_the_systems_colours, wide_stage,
+    Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, grouped, grouped_here,
+    ink, take_the_systems_colours, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};

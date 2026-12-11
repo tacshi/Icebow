@@ -10,9 +10,9 @@ use super::{
         resolved_failover_order, unheard, usual_agent,
     },
     archived::read_log_tail,
-    general::{proxy_about, proxy_status},
     host_sidebar_detail,
-    paired::{computer_state, reach_ways, tailscale_says},
+    network::{proxy_about, proxy_status, reach_ways, tailscale_says},
+    paired::computer_state,
     workspace::{allowances_of, standing},
 };
 use crate::ui::{grouped_here, row_button, setting};

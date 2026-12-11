@@ -97,8 +97,8 @@ fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Re
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
-    app.wait_for("id:settings >> text:/^Import$/")?;
-    app.press("id:settings >> text:/^Import$/")?;
+    app.wait_for("id:settings >> text:/^Sessions$/")?;
+    app.press("id:settings >> text:/^Sessions$/")?;
     app.wait_for("text:/^Import 2 sessions$/")?;
     app.press("id:settings-import-go")?;
     app.wait_for("Imported 2 sessions. No other unimported sessions in that time.")?;
