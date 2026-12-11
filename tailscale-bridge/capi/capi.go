@@ -1,0 +1,185 @@
+//go:build unix
+
+package main
+
+/*
+#include <stdlib.h>
+
+typedef void (*alton_tsnet_status_cb)(const char *status_json, void *ctx);
+
+static void invoke_status_cb(alton_tsnet_status_cb cb, const char *json, void *ctx) {
+	if (cb != NULL) {
+		cb(json, ctx);
+	}
+}
+*/
+import "C"
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/alton/tailscale-bridge/internal/tsbridge"
+)
+
+var (
+	mu       sync.Mutex
+	cbMu     sync.Mutex // Serializes status callback registration and delivery (never nested inside mu).
+	node     *tsbridge.Node
+	statusCB C.alton_tsnet_status_cb
+	statusCx unsafe.Pointer
+)
+
+func deliverStatus(snap tsbridge.StatusSnapshot) {
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	cbMu.Lock()
+	defer cbMu.Unlock()
+	if statusCB == nil {
+		return
+	}
+	cs := C.CString(string(raw))
+	C.invoke_status_cb(statusCB, cs, statusCx)
+	C.free(unsafe.Pointer(cs))
+}
+
+func ensureNodeLocked() *tsbridge.Node {
+	if node == nil {
+		node = tsbridge.NewNode(deliverStatus, nil)
+	}
+	return node
+}
+
+func setErr(errOut **C.char, err error) C.int {
+	if errOut != nil && err != nil {
+		*errOut = C.CString(err.Error())
+	}
+	return -1
+}
+
+//export alton_tsnet_set_status_callback
+func alton_tsnet_set_status_callback(cb C.alton_tsnet_status_cb, ctx unsafe.Pointer) C.int {
+	mu.Lock()
+	n := ensureNodeLocked()
+	snap := n.Status()
+	mu.Unlock()
+
+	cbMu.Lock()
+	statusCB = cb
+	statusCx = ctx
+	if statusCB != nil {
+		if raw, err := json.Marshal(snap); err == nil {
+			cs := C.CString(string(raw))
+			C.invoke_status_cb(statusCB, cs, statusCx)
+			C.free(unsafe.Pointer(cs))
+		}
+	}
+	cbMu.Unlock()
+	return 0
+}
+
+//export alton_tsnet_start
+func alton_tsnet_start(configJSON *C.char, errOut **C.char) C.int {
+	if configJSON == nil {
+		return setErr(errOut, errMissingConfig)
+	}
+	var cfg tsbridge.Config
+	if err := json.Unmarshal([]byte(C.GoString(configJSON)), &cfg); err != nil {
+		return setErr(errOut, err)
+	}
+	mu.Lock()
+	n := ensureNodeLocked()
+	mu.Unlock()
+	if err := n.Start(cfg); err != nil {
+		return setErr(errOut, err)
+	}
+	return 0
+}
+
+//export alton_tsnet_stop
+func alton_tsnet_stop() C.int {
+	mu.Lock()
+	n := node
+	mu.Unlock()
+	if n != nil {
+		_ = n.Stop()
+	}
+	return 0
+}
+
+//export alton_tsnet_logout
+func alton_tsnet_logout(errOut **C.char) C.int {
+	mu.Lock()
+	n := node
+	mu.Unlock()
+	if n == nil {
+		return 0
+	}
+	if err := n.Logout(context.Background()); err != nil {
+		return setErr(errOut, err)
+	}
+	return 0
+}
+
+//export alton_tsnet_status_json
+func alton_tsnet_status_json() *C.char {
+	mu.Lock()
+	n := ensureNodeLocked()
+	mu.Unlock()
+	raw, err := json.Marshal(n.Status())
+	if err != nil {
+		return C.CString(`{"state":"error","error":"marshal failed"}`)
+	}
+	return C.CString(string(raw))
+}
+
+//export alton_tsnet_dial_fd
+func alton_tsnet_dial_fd(addr *C.char, clientFD C.int, timeoutMs C.int, errOut **C.char) C.int {
+	mu.Lock()
+	n := node
+	mu.Unlock()
+	goAddr := ""
+	if addr != nil {
+		goAddr = C.GoString(addr)
+	}
+	timeout := time.Duration(timeoutMs) * time.Millisecond
+	var dialer tsbridge.Dialer
+	if n != nil {
+		dialer = n
+	}
+	if err := tsbridge.DialOverFD(dialer, goAddr, int(clientFD), timeout); err != nil {
+		return setErr(errOut, err)
+	}
+	return 0
+}
+
+//export alton_tsnet_network_change
+func alton_tsnet_network_change() C.int {
+	mu.Lock()
+	n := node
+	mu.Unlock()
+	if n != nil {
+		n.NetworkChange(context.Background())
+	}
+	return 0
+}
+
+//export alton_tsnet_free_string
+func alton_tsnet_free_string(s *C.char) {
+	if s != nil {
+		C.free(unsafe.Pointer(s))
+	}
+}
+
+type staticErr string
+
+func (e staticErr) Error() string { return string(e) }
+
+const errMissingConfig = staticErr("config_json is required")
+
+func main() {}

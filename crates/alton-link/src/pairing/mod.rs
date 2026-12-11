@@ -8,10 +8,7 @@ use std::{
 use alton_proto::{DeviceId, HostId};
 use anyhow::Context;
 use hmac::{Hmac, Mac};
-use iroh::{
-    Endpoint, EndpointAddr, TransportAddr,
-    endpoint::{Connection, RecvStream, SendStream},
-};
+use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,9 +16,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::{
     Relays,
     carrier::{self, ALPN, Open, endpoint, identity, name_of, resolve_address, runtime, send_open},
+    conn::{LinkConn, LinkRecv, LinkSend},
     kept::keep,
     nearby::{self, Heard},
     relays::relays_of,
+    tailscale,
 };
 
 mod code;
@@ -139,13 +138,13 @@ fn sides(device: &DeviceId, host: &HostId) -> (Identity, Identity) {
     (Identity::new(device.0.as_bytes()), Identity::new(host.0.as_bytes()))
 }
 
-async fn send_bytes(send: &mut SendStream, bytes: &[u8]) -> anyhow::Result<()> {
+async fn send_bytes(send: &mut LinkSend, bytes: &[u8]) -> anyhow::Result<()> {
     send.write_u16(u16::try_from(bytes.len())?).await?;
     send.write_all(bytes).await?;
     Ok(())
 }
 
-async fn recv_bytes(recv: &mut RecvStream) -> anyhow::Result<Vec<u8>> {
+async fn recv_bytes(recv: &mut LinkRecv) -> anyhow::Result<Vec<u8>> {
     let len = usize::from(recv.read_u16().await?);
     anyhow::ensure!(len <= LONGEST, "a pairing message is too long");
     let mut bytes = vec![0; len];
@@ -254,34 +253,24 @@ impl Offers {
     }
 }
 
-fn near(connection: &Connection) -> bool {
-    let local = |ip: IpAddr| match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-    };
-    let paths = connection.paths();
-    let path = paths.iter().find(|path| path.is_selected()).or_else(|| paths.iter().next());
-    path.is_some_and(|path| matches!(path.remote_addr(), TransportAddr::Ip(at) if local(at.ip())))
-}
-
 impl Offers {
     pub(crate) async fn answer(
         &self,
         (host, device): (&HostId, &DeviceId),
         far: bool,
-        connection: &Connection,
-        (mut send, mut recv): (SendStream, RecvStream),
+        connection: &LinkConn,
+        (mut send, mut recv): (LinkSend, LinkRecv),
         admit: impl AsyncFnOnce() -> Option<Vec<String>>,
     ) -> anyhow::Result<()> {
         let theirs = tokio::time::timeout(PATIENCE, recv_bytes(&mut recv)).await.context("pairing timed out")??;
         if theirs.len() < 32 {
             anyhow::bail!("a pairing message that is not one");
         }
-        let (password, secret) = match self.try_one(far, near(connection)) {
+        let (password, secret) = match self.try_one(far, connection.is_near_lan()) {
             Ok(tried) => tried,
             Err(said) => {
                 send.write_all(&[said]).await?;
-                send.finish()?;
+                send.finish().await?;
                 return Ok(());
             }
         };
@@ -306,7 +295,7 @@ impl Offers {
             }
             None => send.write_all(&[0, left]).await?,
         }
-        send.finish()?;
+        send.finish().await?;
         Ok(())
     }
 }
@@ -337,7 +326,7 @@ impl PairError {
     }
 }
 
-async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Connection> {
+async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<LinkConn> {
     let loopback_port = {
         let mut has_loopback = false;
         let mut first_port = None;
@@ -353,7 +342,7 @@ async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Conne
         if has_loopback { None } else { first_port }
     };
     let Some(port) = loopback_port else {
-        return tokio::time::timeout(ANSWER, endpoint.connect(to, ALPN)).await.ok()?.ok();
+        return tokio::time::timeout(ANSWER, endpoint.connect(to, ALPN)).await.ok()?.ok().map(LinkConn::Quic);
     };
     let loopback_to = EndpointAddr::from_parts(
         to.id,
@@ -366,8 +355,8 @@ async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Conne
         tokio::pin!(delay);
         tokio::select! {
             res = &mut primary => match res {
-                Ok(conn) => Some(conn),
-                Err(_) => endpoint.connect(loopback_to, ALPN).await.ok(),
+                Ok(conn) => Some(LinkConn::Quic(conn)),
+                Err(_) => endpoint.connect(loopback_to, ALPN).await.ok().map(LinkConn::Quic),
             },
             () = &mut delay => {
                 let fallback = endpoint.connect(loopback_to, ALPN);
@@ -377,7 +366,7 @@ async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Conne
                 loop {
                     tokio::select! {
                         res = &mut primary, if !primary_done => match res {
-                            Ok(conn) => return Some(conn),
+                            Ok(conn) => return Some(LinkConn::Quic(conn)),
                             Err(_) => {
                                 primary_done = true;
                                 if fallback_done {
@@ -386,7 +375,7 @@ async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Conne
                             }
                         },
                         res = &mut fallback, if !fallback_done => match res {
-                            Ok(conn) => return Some(conn),
+                            Ok(conn) => return Some(LinkConn::Quic(conn)),
                             Err(_) => {
                                 fallback_done = true;
                                 if primary_done {
@@ -402,15 +391,61 @@ async fn connect_for_pair(endpoint: &Endpoint, to: EndpointAddr) -> Option<Conne
     tokio::time::timeout(ANSWER, raced).await.ok().flatten()
 }
 
-async fn ask(
+async fn connect_any_for_pair(
+    folder: &Path,
+    key: &iroh::SecretKey,
     endpoint: &Endpoint,
-    to: EndpointAddr,
+    host: &HostId,
+    reach: &[String],
+    far: bool,
+) -> Option<LinkConn> {
+    let tsnet_targets: Vec<(String, u16)> =
+        if far { reach.iter().filter_map(|p| tailscale::parse_tsnet_entry(p)).collect() } else { Vec::new() };
+    if tsnet_targets.is_empty() {
+        let to = resolve_address(host, reach).await.ok()?;
+        return connect_for_pair(endpoint, to).await;
+    }
+    let static_to = crate::carrier::address(host, reach).ok()?;
+    let target_id = static_to.id;
+    let mut race: tokio::task::JoinSet<Option<LinkConn>> = tokio::task::JoinSet::new();
+    // Start `tsnet:` pairing dials immediately without waiting on OS MagicDNS resolution.
+    for (host, port) in tsnet_targets {
+        let folder = folder.to_path_buf();
+        let key = key.clone();
+        race.spawn(async move {
+            tokio::time::timeout(ANSWER, tailscale::dial_tsnet_target(&folder, &key, target_id, &host, port))
+                .await
+                .ok()?
+                .ok()
+                .map(LinkConn::Tsnet)
+        });
+    }
+    let ep = endpoint.clone();
+    let host_owned = host.clone();
+    let reach_owned = reach.to_vec();
+    race.spawn(async move {
+        let to = resolve_address(&host_owned, &reach_owned).await.ok()?;
+        if to.addrs.is_empty() {
+            return None;
+        }
+        connect_for_pair(&ep, to).await
+    });
+    while let Some(joined) = race.join_next().await {
+        if let Ok(Some(conn)) = joined {
+            race.abort_all();
+            return Some(conn);
+        }
+    }
+    None
+}
+
+async fn ask(
+    connection: LinkConn,
     sides: (Identity, Identity),
     password: &Password,
     open: &Open,
 ) -> Result<Vec<String>, PairError> {
     let gone = |_| PairError::Unreachable;
-    let connection = connect_for_pair(endpoint, to).await.ok_or(PairError::Unreachable)?;
     let (mut send, mut recv) = connection.open_bi().await.map_err(|_| PairError::Unreachable)?;
     send_open(&mut send, open).await.map_err(gone)?;
     let (spake, ours) = Spake2::<Ed25519Group>::start_a(password, &sides.0, &sides.1);
@@ -433,18 +468,18 @@ async fn ask(
         .and_then(Result::ok)
         .ok_or(PairError::Unreachable)?;
     let Ok(key) = spake.finish(&theirs) else {
-        connection.close(0u32.into(), b"paired");
+        connection.close(0, b"paired");
         return Err(PairError::Unreachable);
     };
     if key.is_empty() {
-        connection.close(0u32.into(), b"paired");
+        connection.close(0, b"paired");
         return Err(PairError::Unreachable);
     }
     let host_proved = proves(&key, HOST, &given);
     if host_proved {
         send.write_all(&proof(&key, DEVICE)).await.map_err(|_| PairError::Unreachable)?;
     } else {
-        let _ = send.finish();
+        let _ = send.finish().await;
     }
     let taken =
         tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).ok_or(PairError::Unreachable)?;
@@ -461,7 +496,7 @@ async fn ask(
         let left = tokio::time::timeout(PATIENCE, recv.read_u8()).await.ok().and_then(Result::ok).unwrap_or(0);
         Err(PairError::Wrong { left })
     };
-    connection.close(0u32.into(), b"paired");
+    connection.close(0, b"paired");
     answer
 }
 
@@ -471,12 +506,15 @@ fn pair_at(folder: &Path, heard: &Heard, name: &str, password: &Password, far: b
     let relays = if far { relays_of(&heard.reach) } else { Relays::Off };
     let open = Open::Pair { name: name.to_owned(), far };
     let reach = runtime().block_on(async {
-        let to = resolve_address(&heard.host, &heard.reach).await.map_err(|_| PairError::Unreachable)?;
-        let endpoint = endpoint(key, false, &relays, None)
+        let endpoint = endpoint(key.clone(), false, &relays, None)
             .await
             .map_err(|why| PairError::Device(format!("it could not open its end of the link: {why:#}")))?;
-        let asked = tokio::time::timeout(PATIENCE, ask(&endpoint, to, sides(&device, &heard.host), password, &open));
-        let answer = asked.await.unwrap_or(Err(PairError::Unreachable));
+        let answer = match connect_any_for_pair(folder, &key, &endpoint, &heard.host, &heard.reach, far).await {
+            Some(conn) => tokio::time::timeout(PATIENCE, ask(conn, sides(&device, &heard.host), password, &open))
+                .await
+                .unwrap_or(Err(PairError::Unreachable)),
+            None => Err(PairError::Unreachable),
+        };
         endpoint.close().await;
         answer
     })?;

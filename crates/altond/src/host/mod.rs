@@ -291,12 +291,16 @@ impl Host {
     /// Starts what the host goes on doing by itself: keeping its agents up to date, telling paired
     /// computers of devices removed here, pushing its news to phones, and watching for the system's
     /// prompts, for changes that landed, for CI and for branches switched in its projects.
-    pub(crate) fn begin(self: &Arc<Self>) {
+    pub(crate) fn begin(self: &Arc<Self>, configured_relays: Option<alton_link::Relays>) {
         self.setup.keep_agents_up_to_date();
         self.plugins.begin();
         self.watch_wake();
         self.pushes.watch();
         self.pairing.disown_later();
+        let initial_relays = configured_relays
+            .or_else(|| self.setup.relays().and_then(|r| alton_link::Relays::named(&r).ok()))
+            .unwrap_or(alton_link::Relays::Public);
+        self.pairing.begin_tsnet(initial_relays);
         self.watch_prompts();
         self.sessions.watch_landings();
         self.sessions.watch_waiting();
@@ -408,6 +412,7 @@ impl Host {
     /// Gracefully terminates managed plugin subprocesses on daemon exit.
     pub(crate) async fn shutdown(&self) {
         self.pairing.unlinked();
+        self.pairing.shutdown_tsnet().await;
         self.plugins.shutdown().await;
     }
 
@@ -841,7 +846,7 @@ impl Host {
                 Ok(Value::Null)
             }
             Call::Set { key, value } => {
-                setup.set(&key, &value, screen)?;
+                setup.set_async(&key, &value, screen).await?;
                 if key == "agent" || key == "command" {
                     setup.probe_agents();
                 } else if key == "prefer_global_agents" {
@@ -1160,6 +1165,11 @@ impl Host {
         if screen == Screen::Elsewhere {
             s.proxy.url = alton_proto::ProxySettings::redact_url(&s.proxy.url);
             s.relays = alton_proto::ProxySettings::redact_url(&s.relays);
+            if let Some(embedded) = s.tailscale.embedded.as_mut()
+                && let Some(url) = embedded.control_url.as_mut()
+            {
+                *url = alton_proto::ProxySettings::redact_url(url);
+            }
         }
         s
     }
@@ -1188,7 +1198,15 @@ impl Host {
         self.pairing.poll_tailscale();
     }
 
-    pub(crate) async fn tailscale_for_switch(&self) -> (Vec<std::net::IpAddr>, Option<String>) {
+    pub(crate) fn tsnet(&self) -> Arc<alton_link::TsnetSupervisor> {
+        self.pairing.tsnet()
+    }
+
+    pub(crate) fn sync_tsnet_listener(&self, relays: &alton_link::Relays) {
+        self.pairing.sync_tsnet_listener(relays);
+    }
+
+    pub(crate) async fn tailscale_for_switch(&self) -> (Vec<std::net::IpAddr>, Option<String>, Vec<String>) {
         self.pairing.tailscale_for_switch().await
     }
 

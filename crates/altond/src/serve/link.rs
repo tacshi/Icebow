@@ -37,7 +37,8 @@ impl Gate for OnLink {
 
 pub(crate) async fn listen(host: Arc<Host>, terminals: Arc<Terminals>, relays: &Relays) -> Result<Listening> {
     let gate = Arc::new(OnLink(host.clone(), terminals));
-    let listening = alton_link::listen(&host.home().join("host.key"), gate, relays).await?;
+    let listening =
+        alton_link::listen_with_tsnet(&host.home().join("host.key"), gate, relays, Some(host.tsnet())).await?;
     host.linked(listening.linked());
     Ok(listening)
 }

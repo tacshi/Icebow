@@ -15,7 +15,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[cfg(unix)]
 use crate::carrier::Local;
-use crate::carrier::{self, Hears, LOCAL_CONNECT_WAIT, Loopback, SAYS_SECRET, Says, same, write_loopback};
+use crate::{
+    carrier::{self, Hears, LOCAL_CONNECT_WAIT, Loopback, SAYS_SECRET, Says, same, write_loopback},
+    conn::{LinkRecv, LinkSend},
+};
 
 #[cfg(unix)]
 pub(crate) fn peer_bridge_socket(home: &Path) -> PathBuf {
@@ -54,7 +57,7 @@ impl PeerBridgeReq {
 }
 
 pub(crate) enum PeerBridgeOpened {
-    Stream(iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+    Stream(LinkSend, LinkRecv),
     Probe(u8),
 }
 
@@ -201,7 +204,7 @@ where
             let mut local_io = tokio::io::join(read, write);
             let mut quic_io = tokio::io::join(&mut quic_recv, &mut quic_send);
             let _ = tokio::io::copy_bidirectional(&mut local_io, &mut quic_io).await;
-            let _ = quic_send.finish();
+            let _ = quic_send.finish().await;
         }
         Some(PeerBridgeOpened::Probe(code)) => {
             let _ = write.write_all(&[1, code]).await;

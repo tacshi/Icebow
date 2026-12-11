@@ -189,10 +189,104 @@ select_devices
 start_log android-run
 PACKAGE="$OUT/nsh/android"
 ABIS="$(device_abis)"
+TSNET_TARGETS=()
+if [[ -z "$ABIS" ]]; then
+  TSNET_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android)
+else
+  IFS=',' read -ra _ABI_LIST <<<"$ABIS"
+  for _abi in "${_ABI_LIST[@]}"; do
+    case "$_abi" in
+      arm64-v8a) TSNET_TARGETS+=(aarch64-linux-android) ;;
+      armeabi-v7a) TSNET_TARGETS+=(armv7-linux-androideabi) ;;
+      x86_64) TSNET_TARGETS+=(x86_64-linux-android) ;;
+    esac
+  done
+fi
+((${#TSNET_TARGETS[@]} == 0)) || build_tsnet_mobile "${TSNET_TARGETS[@]}"
+
+find_keytool() {
+  if command -v keytool >/dev/null 2>&1; then
+    command -v keytool
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    "${JAVA_HOME:-}/bin/keytool" \
+    "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/keytool"; do
+    if [[ -x "$candidate" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Embed libalton_tsnet.so into the APK for every ABI present in lib/<abi>/ when not already bundled,
+# keeping .so files uncompressed and 16 KB aligned, then re-signing atomically with the debug key.
+embed_tsnet_so_in_apk() {
+  local apk="$1"
+  local abi target src added=0
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  for abi in arm64-v8a armeabi-v7a x86_64; do
+    case "$abi" in
+      arm64-v8a) target="aarch64-linux-android" ;;
+      armeabi-v7a) target="armv7-linux-androideabi" ;;
+      x86_64) target="x86_64-linux-android" ;;
+    esac
+    src="$OUT/tsnet/mobile/$target/libalton_tsnet.so"
+    [[ -f "$src" ]] || continue
+    unzip -l "$apk" "lib/$abi/*" >/dev/null 2>&1 || continue
+    if unzip -l "$apk" "lib/$abi/libalton_tsnet.so" >/dev/null 2>&1; then
+      continue
+    fi
+    mkdir -p "$tmp/lib/$abi"
+    cp "$src" "$tmp/lib/$abi/libalton_tsnet.so"
+    added=1
+  done
+  if ((added == 0)); then
+    return 0
+  fi
+
+  local bt zipalign apksigner
+  local ks="${ALTON_ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
+  local ks_alias="${ALTON_ANDROID_KEY_ALIAS:-androiddebugkey}"
+  local ks_pass="${ALTON_ANDROID_KEYSTORE_PASS:-android}"
+  bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+  zipalign="${bt:+$bt/zipalign}"
+  apksigner="${bt:+$bt/apksigner}"
+  [[ -x "$zipalign" && -x "$apksigner" ]] ||
+    die "Android SDK build-tools (zipalign, apksigner) are needed to package libalton_tsnet.so into $apk"
+
+  if [[ ! -f "$ks" ]]; then
+    local kt
+    kt="$(find_keytool)" || die "keytool not found (install a JDK or set JAVA_HOME) to create $ks"
+    mkdir -p "$(dirname "$ks")"
+    quiet "$kt" -genkeypair -v -keystore "$ks" -storepass "$ks_pass" -alias "$ks_alias" \
+      -keypass "$ks_pass" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+  fi
+
+  cp "$apk" "$tmp/work.apk"
+  # Remove stale v1 signatures before mutating and re-signing.
+  zip -q -d "$tmp/work.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' >/dev/null 2>&1 || true
+  (cd "$tmp" && zip -0 -q "$tmp/work.apk" lib/*/libalton_tsnet.so)
+  if "$zipalign" --help 2>&1 | grep -q -- '-P '; then
+    quiet "$zipalign" -P 16 -f 4 "$tmp/work.apk" "$tmp/aligned.apk"
+  else
+    echo "Warning: zipalign lacks -P 16; falling back to 4 KB alignment (Android 15+ 16 KB devices need build-tools 35+)." >&2
+    quiet "$zipalign" -p -f 4 "$tmp/work.apk" "$tmp/aligned.apk"
+  fi
+  quiet "$apksigner" sign --ks "$ks" --ks-pass "pass:$ks_pass" --key-pass "pass:$ks_pass" \
+    --ks-key-alias "$ks_alias" --out "$tmp/signed.apk" "$tmp/aligned.apk"
+  mv "$tmp/signed.apk" "$apk"
+}
+
 echo "Building $APP_NAME $VERSION for Android${ABIS:+ ($ABIS)}"
 nsh_package android "$PACKAGE" ${ABIS:+--abi "$ABIS"}
 APK="$(find "$PACKAGE" -name '*.apk' -type f | head -n 1)"
 [[ -n "$APK" ]] || die "nsh made no APK in $PACKAGE (log: $LOG)"
+embed_tsnet_so_in_apk "$APK"
 
 FAILED=()
 for i in "${CHOSEN[@]}"; do

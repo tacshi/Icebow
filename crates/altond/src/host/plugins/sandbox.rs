@@ -341,6 +341,13 @@ pub(super) fn build_macos_sbpl(
     if raw_sock != canon_sock {
         rules.push_str(&format!("(deny network-outbound (remote unix-socket (path-literal \"{raw_sock}\")))\n"));
     }
+    let tsnet_dir = paths.alton_home.join("tsnet");
+    let raw_tsnet_sock = sbpl_escape_str(&tsnet_dir.join("dial.sock").to_string_lossy());
+    let canon_tsnet_sock = sbpl_escape(&tsnet_dir.join("dial.sock"));
+    rules.push_str(&format!("(deny network-outbound (remote unix-socket (path-literal \"{canon_tsnet_sock}\")))\n"));
+    if raw_tsnet_sock != canon_tsnet_sock {
+        rules.push_str(&format!("(deny network-outbound (remote unix-socket (path-literal \"{raw_tsnet_sock}\")))\n"));
+    }
 
     // 3. Write confinement unless `filesystem == "host"`.
     let data_escaped = sbpl_escape(paths.data_dir);
@@ -411,8 +418,19 @@ pub(super) fn build_macos_sbpl(
         }
     }
 
-    // 7. Always block sensitive user credential directories & dotfiles LAST so no workspace root
-    //    (including `$HOME` or symlinked dotfiles) can ever re-open them.
+    // 7. Always block sensitive user credential directories, dotfiles, and `<ALTON_HOME>/tsnet`
+    //    LAST (Seatbelt is last-match-wins) so no workspace root (including `$HOME` or symlinks)
+    //    can ever re-open them.
+    let raw_tsnet_dir = sbpl_escape_str(&tsnet_dir.to_string_lossy());
+    let canon_tsnet_dir = sbpl_escape(&tsnet_dir);
+    rules.push_str(&format!("(deny file-read* file-write* (subpath \"{canon_tsnet_dir}\"))\n"));
+    if raw_tsnet_dir != canon_tsnet_dir {
+        rules.push_str(&format!("(deny file-read* file-write* (subpath \"{raw_tsnet_dir}\"))\n"));
+    }
+    rules.push_str(&format!("(deny network-outbound (remote unix-socket (path-literal \"{canon_tsnet_sock}\")))\n"));
+    if raw_tsnet_sock != canon_tsnet_sock {
+        rules.push_str(&format!("(deny network-outbound (remote unix-socket (path-literal \"{raw_tsnet_sock}\")))\n"));
+    }
     if let Some(uh_path) = user_home {
         let uh = sbpl_escape(uh_path);
         for dir in SENSITIVE_HOME_DIRS {

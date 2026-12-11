@@ -1,3 +1,5 @@
+mod result;
+
 use std::{
     collections::HashMap,
     io,
@@ -8,14 +10,19 @@ use std::{
 };
 
 use alton_proto::HostId;
-use iroh::endpoint::Connection;
-use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch, task::JoinHandle};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::watch,
+    task::JoinHandle,
+};
 
 use crate::{
     bridge,
     carrier::{
         Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, Transport, classify_addr, classify_connection, runtime, send_open,
     },
+    conn::LinkConn,
 };
 
 const WAITS: Duration = Duration::from_secs(30);
@@ -87,14 +94,14 @@ pub(crate) async fn connect_loopback(port: u16) -> std::io::Result<TcpStream> {
 
 #[derive(Clone)]
 pub(crate) enum WayInner {
-    Quic(Connection),
+    Direct(LinkConn),
     Bridged { peer_home: PathBuf, target: HostId },
 }
 
 impl WayInner {
     fn is_live(&self) -> bool {
         match self {
-            WayInner::Quic(conn) => conn.close_reason().is_none(),
+            WayInner::Direct(conn) => conn.close_reason().is_none(),
             WayInner::Bridged { .. } => true,
         }
     }
@@ -104,8 +111,8 @@ impl WayInner {
 pub struct Way(pub(crate) WayInner);
 
 impl Way {
-    pub(crate) fn quic(connection: Connection) -> Self {
-        Self(WayInner::Quic(connection))
+    pub(crate) fn direct(connection: LinkConn) -> Self {
+        Self(WayInner::Direct(connection))
     }
 
     pub(crate) fn bridged(peer_home: PathBuf, target: HostId) -> Self {
@@ -115,7 +122,7 @@ impl Way {
     /// Returns the transport currently carrying this connection (local LAN, Tailscale, direct P2P, or relay).
     pub fn transport(&self) -> Option<Transport> {
         match &self.0 {
-            WayInner::Quic(conn) => classify_connection(conn),
+            WayInner::Direct(conn) => conn.transport(),
             WayInner::Bridged { .. } => Some(Transport::Relay),
         }
     }
@@ -124,7 +131,7 @@ impl Way {
     /// transport changes (e.g. from Relay to Direct or Tailscale). Ends when the connection closes.
     pub fn watch_transport(&self, mut on_change: impl FnMut(Transport) + Send + 'static) {
         match &self.0 {
-            WayInner::Quic(conn) => {
+            WayInner::Direct(LinkConn::Quic(conn)) => {
                 let connection = conn.clone();
                 runtime().spawn(async move {
                     let mut last = classify_connection(&connection);
@@ -141,6 +148,9 @@ impl Way {
                         on_change(next);
                     }
                 });
+            }
+            WayInner::Direct(LinkConn::Tsnet(_)) => {
+                on_change(Transport::Tailscale);
             }
             WayInner::Bridged { .. } => {
                 on_change(Transport::Relay);
@@ -194,7 +204,7 @@ impl Doors {
             return PortProbe::Unavailable;
         };
         match inner {
-            WayInner::Quic(connection) => {
+            WayInner::Direct(connection) => {
                 if connection.close_reason().is_some() {
                     return PortProbe::Unavailable;
                 }
@@ -205,9 +215,9 @@ impl Doors {
                     if send_open(&mut send, &Open::Probe { port: remote }).await.is_err() {
                         return PortProbe::Unavailable;
                     }
-                    let _ = send.finish();
+                    let _ = send.finish().await;
                     let mut status = [0u8; 1];
-                    PortProbe::answered(recv.read_exact(&mut status).await.ok().map(|()| status[0]))
+                    PortProbe::answered(recv.read_exact(&mut status).await.ok().map(|_| status[0]))
                 };
                 tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
             }
@@ -323,14 +333,13 @@ async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut wa
     let found = tokio::time::timeout(WAITS, way.wait_for(live)).await;
     let Ok(Ok(Some(inner))) = found.map(|found| found.map(|way| way.clone())) else { return };
     match inner {
-        WayInner::Quic(connection) => {
+        WayInner::Direct(connection) => {
             let Ok((mut send, recv)) = connection.open_bi().await else { return };
             if send_open(&mut send, &Open::Tcp { port: remote }).await.is_err() {
                 return;
             }
             if remap && local != remote {
-                let head =
-                    tokio::time::timeout(Duration::from_secs(10), crate::result::head(&mut here, local, remote)).await;
+                let head = tokio::time::timeout(Duration::from_secs(10), result::head(&mut here, local, remote)).await;
                 let Ok(Ok(head)) = head else { return };
                 if send.write_all(&head).await.is_err() {
                     return;
@@ -344,8 +353,7 @@ async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut wa
                 return;
             };
             if remap && local != remote {
-                let head =
-                    tokio::time::timeout(Duration::from_secs(10), crate::result::head(&mut here, local, remote)).await;
+                let head = tokio::time::timeout(Duration::from_secs(10), result::head(&mut here, local, remote)).await;
                 let Ok(Ok(head)) = head else { return };
                 if send.write_all(&head).await.is_err() {
                     return;

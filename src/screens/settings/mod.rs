@@ -158,7 +158,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "Network",
         Icon::Globe,
         system,
-        "network reachability relay tailscale tailnet away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom",
+        "network reachability relay tailscale tailnet tsnet headscale built-in away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom",
     ));
     parts.push(part(ABOUT, "About", Icon::About, system, "version host build folder diagnostics logs debug copy"));
     parts

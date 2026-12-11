@@ -458,6 +458,7 @@ fi
 select_devices
 resolve_signing
 start_log ios-run
+build_tsnet_mobile aarch64-apple-ios
 PACKAGE="$OUT/nsh/ios"
 APP="$PACKAGE/$APP_NAME.app"
 if [[ "$RELEASE" == true ]]; then

@@ -215,26 +215,40 @@ impl Desk {
         }
         let home = self.home.get();
         if on {
-            let current_empty = untracked(|| !self.current().has_host());
-            let local = self.owner.run(|| Host::start(Place::Here(home.clone()), self.shared));
-            let mut dropped = Vec::new();
-            self.hosts.update(|all| {
-                all.retain(|host| {
-                    let placeholder = host.elsewhere() && !host.has_host();
-                    if placeholder {
-                        dropped.push(*host);
-                    }
-                    !placeholder
-                });
-                all.insert(0, local);
-            });
-            for host in dropped {
-                host.end();
-            }
             self.own.set(true);
-            if current_empty {
-                self.shown.set(home);
-            }
+            let tsnet = self.client_tsnet;
+            let desk = *self;
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    // Release client-owned `alton-tsnet` off the UI thread before local `altond`
+                    // claims `<ALTON_HOME>/tsnet/owner.lock`.
+                    tsnet.release_for_local_host().await;
+                    if !desk.own.get_untracked() {
+                        return;
+                    }
+                    let current_empty = untracked(|| !desk.current().has_host());
+                    let local = desk.owner.run(|| Host::start(Place::Here(home.clone()), desk.shared));
+                    let mut dropped = Vec::new();
+                    desk.hosts.update(|all| {
+                        all.retain(|host| {
+                            let placeholder = host.elsewhere() && !host.has_host();
+                            if placeholder {
+                                dropped.push(*host);
+                            }
+                            !placeholder
+                        });
+                        if !all.iter().any(|host| !host.elsewhere()) {
+                            all.insert(0, local);
+                        }
+                    });
+                    for host in dropped {
+                        host.end();
+                    }
+                    if current_empty {
+                        desk.shown.set(home);
+                    }
+                }))
+            });
         } else {
             let mut removed = Vec::new();
             self.hosts.update(|all| {
@@ -262,7 +276,16 @@ impl Desk {
             if self.shown.get_untracked() == home {
                 self.shown.set(next);
             }
-            self.owner.run(|| drop(spawn(async move { off_thread(stop_host_running).await })));
+            let tsnet = self.client_tsnet;
+            let own_sig = self.own;
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    off_thread(stop_host_running).await;
+                    if !own_sig.get_untracked() {
+                        tsnet.resume_after_local_host_stopped();
+                    }
+                }))
+            });
         }
     }
 
@@ -332,6 +355,9 @@ impl Desk {
             let name = host.host_name_kept().unwrap_or_else(|| "A computer".into());
             self.remove(&host);
             self.current().say(format!("{name} no longer shares its sessions with this device."));
+        }
+        if !self.own.get_untracked() {
+            self.client_tsnet.sync_allowed_targets();
         }
     }
 

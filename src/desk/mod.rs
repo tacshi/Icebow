@@ -2,6 +2,7 @@ mod composer;
 mod hosts;
 #[cfg(target_os = "ios")]
 mod ios;
+mod tsnet;
 
 use std::{
     collections::HashMap,
@@ -159,6 +160,7 @@ pub(crate) struct Desk {
     pending_request: Signal<Option<DeskRequest>>,
     shared_config: Signal<SharedConfig>,
     last_pushed_config: Stored<HashMap<PathBuf, SharedConfig>>,
+    client_tsnet: tsnet::ClientTsnet,
     owner: Owner,
 }
 
@@ -176,6 +178,7 @@ impl Desk {
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
         let initial_shared_config = load_shared_config(&home);
+        let client_tsnet = tsnet::ClientTsnet::start(home.clone(), own_now);
         let desk = Self {
             hosts: signal(hosts),
             shown: signal(shown),
@@ -202,6 +205,7 @@ impl Desk {
             pending_request: signal(None),
             shared_config: signal(initial_shared_config),
             last_pushed_config: stored(HashMap::new()),
+            client_tsnet,
             owner: Owner::current(),
         };
         effect(move || {
@@ -215,12 +219,47 @@ impl Desk {
                 untracked(|| desk.current().find(&asked));
             }
         });
+        let was_tsnet_running = stored(false);
+        effect(move || {
+            let is_running = desk.client_tsnet.status().is_running();
+            let became_running = is_running && !was_tsnet_running.with(|prev| *prev);
+            was_tsnet_running.replace(is_running);
+            if became_running {
+                for host in untracked(|| desk.hosts()) {
+                    if host.elsewhere() && !untracked(|| host.connected()) {
+                        host.reconnect();
+                    }
+                }
+            }
+        });
         desk.watch_role_invocations();
         desk.watch_shared_config();
         desk.watch_hosts();
         desk.look();
         desk.spawn_background_loops(home);
         desk
+    }
+
+    pub(crate) fn client_tsnet_status(self) -> alton_proto::EmbeddedTailscaleStatus {
+        self.client_tsnet.status()
+    }
+
+    pub(crate) fn client_tsnet_set_enabled(self, on: bool) {
+        self.client_tsnet.set_enabled(on);
+    }
+
+    pub(crate) fn client_tsnet_login(self, req: alton_proto::TailscaleLoginRequest) -> Result<(), String> {
+        self.client_tsnet.login(req)
+    }
+
+    pub(crate) fn client_tsnet_logout(self) {
+        self.client_tsnet.logout();
+    }
+
+    pub(crate) fn client_tsnet_on_proxy_changed(self) {
+        if self.own().is_none() {
+            self.client_tsnet.on_proxy_changed();
+        }
     }
 
     fn watch_role_invocations(self) {

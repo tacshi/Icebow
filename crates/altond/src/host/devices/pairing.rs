@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_proto::{Call, Computer, Device, DeviceId, Event, HostId, MachineInfo, TailscaleStatus};
+use alton_proto::{
+    Call, Computer, Device, DeviceId, EmbeddedTailscaleStatus, Event, HostId, MachineInfo, TailscaleLoginRequest,
+    TailscaleStatus,
+};
 use anyhow::{Context, Result, bail};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -19,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::{
     host::shared::{Change, Settings, Shared},
-    vouch,
+    host_log, vouch,
 };
 
 const DEVICE_NAME: usize = 40;
@@ -66,6 +69,8 @@ pub(in crate::host) struct Pairing {
     shared: Arc<Shared>,
     trusted: Devices,
     linked: RwLock<Option<alton_link::Linked>>,
+    tsnet: Arc<alton_link::TsnetSupervisor>,
+    tsnet_ops: tokio::sync::Mutex<()>,
     relays_changed: Arc<tokio::sync::Notify>,
     tailscale: Mutex<TailscaleCache>,
     last_network_change: Mutex<Option<Instant>>,
@@ -193,16 +198,48 @@ fn tailscale_advert_for_relays(status: &TailscaleStatus, relays: &alton_link::Re
     (Vec::new(), None)
 }
 
+fn tsnet_entries_from_embedded(status: &EmbeddedTailscaleStatus) -> Vec<String> {
+    if !status.is_running() {
+        return Vec::new();
+    }
+    let port = alton_link::ALTON_TSNET_PORT;
+    let mut out = Vec::new();
+    for raw in &status.ips {
+        if let Ok(ip) = raw.trim().parse::<IpAddr>() {
+            let entry = match ip.to_canonical() {
+                IpAddr::V4(v4) => format!("tsnet:{v4}:{port}"),
+                IpAddr::V6(v6) => format!("tsnet:[{v6}]:{port}"),
+            };
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    }
+    if let Some(dns) = &status.dns_name {
+        let trimmed = dns.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !trimmed.is_empty() && trimmed.contains('.') {
+            let entry = format!("tsnet:{trimmed}:{port}");
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
 fn can_reuse_switch_tailscale_cache(cache: &TailscaleCache) -> bool {
     cache.initialized && cache.status.running && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL)
 }
 
 impl Pairing {
     pub(in crate::host) fn new(shared: Arc<Shared>) -> Arc<Self> {
+        let tsnet = alton_link::new_tsnet_supervisor(shared.home().to_path_buf());
         Arc::new(Self {
             trusted: Devices::new(shared.clone()),
             shared,
             linked: RwLock::new(None),
+            tsnet,
+            tsnet_ops: tokio::sync::Mutex::new(()),
             relays_changed: Arc::new(tokio::sync::Notify::new()),
             tailscale: Mutex::new(TailscaleCache::default()),
             last_network_change: Mutex::new(None),
@@ -219,6 +256,170 @@ impl Pairing {
         })
     }
 
+    pub(in crate::host) fn tsnet(&self) -> Arc<alton_link::TsnetSupervisor> {
+        self.tsnet.clone()
+    }
+
+    pub(in crate::host) fn begin_tsnet(self: &Arc<Self>, relays: alton_link::Relays) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let this = self.clone();
+        let mut status_rx = self.tsnet.watch_status();
+        handle.spawn(async move {
+            loop {
+                if status_rx.changed().await.is_err() {
+                    break;
+                }
+                let embedded = status_rx.borrow_and_update().clone();
+                let tsnet_entries = tsnet_entries_from_embedded(&embedded);
+                let reach_changed = if let Some(linked) = this.linked_ref() {
+                    let (ips, dns) = {
+                        let cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+                        tailscale_advert_for_relays(&cache.status, linked.relays())
+                    };
+                    linked.set_tailscale_with_tsnet(ips, dns, tsnet_entries)
+                } else {
+                    false
+                };
+                if reach_changed {
+                    this.sync_reach_to_peers();
+                    this.peer_notify.notify_one();
+                }
+                this.tell(Change::Settings);
+            }
+        });
+
+        let cfg = alton_link::load_tsnet_config(self.shared.home());
+        self.tsnet.seed_config(cfg.clone());
+        if cfg.enabled {
+            let this = self.clone();
+            let fallback_listen = relays == alton_link::Relays::Tailscale;
+            handle.spawn(async move {
+                let _guard = this.tsnet_ops.lock().await;
+                let live_cfg = alton_link::load_tsnet_config(this.shared.home());
+                if !live_cfg.enabled {
+                    return;
+                }
+                let listen = this.should_tsnet_listen(fallback_listen);
+                if let Err(err) = this.tsnet.start(live_cfg, None, listen).await {
+                    host_log!("built-in Tailscale failed to start on boot: {err:#}");
+                }
+                this.push_allowed_peer_tsnet_targets().await;
+                this.tell(Change::Settings);
+            });
+        }
+    }
+
+    fn should_tsnet_listen(&self, fallback: bool) -> bool {
+        self.linked_ref().map_or(fallback, |linked| *linked.relays() == alton_link::Relays::Tailscale)
+    }
+
+    pub(in crate::host) async fn shutdown_tsnet(&self) {
+        let _guard = self.tsnet_ops.lock().await;
+        self.tsnet.stop().await;
+    }
+
+    pub(in crate::host) async fn set_tsnet_enabled(&self, enabled: bool, fallback_listen: bool) -> Result<()> {
+        let _guard = self.tsnet_ops.lock().await;
+        let mut cfg = alton_link::load_tsnet_config(self.shared.home());
+        cfg.enabled = enabled;
+        alton_link::save_tsnet_config(self.shared.home(), &cfg)?;
+        let res = if enabled {
+            let listen = self.should_tsnet_listen(fallback_listen);
+            let r = self.tsnet.start(cfg, None, listen).await;
+            if r.is_ok() {
+                self.push_allowed_peer_tsnet_targets().await;
+            }
+            r
+        } else {
+            self.tsnet.stop().await;
+            Ok(())
+        };
+        if let Err(ref err) = res {
+            host_log!("built-in Tailscale toggle ({enabled}) failed: {err:#}");
+        }
+        self.tell(Change::Settings);
+        res
+    }
+
+    pub(in crate::host) async fn tsnet_login(&self, req: TailscaleLoginRequest, fallback_listen: bool) -> Result<()> {
+        let _guard = self.tsnet_ops.lock().await;
+        let (cfg, auth_key) = alton_link::apply_tsnet_login_config(self.shared.home(), &req)?;
+        let listen = self.should_tsnet_listen(fallback_listen);
+        let res = self.tsnet.start(cfg, auth_key, listen).await;
+        if res.is_ok() {
+            self.push_allowed_peer_tsnet_targets().await;
+        } else if let Err(ref err) = res {
+            host_log!("built-in Tailscale login failed: {err:#}");
+        }
+        self.tell(Change::Settings);
+        res
+    }
+
+    pub(in crate::host) async fn tsnet_logout(&self) -> Result<()> {
+        let _guard = self.tsnet_ops.lock().await;
+        alton_link::clear_tsnet_config_on_logout(self.shared.home())?;
+        let res = self.tsnet.logout().await;
+        if let Err(ref err) = res {
+            host_log!("built-in Tailscale logout failed: {err:#}");
+        }
+        self.tell(Change::Settings);
+        res
+    }
+
+    pub(in crate::host) fn on_proxy_changed(self: &Arc<Self>) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let this = self.clone();
+            handle.spawn(async move {
+                let _guard = this.tsnet_ops.lock().await;
+                if let Err(err) = this.tsnet.restart_for_proxy().await {
+                    host_log!("built-in Tailscale proxy restart failed: {err:#}");
+                }
+            });
+        }
+    }
+
+    pub(in crate::host) fn sync_tsnet_listener(self: &Arc<Self>, relays: &alton_link::Relays) {
+        let listen = *relays == alton_link::Relays::Tailscale;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let this = self.clone();
+            handle.spawn(async move {
+                let _guard = this.tsnet_ops.lock().await;
+                if let Err(err) = this.tsnet.set_listening(listen).await {
+                    host_log!("built-in Tailscale listener sync ({listen}) failed: {err:#}");
+                }
+                this.push_allowed_peer_tsnet_targets().await;
+            });
+        }
+    }
+
+    fn spawn_push_allowed_targets(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let targets = self.collect_peer_tsnet_targets();
+        let tsnet = self.tsnet.clone();
+        handle.spawn(async move {
+            tsnet.set_allowed_targets(targets).await;
+        });
+    }
+
+    fn collect_peer_tsnet_targets(&self) -> Vec<String> {
+        let mut targets = Vec::new();
+        for computer in self.computers() {
+            for place in computer.reach {
+                if let Some(rest) = place.strip_prefix("tsnet:")
+                    && !targets.iter().any(|t| t == rest)
+                {
+                    targets.push(rest.to_owned());
+                }
+            }
+        }
+        targets
+    }
+
+    async fn push_allowed_peer_tsnet_targets(&self) {
+        let targets = self.collect_peer_tsnet_targets();
+        self.tsnet.set_allowed_targets(targets).await;
+    }
+
     fn tell(&self, change: Change) {
         self.shared.tell(change);
     }
@@ -232,7 +433,8 @@ impl Pairing {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
             tailscale_advert_for_relays(&cache.status, linked.relays())
         };
-        let _ = linked.set_tailscale(cached_ips, cached_dns);
+        let tsnet_entries = tsnet_entries_from_embedded(&self.tsnet.status());
+        let _ = linked.set_tailscale_with_tsnet(cached_ips, cached_dns, tsnet_entries);
         *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
         self.tell(Change::Settings);
         self.refresh_tailscale(true);
@@ -325,7 +527,7 @@ impl Pairing {
         });
     }
 
-    pub(in crate::host) async fn tailscale_for_switch(self: &Arc<Self>) -> (Vec<IpAddr>, Option<String>) {
+    pub(in crate::host) async fn tailscale_for_switch(self: &Arc<Self>) -> (Vec<IpAddr>, Option<String>, Vec<String>) {
         let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
         let cached = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
@@ -345,7 +547,9 @@ impl Pairing {
                 detected
             }
         };
-        tailscale_advert_for_relays(&status, &alton_link::Relays::Tailscale)
+        let (ips, dns) = tailscale_advert_for_relays(&status, &alton_link::Relays::Tailscale);
+        let tsnet_entries = tsnet_entries_from_embedded(&self.tsnet.status());
+        (ips, dns, tsnet_entries)
     }
 
     pub(in crate::host) fn poll_tailscale(self: &Arc<Self>) {
@@ -354,10 +558,11 @@ impl Pairing {
 
     pub(in crate::host) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
         let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
-        let status = {
+        let mut status = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
             alton_link::merge_tailscale_ips(cache.status.clone(), &endpoint_ips)
         };
+        status.embedded = Some(self.tsnet.status());
         self.refresh_tailscale(false);
         status
     }
@@ -460,6 +665,7 @@ impl Pairing {
             screen
         };
         self.tell_devices();
+        self.spawn_push_allowed_targets();
         self.peer_notify.notify_one();
         Ok(screen)
     }
@@ -580,6 +786,7 @@ impl Pairing {
             }
         }
         self.tell_devices();
+        self.spawn_push_allowed_targets();
         let computers = self.computers();
         if !computers.is_empty() {
             Settings::write(&self.shared, |s| {
@@ -966,6 +1173,7 @@ mod tests {
             ips: vec!["100.77.132.90".into()],
             dns_name: Some("rockymac.taild4099.ts.net".into()),
             tailnet_name: Some("taild4099.ts.net".into()),
+            embedded: None,
         };
         assert_eq!(active_magic_dns(&stopped), None);
 
@@ -981,6 +1189,7 @@ mod tests {
             ips: vec!["100.81.118.3".into(), "fd7a:115c:a1e0::9839:7604".into()],
             dns_name: Some("rockymac.taild4099.ts.net".into()),
             tailnet_name: Some("rockxnz@gmail.com".into()),
+            embedded: None,
         };
         assert_eq!(tailscale_advert_for_relays(&stopped, &alton_link::Relays::Public), (Vec::new(), None));
         assert_eq!(tailscale_advert_for_relays(&stopped, &alton_link::Relays::Off), (Vec::new(), None));

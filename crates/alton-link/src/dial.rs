@@ -6,6 +6,8 @@ use std::{
 
 use alton_proto::HostId;
 
+use tokio::io::AsyncReadExt;
+
 use crate::{
     bridge,
     carrier::{
@@ -13,9 +15,10 @@ use crate::{
         cached_client_endpoint, default_public_relay_urls, identity, recover_client_endpoint, resolve_address, runtime,
         send_open,
     },
+    conn::{LinkConn, LinkRecv, LinkSend},
     doors::Way,
     kept,
-    line::{Line, line_from_quic_streams},
+    line::{Line, line_from_streams},
     nearby,
     relays::{Relays, relays_of},
     tailscale,
@@ -32,24 +35,20 @@ pub enum DialError {
 }
 
 struct Dialed {
-    ep_index: usize,
-    connection: iroh::endpoint::Connection,
-    send: iroh::endpoint::SendStream,
-    recv: iroh::endpoint::RecvStream,
+    ep_index: Option<usize>,
+    connection: LinkConn,
+    send: LinkSend,
+    recv: LinkRecv,
     taken: bool,
     discovered_reach: Vec<String>,
 }
 
-async fn connect_control(
-    endpoint: &iroh::Endpoint,
-    to: iroh::EndpointAddr,
-) -> anyhow::Result<(iroh::endpoint::Connection, iroh::endpoint::SendStream, iroh::endpoint::RecvStream, bool)> {
-    let connection = endpoint.connect(to, ALPN).await?;
+async fn open_control_stream(connection: &LinkConn) -> anyhow::Result<(LinkSend, LinkRecv, bool)> {
     let (mut send, mut recv) = connection.open_bi().await?;
     send_open(&mut send, &Open::Control {}).await?;
     let mut taken = [0];
     recv.read_exact(&mut taken).await?;
-    Ok((connection, send, recv, taken[0] == 1))
+    Ok((send, recv, taken[0] == 1))
 }
 
 async fn connect_candidate(
@@ -58,15 +57,31 @@ async fn connect_candidate(
     to: iroh::EndpointAddr,
     discovered_reach: Vec<String>,
 ) -> anyhow::Result<Dialed> {
-    let (connection, send, recv, taken) = connect_control(&endpoint, to).await?;
-    Ok(Dialed { ep_index, connection, send, recv, taken, discovered_reach })
+    let quic = endpoint.connect(to, ALPN).await?;
+    let connection = LinkConn::Quic(quic);
+    let (send, recv, taken) = open_control_stream(&connection).await?;
+    Ok(Dialed { ep_index: Some(ep_index), connection, send, recv, taken, discovered_reach })
+}
+
+async fn connect_tsnet_candidate(
+    home: std::path::PathBuf,
+    key: iroh::SecretKey,
+    target_id: iroh::EndpointId,
+    entry: String,
+    host: String,
+    port: u16,
+) -> anyhow::Result<Dialed> {
+    let conn = tailscale::dial_tsnet_target(&home, &key, target_id, &host, port).await?;
+    let connection = LinkConn::Tsnet(conn);
+    let (send, recv, taken) = open_control_stream(&connection).await?;
+    Ok(Dialed { ep_index: None, connection, send, recv, taken, discovered_reach: vec![entry] })
 }
 
 fn keep_reach_entry_for_relays(entry: &str, relays: &Relays) -> bool {
     if entry.is_empty() {
         return false;
     }
-    if tailscale::parse_magic_dns(entry).is_some() {
+    if tailscale::parse_magic_dns(entry).is_some() || tailscale::parse_tsnet_entry(entry).is_some() {
         return *relays == Relays::Tailscale;
     }
     if let Ok(sock) = entry.parse::<SocketAddr>() {
@@ -75,12 +90,7 @@ fn keep_reach_entry_for_relays(entry: &str, relays: &Relays) -> bool {
     true
 }
 
-fn healed_reach(
-    before: &[String],
-    relays: &Relays,
-    discovered: &[String],
-    connection: &iroh::endpoint::Connection,
-) -> Vec<String> {
+fn healed_reach(before: &[String], relays: &Relays, discovered: &[String], connection: &LinkConn) -> Vec<String> {
     let mut next = Vec::new();
     let mut push_unique = |entry: String| {
         if keep_reach_entry_for_relays(&entry, relays) && !next.contains(&entry) {
@@ -90,17 +100,19 @@ fn healed_reach(
     for place in discovered {
         push_unique(place.clone());
     }
-    let paths = connection.paths();
-    let selected = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next());
-    if let Some(iroh::TransportAddr::Ip(sock)) = selected.as_ref().map(|p| p.remote_addr())
-        && (!sock.ip().is_loopback() || before.iter().all(|p| p.starts_with("127.0.0.1:")))
-    {
-        push_unique(sock.to_string());
-    }
-    if allows_public_fallback(relays)
-        && let Some(iroh::TransportAddr::Relay(url)) = selected.as_ref().map(|p| p.remote_addr())
-    {
-        push_unique(url.to_string());
+    if let LinkConn::Quic(quic) = connection {
+        let paths = quic.paths();
+        let selected = paths.iter().find(|p| p.is_selected()).or_else(|| paths.iter().next());
+        if let Some(iroh::TransportAddr::Ip(sock)) = selected.as_ref().map(|p| p.remote_addr())
+            && (!sock.ip().is_loopback() || before.iter().all(|p| p.starts_with("127.0.0.1:")))
+        {
+            push_unique(sock.to_string());
+        }
+        if allows_public_fallback(relays)
+            && let Some(iroh::TransportAddr::Relay(url)) = selected.as_ref().map(|p| p.remote_addr())
+        {
+            push_unique(url.to_string());
+        }
     }
     for place in before {
         push_unique(place.clone());
@@ -256,7 +268,8 @@ where
 
         let options = Arc::new(options);
         let ephemeral_eps = options.uses_custom_test_endpoint();
-        let to = resolve_address(&host, &reach).await.map_err(|_| DialError::Unpaired)?;
+        let static_to = crate::carrier::address(&host, &reach).map_err(|_| DialError::Unpaired)?;
+        let target_id = static_to.id;
         let primary_ep = open_client_endpoint(key.clone(), &relays, true, &options)
             .await
             .map_err(|why| DialError::Device(format!("it could not open its end of the link: {why:#}")))?;
@@ -264,7 +277,37 @@ where
         let endpoints = Arc::new(Mutex::new(vec![(0usize, primary_ep.clone())]));
         let next_slot = Arc::new(AtomicUsize::new(1));
         let mut race: tokio::task::JoinSet<anyhow::Result<Dialed>> = tokio::task::JoinSet::new();
-        race.spawn(connect_candidate(primary_ep.clone(), 0, to.clone(), Vec::new()));
+        let tsnet_targets: Vec<(String, String, u16)> = if relays == Relays::Tailscale {
+            reach
+                .iter()
+                .filter_map(|entry| tailscale::parse_tsnet_entry(entry).map(|(h, p)| (entry.clone(), h, p)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // Start `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
+        for (entry, target_host, port) in &tsnet_targets {
+            race.spawn(connect_tsnet_candidate(
+                home_owned.clone(),
+                key.clone(),
+                target_id,
+                entry.clone(),
+                target_host.clone(),
+                *port,
+            ));
+        }
+        let has_tsnet = !tsnet_targets.is_empty();
+        let resolve_host = host.clone();
+        let resolve_reach = reach.clone();
+        let quic_ep = primary_ep.clone();
+        race.spawn(async move {
+            let resolved = resolve_address(&resolve_host, &resolve_reach).await?;
+            if resolved.addrs.is_empty() && has_tsnet {
+                anyhow::bail!("no QUIC addresses for Tailscale host");
+            }
+            connect_candidate(quic_ep, 0, resolved, Vec::new()).await
+        });
+        let to = static_to;
 
         // Race the local daemon's already-established peer link concurrently with the direct dial
         // instead of waiting out the full `head_start` when direct reach is blocked or slower.
@@ -426,11 +469,11 @@ where
             return Err(DialError::Unreachable);
         };
 
-        let active_ep = if ephemeral_eps { detach_close_all_except(opened, Some(dialed.ep_index)) } else { None };
+        let active_ep = if ephemeral_eps { detach_close_all_except(opened, dialed.ep_index) } else { None };
 
         let Dialed { connection, send, recv, taken, discovered_reach, .. } = dialed;
         if !taken {
-            connection.close(0u32.into(), b"bye");
+            connection.close(0, b"bye");
             if let Some(ep) = active_ep {
                 tokio::spawn(async move {
                     ep.close().await;
@@ -446,7 +489,7 @@ where
         if paired.is_provisional() || healed != reach_for_clear {
             let _ = kept::keep(&home_owned, &host_for_clear, &healed);
         }
-        Ok(line_from_quic_streams(send, recv, Some(connection.clone()), Some(connection), active_ep))
+        Ok(line_from_streams(send, recv, Some(connection.clone()), Some(connection), active_ep))
     })
 }
 

@@ -1,11 +1,13 @@
+use std::net::IpAddr;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::{
-    net::IpAddr,
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use alton_proto::TailscaleStatus;
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 use serde::Deserialize;
 
 pub(crate) fn on_tailnet(ip: IpAddr) -> bool {
@@ -16,7 +18,10 @@ pub(crate) fn on_tailnet(ip: IpAddr) -> bool {
 }
 
 pub(crate) const MAGIC_DNS_PREFIX: &str = "ts:";
+pub(crate) const TSNET_PREFIX: &str = "tsnet:";
+pub const ALTON_TSNET_PORT: u16 = 44330;
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Formats a MagicDNS reach entry (`ts:<hostname>:<port>`) that older clients safely ignore while
@@ -41,6 +46,78 @@ pub(crate) fn parse_magic_dns(entry: &str) -> Option<(&str, u16)> {
     Some((host, port))
 }
 
+/// Formats a `tsnet:<ip-or-dns>:<port>` reach entry for Alton's mTLS 1.3 + yamux TCP listener.
+pub(crate) fn tsnet_entry(host: &str, port: u16) -> Option<String> {
+    if port == 0 {
+        return None;
+    }
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        let canonical = ip.to_canonical();
+        if !on_tailnet(canonical) {
+            return None;
+        }
+        return Some(match canonical {
+            IpAddr::V4(v4) => format!("{TSNET_PREFIX}{v4}:{port}"),
+            IpAddr::V6(v6) => format!("{TSNET_PREFIX}[{v6}]:{port}"),
+        });
+    }
+    let dns = clean_dns_name(trimmed)?;
+    Some(format!("{TSNET_PREFIX}{dns}:{port}"))
+}
+
+/// Parses a `tsnet:<ip-or-dns>:<port>` reach entry into `(host, port)`.
+/// IPv6 addresses are returned without surrounding brackets.
+pub(crate) fn parse_tsnet_entry(entry: &str) -> Option<(String, u16)> {
+    let rest = entry.strip_prefix(TSNET_PREFIX)?;
+    let (raw_host, port_str) = if let Some(bracketed) = rest.strip_prefix('[') {
+        let (ip_str, after) = bracketed.split_once("]:")?;
+        (ip_str, after)
+    } else {
+        rest.rsplit_once(':')?
+    };
+    let port: u16 = port_str.parse().ok().filter(|&p| p != 0)?;
+    let host = raw_host.trim().trim_end_matches('.');
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        let canonical = ip.to_canonical();
+        return on_tailnet(canonical).then(|| (canonical.to_string(), port));
+    }
+    let dns = clean_dns_name(host)?;
+    Some((dns, port))
+}
+
+/// Formats a `(host, port)` pair for `TcpStream::connect` or `alton-tsnet` dialing.
+pub(crate) fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
+/// Derives the default embedded Tailscale hostname (`alton-<sanitized>`) from a machine name.
+pub fn default_tsnet_hostname(machine: Option<&str>) -> String {
+    let raw = machine.unwrap_or_default().trim().to_ascii_lowercase();
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 50 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "alton".to_owned()
+    } else if slug.starts_with("alton-") || slug == "alton" {
+        slug.to_owned()
+    } else {
+        format!("alton-{slug}")
+    }
+}
+
 fn clean_dns_name(raw: &str) -> Option<String> {
     let host = raw.trim().trim_end_matches('.');
     valid_dns_name(host).then(|| host.to_ascii_lowercase())
@@ -56,6 +133,7 @@ fn valid_dns_name(host: &str) -> bool {
         && !host.ends_with('-')
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 #[derive(Debug, Deserialize)]
 struct CliStatus {
     #[serde(rename = "BackendState", default)]
@@ -66,6 +144,7 @@ struct CliStatus {
     current_tailnet: Option<CliTailnet>,
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 #[derive(Debug, Deserialize)]
 struct CliSelf {
     #[serde(rename = "TailscaleIPs", default)]
@@ -76,6 +155,7 @@ struct CliSelf {
     online: Option<bool>,
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 #[derive(Debug, Deserialize)]
 struct CliTailnet {
     #[serde(rename = "Name", default)]
@@ -83,6 +163,7 @@ struct CliTailnet {
 }
 
 /// Parses the JSON output of `tailscale status --json` into a [`TailscaleStatus`].
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub(crate) fn parse_cli_json(bytes: &[u8]) -> Option<TailscaleStatus> {
     let parsed: CliStatus = serde_json::from_slice(bytes).ok()?;
     let running = parsed.backend_state.eq_ignore_ascii_case("Running")
@@ -104,7 +185,7 @@ pub(crate) fn parse_cli_json(bytes: &[u8]) -> Option<TailscaleStatus> {
         .current_tailnet
         .map(|tailnet| tailnet.name.trim().trim_end_matches('.').to_owned())
         .filter(|name| !name.is_empty());
-    Some(TailscaleStatus { installed: true, running, ips, dns_name, tailnet_name })
+    Some(TailscaleStatus { installed: true, running, ips, dns_name, tailnet_name, embedded: None })
 }
 
 /// Merges live Tailscale interface IPs observed on the iroh endpoint into a [`TailscaleStatus`].
@@ -272,5 +353,46 @@ mod tests {
         assert_eq!(magic_dns_entry("rockypc.ts.net", 0), None);
         assert_eq!(parse_magic_dns("ts:bad host.ts.net:55399"), None);
         assert_eq!(parse_magic_dns("100.77.132.90:55399"), None);
+    }
+
+    #[test]
+    fn formats_and_parses_tsnet_reach_entries_and_hostnames() {
+        assert_eq!(tsnet_entry("100.88.12.34", ALTON_TSNET_PORT).as_deref(), Some("tsnet:100.88.12.34:44330"));
+        assert_eq!(parse_tsnet_entry("tsnet:100.88.12.34:44330"), Some(("100.88.12.34".to_owned(), ALTON_TSNET_PORT)));
+        assert_eq!(
+            tsnet_entry("fd7a:115c:a1e0::1", ALTON_TSNET_PORT).as_deref(),
+            Some("tsnet:[fd7a:115c:a1e0::1]:44330")
+        );
+        assert_eq!(
+            parse_tsnet_entry("tsnet:[fd7a:115c:a1e0::1]:44330"),
+            Some(("fd7a:115c:a1e0::1".to_owned(), ALTON_TSNET_PORT))
+        );
+        assert_eq!(
+            tsnet_entry("Alton-RockyMac.tail1234.ts.net.", ALTON_TSNET_PORT).as_deref(),
+            Some("tsnet:alton-rockymac.tail1234.ts.net:44330")
+        );
+        assert_eq!(
+            parse_tsnet_entry("tsnet:alton-rockymac.tail1234.ts.net:44330"),
+            Some(("alton-rockymac.tail1234.ts.net".to_owned(), ALTON_TSNET_PORT))
+        );
+        // Headscale custom MagicDNS domains are supported (tailnet peer verification happens on dial).
+        assert_eq!(
+            tsnet_entry("Alton-Mac.headscale.example.internal.", ALTON_TSNET_PORT).as_deref(),
+            Some("tsnet:alton-mac.headscale.example.internal:44330")
+        );
+        assert_eq!(
+            parse_tsnet_entry("tsnet:alton-mac.headscale.example.internal:44330"),
+            Some(("alton-mac.headscale.example.internal".to_owned(), ALTON_TSNET_PORT))
+        );
+        // Reject non-tailnet IPs, single-label names, and port 0.
+        assert_eq!(tsnet_entry("192.168.1.5", ALTON_TSNET_PORT), None);
+        assert_eq!(tsnet_entry("not-a-domain", ALTON_TSNET_PORT), None);
+        assert_eq!(parse_tsnet_entry("tsnet:192.168.1.5:44330"), None);
+        assert_eq!(parse_tsnet_entry("tsnet:bad host.ts.net:44330"), None);
+        assert_eq!(parse_tsnet_entry("tsnet:100.88.12.34:0"), None);
+
+        assert_eq!(default_tsnet_hostname(Some("Rocky's MacBook Pro")), "alton-rocky-s-macbook-pro");
+        assert_eq!(default_tsnet_hostname(Some("alton-office")), "alton-office");
+        assert_eq!(default_tsnet_hostname(None), "alton");
     }
 }

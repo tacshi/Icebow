@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     future::Future,
     net::{IpAddr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,18 +12,21 @@ use alton_proto::{DeviceId, HostId, ProxySettings};
 use anyhow::{Context, Result, bail};
 use iroh::{
     Watcher,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, Router},
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     Code, Ticket,
     bridge::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
     carrier::{self, ALPN, Hears, Open, Says},
+    conn::{ConnId, LinkConn, LinkRecv, LinkSend},
     doors::connect_loopback,
-    line::{Line, line_from_quic_streams},
+    line::{Line, line_from_streams},
     pairing::Offers,
     relays::{self, Relays},
+    tailscale::{self, TsnetSupervisor},
 };
 
 pub trait Gate: Send + Sync + 'static {
@@ -71,6 +74,7 @@ const PROBE_CONNECT_WAIT: Duration = Duration::from_secs(3);
 const SELF_PROBE_ONLINE: Duration = Duration::from_secs(15);
 const SELF_PROBE_WAIT: Duration = Duration::from_secs(15);
 const UNTRUSTED_CONNECTIONS: usize = 32;
+const TSNET_HANDSHAKE_SLOTS: usize = UNTRUSTED_CONNECTIONS * 2;
 const UNTRUSTED_STREAMS: usize = 4;
 const TRUSTED_STREAMS: usize = 128;
 const PORT_REBIND_DELAYS: &[Duration] =
@@ -80,11 +84,28 @@ const PORT_REBIND_DELAYS: &[Duration] =
 struct TailscaleAdvert {
     ips: Vec<IpAddr>,
     dns: Option<String>,
+    tsnet: Vec<String>,
+    os_tcp_tsnet: Vec<String>,
 }
+
+impl TailscaleAdvert {
+    fn all_tsnet(&self) -> Vec<String> {
+        let mut out = self.tsnet.clone();
+        for entry in &self.os_tcp_tsnet {
+            if !out.contains(entry) {
+                out.push(entry.clone());
+            }
+        }
+        out
+    }
+}
+
+type OsTailnetMap = HashMap<IpAddr, (String, tokio::task::JoinHandle<()>)>;
 
 #[derive(Clone)]
 pub struct Linked {
     pub host: HostId,
+    home: Option<PathBuf>,
     endpoint: iroh::Endpoint,
     secret: iroh::SecretKey,
     tailscale_peer_ep: Arc<tokio::sync::Mutex<Option<iroh::Endpoint>>>,
@@ -92,11 +113,13 @@ pub struct Linked {
     proxy: ProxySettings,
     gate: Arc<dyn Gate>,
     tailscale: Arc<Mutex<TailscaleAdvert>>,
+    os_tailnet_listeners: Arc<tokio::sync::Mutex<OsTailnetMap>>,
+    tsnet_handshake_limit: Arc<tokio::sync::Semaphore>,
     reach_tx: tokio::sync::watch::Sender<Vec<String>>,
     offers: Arc<Offers>,
-    connections: Arc<Mutex<HashMap<usize, Connection>>>,
-    reverse_peers: Arc<Mutex<HashMap<HostId, Connection>>>,
-    outbound_peers: Arc<Mutex<HashMap<HostId, Connection>>>,
+    connections: Arc<Mutex<HashMap<ConnId, LinkConn>>>,
+    reverse_peers: Arc<Mutex<HashMap<HostId, LinkConn>>>,
+    outbound_peers: Arc<Mutex<HashMap<HostId, LinkConn>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,20 +178,20 @@ impl Linked {
         let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         for connection in connections.values() {
             if carrier::name_of(connection.remote_id()) == device.0 {
-                connection.close(0u32.into(), b"device removed");
+                connection.close(0, b"device removed");
             }
         }
         drop(connections);
         let peer_id = HostId(device.0.clone());
         if let Some(conn) = self.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer_id) {
-            conn.close(0u32.into(), b"device removed");
+            conn.close(0, b"device removed");
         }
         if let Some(conn) = self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).remove(&peer_id) {
-            conn.close(0u32.into(), b"device removed");
+            conn.close(0, b"device removed");
         }
     }
 
-    fn live_peer_connection(&self, peer: &HostId) -> Option<Connection> {
+    fn live_peer_connection(&self, peer: &HostId) -> Option<LinkConn> {
         {
             let mut reverse = self.reverse_peers.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(conn) = reverse.get(peer) {
@@ -190,7 +213,7 @@ impl Linked {
         None
     }
 
-    async fn open_control_on(&self, conn: &Connection) -> Option<(SendStream, RecvStream)> {
+    async fn open_control_on(&self, conn: &LinkConn) -> Option<(LinkSend, LinkRecv)> {
         let (mut send, mut recv) = tokio::time::timeout(OPEN_WAIT, conn.open_bi()).await.ok()?.ok()?;
         carrier::send_open(&mut send, &Open::Control {}).await.ok()?;
         let mut taken = [0u8; 1];
@@ -213,32 +236,77 @@ impl Linked {
         Some(self.endpoint.clone())
     }
 
+    async fn dial_peer_conn(&self, peer: &HostId, reach: &[String], budget: Duration) -> Option<LinkConn> {
+        let peer_relays = relays::relays_of(reach);
+        let tsnet_targets: Vec<(String, u16)> = if peer_relays == Relays::Tailscale {
+            reach.iter().filter_map(|p| tailscale::parse_tsnet_entry(p)).collect()
+        } else {
+            Vec::new()
+        };
+        let static_addr = carrier::address(peer, reach).ok()?;
+        let target_id = static_addr.id;
+        let mut race: tokio::task::JoinSet<Option<LinkConn>> = tokio::task::JoinSet::new();
+
+        // Spawn `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
+        if let Some(home) = &self.home {
+            for (host, port) in &tsnet_targets {
+                let home = home.clone();
+                let secret = self.secret.clone();
+                let host = host.clone();
+                let port = *port;
+                race.spawn(async move {
+                    tokio::time::timeout(budget, tailscale::dial_tsnet_target(&home, &secret, target_id, &host, port))
+                        .await
+                        .ok()?
+                        .ok()
+                        .map(LinkConn::Tsnet)
+                });
+            }
+        }
+        if let Some(dial_ep) = self.peer_endpoint_for(&peer_relays).await {
+            let peer_id = peer.clone();
+            let reach_vec = reach.to_vec();
+            let has_tsnet = !tsnet_targets.is_empty();
+            race.spawn(async move {
+                let addr = carrier::resolve_address(&peer_id, &reach_vec).await.ok()?;
+                if addr.addrs.is_empty() && peer_relays == Relays::Tailscale && has_tsnet {
+                    return None;
+                }
+                tokio::time::timeout(budget, dial_ep.connect(addr, ALPN)).await.ok()?.ok().map(LinkConn::Quic)
+            });
+        }
+        while let Some(joined) = race.join_next().await {
+            if let Ok(Some(conn)) = joined {
+                race.abort_all();
+                return Some(conn);
+            }
+        }
+        None
+    }
+
     /// Opens a control [`Line`] to `peer`, multiplexing over an already-established bidirectional
     /// peer connection (outbound or reverse) if available, or dialing via this host's own
-    /// [`iroh::Endpoint`] (`host.key`) so daemon-to-daemon RPCs never collide with the UI's `device.key`.
+    /// identity (`host.key`) so daemon-to-daemon RPCs never collide with the UI's `device.key`.
     pub async fn dial_peer(&self, peer: &HostId, reach: &[String]) -> Option<Line> {
         if let Some(existing) = self.live_peer_connection(peer)
             && let Some((send, recv)) = self.open_control_on(&existing).await
         {
-            return Some(line_from_quic_streams(send, recv, None, Some(existing), None));
+            return Some(line_from_streams(send, recv, None, Some(existing), None));
         }
         if *peer == self.host {
             return None;
         }
-        let peer_relays = relays::relays_of(reach);
-        let dial_ep = self.peer_endpoint_for(&peer_relays).await?;
-        let addr = carrier::resolve_address(peer, reach).await.ok()?;
-        let conn = tokio::time::timeout(OPEN_WAIT, dial_ep.connect(addr, ALPN)).await.ok()?.ok()?;
+        let conn = self.dial_peer_conn(peer, reach, OPEN_WAIT).await?;
         let Some((send, recv)) = self.open_control_on(&conn).await else {
-            conn.close(0u32.into(), b"bye");
+            conn.close(0, b"bye");
             return None;
         };
-        Some(line_from_quic_streams(send, recv, Some(conn.clone()), Some(conn), None))
+        Some(line_from_streams(send, recv, Some(conn.clone()), Some(conn), None))
     }
 
     /// Ensures a Syncthing-style bidirectional peer connection exists to paired computer `peer`:
     /// once established (`Open::Reverse`), both computers can open `Open::Control`, `Open::Tcp`, and
-    /// `Open::Probe` streams in either direction over that single QUIC connection.
+    /// `Open::Probe` streams in either direction over that single connection.
     pub async fn ensure_peer_link(&self, peer: &HostId, reach: &[String]) -> bool {
         if *peer == self.host || !self.gate.trusts(&DeviceId(peer.0.clone())) {
             return false;
@@ -247,33 +315,33 @@ impl Linked {
             return true;
         }
         let peer_relays = relays::relays_of(reach);
-        let Some(dial_ep) = self.peer_endpoint_for(&peer_relays).await else { return false };
-        let Ok(addr) = carrier::resolve_address(peer, reach).await else { return false };
-        let mut conn = match tokio::time::timeout(RELAY_WAIT, dial_ep.connect(addr.clone(), ALPN)).await {
-            Ok(Ok(c)) => Some(c),
-            _ => None,
-        };
-        if conn.is_none() && matches!(self.relays, Relays::Public) && peer_relays == Relays::Public {
+        let mut conn = self.dial_peer_conn(peer, reach, RELAY_WAIT).await;
+        if conn.is_none()
+            && matches!(self.relays, Relays::Public)
+            && peer_relays == Relays::Public
+            && let (Some(dial_ep), Ok(addr)) =
+                (self.peer_endpoint_for(&peer_relays).await, carrier::resolve_address(peer, reach).await)
+        {
             for url in carrier::alternate_relay_urls(&addr, &carrier::default_public_relay_urls()) {
                 let candidate = iroh::EndpointAddr::new(addr.id).with_relay_url(url);
                 if let Ok(Ok(c)) = tokio::time::timeout(PROBE_CONNECT_WAIT, dial_ep.connect(candidate, ALPN)).await {
-                    conn = Some(c);
+                    conn = Some(LinkConn::Quic(c));
                     break;
                 }
             }
         }
         let Some(connection) = conn else { return false };
         let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(OPEN_WAIT, connection.open_bi()).await else {
-            connection.close(0u32.into(), b"bye");
+            connection.close(0, b"bye");
             return false;
         };
         if carrier::send_open(&mut send, &Open::Reverse {}).await.is_err() {
-            connection.close(0u32.into(), b"bye");
+            connection.close(0, b"bye");
             return false;
         }
         let mut taken = [0u8; 1];
         if !matches!(tokio::time::timeout(OPEN_WAIT, recv.read_exact(&mut taken)).await, Ok(Ok(_))) || taken[0] != 1 {
-            connection.close(0u32.into(), b"bye");
+            connection.close(0, b"bye");
             return false;
         }
         let stable_id = connection.stable_id();
@@ -295,7 +363,7 @@ impl Linked {
             while linked.gate.trusts(&device) {
                 let Ok((s, r)) = connection.accept_bi().await else { break };
                 let Ok(permit) = limit.clone().try_acquire_owned() else {
-                    connection.close(0u32.into(), b"too many streams");
+                    connection.close(0, b"too many streams");
                     break;
                 };
                 let (door_c, dev_c, conn_c) = (door.clone(), device.clone(), connection.clone());
@@ -316,14 +384,37 @@ impl Linked {
     /// to any subscribers if the advertised addresses changed. Returns `true` when the advertised
     /// reach list changed.
     pub fn set_tailscale(&self, ips: Vec<IpAddr>, dns: Option<String>) -> bool {
-        let next_ts = TailscaleAdvert { ips, dns };
-        let mut slot = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
-        if *slot == next_ts {
-            return false;
+        let existing_tsnet = self.tailscale.lock().unwrap_or_else(|e| e.into_inner()).tsnet.clone();
+        self.set_tailscale_with_tsnet(ips, dns, existing_tsnet)
+    }
+
+    /// Updates both system Tailscale (`ips`, `dns`) and built-in `tsnet:` reach entries.
+    pub fn set_tailscale_with_tsnet(&self, ips: Vec<IpAddr>, dns: Option<String>, tsnet: Vec<String>) -> bool {
+        let (changed_ips, all_tsnet) = {
+            let mut slot = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            let ips_changed = slot.ips != ips;
+            let next =
+                TailscaleAdvert { ips: ips.clone(), dns: dns.clone(), tsnet, os_tcp_tsnet: slot.os_tcp_tsnet.clone() };
+            if *slot == next {
+                return false;
+            }
+            *slot = next;
+            (ips_changed, slot.all_tsnet())
+        };
+        if changed_ips && self.relays == Relays::Tailscale {
+            let this = self.clone();
+            let extra_ips = ips.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    this.reconcile_os_tailnet_listeners(&extra_ips).await;
+                });
+            } else {
+                carrier::runtime().spawn(async move {
+                    this.reconcile_os_tailnet_listeners(&extra_ips).await;
+                });
+            }
         }
-        *slot = next_ts.clone();
-        drop(slot);
-        let next = carrier::reach_with_tailnet(&self.endpoint, &self.relays, &next_ts.ips, next_ts.dns.as_deref());
+        let next = carrier::reach_with_tailnet(&self.endpoint, &self.relays, &ips, dns.as_deref(), &all_tsnet);
         self.reach_tx.send_if_modified(|current| {
             if *current != next {
                 *current = next;
@@ -334,6 +425,102 @@ impl Linked {
         })
     }
 
+    async fn reconcile_os_tailnet_listeners(&self, extra_ips: &[IpAddr]) {
+        if self.relays != Relays::Tailscale {
+            return;
+        }
+        let mut desired: Vec<IpAddr> =
+            carrier::tailnet(&self.endpoint).into_iter().map(|a| a.ip().to_canonical()).collect();
+        for &ip in extra_ips {
+            let c = ip.to_canonical();
+            if tailscale::on_tailnet(c) && !desired.contains(&c) {
+                desired.push(c);
+            }
+        }
+
+        let mut map = self.os_tailnet_listeners.lock().await;
+        // Abort and remove any listener whose OS tailnet IP is no longer active.
+        map.retain(|ip, (_, handle)| {
+            if desired.contains(ip) {
+                true
+            } else {
+                handle.abort();
+                false
+            }
+        });
+
+        let door = Door {
+            gate: self.gate.clone(),
+            linked: self.clone(),
+            untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)),
+        };
+
+        for ip in &desired {
+            if map.contains_key(ip) {
+                continue;
+            }
+            let bound = match tokio::net::TcpListener::bind(SocketAddr::new(*ip, tailscale::ALTON_TSNET_PORT)).await {
+                Ok(l) => Ok(l),
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                    tokio::net::TcpListener::bind(SocketAddr::new(*ip, 0)).await
+                }
+                Err(err) => Err(err),
+            };
+            let Ok(listener) = bound else { continue };
+            let Ok(local) = listener.local_addr() else { continue };
+            let Some(entry) = tailscale::tsnet_entry(&ip.to_string(), local.port()) else { continue };
+            let door_os = door.clone();
+            let secret_os = self.secret.clone();
+            let limit = self.tsnet_handshake_limit.clone();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, peer_addr)) = listener.accept().await else {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    };
+                    let Ok(permit) = limit.clone().try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
+                    let _ = stream.set_nodelay(true);
+                    let door = door_os.clone();
+                    let secret = secret_os.clone();
+                    tokio::spawn(async move {
+                        let accepted =
+                            tailscale::wire::accept_mtls_yamux(stream, &secret, Some(peer_addr.to_string())).await;
+                        drop(permit);
+                        if let Ok(conn) = accepted {
+                            door.accept_conn(LinkConn::Tsnet(conn)).await;
+                        }
+                    });
+                }
+            });
+            map.insert(*ip, (entry, handle));
+        }
+
+        let mut os_entries: Vec<String> = map.values().map(|(e, _)| e.clone()).collect();
+        os_entries.sort();
+        drop(map);
+
+        let (ips, dns, all_tsnet) = {
+            let mut slot = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.os_tcp_tsnet == os_entries {
+                return;
+            }
+            slot.os_tcp_tsnet = os_entries;
+            (slot.ips.clone(), slot.dns.clone(), slot.all_tsnet())
+        };
+        let next = carrier::reach_with_tailnet(&self.endpoint, &self.relays, &ips, dns.as_deref(), &all_tsnet);
+        let _ = self.reach_tx.send_if_modified(|current| {
+            if *current != next {
+                *current = next;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     /// Computes and broadcasts the upcoming reach list for `next` to all currently watching
     /// connections before this listener closes to rebind under `next`.
     pub fn announce_reach_for(
@@ -342,18 +529,35 @@ impl Linked {
         extra_tailnet_ips: &[IpAddr],
         magic_dns: Option<&str>,
     ) -> Vec<String> {
+        self.announce_reach_for_with_tsnet(next, extra_tailnet_ips, magic_dns, &[])
+    }
+
+    /// Like [`Self::announce_reach_for`], also including upcoming built-in `tsnet:` reach entries.
+    pub fn announce_reach_for_with_tsnet(
+        &self,
+        next: &Relays,
+        extra_tailnet_ips: &[IpAddr],
+        magic_dns: Option<&str>,
+        extra_tsnet: &[String],
+    ) -> Vec<String> {
         let cached = self.tailscale.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut ips = cached.ips;
+        let mut ips = cached.ips.clone();
         for &ip in extra_tailnet_ips {
             if !ips.contains(&ip) {
                 ips.push(ip);
             }
         }
+        let mut tsnet = cached.all_tsnet();
+        for entry in extra_tsnet {
+            if !tsnet.contains(entry) {
+                tsnet.push(entry.clone());
+            }
+        }
         let dns = magic_dns.or(cached.dns.as_deref());
         let advertised = if *next == self.relays {
-            carrier::reach_with_tailnet(&self.endpoint, next, &ips, dns)
+            carrier::reach_with_tailnet(&self.endpoint, next, &ips, dns, &tsnet)
         } else {
-            carrier::preview_reach(&self.endpoint, next, &ips, dns)
+            carrier::preview_reach(&self.endpoint, next, &ips, dns, &tsnet)
         };
         if !advertised.is_empty() {
             self.reach_tx.send_if_modified(|current| {
@@ -387,7 +591,8 @@ impl Linked {
                 let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
             }
             let ts = tailscale.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let next = carrier::reach_with_tailnet(&endpoint, &relays, &ts.ips, ts.dns.as_deref());
+            let all_tsnet = ts.all_tsnet();
+            let next = carrier::reach_with_tailnet(&endpoint, &relays, &ts.ips, ts.dns.as_deref(), &all_tsnet);
             reach_tx.send_if_modified(|current| {
                 if *current != next {
                     *current = next.clone();
@@ -423,6 +628,7 @@ pub struct Listening {
     bridge_task: Option<tokio::task::JoinHandle<()>>,
     presence_task: tokio::task::JoinHandle<()>,
     health_task: tokio::task::JoinHandle<()>,
+    tsnet: Option<Arc<TsnetSupervisor>>,
     port_changed: bool,
 }
 
@@ -442,14 +648,23 @@ impl Listening {
     }
 
     pub async fn close(self) {
-        let Self { linked, router, presence_stop, bridge_task, presence_task, health_task, .. } = self;
+        let Self { linked, router, presence_stop, bridge_task, presence_task, health_task, tsnet, .. } = self;
         let _ = presence_stop.send(true);
+        if let Some(tsnet) = tsnet {
+            tsnet.detach_inbound();
+        }
+        for (_, (_, task)) in linked.os_tailnet_listeners.lock().await.drain() {
+            task.abort();
+        }
         linked.offers.end();
         for (_, conn) in linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-            conn.close(0u32.into(), b"closing");
+            conn.close(0, b"closing");
         }
         for (_, conn) in linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-            conn.close(0u32.into(), b"closing");
+            conn.close(0, b"closing");
+        }
+        for (_, conn) in linked.connections.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            conn.close(0, b"closing");
         }
         if let Some(ep) = linked.tailscale_peer_ep.lock().await.take() {
             ep.close().await;
@@ -481,14 +696,21 @@ impl std::fmt::Debug for Door {
 
 impl ProtocolHandler for Door {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.accept_conn(LinkConn::Quic(connection)).await;
+        Ok(())
+    }
+}
+
+impl Door {
+    async fn accept_conn(&self, connection: LinkConn) {
         let device = DeviceId(carrier::name_of(connection.remote_id()));
         let mut trusted = self.gate.trusts(&device);
         let mut _untrusted_permit = if trusted {
             None
         } else {
             let Ok(permit) = self.untrusted.clone().try_acquire_owned() else {
-                connection.close(0u32.into(), b"busy");
-                return Ok(());
+                connection.close(0, b"busy");
+                return;
             };
             Some(permit)
         };
@@ -497,8 +719,8 @@ impl ProtocolHandler for Door {
             self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
             if !self.gate.trusts(&device) {
                 self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                connection.close(0u32.into(), b"device removed");
-                return Ok(());
+                connection.close(0, b"device removed");
+                return;
             }
         }
         let cap = if trusted { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
@@ -508,7 +730,7 @@ impl ProtocolHandler for Door {
                 self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
                 if !self.gate.trusts(&device) {
                     self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                    connection.close(0u32.into(), b"device removed");
+                    connection.close(0, b"device removed");
                     break;
                 }
                 trusted = true;
@@ -522,14 +744,14 @@ impl ProtocolHandler for Door {
                     Ok(Ok(streams)) => Some(streams),
                     Ok(Err(_)) => None,
                     Err(_) => {
-                        connection.close(0u32.into(), b"idle");
+                        connection.close(0, b"idle");
                         None
                     }
                 }
             };
             let Some((send, recv)) = accepted else { break };
             let Ok(permit) = limit.clone().try_acquire_owned() else {
-                connection.close(0u32.into(), b"too many streams");
+                connection.close(0, b"too many streams");
                 break;
             };
             let (door, device, connection) = (self.clone(), device.clone(), connection.clone());
@@ -541,29 +763,26 @@ impl ProtocolHandler for Door {
         if trusted {
             self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         }
-        Ok(())
     }
-}
 
-impl Door {
     async fn stream(
         &self,
-        connection: &Connection,
+        connection: &LinkConn,
         device: DeviceId,
-        mut send: SendStream,
-        mut recv: RecvStream,
+        mut send: LinkSend,
+        mut recv: LinkRecv,
     ) -> Result<()> {
         let open = match tokio::time::timeout(OPEN_WAIT, carrier::recv_open(&mut recv)).await {
             Ok(Ok(open)) => open,
             Ok(Err(why)) => {
                 if !self.gate.trusts(&device) {
-                    connection.close(0u32.into(), b"bad header");
+                    connection.close(0, b"bad header");
                 }
                 return Err(why);
             }
             Err(_) => {
                 if !self.gate.trusts(&device) {
-                    connection.close(0u32.into(), b"timed out");
+                    connection.close(0, b"timed out");
                 }
                 bail!("a stream did not say what it wants in time");
             }
@@ -572,7 +791,7 @@ impl Door {
             Open::Control {} => {
                 if !self.gate.trusts(&device) {
                     send.write_all(&[0]).await?;
-                    send.finish()?;
+                    send.finish().await?;
                     bail!("a device this host does not trust");
                 }
                 send.write_all(&[1]).await?;
@@ -582,7 +801,7 @@ impl Door {
             Open::Reverse {} => {
                 if !self.gate.trusts(&device) {
                     send.write_all(&[0]).await?;
-                    send.finish()?;
+                    send.finish().await?;
                     bail!("a peer this host does not trust");
                 }
                 send.write_all(&[1]).await?;
@@ -596,7 +815,7 @@ impl Door {
                 let _presence = PeerPresenceGuard::enter(self.gate.clone(), device);
                 let mut buf = [0u8; 1];
                 tokio::select! {
-                    _ = connection.closed() => {}
+                    () = connection.closed() => {}
                     _ = recv.read(&mut buf) => {}
                 }
                 let mut map = self.linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,7 +835,7 @@ impl Door {
             Open::Tcp { port } => {
                 if !self.gate.opens(&device, port) {
                     if !self.gate.trusts(&device) {
-                        connection.close(0u32.into(), b"untrusted");
+                        connection.close(0, b"untrusted");
                     }
                     bail!("that port is not open to this device");
                 }
@@ -631,10 +850,10 @@ impl Door {
             Open::Probe { port } => {
                 if !self.gate.opens(&device, port) {
                     if !self.gate.trusts(&device) {
-                        connection.close(0u32.into(), b"untrusted");
+                        connection.close(0, b"untrusted");
                     }
                     let _ = send.write_all(&[carrier::PROBE_DENIED]).await;
-                    let _ = send.finish();
+                    let _ = send.finish().await;
                     return Ok(());
                 }
                 let status = match tokio::time::timeout(PROBE_CONNECT_WAIT, connect_loopback(port)).await {
@@ -642,7 +861,7 @@ impl Door {
                     _ => carrier::PROBE_CLOSED,
                 };
                 let _ = send.write_all(&[status]).await;
-                let _ = send.finish();
+                let _ = send.finish().await;
                 Ok(())
             }
         }
@@ -690,13 +909,23 @@ async fn bind_with_preferred_port(
 }
 
 pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<Listening> {
-    listen_with_health_interval(key, gate, relays, NETWORK_HEALTH_INTERVAL).await
+    listen_with_options(key, gate, relays, None, NETWORK_HEALTH_INTERVAL).await
 }
 
-async fn listen_with_health_interval(
+pub async fn listen_with_tsnet(
     key: &Path,
     gate: Arc<dyn Gate>,
     relays: &Relays,
+    tsnet: Option<Arc<TsnetSupervisor>>,
+) -> Result<Listening> {
+    listen_with_options(key, gate, relays, tsnet, NETWORK_HEALTH_INTERVAL).await
+}
+
+async fn listen_with_options(
+    key: &Path,
+    gate: Arc<dyn Gate>,
+    relays: &Relays,
+    tsnet: Option<Arc<TsnetSupervisor>>,
     health_interval: Duration,
 ) -> Result<Listening> {
     let kept = key.with_extension("port");
@@ -713,17 +942,20 @@ async fn listen_with_health_interval(
     }
     let host = HostId(carrier::name_of(endpoint.id()));
     let tailscale = Arc::new(Mutex::new(TailscaleAdvert::default()));
-    let initial_reach = carrier::reach_with_tailnet(&endpoint, relays, &[], None);
+    let initial_reach = carrier::reach_with_tailnet(&endpoint, relays, &[], None, &[]);
     let (reach_tx, _) = tokio::sync::watch::channel(initial_reach);
     let linked = Linked {
         host,
+        home: key.parent().map(Path::to_path_buf),
         endpoint: endpoint.clone(),
-        secret,
+        secret: secret.clone(),
         tailscale_peer_ep: Arc::new(tokio::sync::Mutex::new(None)),
         relays: relays.clone(),
         proxy: active_proxy,
         gate: gate.clone(),
         tailscale: tailscale.clone(),
+        os_tailnet_listeners: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        tsnet_handshake_limit: Arc::new(tokio::sync::Semaphore::new(TSNET_HANDSHAKE_SLOTS)),
         reach_tx: reach_tx.clone(),
         offers: Arc::default(),
         connections: Arc::default(),
@@ -761,7 +993,7 @@ async fn listen_with_health_interval(
                             let (mut send, mut recv) =
                                 tokio::time::timeout(PROBE_CONNECT_WAIT, conn.open_bi()).await.ok()?.ok()?;
                             carrier::send_open(&mut send, &Open::Probe { port }).await.ok()?;
-                            let _ = send.finish();
+                            let _ = send.finish().await;
                             let mut code = [0u8; 1];
                             tokio::time::timeout(PROBE_CONNECT_WAIT, recv.read_exact(&mut code)).await.ok()?.ok()?;
                             Some(PeerBridgeOpened::Probe(code[0]))
@@ -809,6 +1041,8 @@ async fn listen_with_health_interval(
         }
     });
     let mut health_stop = presence_stop.subscribe();
+    let health_tailscale = tailscale.clone();
+    let health_reach_tx = reach_tx.clone();
     let health_task = tokio::spawn(async move {
         let mut addr_watch = watch_endpoint.watch_addr();
         let mut relay_status_watch = watch_endpoint.home_relay_status();
@@ -831,7 +1065,8 @@ async fn listen_with_health_interval(
                 }
             });
             let ts = tailscale.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let next = carrier::reach_with_tailnet(ep, relays, &ts.ips, ts.dns.as_deref());
+            let all_tsnet = ts.all_tsnet();
+            let next = carrier::reach_with_tailnet(ep, relays, &ts.ips, ts.dns.as_deref(), &all_tsnet);
             reach_tx.send_if_modified(|current| {
                 if *current != next {
                     *current = next;
@@ -855,13 +1090,13 @@ async fn listen_with_health_interval(
                     }
                     last_fingerprint =
                         interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
-                    refresh_advertised(&watch_endpoint, &watch_relays, &tailscale, &near_tx, &reach_tx);
+                    refresh_advertised(&watch_endpoint, &watch_relays, &health_tailscale, &near_tx, &health_reach_tx);
                 }
                 relay_updated = relay_status_watch.updated() => {
                     if relay_updated.is_err() {
                         break;
                     }
-                    refresh_advertised(&watch_endpoint, &watch_relays, &tailscale, &near_tx, &reach_tx);
+                    refresh_advertised(&watch_endpoint, &watch_relays, &health_tailscale, &near_tx, &health_reach_tx);
                 }
                 _ = health_tick.tick() => {
                     let next_fingerprint =
@@ -870,7 +1105,7 @@ async fn listen_with_health_interval(
                     if should_nudge_network_change(&watch_relays, has_relay, &last_fingerprint, &next_fingerprint) {
                         last_fingerprint = next_fingerprint;
                         watch_endpoint.network_change().await;
-                        refresh_advertised(&watch_endpoint, &watch_relays, &tailscale, &near_tx, &reach_tx);
+                        refresh_advertised(&watch_endpoint, &watch_relays, &health_tailscale, &near_tx, &health_reach_tx);
                     }
                 }
             }
@@ -878,8 +1113,35 @@ async fn listen_with_health_interval(
     });
     let door =
         Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
+    if let Some(supervisor) = &tsnet {
+        let door_for_tsnet = door.clone();
+        let secret_for_tsnet = secret.clone();
+        let limit_for_tsnet = linked.tsnet_handshake_limit.clone();
+        supervisor.attach_inbound(Arc::new(move |stream, remote_addr| {
+            let Ok(permit) = limit_for_tsnet.clone().try_acquire_owned() else {
+                drop(stream);
+                return;
+            };
+            let door = door_for_tsnet.clone();
+            let secret = secret_for_tsnet.clone();
+            tokio::spawn(async move {
+                let accepted = tailscale::wire::accept_mtls_yamux(stream, &secret, Some(remote_addr)).await;
+                drop(permit);
+                if let Ok(conn) = accepted {
+                    door.accept_conn(LinkConn::Tsnet(conn)).await;
+                }
+            });
+        }));
+    }
+    // When running in Tailscale mode on a host with an active OS Tailscale interface, bind an
+    // mTLS 1.3 + yamux TCP listener strictly on the OS tailnet IP(s) (preferring ALTON_TSNET_PORT
+    // 44330, falling back to an ephemeral port only on AddrInUse) so built-in-Tailscale clients
+    // can reach system-Tailscale hosts without needing system Tailscale themselves.
+    if *relays == Relays::Tailscale {
+        linked.reconcile_os_tailnet_listeners(&[]).await;
+    }
     let router = Router::builder(endpoint).accept(ALPN, door).spawn();
-    Ok(Listening { linked, router, presence_stop, bridge_task, presence_task, health_task, port_changed })
+    Ok(Listening { linked, router, presence_stop, bridge_task, presence_task, health_task, tsnet, port_changed })
 }
 
 #[cfg(test)]

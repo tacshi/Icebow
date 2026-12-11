@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use alton_client::{Host, RunOptions, RunResult};
-use alton_proto::{Base, Branching, Call, Hello, PROTOCOL, ProxyMode, ProxySettings, SessionId, SessionState};
+use alton_proto::{
+    Base, Branching, Call, EmbeddedTailscaleState, Hello, PROTOCOL, ProxyMode, ProxySettings, SessionId, SessionState,
+    TailscaleLoginRequest, TailscaleStatus,
+};
 use altond::Config;
 
 #[cfg(target_os = "macos")]
@@ -10,7 +13,7 @@ use altond::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
+const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | tailscale [status|login|logout|on|off] | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
 
   serve       run the host: answer this machine's Alton app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
@@ -34,6 +37,8 @@ const USAGE: &str = "usage: altond [serve | start | ls | run | send | wait | log
   relay       choose how devices on other networks reach this host: iroh's public relays (the
               default), Tailscale (`tailscale`), a relay of your own by its address as alton-relay
               prints it, or same network only (`off`)
+  tailscale   manage built-in Tailscale without the Tailscale app: status | login [--auth-key <key>]
+              [--control-url <url>] [--hostname <name>] | logout | on | off
   proxy       show or set this host's outbound proxy: `system` (default), `none`, or a custom URL
               like `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080` with optional `--no-proxy`
   hello       print the first frame this daemon sends to a device
@@ -58,6 +63,14 @@ fn answer(arguments: &[String]) -> Result<String, String> {
 }
 
 fn ask(call: Call, answered: impl Fn(&alton_client::Update) -> Option<String>) -> Result<String, String> {
+    ask_with_timeout(call, std::time::Duration::from_secs(10), |u| answered(u).map(Ok))
+}
+
+fn ask_with_timeout(
+    call: Call,
+    timeout: std::time::Duration,
+    answered: impl Fn(&alton_client::Update) -> Option<Result<String, String>>,
+) -> Result<String, String> {
     use alton_client::{Client, Link, Update};
     let (heard, updates) = std::sync::mpsc::channel();
     let client = Client::connect(alton_client::Host::Here(alton_link::home()), move |update| {
@@ -65,7 +78,7 @@ fn ask(call: Call, answered: impl Fn(&alton_client::Update) -> Option<String>) -
     });
     let mut asked = false;
     loop {
-        match updates.recv_timeout(std::time::Duration::from_secs(10)) {
+        match updates.recv_timeout(timeout) {
             Ok(Update::Link(Link::Connected)) => asked = client.ask(call.clone()),
             Ok(Update::Link(Link::NoHost)) => {
                 return Err("No Alton host is running here. Start one with: altond start".into());
@@ -73,7 +86,7 @@ fn ask(call: Call, answered: impl Fn(&alton_client::Update) -> Option<String>) -
             Ok(Update::Link(Link::Lost(why)) | Update::Refused(why)) => return Err(why),
             Ok(update) if asked => {
                 if let Some(answer) = answered(&update) {
-                    return Ok(answer);
+                    return answer;
                 }
             }
             Ok(_) => {}
@@ -100,6 +113,210 @@ fn relay(relays: &str) -> Result<String, String> {
         alton_client::Update::Relays(kept) => Some(format!("Relays: {kept}.")),
         _ => None,
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TailscaleCliAction {
+    Status,
+    Login(TailscaleLoginRequest),
+    Logout,
+    Enable(bool),
+}
+
+fn parse_tailscale_args(args: &[String]) -> Result<TailscaleCliAction, String> {
+    let usage = "usage: altond tailscale [status | login [--auth-key <key> | --auth-key-stdin] [--control-url <url>] [--hostname <name>] | logout | on | off]";
+    if args.is_empty() {
+        return Ok(TailscaleCliAction::Status);
+    }
+    match args[0].as_str() {
+        "status" => {
+            if args.len() > 1 {
+                return Err(format!("unexpected argument `{}`\n{usage}", args[1]));
+            }
+            Ok(TailscaleCliAction::Status)
+        }
+        "on" => {
+            if args.len() > 1 {
+                return Err(format!("unexpected argument `{}`\n{usage}", args[1]));
+            }
+            Ok(TailscaleCliAction::Enable(true))
+        }
+        "off" => {
+            if args.len() > 1 {
+                return Err(format!("unexpected argument `{}`\n{usage}", args[1]));
+            }
+            Ok(TailscaleCliAction::Enable(false))
+        }
+        "logout" => {
+            if args.len() > 1 {
+                return Err(format!("unexpected argument `{}`\n{usage}", args[1]));
+            }
+            Ok(TailscaleCliAction::Logout)
+        }
+        "login" => {
+            let mut req = TailscaleLoginRequest::default();
+            let mut read_key_stdin = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--auth-key" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--auth-key needs a value\n{usage}"));
+                        };
+                        if v == "-" {
+                            read_key_stdin = true;
+                        } else {
+                            req.auth_key = Some(v.clone());
+                        }
+                        i += 2;
+                    }
+                    "--auth-key-stdin" => {
+                        read_key_stdin = true;
+                        i += 1;
+                    }
+                    "--control-url" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--control-url needs a value\n{usage}"));
+                        };
+                        req.control_url = Some(v.clone());
+                        i += 2;
+                    }
+                    "--hostname" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--hostname needs a value\n{usage}"));
+                        };
+                        req.hostname = Some(v.clone());
+                        i += 2;
+                    }
+                    other => return Err(format!("unknown flag `{other}`\n{usage}")),
+                }
+            }
+            if read_key_stdin {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| format!("failed to read auth key from stdin: {e}"))?;
+                let trimmed = buf.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Err("auth key read from stdin was empty".to_owned());
+                }
+                req.auth_key = Some(trimmed);
+            } else if req.auth_key.is_none()
+                && let Ok(env_key) = std::env::var("TS_AUTHKEY")
+                && !env_key.trim().is_empty()
+            {
+                req.auth_key = Some(env_key.trim().to_owned());
+            }
+            Ok(TailscaleCliAction::Login(req))
+        }
+        other => Err(format!("unknown tailscale subcommand `{other}`\n{usage}")),
+    }
+}
+
+fn format_tailscale_summary(ts: &TailscaleStatus) -> String {
+    let mut lines = Vec::new();
+    if let Some(emb) = &ts.embedded {
+        let state = match emb.state {
+            EmbeddedTailscaleState::Off => "off",
+            EmbeddedTailscaleState::Starting => "starting",
+            EmbeddedTailscaleState::NeedsLogin => "needs login",
+            EmbeddedTailscaleState::NeedsMachineAuth => "needs machine approval",
+            EmbeddedTailscaleState::Running => "running",
+            EmbeddedTailscaleState::Stopped => "stopped",
+            EmbeddedTailscaleState::Error => "error",
+        };
+        let mut line = format!("Built-in Tailscale: {state}");
+        if let Some(ip) = emb.ips.first() {
+            line.push_str(&format!(" ({ip})"));
+        }
+        if let Some(dns) = &emb.dns_name {
+            line.push_str(&format!(" [{dns}]"));
+        }
+        lines.push(line);
+        if let Some(url) = &emb.auth_url {
+            lines.push(format!("Sign in: {url}"));
+        }
+        if let Some(err) = &emb.error {
+            lines.push(format!("Error: {err}"));
+        }
+        if !emb.available {
+            lines.push("Note: alton-tsnet helper binary is not installed in this build.".to_owned());
+        }
+    }
+    let sys = if ts.running {
+        let ip = ts.ips.first().map(|ip| format!(" ({ip})")).unwrap_or_default();
+        let dns = ts.dns_name.as_deref().map(|d| format!(" [{d}]")).unwrap_or_default();
+        format!("System Tailscale: running{ip}{dns}")
+    } else if ts.installed {
+        "System Tailscale: installed (stopped)".to_owned()
+    } else {
+        "System Tailscale: not installed".to_owned()
+    };
+    lines.push(sys);
+    lines.join("\n")
+}
+
+fn tailscale_cmd(args: &[String]) -> Result<String, String> {
+    let timeout = std::time::Duration::from_secs(30);
+    match parse_tailscale_args(args)? {
+        TailscaleCliAction::Status => ask_with_timeout(Call::Settings {}, timeout, |update| match update {
+            alton_client::Update::Settings(settings) => Some(Ok(format_tailscale_summary(&settings.tailscale))),
+            _ => None,
+        }),
+        TailscaleCliAction::Enable(on) => ask_with_timeout(
+            Call::Set { key: "tailscale_embedded".to_owned(), value: if on { "on" } else { "off" }.to_owned() },
+            timeout,
+            |update| match update {
+                alton_client::Update::Settings(settings) => {
+                    let emb = settings.tailscale.embedded.as_ref()?;
+                    if on && (!emb.available || emb.state == EmbeddedTailscaleState::Error) {
+                        return Some(Err(format_tailscale_summary(&settings.tailscale)));
+                    }
+                    if emb.enabled == on { Some(Ok(format_tailscale_summary(&settings.tailscale))) } else { None }
+                }
+                _ => None,
+            },
+        ),
+        TailscaleCliAction::Logout => ask_with_timeout(
+            Call::Set { key: "tailscale_logout".to_owned(), value: String::new() },
+            timeout,
+            |update| match update {
+                alton_client::Update::Settings(settings) => {
+                    let emb = settings.tailscale.embedded.as_ref()?;
+                    if !emb.enabled
+                        && matches!(emb.state, EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped)
+                    {
+                        Some(Ok(format_tailscale_summary(&settings.tailscale)))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+        ),
+        TailscaleCliAction::Login(req) => {
+            let encoded = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+            ask_with_timeout(Call::Set { key: "tailscale_login".to_owned(), value: encoded }, timeout, |update| {
+                match update {
+                    alton_client::Update::Settings(settings) => {
+                        let emb = settings.tailscale.embedded.as_ref()?;
+                        match emb.state {
+                            EmbeddedTailscaleState::NeedsLogin if emb.auth_url.is_some() => {
+                                Some(Ok(format_tailscale_summary(&settings.tailscale)))
+                            }
+                            EmbeddedTailscaleState::Running | EmbeddedTailscaleState::NeedsMachineAuth => {
+                                Some(Ok(format_tailscale_summary(&settings.tailscale)))
+                            }
+                            EmbeddedTailscaleState::Error => Some(Err(format_tailscale_summary(&settings.tailscale))),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })
+        }
+    }
 }
 
 enum ProxyCliAction {
@@ -1089,6 +1306,7 @@ async fn main() -> std::process::ExitCode {
         }
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
+        [command, rest @ ..] if command == "tailscale" => Some(tailscale_cmd(rest)),
         [command, rest @ ..] if command == "proxy" => Some(proxy_cmd(rest)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {
             let code = code.join(" ");
@@ -1243,5 +1461,29 @@ mod tests {
         }
         assert!(parse_proxy_args(&s(&["ftp://bad:21"])).is_err());
         assert!(parse_proxy_args(&s(&["--bogus"])).is_err());
+
+        assert_eq!(parse_tailscale_args(&s(&[])).unwrap(), TailscaleCliAction::Status);
+        assert_eq!(parse_tailscale_args(&s(&["status"])).unwrap(), TailscaleCliAction::Status);
+        assert_eq!(parse_tailscale_args(&s(&["on"])).unwrap(), TailscaleCliAction::Enable(true));
+        assert_eq!(parse_tailscale_args(&s(&["off"])).unwrap(), TailscaleCliAction::Enable(false));
+        assert_eq!(parse_tailscale_args(&s(&["logout"])).unwrap(), TailscaleCliAction::Logout);
+        assert_eq!(
+            parse_tailscale_args(&s(&[
+                "login",
+                "--auth-key",
+                "tskey-auth-123",
+                "--control-url",
+                "https://headscale.example.com",
+                "--hostname",
+                "alton-box"
+            ]))
+            .unwrap(),
+            TailscaleCliAction::Login(TailscaleLoginRequest {
+                auth_key: Some("tskey-auth-123".into()),
+                control_url: Some("https://headscale.example.com".into()),
+                hostname: Some("alton-box".into()),
+            })
+        );
+        assert!(parse_tailscale_args(&s(&["login", "--bogus"])).is_err());
     }
 }
