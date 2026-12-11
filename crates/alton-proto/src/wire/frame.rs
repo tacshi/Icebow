@@ -48,24 +48,10 @@ pub fn encode_wire_bytes(body: &[u8], compress: bool) -> Result<Vec<u8>, FrameEr
     Ok(frame_bytes(len, body))
 }
 
-pub fn try_encode(message: &Value) -> Result<Vec<u8>, FrameError> {
-    try_encode_wire(message, false)
-}
-
+/// Frames `message`, compressed when `compress` is true and it pays.
 pub fn try_encode_wire(message: &Value, compress: bool) -> Result<Vec<u8>, FrameError> {
     let body = message.to_string().into_bytes();
     encode_wire_bytes(&body, compress)
-}
-
-pub fn encode(message: &Value) -> Vec<u8> {
-    let body = message.to_string().into_bytes();
-    debug_assert!(
-        body.len() <= MAX_FRAME,
-        "encoded frame ({} bytes) exceeds MAX_FRAME ({MAX_FRAME} bytes); use try_encode for variable-size payloads",
-        body.len()
-    );
-    let len = u32::try_from(body.len()).unwrap_or(u32::MAX);
-    frame_bytes(len, &body)
 }
 
 #[derive(Default)]
@@ -134,7 +120,7 @@ mod tests {
     fn frames_survive_arriving_a_byte_at_a_time() {
         let first = json!({ "method": "sessions.send", "params": { "text": "héllo" } });
         let second = json!({ "id": 2 });
-        let wire = [encode(&first), encode(&second)].concat();
+        let wire = [try_encode_wire(&first, false).unwrap(), try_encode_wire(&second, false).unwrap()].concat();
         let mut reader = Reader::default();
         let mut seen = Vec::new();
         for byte in wire {

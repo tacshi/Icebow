@@ -13,62 +13,57 @@ pub struct Hello {
     pub home: Option<String>,
 }
 
-const EVENT_PARTS: &str = "event_parts";
-const RESPONSE_PARTS: &str = "response_parts";
-const SCREEN: &str = "screen";
-const BRANCHES: &str = "branches";
-const JOBS: &str = "jobs";
-const DEFLATE: &str = "deflate";
-const LIGHT_ERRAND: &str = "light_errand";
+/// Something a peer says it can do in its `Hello`, which an older peer reads as missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// Long events arrive in parts.
+    EventParts,
+    /// Long answers arrive in parts.
+    ResponseParts,
+    /// The host's screen can be seen and used from elsewhere.
+    Screen,
+    /// A new session's branch can be chosen: `Saying::branching` and `Call::Branches`.
+    Branches,
+    /// The host runs agentless remote jobs (`jobs.start`, `jobs.status`, `jobs.stop`, `jobs.files`).
+    Jobs,
+    /// Frames may be raw-deflate compressed (`COMPRESSED_FLAG` in the length header).
+    Deflate,
+    /// Lightweight errand calls: `host.describe`, `host.brief_settings` and `shell.subscribe_light`.
+    LightErrand,
+}
+
+impl Feature {
+    const fn word(self) -> &'static str {
+        match self {
+            Feature::EventParts => "event_parts",
+            Feature::ResponseParts => "response_parts",
+            Feature::Screen => "screen",
+            Feature::Branches => "branches",
+            Feature::Jobs => "jobs",
+            Feature::Deflate => "deflate",
+            Feature::LightErrand => "light_errand",
+        }
+    }
+}
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        let features = vec![EVENT_PARTS.into(), RESPONSE_PARTS.into(), BRANCHES.into(), DEFLATE.into()];
+        let features = [Feature::EventParts, Feature::ResponseParts, Feature::Branches, Feature::Deflate];
+        let features = features.iter().map(|feature| feature.word().to_owned()).collect();
         Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None }
     }
 
-    fn has(&self, feature: &str) -> bool {
-        self.features.iter().any(|known| known == feature)
+    /// Whether this peer said it can do `feature`.
+    pub fn has(&self, feature: Feature) -> bool {
+        self.features.iter().any(|known| known == feature.word())
     }
 
-    fn with_feature(mut self, enabled: bool, feature: &str) -> Self {
+    /// This hello, saying it can do `feature` too when `enabled`.
+    pub fn with(mut self, feature: Feature, enabled: bool) -> Self {
         if enabled && !self.has(feature) {
-            self.features.push(feature.into());
+            self.features.push(feature.word().into());
         }
         self
-    }
-
-    /// Whether a new session's branch can be chosen: `Saying::branching` and `Call::Branches`.
-    pub fn chooses_branches(&self) -> bool {
-        self.has(BRANCHES)
-    }
-
-    pub fn shows_screen(&self) -> bool {
-        self.has(SCREEN)
-    }
-
-    pub fn running_jobs(self, runs: bool) -> Self {
-        self.with_feature(runs, JOBS)
-    }
-
-    /// Whether this host runs agentless remote jobs (`jobs.start`, `jobs.status`, `jobs.stop`, `jobs.files`).
-    pub fn runs_jobs(&self) -> bool {
-        self.has(JOBS)
-    }
-
-    /// Whether this peer accepts raw-deflate compressed frames (`COMPRESSED_FLAG` in length header).
-    pub fn supports_deflate(&self) -> bool {
-        self.has(DEFLATE)
-    }
-
-    pub fn light_errand(self, enabled: bool) -> Self {
-        self.with_feature(enabled, LIGHT_ERRAND)
-    }
-
-    /// Whether this host supports lightweight errand RPCs (`host.describe`, `host.brief_settings`,
-    /// and `shell.subscribe_light`).
-    pub fn supports_light_errand(&self) -> bool {
-        self.has(LIGHT_ERRAND)
     }
 }
 
@@ -113,28 +108,28 @@ mod tests {
 
     #[test]
     fn a_host_that_shows_its_screen_says_so_and_an_older_one_reads_as_not_showing_it() {
-        let wire = serde_json::to_value(Hello::ours("0.1.0").with_feature(true, SCREEN)).unwrap();
-        assert!(serde_json::from_value::<Hello>(wire).unwrap().shows_screen());
-        assert!(!Hello::ours("0.1.0").with_feature(false, SCREEN).shows_screen());
+        let wire = serde_json::to_value(Hello::ours("0.1.0").with(Feature::Screen, true)).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Screen));
+        assert!(!Hello::ours("0.1.0").with(Feature::Screen, false).has(Feature::Screen));
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
-        assert!(!older.shows_screen());
+        assert!(!older.has(Feature::Screen));
     }
 
     #[test]
     fn a_host_that_chooses_branches_says_so_and_an_older_one_reads_as_not_choosing_them() {
         let wire = serde_json::to_value(Hello::ours("0.1.0")).unwrap();
-        assert!(serde_json::from_value::<Hello>(wire).unwrap().chooses_branches());
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Branches));
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
-        assert!(!older.chooses_branches());
+        assert!(!older.has(Feature::Branches));
     }
 
     #[test]
     fn a_host_that_runs_jobs_says_so_and_an_older_one_reads_as_not_running_them() {
-        let wire = serde_json::to_value(Hello::ours("0.1.0").running_jobs(true)).unwrap();
-        assert!(serde_json::from_value::<Hello>(wire).unwrap().runs_jobs());
-        assert!(!Hello::ours("0.1.0").running_jobs(false).runs_jobs());
+        let wire = serde_json::to_value(Hello::ours("0.1.0").with(Feature::Jobs, true)).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Jobs));
+        assert!(!Hello::ours("0.1.0").with(Feature::Jobs, false).has(Feature::Jobs));
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
-        assert!(!older.runs_jobs());
+        assert!(!older.has(Feature::Jobs));
     }
 
     #[test]

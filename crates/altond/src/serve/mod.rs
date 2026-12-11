@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use alton_link::{Hears, LocalDoor, Says};
 use alton_proto::{
-    Answer, Bytes, Call, DeviceId, Event, Frame, Hello, Reader, Seq, SessionId, Shell, TerminalId, agree, encode,
+    Answer, Bytes, Call, DeviceId, Event, Feature, Frame, Hello, Reader, Seq, SessionId, Shell, TerminalId, agree,
     encode_wire_bytes, try_encode_wire,
 };
 use anyhow::{Result, bail};
@@ -34,21 +34,6 @@ pub(crate) use link::listen;
 
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;
-
-fn with_screen_feature(mut hello: Hello, shows: bool) -> Hello {
-    if shows && !hello.features.iter().any(|known| known == "screen") {
-        hello.features.push("screen".into());
-    }
-    hello
-}
-
-fn accepts_event_parts(hello: &Hello) -> bool {
-    hello.features.iter().any(|known| known == "event_parts")
-}
-
-fn accepts_response_parts(hello: &Hello) -> bool {
-    hello.features.iter().any(|known| known == "response_parts")
-}
 
 fn screen_input(call: &Call) -> Option<ScreenInput> {
     match call {
@@ -299,7 +284,7 @@ impl Connection {
             Frame::Res { id, .. } => {
                 let refused =
                     Frame::Res { id: *id, answer: Answer::Error("This response is too large to send.".into()) };
-                self.write.write_all(&encode(&serde_json::to_value(refused)?)).await?;
+                self.write.write_all(&try_encode_wire(&serde_json::to_value(refused)?, false)?).await?;
                 return Ok(());
             }
             Frame::Item { session, seq, at, .. } => {
@@ -313,14 +298,14 @@ impl Connection {
                         detail: None,
                     },
                 };
-                self.write.write_all(&encode(&serde_json::to_value(fallback)?)).await?;
+                self.write.write_all(&try_encode_wire(&serde_json::to_value(fallback)?, false)?).await?;
                 return Ok(());
             }
             _ => bail!("This response exceeds the protocol frame limit."),
         }
         if matches!(frame, Frame::Event(_)) && !self.event_parts {
             let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
-            self.write.write_all(&encode(&serde_json::to_value(bye)?)).await?;
+            self.write.write_all(&try_encode_wire(&serde_json::to_value(bye)?, false)?).await?;
             bail!("The client cannot receive a paged event.")
         }
         let mut rest = std::str::from_utf8(&wire[4..])?;
@@ -363,12 +348,10 @@ impl Connection {
 
     async fn run(mut self) -> Result<()> {
         let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
-        let ours = with_screen_feature(
-            Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) },
-            screen::shown(),
-        )
-        .running_jobs(true)
-        .light_errand(true);
+        let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
+            .with(Feature::Screen, screen::shown())
+            .with(Feature::Jobs, true)
+            .with(Feature::LightErrand, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -381,9 +364,9 @@ impl Connection {
             let reason = "This app and this host speak different versions of Alton. Update the older one.";
             return self.send(&Frame::Bye { reason: reason.into() }).await;
         }
-        self.event_parts = accepts_event_parts(&theirs);
-        self.response_parts = accepts_response_parts(&theirs);
-        self.compress = theirs.supports_deflate();
+        self.event_parts = theirs.has(Feature::EventParts);
+        self.response_parts = theirs.has(Feature::ResponseParts);
+        self.compress = theirs.has(Feature::Deflate);
         let mut changes = self.host.listen();
         let mut listing = self.terminals.listen();
         let (host, device) = (self.host.clone(), self.device.clone());
@@ -787,6 +770,10 @@ impl Connection {
             Call::ReleaseClaim { session, what } => {
                 self.errands()?;
                 Ok(json!({ "told": self.host.release_claim(&session, what.as_deref())? }))
+            }
+            Call::PeerOverview {} => {
+                self.host.look_for_agents();
+                Ok(json!({ "described": errand::here_described(&self.host) }))
             }
             Call::Terminals {} => Ok(json!({ "terminals": self.terminals.list() })),
             Call::ReadTerminal { session, terminal, tail_lines } => {

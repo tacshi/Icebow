@@ -92,6 +92,8 @@ struct CardRegistration {
 
 type ActionHandler = Rc<dyn Fn() -> bool>;
 type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
+/// Scrolls the feed by the given number of points.
+type FeedScroll = Rc<dyn Fn(f32)>;
 
 /// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad connection state, card
 /// action stack, and live recorder coordination.
@@ -113,7 +115,7 @@ pub(crate) struct Keybindings {
     cards: Stored<Vec<CardRegistration>>,
     cards_version: Signal<u64>,
     selected_card: Signal<Option<u64>>,
-    feed_scroll: Stored<Option<Rc<dyn Fn(f32)>>>,
+    feed_scroll: Stored<Option<FeedScroll>>,
     on_open_shortcuts: Stored<Option<Rc<dyn Fn()>>>,
     on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
 }
@@ -384,7 +386,7 @@ impl Keybindings {
     }
 
     pub(crate) fn set_feed_scroll(self, handler: impl Fn(f32) + 'static) {
-        let cb: Rc<dyn Fn(f32)> = Rc::new(handler);
+        let cb: FeedScroll = Rc::new(handler);
         self.feed_scroll.replace(Some(cb));
         cleanup(move || {
             let _ = self.feed_scroll.try_with(|slot| *slot = None);
@@ -716,15 +718,14 @@ fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>) -> 
 }
 
 fn current_os() -> Os {
-    try_os().unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            Os::MacOs
-        } else if cfg!(target_os = "windows") {
-            Os::Windows
-        } else {
-            Os::Linux
-        }
-    })
+    let built_for = if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else if cfg!(target_os = "windows") {
+        Os::Windows
+    } else {
+        Os::Linux
+    };
+    try_os().unwrap_or(built_for)
 }
 
 /// Convenience helper: fetches `Keybindings` from NSH reactive context.
@@ -757,8 +758,7 @@ mod tests {
 
         #[component]
         fn DispatchHarness() -> impl IntoElement {
-            let mut cfg = KeybindingsConfig::default();
-            cfg.arrival_guard_ms = 0; // disable timing flake in unit test
+            let cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() }; // disable timing flake in unit test
             let kb = Keybindings::in_memory(cfg);
             provide_context(kb);
 
@@ -817,7 +817,7 @@ mod tests {
             assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::South), false));
             assert_eq!(OFFER_COUNT.load(Ordering::SeqCst), 1);
 
-            nsh_core::element::desktop::window().id("main").open(true).content(|| view())
+            nsh_core::element::desktop::window().id("main").open(true).content(view)
         }
 
         let mut config = EngineConfig::new(Root::of::<DispatchHarness>());
@@ -833,8 +833,7 @@ mod tests {
 
         #[component]
         fn GuardHarness() -> impl IntoElement {
-            let mut cfg = KeybindingsConfig::default();
-            cfg.arrival_guard_ms = 5_000; // long guard window
+            let cfg = KeybindingsConfig { arrival_guard_ms: 5_000, ..KeybindingsConfig::default() }; // long guard window
             let kb = Keybindings::in_memory(cfg);
             let called = Arc::new(AtomicUsize::new(0));
             let c1 = called.clone();
@@ -858,7 +857,7 @@ mod tests {
             // Non-commit inspect action is NOT blocked by arrival guard.
             assert!(kb.dispatch_action(ActionId::CardInspect));
             assert_eq!(called.load(Ordering::SeqCst), 10);
-            nsh_core::element::desktop::window().id("main").open(true).content(|| view())
+            nsh_core::element::desktop::window().id("main").open(true).content(view)
         }
 
         let mut config = EngineConfig::new(Root::of::<GuardHarness>());

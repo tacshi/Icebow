@@ -5,8 +5,8 @@ use std::{
 
 use alton_client::{Client, Link, SubscribeMode, Update};
 use alton_proto::{
-    AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings, JobSummary, Project,
-    SessionState, SessionSummary, active_option_name, default_model_name, is_effort_option, is_model_option,
+    AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings, JobSummary,
+    OptionKind, Project, SessionState, SessionSummary, active_option_name,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ fn described_agent(agent: &AgentOffer, usual: Option<&str>) -> DescribedAgent {
         name: agent.name.clone(),
         usual: usual.is_some_and(|u| u == agent.name || u == agent.id),
         signed_in: agent.signed_in,
-        default_model: default_model_name(&agent.options),
+        default_model: OptionKind::Model.chosen_name(&agent.options),
         quota: agent.quota.clone(),
         options: agent.options.clone(),
     }
@@ -342,7 +342,7 @@ async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -
 }
 
 fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>) -> Value {
-    let model_opt = agent.options.iter().find(|o| is_model_option(o));
+    let model_opt = agent.options.iter().find(|o| o.kind() == Some(OptionKind::Model));
     let default_model_val = model_opt
         .map(|o| if !o.chosen.is_empty() { o.chosen.as_str() } else { o.current.as_str() })
         .unwrap_or_default();
@@ -367,10 +367,10 @@ fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>) -> Value {
     let options: Vec<Value> = agent
         .options
         .iter()
-        .filter(|o| !is_model_option(o))
+        .filter(|o| o.kind() != Some(OptionKind::Model))
         .map(|o| {
             let default_val = if !o.chosen.is_empty() { &o.chosen } else { &o.current };
-            let kind = if is_effort_option(o) { "effort" } else { "option" };
+            let kind = if o.kind() == Some(OptionKind::Effort) { "effort" } else { "option" };
             let choices: Vec<Value> = o
                 .choices
                 .iter()
@@ -402,7 +402,7 @@ fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>) -> Value {
         "name": agent.name,
         "default": usual.is_some_and(|u| u == agent.name || u == agent.id),
         "signed_in": agent.signed_in,
-        "default_model": default_model_name(&agent.options),
+        "default_model": OptionKind::Model.chosen_name(&agent.options),
         "models_cached": models_cached,
         "models": models,
         "options": options,

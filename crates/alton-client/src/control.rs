@@ -6,8 +6,8 @@ use std::{
 };
 
 use alton_proto::{
-    Branching, Call, Chosen, HostSettings, Saying, SessionId, SessionState, SessionSummary, is_effort_option,
-    is_model_option, match_option_choice,
+    Branching, Call, Chosen, HostSettings, OptionKind, Saying, SessionId, SessionState, SessionSummary,
+    match_option_choice,
 };
 use serde::Serialize;
 
@@ -170,7 +170,7 @@ fn resolve_run_chosen(
             .ok_or_else(|| "No enabled agent is installed on this host.".to_owned())?,
     };
     if let Some(wanted) = model_arg.map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(opt) = offer.options.iter().find(|o| is_model_option(o)) else {
+        let Some(opt) = offer.options.iter().find(|o| o.kind() == Some(OptionKind::Model)) else {
             return Err(format!("{} has no cached model list yet; omit --model to use its default.", offer.name));
         };
         let choice = match_option_choice(opt, wanted).ok_or_else(|| {
@@ -181,7 +181,7 @@ fn resolve_run_chosen(
         resolved.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
     }
     if let Some(wanted) = effort_arg.map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(opt) = offer.options.iter().find(|o| is_effort_option(o)) else {
+        let Some(opt) = offer.options.iter().find(|o| o.kind() == Some(OptionKind::Effort)) else {
             return Err(format!("{} does not advertise a reasoning/effort option.", offer.name));
         };
         let choice = match_option_choice(opt, wanted).ok_or_else(|| {

@@ -545,29 +545,51 @@ pub struct OptionChoice {
     pub about: String,
 }
 
-/// Whether `option` represents a provider's model selector.
-pub fn is_model_option(option: &AgentOption) -> bool {
-    option.category.eq_ignore_ascii_case("model")
-        || option.id.eq_ignore_ascii_case("model")
-        || option.name.eq_ignore_ascii_case("model")
+/// What an agent's option sets, for the options Alton reads by meaning rather than by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    /// The provider's model selector.
+    Model,
+    /// The provider's reasoning, thought-level or effort selector.
+    Effort,
 }
 
-/// Whether `option` represents a provider's reasoning / thought-level / effort selector.
-pub fn is_effort_option(option: &AgentOption) -> bool {
-    let cat = option.category.to_ascii_lowercase();
-    let id = option.id.to_ascii_lowercase();
-    let name = option.name.to_ascii_lowercase();
-    cat == "thought_level"
-        || cat == "reasoning"
-        || cat == "effort"
-        || id.contains("thought")
-        || id.contains("reason")
-        || id.contains("effort")
-        || id.contains("think")
-        || name.contains("reason")
-        || name.contains("thought")
-        || name.contains("effort")
-        || name.contains("think")
+impl AgentOption {
+    /// What this option sets, if it is one Alton reads by meaning.
+    pub fn kind(&self) -> Option<OptionKind> {
+        let model = |text: &str| text.eq_ignore_ascii_case("model");
+        if model(&self.category) || model(&self.id) || model(&self.name) {
+            return Some(OptionKind::Model);
+        }
+        let cat = self.category.to_ascii_lowercase();
+        let id = self.id.to_ascii_lowercase();
+        let name = self.name.to_ascii_lowercase();
+        let effort = matches!(cat.as_str(), "thought_level" | "reasoning" | "effort")
+            || ["thought", "reason", "effort", "think"].iter().any(|word| id.contains(word))
+            || ["reason", "thought", "effort", "think"].iter().any(|word| name.contains(word));
+        effort.then_some(OptionKind::Effort)
+    }
+}
+
+impl OptionKind {
+    /// The name of the choice the host has set for this kind among `options`, or nothing.
+    pub fn chosen_name(self, options: &[AgentOption]) -> String {
+        options.iter().find(|o| o.kind() == Some(self)).map(|o| active_option_name(o, &[])).unwrap_or_default()
+    }
+
+    /// The display name of `wanted` as a choice of this kind among `options`, or `wanted` as
+    /// written when the provider has not offered that choice.
+    pub fn display_name(self, options: &[AgentOption], wanted: Option<&str>) -> String {
+        let Some(raw) = wanted.map(str::trim).filter(|s| !s.is_empty()) else {
+            return String::new();
+        };
+        options
+            .iter()
+            .find(|o| o.kind() == Some(self))
+            .and_then(|opt| match_option_choice(opt, raw))
+            .map(|choice| choice.name.clone())
+            .unwrap_or_else(|| raw.to_owned())
+    }
 }
 
 /// Matches a requested choice string against an `AgentOption`'s offered choices by exact `value`,
@@ -608,29 +630,6 @@ fn resolve_option_value<'a>(option: &'a AgentOption, chosen: &'a [Chosen]) -> Op
         .filter(|v| !v.is_empty())
         .or_else(|| (!option.chosen.is_empty()).then_some(option.chosen.as_str()))
         .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()))
-}
-
-/// Resolves the host's default model display name for an agent's cached `options`.
-pub fn default_model_name(options: &[AgentOption]) -> String {
-    options.iter().find(|o| is_model_option(o)).map(|o| active_option_name(o, &[])).unwrap_or_default()
-}
-
-/// Resolves the display name of an optional model/effort override `wanted` against `options`,
-/// falling back to the raw trimmed string if the provider has not cached that choice.
-pub fn resolve_option_display_name(
-    options: &[AgentOption],
-    predicate: impl Fn(&AgentOption) -> bool,
-    wanted: Option<&str>,
-) -> String {
-    let Some(raw) = wanted.map(str::trim).filter(|s| !s.is_empty()) else {
-        return String::new();
-    };
-    options
-        .iter()
-        .find(|o| predicate(o))
-        .and_then(|opt| match_option_choice(opt, raw))
-        .map(|choice| choice.name.clone())
-        .unwrap_or_else(|| raw.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
