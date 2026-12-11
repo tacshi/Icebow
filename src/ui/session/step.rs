@@ -804,6 +804,7 @@ mod tests {
             cut: false,
             exit_code: Some(0),
             file: None,
+            subagent: None,
         };
         let file_detail = StepDetail {
             id: "file-1".into(),
@@ -914,6 +915,7 @@ mod tests {
             cut: false,
             exit_code: Some(1),
             file: None,
+            subagent: None,
         });
         let content = move || {
             view().size_full().p_4().child(step_row(

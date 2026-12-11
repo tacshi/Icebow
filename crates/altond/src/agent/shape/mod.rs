@@ -10,7 +10,7 @@ mod tests;
 
 use std::collections::HashMap;
 
-use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, Todo, TodoState};
+use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, StepStatus, Todo, TodoState};
 use serde_json::{Value, json};
 
 pub(super) use self::calls::call_title;
@@ -227,7 +227,7 @@ impl Turn {
         let as_todos = steps_as_todos(update);
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
-        let step = self.step(update);
+        let (step, extra_steps) = self.steps_for(update);
         let new_step = step.as_ref().is_some_and(|s| !s.update);
         let compaction = self.compaction(update);
         let went_on = match kind {
@@ -243,8 +243,9 @@ impl Turn {
         let busy = self.busy(update, new_step);
         let noticed = notice(update).map(Shown::Moment);
         let steps = step
-            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
             .into_iter()
+            .chain(extra_steps)
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
             .chain(noticed);
         said.into_iter()
             .chain(todos)
@@ -440,6 +441,74 @@ impl Turn {
         };
         let pictures: Vec<&Value> = blocks.into_iter().filter(shows).collect();
         call.fresh_pictures(&pictures, |block, read| picture(block, read).map(Shown::Picture))
+    }
+
+    fn steps_for(&mut self, update: &Value) -> (Option<EmittedStep>, Vec<EmittedStep>) {
+        match update["sessionUpdate"].as_str().unwrap_or_default() {
+            "async_task_progress" | "async_task_state_update" => {
+                let id = update["asyncTaskId"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let name = update["name"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let activity = update["summary"]
+                    .as_str()
+                    .or_else(|| update["description"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let status = if update["sessionUpdate"] == "async_task_state_update" {
+                    match update["state"].as_str().unwrap_or_default() {
+                        "running" | "paused" | "in_progress" => StepStatus::Running,
+                        "failed" | "error" => StepStatus::Failed,
+                        _ => StepStatus::Done,
+                    }
+                } else {
+                    StepStatus::Running
+                };
+                let updates: Vec<EmittedStep> = self
+                    .calls
+                    .values_mut()
+                    .filter_map(|call| call.update_subagent_live(id, name, status, activity.clone()))
+                    .collect();
+                (None, updates)
+            }
+            kind @ ("tool_call" | "tool_call_update") => {
+                let Some(id) = update["toolCallId"].as_str() else {
+                    return (None, Vec::new());
+                };
+                let has_tracked_subagents = self.calls.values().any(Call::is_subagent_spawn);
+                let order = self.calls.len();
+                let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call::new(id.to_owned(), order));
+                let emitted = call.hear(kind, update, proposed(update).is_some());
+                let is_poll = call.is_subagent_poll();
+                let poll_raw = if is_poll { call.raw_output().to_owned() } else { String::new() };
+                let is_kill = update["name"] == "manage_subagents"
+                    && matches!(update["rawInput"]["Action"].as_str(), Some("kill" | "kill_all"));
+                let mut extras = Vec::new();
+                if is_poll && !poll_raw.is_empty() {
+                    for entry in subagent::parse_poll_output(&poll_raw) {
+                        for tracked in self.calls.values_mut() {
+                            if let Some(updated) = tracked.update_subagent_live(
+                                Some(entry.id.as_str()),
+                                Some(entry.role.as_str()),
+                                entry.status,
+                                entry.activity.clone(),
+                            ) {
+                                extras.push(updated);
+                            }
+                        }
+                    }
+                }
+                if is_kill {
+                    for tracked in self.calls.values_mut() {
+                        if let Some(updated) = tracked.finish_async_subagent() {
+                            extras.push(updated);
+                        }
+                    }
+                }
+                let primary = if is_poll && has_tracked_subagents { None } else { emitted };
+                (primary, extras)
+            }
+            _ => (self.step(update), Vec::new()),
+        }
     }
 
     fn step(&mut self, update: &Value) -> Option<EmittedStep> {

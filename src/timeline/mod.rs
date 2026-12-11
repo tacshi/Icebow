@@ -240,7 +240,7 @@ impl Visual {
 
 /// Identifies an expandable step across timeline updates so its open/closed state survives
 /// switching sessions or live steps moving from `going()` into `shown()`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum StepKey {
     Id(SharedString),
     At(usize, usize),
@@ -1246,10 +1246,8 @@ mod tests {
         };
         assert_eq!(work.doing().as_deref(), Some("2 in progress \u{00b7} Split src/desk/mod.rs"));
         assert_eq!(work.shown(true).len(), 1, "active todos fallback does not hide the trailing note");
-        let one = Work {
-            entries: vec![Entry::Todos(vec![item("Split src/desk/mod.rs", TodoState::Going)])],
-            ..work.clone()
-        };
+        let one =
+            Work { entries: vec![Entry::Todos(vec![item("Split src/desk/mod.rs", TodoState::Going)])], ..work.clone() };
         assert_eq!(one.doing().as_deref(), Some("Split src/desk/mod.rs"));
         let done = Work { stands: Stands::Done, ..work };
         assert_eq!(done.doing(), None);

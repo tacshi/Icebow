@@ -1151,6 +1151,35 @@ impl StepFile {
     }
 }
 
+/// Structured metadata for a delegated subagent or swarm worker step.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StepSubagent {
+    /// Human-readable role or delegated task title (e.g. `"Settings Overflow Auditor"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// Optional subagent type/preset when distinct from `role` (e.g. `"research"`, `"Explore"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Optional model override when non-default (e.g. `"pro"`, `"haiku"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional workspace isolation mode when non-default (e.g. `"branch"`, `"share"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Delegated prompt / brief given to the subagent (preserved when result arrives).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    /// Optional concise live activity note (e.g. `"Reading mod.rs"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// Optional provider subagent/task id (e.g. `conversationId`) for correlating live updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Optional worker count when spawning a homogeneous group (e.g. swarm `×3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+}
+
 /// Optional structured details attached to an agent timeline step (command/output drawer and/or
 /// clickable file reference).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1181,6 +1210,9 @@ pub struct StepDetail {
     /// File referenced by this step (clickable to open in Alton's file viewer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<StepFile>,
+    /// Subagent or swarm delegation metadata when this step launched a subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Box<StepSubagent>>,
 }
 
 impl StepDetail {
@@ -1188,6 +1220,7 @@ impl StepDetail {
         self.command.as_deref().is_some_and(|text| !text.trim().is_empty())
             || self.output.as_deref().is_some_and(|text| !text.trim().is_empty())
             || self.exit_code.is_some()
+            || self.subagent.as_ref().is_some_and(|s| s.brief.as_deref().is_some_and(|b| !b.trim().is_empty()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1196,6 +1229,7 @@ impl StepDetail {
             && self.computer.is_none()
             && !self.is_expandable()
             && self.file.is_none()
+            && self.subagent.is_none()
     }
 }
 
@@ -1482,10 +1516,30 @@ mod tests {
                 cut: false,
                 exit_code: Some(0),
                 file: Some(StepFile { path: "src/main.rs".into(), lines: Some((10, 20)) }),
+                subagent: None,
             }),
         };
         let detailed_json = serde_json::to_value(&detailed).unwrap();
         assert_eq!(serde_json::from_value::<Item>(detailed_json).unwrap(), detailed);
+        let sub_step = Item::Step {
+            text: "Subagent \u{00b7} Settings Auditor".into(),
+            moment: false,
+            detail: Some(StepDetail {
+                id: "sub_1".into(),
+                status: StepStatus::Running,
+                subagent: Some(Box::new(StepSubagent {
+                    role: "Settings Auditor".into(),
+                    kind: Some("research".into()),
+                    brief: Some("Audit settings.".into()),
+                    activity: Some("Reading plugins.rs".into()),
+                    agent_id: Some("conv-1".into()),
+                    ..StepSubagent::default()
+                })),
+                ..StepDetail::default()
+            }),
+        };
+        let sub_json = serde_json::to_value(&sub_step).unwrap();
+        assert_eq!(serde_json::from_value::<Item>(sub_json).unwrap(), sub_step);
         let timed = json!({ "frame": "item", "session": "w1", "seq": 3, "at": 1700, "item": "step", "text": "Run" });
         let Frame::Item { at, .. } = serde_json::from_value::<Frame>(timed).unwrap() else { panic!("an item") };
         assert_eq!(at, 1700);

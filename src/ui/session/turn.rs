@@ -19,6 +19,7 @@ use super::{
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
     step::{DOT_SLOT, computer_chip, diff_badges, split_step_changes, step_drawer, step_key, step_row},
+    subagents::{SubagentRun, extract_subagent_run, subagents_card},
     words,
 };
 use crate::{
@@ -278,16 +279,18 @@ enum Look {
     Words,
     Step,
     Pictures,
+    Subagents,
     Todos,
     Proposal,
 }
 
-/// A line of a stretch of work: an entry, or the pictures that come one after another in it,
-/// shown together.
+/// A line of a stretch of work: an entry, consecutive pictures shown together, or consecutive
+/// delegated subagents grouped into a single cluster card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Line {
     Entry(Entry),
     Pictures(Vec<Picture>),
+    Subagents(Vec<SubagentRun>),
 }
 
 impl Line {
@@ -298,6 +301,7 @@ impl Line {
             Line::Entry(Entry::Todos(_)) => Look::Todos,
             Line::Entry(Entry::Proposal(_)) => Look::Proposal,
             Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
+            Line::Subagents(_) => Look::Subagents,
         }
     }
 
@@ -306,15 +310,27 @@ impl Line {
             Line::Entry(
                 Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. } | Entry::Proposal(words),
             ) => words.clone(),
-            Line::Entry(Entry::Picture(_) | Entry::Todos(_)) | Line::Pictures(_) => SharedString::default(),
+            Line::Entry(Entry::Picture(_) | Entry::Todos(_)) | Line::Pictures(_) | Line::Subagents(_) => {
+                SharedString::default()
+            }
         }
     }
 }
 
-/// `shown` in lines, each run of pictures in one, keyed by where it starts.
-fn gathered(shown: Vec<(usize, Entry)>) -> Vec<(usize, Line)> {
+/// `shown` in lines, grouping consecutive pictures or consecutive subagent launches together,
+/// keyed by where each run starts.
+fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usize, Line)> {
     let mut lines: Vec<(usize, Line)> = Vec::with_capacity(shown.len());
     for (at, entry) in shown {
+        if let Entry::Step { ref text, ref detail, .. } = entry
+            && let Some(run) = extract_subagent_run(work_at, at, text, detail.as_ref(), live)
+        {
+            match lines.last_mut() {
+                Some((_, Line::Subagents(cluster))) => cluster.push(run),
+                _ => lines.push((at, Line::Subagents(vec![run]))),
+            }
+            continue;
+        }
         match (entry, lines.last_mut()) {
             (Entry::Picture(picture), Some((_, Line::Pictures(run)))) => run.push(picture),
             (Entry::Picture(picture), _) => lines.push((at, Line::Pictures(vec![picture]))),
@@ -347,7 +363,9 @@ where
     Run: Fn(SharedString) + Copy + 'static,
     Read: Fn(SharedString) + Copy + 'static,
 {
-    let keyed = move || gathered(all()).into_iter().map(|(at, line)| ((at, line.look()), line)).collect::<Vec<_>>();
+    let keyed = move || {
+        gathered(work_at, all(), live()).into_iter().map(|(at, line)| ((at, line.look()), line)).collect::<Vec<_>>()
+    };
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || line.with(|(_, line)| line.words());
@@ -360,16 +378,29 @@ where
                 let run = move || {
                     line.with(|(_, line)| match line {
                         Line::Pictures(run) => run.clone(),
-                        Line::Entry(_) => Vec::new(),
+                        Line::Entry(_) | Line::Subagents(_) => Vec::new(),
                     })
                 };
                 return view().bind_motion(&arrives).py_1().child(shots(run, acts.look)).into_element();
+            }
+            Look::Subagents => {
+                let runs = move || {
+                    line.with(|(_, line)| match line {
+                        Line::Subagents(runs) => runs.clone(),
+                        Line::Entry(_) | Line::Pictures(_) => Vec::new(),
+                    })
+                };
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1()
+                    .child(subagents_card(runs, live, move |k| unfolded.step_open(k), move |k| unfolded.fold_step(k)))
+                    .into_element();
             }
             Look::Todos => {
                 let items = move || {
                     line.with(|(_, line)| match line {
                         Line::Entry(Entry::Todos(items)) => items.clone(),
-                        Line::Entry(_) | Line::Pictures(_) => Vec::new(),
+                        Line::Entry(_) | Line::Pictures(_) | Line::Subagents(_) => Vec::new(),
                     })
                 };
                 return view()
@@ -1368,7 +1399,7 @@ mod tests {
             Entry::Picture(picture("mac.png")),
         ];
         let work = Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None };
-        let folded = gathered(work.shown(false));
+        let folded = gathered(0, work.shown(false), false);
         assert_eq!(
             folded,
             [
@@ -1378,7 +1409,7 @@ mod tests {
                 (6, Line::Pictures(vec![picture("mac.png")])),
             ]
         );
-        let open = gathered(work.shown(true));
+        let open = gathered(0, work.shown(true), false);
         assert_eq!(open[2], (2, Line::Pictures(vec![picture("phone.png")])), "a step shown between parts them");
         assert_eq!(open[4], (4, Line::Pictures(vec![picture("tablet.png")])));
     }
