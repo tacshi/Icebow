@@ -445,6 +445,17 @@ pub(crate) fn port_of(endpoint: &Endpoint) -> Option<u16> {
     endpoint.bound_sockets().iter().find(|bound| bound.is_ipv4()).map(SocketAddr::port)
 }
 
+pub(crate) fn ipv6_port_of(endpoint: &Endpoint) -> Option<u16> {
+    endpoint.bound_sockets().iter().find(|bound| bound.is_ipv6()).map(SocketAddr::port)
+}
+
+fn port_for_ip(endpoint: &Endpoint, ip: IpAddr) -> Option<u16> {
+    match ip.to_canonical() {
+        IpAddr::V4(_) => port_of(endpoint),
+        IpAddr::V6(_) => ipv6_port_of(endpoint),
+    }
+}
+
 pub(crate) fn name_of(id: EndpointId) -> String {
     id.to_string()
 }
@@ -564,21 +575,22 @@ fn build_reach(
                 reach.push(at);
             }
         }
-        if let Some(port) = port_of(endpoint) {
-            for &ip in extra_tailnet_ips {
-                if on_tailnet(ip) {
-                    let at = SocketAddr::new(ip, port).to_string();
-                    if !reach.contains(&at) {
-                        reach.push(at);
-                    }
+        for &ip in extra_tailnet_ips {
+            let canonical = ip.to_canonical();
+            if on_tailnet(canonical)
+                && let Some(port) = port_for_ip(endpoint, canonical)
+            {
+                let at = SocketAddr::new(canonical, port).to_string();
+                if !reach.contains(&at) {
+                    reach.push(at);
                 }
             }
-            if let Some(dns) = magic_dns
-                && let Some(entry) = tailscale::magic_dns_entry(dns, port)
-                && !reach.contains(&entry)
-            {
-                reach.push(entry);
-            }
+        }
+        if let (Some(port), Some(dns)) = (port_of(endpoint), magic_dns)
+            && let Some(entry) = tailscale::magic_dns_entry(dns, port)
+            && !reach.contains(&entry)
+        {
+            reach.push(entry);
         }
     }
     match relays {
@@ -698,9 +710,15 @@ pub(crate) async fn resolve_address(host: &HostId, reach: &[String]) -> Result<E
         addrs
     };
     if let Ok(addrs) = tokio::time::timeout(MAGIC_DNS_RESOLVE_WAIT, lookup).await {
+        let has_direct_ipv6_tailnet =
+            resolved.ip_addrs().any(|sock| sock.ip().to_canonical().is_ipv6() && on_tailnet(sock.ip()));
         for addr in addrs {
-            if allows_ip_for_relays(addr.ip(), &relays) {
-                resolved = resolved.with_ip_addr(addr);
+            let ip = addr.ip().to_canonical();
+            if ip.is_ipv6() && has_direct_ipv6_tailnet {
+                continue;
+            }
+            if allows_ip_for_relays(ip, &relays) {
+                resolved = resolved.with_ip_addr(SocketAddr::new(ip, addr.port()));
             }
         }
     }
@@ -1038,6 +1056,48 @@ mod tests {
                     .any(|p| p.starts_with("ts:") || p.starts_with("100.81.118.3:") || p == PUBLIC_RELAY_HINT),
                 "switching to off must advertise only local addresses: {to_off:?}"
             );
+
+            ep.close().await;
+        });
+    }
+
+    #[test]
+    fn tailscale_reach_uses_each_address_familys_bound_port() {
+        runtime().block_on(async {
+            let ep = endpoint(SecretKey::generate(), false, &Relays::Tailscale, None).await.unwrap();
+            let v4_port = port_of(&ep).expect("bound IPv4 port");
+            let v6_port = ipv6_port_of(&ep);
+            let extra_ips = vec!["100.77.132.90".parse().unwrap(), "fd7a:115c:a1e0::4d39:845b".parse().unwrap()];
+
+            let reached = reach_with_tailnet(&ep, &Relays::Tailscale, &extra_ips, Some("rockypc.taild4099.ts.net"));
+            assert!(
+                reached.contains(&format!("100.77.132.90:{v4_port}")),
+                "IPv4 tailnet address must use bound IPv4 port: {reached:?}"
+            );
+            assert!(
+                reached.contains(&format!("ts:rockypc.taild4099.ts.net:{v4_port}")),
+                "MagicDNS entry must use bound IPv4 port: {reached:?}"
+            );
+            match v6_port {
+                Some(port6) => {
+                    assert!(
+                        reached.contains(&format!("[fd7a:115c:a1e0::4d39:845b]:{port6}")),
+                        "IPv6 tailnet address must use bound IPv6 port {port6}: {reached:?}"
+                    );
+                    if port6 != v4_port {
+                        assert!(
+                            !reached.contains(&format!("[fd7a:115c:a1e0::4d39:845b]:{v4_port}")),
+                            "IPv6 tailnet address must not reuse IPv4 port {v4_port}: {reached:?}"
+                        );
+                    }
+                }
+                None => {
+                    assert!(
+                        !reached.iter().any(|entry| entry.contains("fd7a:115c:a1e0::4d39:845b")),
+                        "IPv6 tailnet address must be omitted when no IPv6 socket is bound: {reached:?}"
+                    );
+                }
+            }
 
             ep.close().await;
         });

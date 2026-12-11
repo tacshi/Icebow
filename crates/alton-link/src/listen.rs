@@ -311,12 +311,13 @@ impl Linked {
     }
 
     /// Updates the host's detected Tailscale IPs and MagicDNS name and pushes a fresh reach list
-    /// to any subscribers if the advertised addresses changed.
-    pub fn set_tailscale(&self, ips: Vec<IpAddr>, dns: Option<String>) {
+    /// to any subscribers if the advertised addresses changed. Returns `true` when the advertised
+    /// reach list changed.
+    pub fn set_tailscale(&self, ips: Vec<IpAddr>, dns: Option<String>) -> bool {
         let next_ts = TailscaleAdvert { ips, dns };
         let mut slot = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
         if *slot == next_ts {
-            return;
+            return false;
         }
         *slot = next_ts.clone();
         drop(slot);
@@ -328,7 +329,7 @@ impl Linked {
             } else {
                 false
             }
-        });
+        })
     }
 
     /// Computes and broadcasts the upcoming reach list for `next` to all currently watching
@@ -1001,6 +1002,40 @@ mod tests {
             );
 
             listening.close().await;
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_tailscale_reports_when_advertised_reach_changes() {
+        let dir = std::env::temp_dir().join(format!("alton-listen-ts-change-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        carrier::runtime().block_on(async {
+            let ts_listening = listen(&dir.join("host.key"), Arc::new(NoopGate), &Relays::Tailscale).await.unwrap();
+            let linked = ts_listening.linked();
+            let ips = vec!["100.81.118.3".parse().unwrap()];
+            let dns = Some("rockymac.taild4099.ts.net".to_owned());
+
+            assert!(linked.set_tailscale(ips.clone(), dns.clone()), "first Tailscale advert must change reach");
+            assert!(
+                !linked.set_tailscale(ips.clone(), dns.clone()),
+                "identical Tailscale advert must not report change"
+            );
+            assert!(
+                linked.set_tailscale(vec!["100.81.118.4".parse().unwrap()], dns.clone()),
+                "changed Tailscale IP must report reach change"
+            );
+            ts_listening.close().await;
+
+            let off_listening = listen(&dir.join("host.key"), Arc::new(NoopGate), &Relays::Off).await.unwrap();
+            assert!(
+                !off_listening.linked().set_tailscale(ips, dns),
+                "non-Tailscale mode must not report reach change when Tailscale metadata updates"
+            );
+            off_listening.close().await;
         });
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -165,11 +165,36 @@ fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
     status.running.then(|| status.dns_name.clone()).flatten()
 }
 
+fn parsed_tailscale_ips(status: &TailscaleStatus) -> Vec<IpAddr> {
+    status.ips.iter().filter_map(|raw| raw.trim().parse::<IpAddr>().ok()).collect()
+}
+
 fn active_tailscale_ips(status: &TailscaleStatus) -> Vec<IpAddr> {
     if !status.running {
         return Vec::new();
     }
-    status.ips.iter().filter_map(|raw| raw.trim().parse::<IpAddr>().ok()).collect()
+    parsed_tailscale_ips(status)
+}
+
+/// Tailscale IPs and MagicDNS to advertise for `relays`.
+///
+/// Outside `Relays::Tailscale` (or when Tailscale is not installed), stopped Tailscale metadata is
+/// never advertised. When the user explicitly selects `Relays::Tailscale`, a logged-in but stopped
+/// Tailscale node's known tailnet IPs and MagicDNS are still included so peers and devices receive
+/// its Tailscale address before the previous relay closes instead of being stranded on LAN-only
+/// addresses.
+fn tailscale_advert_for_relays(status: &TailscaleStatus, relays: &alton_link::Relays) -> (Vec<IpAddr>, Option<String>) {
+    if status.running {
+        return (active_tailscale_ips(status), active_magic_dns(status));
+    }
+    if *relays == alton_link::Relays::Tailscale && status.installed {
+        return (parsed_tailscale_ips(status), status.dns_name.clone());
+    }
+    (Vec::new(), None)
+}
+
+fn can_reuse_switch_tailscale_cache(cache: &TailscaleCache) -> bool {
+    cache.initialized && cache.status.running && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL)
 }
 
 impl Pairing {
@@ -205,9 +230,9 @@ impl Pairing {
     pub(in crate::host) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
         let (cached_ips, cached_dns) = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
-            (active_tailscale_ips(&cache.status), active_magic_dns(&cache.status))
+            tailscale_advert_for_relays(&cache.status, linked.relays())
         };
-        linked.set_tailscale(cached_ips, cached_dns);
+        let _ = linked.set_tailscale(cached_ips, cached_dns);
         *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
         self.tell(Change::Settings);
         self.refresh_tailscale(true);
@@ -260,24 +285,33 @@ impl Pairing {
             let detected = tokio::task::spawn_blocking(move || alton_link::detect_tailscale(&endpoint_ips))
                 .await
                 .unwrap_or_default();
-            let ips = active_tailscale_ips(&detected);
-            let dns = active_magic_dns(&detected);
             let (changed, routing_changed) = {
                 let mut cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
                 let changed = cache.status != detected;
                 let routing_changed =
                     cache.initialized && (cache.status.running != detected.running || cache.status.ips != detected.ips);
-                cache.status = detected;
+                cache.status = detected.clone();
                 cache.checked_at = Some(Instant::now());
                 cache.probing = false;
                 cache.initialized = true;
                 (changed, routing_changed)
             };
+            let mut reach_changed = false;
             if let Some(linked) = this.linked_ref() {
-                linked.set_tailscale(ips, dns);
+                let (ips, dns) = tailscale_advert_for_relays(&detected, linked.relays());
+                reach_changed = linked.set_tailscale(ips, dns);
                 if routing_changed {
                     linked.network_change().await;
                 }
+            }
+            if reach_changed {
+                this.sync_reach_to_peers();
+            }
+            if routing_changed {
+                this.reach_sync_notify.notify_one();
+            }
+            if routing_changed || reach_changed {
+                this.peer_notify.notify_one();
             }
             if changed {
                 this.tell(Change::Settings);
@@ -289,7 +323,7 @@ impl Pairing {
         let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
         let cached = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
-            (cache.initialized && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL))
+            can_reuse_switch_tailscale_cache(&cache)
                 .then(|| alton_link::merge_tailscale_ips(cache.status.clone(), &endpoint_ips))
         };
         let status = match cached {
@@ -305,7 +339,7 @@ impl Pairing {
                 detected
             }
         };
-        (active_tailscale_ips(&status), active_magic_dns(&status))
+        tailscale_advert_for_relays(&status, &alton_link::Relays::Tailscale)
     }
 
     pub(in crate::host) fn poll_tailscale(self: &Arc<Self>) {
@@ -910,9 +944,13 @@ impl Pairing {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use alton_proto::TailscaleStatus;
 
-    use super::active_magic_dns;
+    use super::{
+        TAILSCALE_TTL, TailscaleCache, active_magic_dns, can_reuse_switch_tailscale_cache, tailscale_advert_for_relays,
+    };
 
     #[test]
     fn stopped_tailscale_never_advertises_cached_magic_dns() {
@@ -927,5 +965,58 @@ mod tests {
 
         let running = TailscaleStatus { running: true, ..stopped };
         assert_eq!(active_magic_dns(&running).as_deref(), Some("rockymac.taild4099.ts.net"));
+    }
+
+    #[test]
+    fn tailscale_advert_keeps_known_node_identity_only_in_tailscale_mode() {
+        let stopped = TailscaleStatus {
+            installed: true,
+            running: false,
+            ips: vec!["100.81.118.3".into(), "fd7a:115c:a1e0::9839:7604".into()],
+            dns_name: Some("rockymac.taild4099.ts.net".into()),
+            tailnet_name: Some("rockxnz@gmail.com".into()),
+        };
+        assert_eq!(tailscale_advert_for_relays(&stopped, &alton_link::Relays::Public), (Vec::new(), None));
+        assert_eq!(tailscale_advert_for_relays(&stopped, &alton_link::Relays::Off), (Vec::new(), None));
+        let (ts_ips, ts_dns) = tailscale_advert_for_relays(&stopped, &alton_link::Relays::Tailscale);
+        assert_eq!(
+            ts_ips,
+            vec![
+                "100.81.118.3".parse::<std::net::IpAddr>().unwrap(),
+                "fd7a:115c:a1e0::9839:7604".parse::<std::net::IpAddr>().unwrap(),
+            ]
+        );
+        assert_eq!(ts_dns.as_deref(), Some("rockymac.taild4099.ts.net"));
+
+        let uninstalled = TailscaleStatus { installed: false, ..stopped };
+        assert_eq!(tailscale_advert_for_relays(&uninstalled, &alton_link::Relays::Tailscale), (Vec::new(), None));
+    }
+
+    #[test]
+    fn switch_tailscale_cache_never_reuses_stopped_or_expired_entries() {
+        let stopped = TailscaleCache {
+            status: TailscaleStatus { installed: true, running: false, ..TailscaleStatus::default() },
+            checked_at: Some(Instant::now()),
+            probing: false,
+            initialized: true,
+        };
+        assert!(
+            !can_reuse_switch_tailscale_cache(&stopped),
+            "mode switch must re-probe instead of trusting a recently cached stopped status"
+        );
+
+        let fresh_running = TailscaleCache {
+            status: TailscaleStatus { installed: true, running: true, ..TailscaleStatus::default() },
+            checked_at: Some(Instant::now()),
+            probing: false,
+            initialized: true,
+        };
+        assert!(can_reuse_switch_tailscale_cache(&fresh_running));
+
+        let expired_running = TailscaleCache {
+            checked_at: Instant::now().checked_sub(TAILSCALE_TTL + Duration::from_secs(1)),
+            ..fresh_running
+        };
+        assert!(!can_reuse_switch_tailscale_cache(&expired_running));
     }
 }
