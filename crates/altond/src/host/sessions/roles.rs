@@ -11,11 +11,10 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, AgentOffer, Branching, Choice, ChoiceKind, Event, HandedFile, InvokeRole, Item, Project, ProjectId,
-    Request, RequestDetail, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode,
-    RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec, SessionId, SessionRole, SessionState,
-    built_in_role_templates, is_effort_option, is_model_option, match_option_choice, resolve_option_display_name,
-    valid_role_handle,
+    AGENT_AUTO, AgentOffer, Branching, Choice, ChoiceKind, Event, HandedFile, InvokeRole, Item, OptionKind, Project,
+    ProjectId, Request, RequestDetail, RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal,
+    RoleContextMode, RoleHookEvent, RoleHookMode, RoleOptionChoice, RoleSpec, SessionId, SessionRole, SessionState,
+    built_in_role_templates, match_option_choice, valid_role_handle,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
@@ -417,8 +416,8 @@ impl Sessions {
         let current_prefs = self.store().preferred(child)?;
         let mut revert_live = Vec::new();
         for (option, wanted) in [
-            (options.iter().find(|o| is_model_option(o)), spec.model.as_deref()),
-            (options.iter().find(|o| is_effort_option(o)), spec.effort.as_deref()),
+            (options.iter().find(|o| o.kind() == Some(OptionKind::Model)), spec.model.as_deref()),
+            (options.iter().find(|o| o.kind() == Some(OptionKind::Effort)), spec.effort.as_deref()),
         ] {
             let Some(opt) = option else { continue };
             let prev = current_prefs.iter().find(|c| c.id == opt.id).map(|c| c.value.as_str());
@@ -655,11 +654,15 @@ impl Sessions {
             .filter(|a| a.found && !a.disabled)
             .map(|a| {
                 let mut entry = json!({ "id": a.id, "name": a.name });
-                if let Some(opt) = a.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty()) {
+                if let Some(opt) =
+                    a.options.iter().find(|o| o.kind() == Some(OptionKind::Model) && !o.choices.is_empty())
+                {
                     entry["models"] =
                         Value::Array(opt.choices.iter().map(|c| json!({ "value": c.value, "name": c.name })).collect());
                 }
-                if let Some(opt) = a.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty()) {
+                if let Some(opt) =
+                    a.options.iter().find(|o| o.kind() == Some(OptionKind::Effort) && !o.choices.is_empty())
+                {
                     entry["efforts"] =
                         Value::Array(opt.choices.iter().map(|c| json!({ "value": c.value, "name": c.name })).collect());
                 }
@@ -824,7 +827,7 @@ fn agent_offer_for<'a>(agent: Option<&str>, all_agents: &'a [AgentOffer]) -> Opt
 fn option_display(
     agent: Option<&str>,
     value: Option<&str>,
-    predicate: impl Fn(&alton_proto::AgentOption) -> bool,
+    kind: alton_proto::OptionKind,
     all_agents: &[AgentOffer],
 ) -> String {
     let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -833,7 +836,7 @@ fn option_display(
     let Some(offer) = agent_offer_for(agent, all_agents) else {
         return raw.to_owned();
     };
-    resolve_option_display_name(&offer.options, predicate, Some(raw))
+    kind.display_name(&offer.options, Some(raw))
 }
 
 fn apply_role_proposal(
@@ -891,7 +894,8 @@ fn apply_role_proposal(
                     bail!("Cannot set `model` while provider is Auto; pin a provider first.");
                 };
                 if let Some(offer) = agent_offer_for(Some(agent_id), all_agents)
-                    && let Some(opt) = offer.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty())
+                    && let Some(opt) =
+                        offer.options.iter().find(|o| o.kind() == Some(OptionKind::Model) && !o.choices.is_empty())
                 {
                     let matched = match_option_choice(opt, raw).ok_or_else(|| {
                         let valid: Vec<&str> = opt.choices.iter().map(|c| c.value.as_str()).collect();
@@ -913,7 +917,9 @@ fn apply_role_proposal(
                     bail!("Cannot set `effort` while provider is Auto; pin a provider first.");
                 };
                 if let Some(offer) = agent_offer_for(Some(agent_id), all_agents) {
-                    if let Some(opt) = offer.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty()) {
+                    if let Some(opt) =
+                        offer.options.iter().find(|o| o.kind() == Some(OptionKind::Effort) && !o.choices.is_empty())
+                    {
                         let matched = match_option_choice(opt, raw).ok_or_else(|| {
                             let valid: Vec<&str> = opt.choices.iter().map(|c| c.value.as_str()).collect();
                             anyhow::anyhow!(
@@ -984,13 +990,13 @@ fn save_role_request(
             if next.model.is_some() {
                 meta.push(format!(
                     "Model: {}",
-                    option_display(next.agent.as_deref(), next.model.as_deref(), is_model_option, all_agents)
+                    option_display(next.agent.as_deref(), next.model.as_deref(), OptionKind::Model, all_agents)
                 ));
             }
             if next.effort.is_some() {
                 meta.push(format!(
                     "Effort: {}",
-                    option_display(next.agent.as_deref(), next.effort.as_deref(), is_effort_option, all_agents)
+                    option_display(next.agent.as_deref(), next.effort.as_deref(), OptionKind::Effort, all_agents)
                 ));
             }
             meta.push(format!("Access: {}", access_label(next.access)));
@@ -1053,15 +1059,15 @@ fn save_role_request(
             if cur.model != next.model {
                 lines.push(format!(
                     "Model: {} \u{2192} {}",
-                    option_display(cur.agent.as_deref(), cur.model.as_deref(), is_model_option, all_agents),
-                    option_display(next.agent.as_deref(), next.model.as_deref(), is_model_option, all_agents),
+                    option_display(cur.agent.as_deref(), cur.model.as_deref(), OptionKind::Model, all_agents),
+                    option_display(next.agent.as_deref(), next.model.as_deref(), OptionKind::Model, all_agents),
                 ));
             }
             if cur.effort != next.effort {
                 lines.push(format!(
                     "Effort: {} \u{2192} {}",
-                    option_display(cur.agent.as_deref(), cur.effort.as_deref(), is_effort_option, all_agents),
-                    option_display(next.agent.as_deref(), next.effort.as_deref(), is_effort_option, all_agents),
+                    option_display(cur.agent.as_deref(), cur.effort.as_deref(), OptionKind::Effort, all_agents),
+                    option_display(next.agent.as_deref(), next.effort.as_deref(), OptionKind::Effort, all_agents),
                 ));
             }
             if cur.access != next.access {

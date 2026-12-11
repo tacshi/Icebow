@@ -120,7 +120,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         else {
             return Ok(());
         };
-        let message = speaking.seen.take_message();
+        let (message, _) = speaking.end();
         self.start.words.clear();
         match (kind, result) {
             (CompactKind::NativeRpc, Err(refused)) if refused.is_method_not_found() => {
@@ -258,7 +258,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             trigger: CompactionTrigger::Manual,
             asked,
             kind: CompactKind::NativeRpc,
-            speaking: Speaking::new(self.start.words.clone()),
+            speaking: Speaking::new(self.start.words.clone(), None),
             saw_native_update: false,
             instructions,
             allow_handoff_fallback,
@@ -289,7 +289,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             trigger: CompactionTrigger::Manual,
             asked,
             kind: CompactKind::NativeSlash,
-            speaking: Speaking::new(self.start.words.clone()),
+            speaking: Speaking::new(self.start.words.clone(), None),
             saw_native_update: false,
             instructions,
             allow_handoff_fallback,
@@ -331,7 +331,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             trigger: CompactionTrigger::HostHandoff,
             asked,
             kind: CompactKind::FreshHandoff,
-            speaking: Speaking::new(self.start.words.clone()),
+            speaking: Speaking::new(self.start.words.clone(), None),
             saw_native_update: false,
             instructions,
             allow_handoff_fallback: false,

@@ -14,8 +14,8 @@ use std::{
 use alton_client::{Client, SubscribeMode};
 use alton_proto::{
     AgentOffer, Asker, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState, HostId, HostSettings,
-    RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary, THIS_COMPUTER, active_option_name,
-    default_model_name, is_effort_option, is_model_option, match_option_choice,
+    OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary, THIS_COMPUTER,
+    active_option_name, match_option_choice,
 };
 use anyhow::{Context, Result, bail};
 use tokio::sync::{Notify, mpsc, watch};
@@ -275,7 +275,7 @@ fn healthy_alternatives(enabled: &[&AgentOffer], skip_id: &str) -> String {
                 && !a.quota.as_ref().is_some_and(alton_proto::AgentQuota::is_spent)
         })
         .map(|a| {
-            let model = default_model_name(&a.options);
+            let model = OptionKind::Model.chosen_name(&a.options);
             if model.is_empty() { format!("{} ({})", a.name, a.id) } else { format!("{} ({}, {model})", a.name, a.id) }
         })
         .collect();
@@ -352,7 +352,7 @@ fn resolve_launch(aim: &Aim, settings: &HostSettings) -> Result<Option<ResolvedL
     }
 
     if let Some(wanted_model) = aim.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(opt) = offer.options.iter().find(|o| is_model_option(o)) else {
+        let Some(opt) = offer.options.iter().find(|o| o.kind() == Some(OptionKind::Model)) else {
             bail!(
                 "{} has no cached model list on {}. Call list_agents(refresh: true) or omit model to use its default.",
                 offer.name,
@@ -373,7 +373,7 @@ fn resolve_launch(aim: &Aim, settings: &HostSettings) -> Result<Option<ResolvedL
     }
 
     if let Some(wanted_effort) = aim.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(opt) = offer.options.iter().find(|o| is_effort_option(o)) else {
+        let Some(opt) = offer.options.iter().find(|o| o.kind() == Some(OptionKind::Effort)) else {
             bail!("{} does not advertise a reasoning/effort option on {}.", offer.name, aim.computer);
         };
         let Some(choice) = match_option_choice(opt, wanted_effort) else {
@@ -392,16 +392,16 @@ fn resolve_launch(aim: &Aim, settings: &HostSettings) -> Result<Option<ResolvedL
     let model_name = offer
         .options
         .iter()
-        .find(|o| is_model_option(o))
+        .find(|o| o.kind() == Some(OptionKind::Model))
         .map(|o| active_option_name(o, &resolved_chosen))
         .unwrap_or_default();
     let effort_name = offer
         .options
         .iter()
-        .find(|o| is_effort_option(o))
+        .find(|o| o.kind() == Some(OptionKind::Effort))
         .map(|o| active_option_name(o, &resolved_chosen))
         .unwrap_or_default();
-    let default_model = default_model_name(&offer.options);
+    let default_model = OptionKind::Model.chosen_name(&offer.options);
 
     // Check whether any chosen option deviates from the host's default for this provider.
     let non_default = resolved_chosen.iter().any(|c| {
@@ -519,13 +519,13 @@ fn apply_override(
         aim.model_name = offer
             .options
             .iter()
-            .find(|o| is_model_option(o))
+            .find(|o| o.kind() == Some(OptionKind::Model))
             .map(|o| active_option_name(o, &aim.chosen))
             .unwrap_or_default();
         aim.effort_name = offer
             .options
             .iter()
-            .find(|o| is_effort_option(o))
+            .find(|o| o.kind() == Some(OptionKind::Effort))
             .map(|o| active_option_name(o, &aim.chosen))
             .unwrap_or_default();
     }

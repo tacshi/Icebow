@@ -1,7 +1,6 @@
 use alton_proto::{
-    AgentOffer, AgentOption, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec,
-    active_option_name, built_in_role_templates, is_effort_option, is_model_option, match_option_choice,
-    resolve_option_display_name, valid_role_handle,
+    AgentOffer, AgentOption, OptionKind, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleOffer, RoleSpec,
+    active_option_name, built_in_role_templates, match_option_choice, valid_role_handle,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -137,11 +136,11 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 let mut parts = vec![agent];
                 if r.agent.as_deref().is_some_and(|a| !a.trim().is_empty()) {
                     let options = matched.map(|(offer, _)| offer.options.as_slice()).unwrap_or(&[]);
-                    let model = resolve_option_display_name(options, is_model_option, r.model.as_deref());
+                    let model = OptionKind::Model.display_name(options, r.model.as_deref());
                     if !model.is_empty() {
                         parts.push(model);
                     }
-                    let effort = resolve_option_display_name(options, is_effort_option, r.effort.as_deref());
+                    let effort = OptionKind::Effort.display_name(options, r.effort.as_deref());
                     if !effort.is_empty() {
                         parts.push(effort);
                     }
@@ -240,7 +239,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 role.with(|r| {
                     matched_agent_offer(&agents, r.agent.as_deref())
                         .and_then(|(offer, _)| {
-                            offer.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty())
+                            offer.options.iter().find(|o| o.kind() == Some(OptionKind::Model) && !o.choices.is_empty())
                         })
                         .cloned()
                 })
@@ -250,7 +249,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 role.with(|r| {
                     matched_agent_offer(&agents, r.agent.as_deref())
                         .and_then(|(offer, _)| {
-                            offer.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty())
+                            offer.options.iter().find(|o| o.kind() == Some(OptionKind::Effort) && !o.choices.is_empty())
                         })
                         .cloned()
                 })

@@ -65,14 +65,12 @@ pub use session::{
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
     Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice,
-    ProxyMode, ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn, TailscaleStatus,
-    active_option_name, default_model_name, is_effort_option, is_model_option, match_option_choice,
-    resolve_option_display_name,
+    OptionKind, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn,
+    TailscaleStatus, active_option_name, match_option_choice,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{
-    Bytes, COMPRESSED_FLAG, FrameError, Hello, MAX_FRAME, Reader, agree, encode, encode_wire_bytes, try_encode,
-    try_encode_wire,
+    Bytes, COMPRESSED_FLAG, Feature, FrameError, Hello, MAX_FRAME, Reader, agree, encode_wire_bytes, try_encode_wire,
 };
 
 pub const PROTOCOL: &str = "alton/2";

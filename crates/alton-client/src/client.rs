@@ -11,8 +11,8 @@ use std::{
 
 use alton_link::{Code, DialError, Doors, Given, Invitation, Line, PortProbe};
 use alton_proto::{
-    Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Frame, Hello, HostId, Item, Reader,
-    Seq, SessionId, Shell, TerminalId, agree, try_encode, try_encode_wire,
+    Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Feature, Frame, Hello, HostId, Item,
+    Reader, Seq, SessionId, Shell, TerminalId, agree, try_encode_wire,
 };
 
 use crate::{
@@ -621,7 +621,7 @@ impl Keeper {
         }
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
-        let hello_bytes = try_encode(&hello).map_err(|e| e.to_string())?;
+        let hello_bytes = try_encode_wire(&hello, false).map_err(|e| e.to_string())?;
         if write.write_all(&hello_bytes).is_err() {
             hang_up();
             return Err("The connection to the host was lost.".to_owned());
@@ -648,8 +648,8 @@ impl Keeper {
         handshake_done.store(true, Ordering::Release);
         match hello_frame {
             Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
-                self.shared.compress.store(theirs.supports_deflate(), Ordering::Relaxed);
-                self.shared.light_errand.store(theirs.supports_light_errand(), Ordering::Relaxed);
+                self.shared.compress.store(theirs.has(Feature::Deflate), Ordering::Relaxed);
+                self.shared.light_errand.store(theirs.has(Feature::LightErrand), Ordering::Relaxed);
                 if let Some(way) = way {
                     let hear = self.hear.clone();
                     way.watch_transport(move |transport| {
@@ -657,9 +657,9 @@ impl Keeper {
                     });
                     self.shared.doors.go(way);
                 }
-                emit(&self.hear, Update::ShowsScreen(theirs.shows_screen()));
-                emit(&self.hear, Update::ChoosesBranches(theirs.chooses_branches()));
-                emit(&self.hear, Update::RunsJobs(theirs.runs_jobs()));
+                emit(&self.hear, Update::ShowsScreen(theirs.has(Feature::Screen)));
+                emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
+                emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     emit(&self.hear, Update::Home(home));
@@ -1370,7 +1370,7 @@ mod step_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use alton_proto::encode;
+    use alton_proto::try_encode_wire;
     use std::{os::unix::net::UnixListener, sync::mpsc};
 
     #[test]
@@ -1388,7 +1388,7 @@ mod tests {
         let mut reader = Reader::default();
         assert!(matches!(next(&mut peer, &mut reader), Ok(Frame::Hello(_))));
         let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
-        peer.write_all(&encode(&hello)).unwrap();
+        peer.write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
         connected.recv_timeout(Duration::from_secs(3)).unwrap();
         let (done, closed) = mpsc::channel();
         let sender = std::thread::spawn(move || {

@@ -27,8 +27,7 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
     #[component]
     fn CardBindHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            let mut cfg = KeybindingsConfig::default();
-            cfg.arrival_guard_ms = 0;
+            let cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
             let kb = Keybindings::in_memory(cfg);
             provide_context(kb);
 

@@ -162,8 +162,43 @@ fn ended_on(plan: String, options: &[AgentOption], turn: u64) -> Did {
 }
 
 impl Speaking {
-    fn new(words: super::Words) -> Self {
-        Self { seen: shape::Turn::with_words(words), ..Self::default() }
+    /// A turn about to be spoken, already knowing which background tasks it waits on.
+    fn new(words: super::Words, tasks_waiting: Option<String>) -> Self {
+        let mut seen = shape::Turn::with_words(words);
+        drop(seen.set_tasks_waiting(tasks_waiting));
+        Self { seen, ..Self::default() }
+    }
+
+    /// When the agent has been quiet long enough for what it wrote to be shown as it stands.
+    fn quiet_at(&self) -> Option<tokio::time::Instant> {
+        self.quiet
+    }
+
+    /// Whether the turn has come to no words and no plan.
+    fn said_nothing(&self) -> bool {
+        self.seen.message().trim().is_empty() && self.proposed.is_none()
+    }
+
+    /// Shows what the agent has said so far, before the person's next words break into the turn.
+    fn interrupted(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        if let Some(before) = self.seen.said() {
+            did(turn, did_of(before));
+        }
+    }
+
+    /// What an update shows while the agent compacts its conversation, which speaks no words.
+    fn compacting(&mut self, update: &Value) -> Vec<shape::Shown> {
+        self.seen.shown(update)
+    }
+
+    /// The name of Alton's own tool if `call` is one written in a form Alton does not know.
+    fn ours(&mut self, call: &str, busy: &str) -> Option<String> {
+        self.seen.ours(call, busy)
+    }
+
+    /// The turn's last message and the plan it ended on, taken out of it.
+    fn end(&mut self) -> (String, Option<String>) {
+        (self.seen.take_message(), self.proposed.take())
     }
 
     fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
@@ -375,7 +410,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 _ => None,
             };
             let stilled = match &self.doing {
-                Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet,
+                Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet_at(),
                 Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
             };
             let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
@@ -437,7 +472,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.tool_calls.clear();
         match std::mem::replace(&mut self.doing, Doing::Idle) {
             Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
-                if let Some(plan) = speaking.proposed.take() {
+                if let (_, Some(plan)) = speaking.end() {
                     (self.did)(turn, Did::Proposal(plan));
                 }
                 self.start.words.clear();
@@ -650,8 +685,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.plan_answered = false;
         self.tool_calls.clear();
         self.start.words.clear();
-        let mut speaking = Speaking::new(self.start.words.clone());
-        let _ = speaking.seen.set_tasks_waiting(self.tasks.waiting_label());
+        let speaking = Speaking::new(self.start.words.clone(), self.tasks.waiting_label());
         self.doing = Doing::Prompted { turn: said.turn, asked: Some(asked), speaking };
         Ok(())
     }
@@ -665,7 +699,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         if self.steering.is_empty() {
-            let (turn, message, plan) = (*turn, speaking.seen.take_message(), speaking.proposed.take());
+            let turn = *turn;
+            let (message, plan) = speaking.end();
             self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
             let waiting_on_plan = if let Some(plan) = plan {
@@ -734,17 +769,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Noticed::Woke(why) if can_wake => {
                 self.abandon_guess().await;
                 self.start.words.clear();
-                let mut speaking = Speaking::new(self.start.words.clone());
-                let _ = speaking.seen.set_tasks_waiting(self.tasks.waiting_label());
+                let speaking = Speaking::new(self.start.words.clone(), self.tasks.waiting_label());
                 self.doing = Doing::OnItsOwn { turn: self.last, speaking };
                 (self.did)(self.last, Did::Woke(why));
             }
             Noticed::Rested => {
                 if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                    let message = speaking.seen.take_message();
+                    let (message, plan) = speaking.end();
                     self.last_replied = message.clone();
                     (self.did)(turn, Did::Finished(message));
-                    let waiting_on_plan = if let Some(plan) = speaking.proposed {
+                    let waiting_on_plan = if let Some(plan) = plan {
                         let ended = ended_on(plan, &self.options, turn);
                         let waiting = matches!(ended, Did::Planned { .. });
                         (self.did)(turn, ended);
@@ -800,10 +834,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 speaking.heard(*turn, update, &self.did);
             }
             Doing::Compacting { kind: CompactKind::FreshHandoff, speaking, .. } => {
-                drop(speaking.seen.shown(update));
+                drop(speaking.compacting(update));
             }
             Doing::Compacting { turn, compaction_id, trigger, speaking, saw_native_update, .. } => {
-                for shown in speaking.seen.shown(update) {
+                for shown in speaking.compacting(update) {
                     match shown {
                         shape::Shown::Compaction(mut event) => {
                             *saw_native_update = true;
@@ -890,8 +924,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 *asked = None;
                 let plan_answered = std::mem::take(&mut self.plan_answered);
-                let empty_reply =
-                    speaking.seen.message().trim().is_empty() && speaking.proposed.is_none() && !plan_answered;
+                let empty_reply = speaking.said_nothing() && !plan_answered;
                 if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
                     let turn = *turn;
                     match decide_empty_prompt_end(
@@ -1001,9 +1034,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (Doing::Prompted { turn, asked: asked @ Some(_), speaking }, Some(Steering::Prompt))
                         if !stopping && self.pending.is_empty() =>
                     {
-                        if let Some(before) = speaking.seen.said() {
-                            (self.did)(*turn, did_of(before));
-                        }
+                        speaking.interrupted(*turn, &self.did);
                         if self.last_said.is_empty() {
                             self.last_said = said.text.clone();
                         } else {
@@ -1031,7 +1062,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Ask::Stop => self.stop().await,
             Ask::Ours { call, busy } => {
                 if let Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } = &mut self.doing
-                    && let Some(named) = speaking.seen.ours(&call, &busy)
+                    && let Some(named) = speaking.ours(&call, &busy)
                 {
                     crate::host_log!(
                         "the agent named a call of Alton's own tool {named:?}, a form Alton does not know"
@@ -1069,9 +1100,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) else {
             return self.queue(said).await;
         };
-        if let Some(before) = speaking.seen.said() {
-            (self.did)(turn, did_of(before));
-        }
+        speaking.interrupted(turn, &self.did);
         if self.last_said.is_empty() {
             self.last_said = said.text.clone();
         } else {

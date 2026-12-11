@@ -137,7 +137,8 @@ impl Tasks {
 
     /// Concise summary of live background tasks for the turn's busy line, oldest first.
     pub(super) fn waiting_label(&self) -> Option<String> {
-        let mut running: Vec<&Task> = self.all.iter().map(|known| &known.task).filter(|task| live(task.state)).collect();
+        let mut running: Vec<&Task> =
+            self.all.iter().map(|known| &known.task).filter(|task| live(task.state)).collect();
         if running.is_empty() {
             return None;
         }

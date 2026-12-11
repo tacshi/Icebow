@@ -13,9 +13,8 @@ use tokio::sync::Notify;
 
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
-    KeepAwake, MachineInfo, ProxyMode, ProxySettings, RoleOffer, RoleSpec, SessionId, SessionState, SharedConfig,
-    Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TaskState, is_effort_option, is_model_option,
-    resolve_option_display_name,
+    KeepAwake, MachineInfo, OptionKind, ProxyMode, ProxySettings, RoleOffer, RoleSpec, SessionId, SessionState,
+    SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TaskState,
 };
 use anyhow::{Result, bail};
 
@@ -539,33 +538,29 @@ impl Setup {
         file.roles
             .into_iter()
             .map(|(handle, spec)| {
-                let (agent_name, ready, model_name, effort_name) = match spec
-                    .agent
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|a| !a.is_empty())
-                {
-                    Some(choice) => {
-                        let matched = all_agents
-                            .iter()
-                            .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
-                        match matched {
-                            Some(offer) => (
-                                offer.name.clone(),
-                                offer.found && !offer.disabled,
-                                resolve_option_display_name(&offer.options, is_model_option, spec.model.as_deref()),
-                                resolve_option_display_name(&offer.options, is_effort_option, spec.effort.as_deref()),
-                            ),
-                            None => (
-                                choice.to_owned(),
-                                false,
-                                spec.model.clone().unwrap_or_default(),
-                                spec.effort.clone().unwrap_or_default(),
-                            ),
+                let (agent_name, ready, model_name, effort_name) =
+                    match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                        Some(choice) => {
+                            let matched = all_agents
+                                .iter()
+                                .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
+                            match matched {
+                                Some(offer) => (
+                                    offer.name.clone(),
+                                    offer.found && !offer.disabled,
+                                    OptionKind::Model.display_name(&offer.options, spec.model.as_deref()),
+                                    OptionKind::Effort.display_name(&offer.options, spec.effort.as_deref()),
+                                ),
+                                None => (
+                                    choice.to_owned(),
+                                    false,
+                                    spec.model.clone().unwrap_or_default(),
+                                    spec.effort.clone().unwrap_or_default(),
+                                ),
+                            }
                         }
-                    }
-                    None => (String::new(), false, String::new(), String::new()),
-                };
+                        None => (String::new(), false, String::new(), String::new()),
+                    };
                 RoleOffer {
                     handle,
                     label: spec.label,

@@ -4,8 +4,8 @@
 use std::time::SystemTime;
 
 use alton_proto::{
-    AgentOffer, Instruction, RoleOffer, RoleSpec, RoleSyncEntry, SyncedPiece, SyncedText, built_in_role_templates,
-    is_effort_option, is_model_option, resolve_option_display_name, valid_role_handle,
+    AgentOffer, Instruction, OptionKind, RoleOffer, RoleSpec, RoleSyncEntry, SyncedPiece, SyncedText,
+    built_in_role_templates, valid_role_handle,
 };
 use nsh_core::prelude::*;
 
@@ -110,8 +110,8 @@ pub(super) fn synced_roles(desk: Desk) -> Vec<RoleOffer> {
                             Some((offer, _)) => (
                                 offer.name.clone(),
                                 true,
-                                resolve_option_display_name(&offer.options, is_model_option, spec.model.as_deref()),
-                                resolve_option_display_name(&offer.options, is_effort_option, spec.effort.as_deref()),
+                                OptionKind::Model.display_name(&offer.options, spec.model.as_deref()),
+                                OptionKind::Effort.display_name(&offer.options, spec.effort.as_deref()),
                             ),
                             None => (
                                 choice.to_owned(),

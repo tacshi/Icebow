@@ -10,7 +10,7 @@ use std::{
 
 use alton_link::DialError;
 use alton_proto::{
-    Answer, Bytes, Call, Described, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree, try_encode,
+    Answer, Bytes, Call, Described, Feature, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree,
     try_encode_wire,
 };
 use serde_json::Value;
@@ -106,13 +106,13 @@ impl Asking {
         };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
-        let hello_bytes = try_encode(&hello).map_err(|why| why.to_string())?;
+        let hello_bytes = try_encode_wire(&hello, false).map_err(|why| why.to_string())?;
         asking.line.write.write_all(&hello_bytes).map_err(gone)?;
         let _guard = ReadDeadlineGuard::arm(hang_up, hello_timeout);
         match next(&mut *asking.line.read, &mut asking.reader)? {
             Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
-                asking.compress = theirs.supports_deflate();
-                asking.light_errand = theirs.supports_light_errand();
+                asking.compress = theirs.has(Feature::Deflate);
+                asking.light_errand = theirs.has(Feature::LightErrand);
                 Ok(asking)
             }
             Frame::Bye { reason } => Err(reason),

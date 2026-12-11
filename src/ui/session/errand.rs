@@ -2,9 +2,7 @@
 //! inline override picker (so the person can swap model or provider right on the card before
 //! tapping Start), readable prompt preview, and expandable full prompt details.
 
-use alton_proto::{
-    AgentOffer, Chosen, ErrandOffer, RequestDetail, active_option_name, is_effort_option, is_model_option,
-};
+use alton_proto::{AgentOffer, Chosen, ErrandOffer, OptionKind, RequestDetail, active_option_name};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -55,7 +53,7 @@ impl ErrandSelection {
     pub fn model_name(&self) -> String {
         let chosen = self.chosen.get();
         if let Some(agent) = self.active_agent()
-            && let Some(opt) = agent.options.iter().find(|o| is_model_option(o))
+            && let Some(opt) = agent.options.iter().find(|o| o.kind() == Some(OptionKind::Model))
         {
             let name = active_option_name(opt, &chosen);
             if !name.is_empty() {
@@ -68,7 +66,7 @@ impl ErrandSelection {
     pub fn effort_name(&self) -> String {
         let chosen = self.chosen.get();
         if let Some(agent) = self.active_agent()
-            && let Some(opt) = agent.options.iter().find(|o| is_effort_option(o))
+            && let Some(opt) = agent.options.iter().find(|o| o.kind() == Some(OptionKind::Effort))
         {
             return active_option_name(opt, &chosen);
         }
@@ -106,7 +104,10 @@ impl ErrandSelection {
         self.offer.with(|o| {
             o.agents.len() > 1
                 || o.agents.iter().any(|a| {
-                    a.options.iter().any(|opt| (is_model_option(opt) || is_effort_option(opt)) && opt.choices.len() > 1)
+                    a.options.iter().any(|opt| {
+                        (opt.kind() == Some(OptionKind::Model) || opt.kind() == Some(OptionKind::Effort))
+                            && opt.choices.len() > 1
+                    })
                 })
         })
     }
@@ -266,7 +267,9 @@ fn picker_panel(selection: ErrandSelection) -> View {
             return view().into_element();
         };
         let mut sections = Vec::new();
-        if let Some(model_opt) = agent.options.iter().find(|o| is_model_option(o) && !o.choices.is_empty()) {
+        if let Some(model_opt) =
+            agent.options.iter().find(|o| o.kind() == Some(OptionKind::Model) && !o.choices.is_empty())
+        {
             let default_val =
                 if !model_opt.chosen.is_empty() { model_opt.chosen.clone() } else { model_opt.current.clone() };
             let chips: Vec<_> = model_opt
@@ -294,7 +297,9 @@ fn picker_panel(selection: ErrandSelection) -> View {
                     .child(view().flex_row().flex_wrap().gap_1p5().children(chips)),
             );
         }
-        if let Some(effort_opt) = agent.options.iter().find(|o| is_effort_option(o) && !o.choices.is_empty()) {
+        if let Some(effort_opt) =
+            agent.options.iter().find(|o| o.kind() == Some(OptionKind::Effort) && !o.choices.is_empty())
+        {
             let default_val =
                 if !effort_opt.chosen.is_empty() { effort_opt.chosen.clone() } else { effort_opt.current.clone() };
             let chips: Vec<_> = effort_opt

@@ -348,16 +348,24 @@ async fn deliver_stop_job(there: &Client, job: &JobId) {
     let _ = tokio::task::spawn_blocking(move || asker.ask(call, Duration::from_secs(3))).await;
 }
 
+/// A job started on another computer, as this host reaches it: the computer's name, the
+/// connection to it, the job's id there, and what the connection hears.
+struct Reached<'a> {
+    computer: &'a str,
+    there: &'a Client,
+    job: &'a JobId,
+    updates: &'a mut mpsc::UnboundedReceiver<Update>,
+}
+
 async fn poll_until_done(
     host: &Host,
     entry: &JobEntry,
-    computer: &str,
-    there: &Client,
-    job: &JobId,
-    updates: &mut mpsc::UnboundedReceiver<Update>,
+    reached: &mut Reached<'_>,
     here: &mut broadcast::Receiver<Change>,
     mut on_tail: impl FnMut(&str, bool),
 ) -> Result<JobStatus> {
+    let Reached { computer, there, job, updates } = reached;
+    let (computer, there, job) = (*computer, *there, *job);
     let mut last_tail = String::new();
     loop {
         if entry.is_cancelled() {
@@ -417,14 +425,9 @@ async fn poll_until_done(
     }
 }
 
-async fn fetch_job_files(
-    host: &Host,
-    session: &SessionId,
-    computer: &str,
-    there: &Client,
-    job: &JobId,
-    updates: &mut mpsc::UnboundedReceiver<Update>,
-) -> Result<Vec<String>> {
+async fn fetch_job_files(host: &Host, session: &SessionId, reached: &mut Reached<'_>) -> Result<Vec<String>> {
+    let Reached { computer, there, job, updates } = reached;
+    let (computer, there, job) = (*computer, *there, *job);
     if !there.ask(Call::JobFiles { job: job.clone() }) {
         bail!("The connection to {computer} went.");
     }
@@ -557,24 +560,24 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         return fail(anyhow!("The job was stopped."), step_emitted);
     }
 
-    let status =
-        match poll_until_done(&host, &entry, &computer, &there, &remote_job, &mut updates, &mut here, |tail, cut| {
-            let (capped, was_cut) = cap_step_output(tail);
-            if !capped.is_empty() {
-                let detail = make_detail(StepStatus::Running, Some(capped), cut || was_cut, None);
-                host.step_detail(&entry.session, &label, Some(detail), true);
-            }
-        })
-        .await
-        {
-            Ok(status) => status,
-            Err(why) => return fail(why, step_emitted),
-        };
+    let mut reached = Reached { computer: &computer, there: &there, job: &remote_job, updates: &mut updates };
+    let status = match poll_until_done(&host, &entry, &mut reached, &mut here, |tail, cut| {
+        let (capped, was_cut) = cap_step_output(tail);
+        if !capped.is_empty() {
+            let detail = make_detail(StepStatus::Running, Some(capped), cut || was_cut, None);
+            host.step_detail(&entry.session, &label, Some(detail), true);
+        }
+    })
+    .await
+    {
+        Ok(status) => status,
+        Err(why) => return fail(why, step_emitted),
+    };
 
     let need_fetch = !status.files.is_empty() && (!asked.artifacts.is_empty() || status.cut);
     let mut fetch_error: Option<String> = None;
     let files = if need_fetch {
-        match fetch_job_files(&host, &entry.session, &computer, &there, &remote_job, &mut updates).await {
+        match fetch_job_files(&host, &entry.session, &mut reached).await {
             Ok(files) => files,
             Err(why) => {
                 fetch_error = Some(format!("Files could not be fetched from {computer}: {why}"));

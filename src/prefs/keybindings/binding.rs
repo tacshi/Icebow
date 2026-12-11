@@ -389,9 +389,8 @@ pub(crate) fn key_event_to_binding(event: &KeyEvent, os: Os) -> Result<Option<Bi
     }
     let mut parts: Vec<String> = Vec::new();
     // Prefer portable `mod+` when the platform's primary shortcut modifier is used alone.
-    if apple && mods.cmd && !mods.ctrl {
-        parts.push("mod".to_owned());
-    } else if !apple && mods.ctrl && !mods.cmd {
+    let primary_alone = if apple { mods.cmd && !mods.ctrl } else { mods.ctrl && !mods.cmd };
+    if primary_alone {
         parts.push("mod".to_owned());
     } else {
         if mods.ctrl {

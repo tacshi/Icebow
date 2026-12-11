@@ -461,7 +461,7 @@ fn agents_cmd(args: &[String]) -> Result<String, String> {
         let usual = settings.taking.as_deref().is_some_and(|t| t == agent.name || t == agent.id);
         let tag = if usual { " [default]" } else { "" };
         out.push(format!("{} ({}){tag}", agent.name, agent.id));
-        if let Some(model_opt) = agent.options.iter().find(|o| alton_proto::is_model_option(o)) {
+        if let Some(model_opt) = agent.options.iter().find(|o| o.kind() == Some(alton_proto::OptionKind::Model)) {
             let default_val = if !model_opt.chosen.is_empty() { &model_opt.chosen } else { &model_opt.current };
             for c in &model_opt.choices {
                 let mark = if c.value == *default_val { "*" } else { " " };

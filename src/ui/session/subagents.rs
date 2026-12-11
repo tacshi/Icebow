@@ -147,10 +147,8 @@ pub(super) fn extract_subagent_run(
     // Legacy fallback for persisted timelines without `StepDetail::subagent`.
     let (role, legacy_kind) = if let Some(role) = text.strip_prefix("Subagent \u{00b7} ") {
         (role.trim(), None)
-    } else if let Some(role) = text.strip_prefix("Swarm \u{00b7} Start ") {
-        (role.trim(), Some("swarm"))
     } else {
-        return None;
+        (text.strip_prefix("Swarm \u{00b7} Start ")?.trim(), Some("swarm"))
     };
     if role.is_empty() {
         return None;

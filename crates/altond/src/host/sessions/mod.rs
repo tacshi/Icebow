@@ -30,8 +30,8 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, Base, Branching, Call, Changes, Event, FolderListing, HandedFile, Item, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name, is_model_option,
+    AGENT_AUTO, Base, Branching, Call, Changes, Event, FolderListing, HandedFile, Item, OptionKind, Point, Project,
+    ProjectId, Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -557,7 +557,7 @@ impl Sessions {
                     let options = self.setup.options_of(&agent);
                     let model = options
                         .iter()
-                        .find(|o| is_model_option(o))
+                        .find(|o| o.kind() == Some(OptionKind::Model))
                         .map(|o| active_option_name(o, &said.chosen))
                         .unwrap_or_default();
                     let label = if !said.chosen.is_empty() && !agent.is_empty() && !model.is_empty() {

@@ -400,6 +400,11 @@ impl Host {
         self.plugins.is_plugin_peer_pid(pid)
     }
 
+    /// Looks again for the agents installed on this machine, in the background.
+    pub(crate) fn look_for_agents(&self) {
+        self.setup.look_for_agents();
+    }
+
     /// Gracefully terminates managed plugin subprocesses on daemon exit.
     pub(crate) async fn shutdown(&self) {
         self.plugins.shutdown().await;
@@ -829,10 +834,6 @@ impl Host {
             Call::BriefSettings {} => {
                 setup.look_for_agents();
                 Ok(json!({ "settings": self.brief_settings_for(screen) }))
-            }
-            Call::PeerOverview {} => {
-                setup.look_for_agents();
-                Ok(json!({ "described": crate::errand::here_described(self) }))
             }
             Call::CheckAgents {} => {
                 setup.check_agents();
