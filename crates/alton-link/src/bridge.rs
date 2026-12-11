@@ -66,7 +66,8 @@ pub(crate) fn spawn_peer_bridge<A, F, Fut>(
     mut stop_rx: tokio::sync::watch::Receiver<bool>,
     allows_pid: A,
     open_peer: F,
-) where
+) -> Option<tokio::task::JoinHandle<()>>
+where
     A: Fn(u32) -> bool + Send + Sync + 'static,
     F: Fn(PeerBridgeReq) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Option<PeerBridgeOpened>> + Send + 'static,
@@ -81,17 +82,17 @@ pub(crate) fn spawn_peer_bridge<A, F, Fut>(
         use std::os::unix::fs::PermissionsExt;
         let sock_path = peer_bridge_socket(&home);
         let _ = std::fs::remove_file(&sock_path);
-        let Ok(std_listener) = std::os::unix::net::UnixListener::bind(&sock_path) else { return };
+        let Ok(std_listener) = std::os::unix::net::UnixListener::bind(&sock_path) else { return None };
         let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
         if std_listener.set_nonblocking(true).is_err() {
             let _ = std::fs::remove_file(&sock_path);
-            return;
+            return None;
         }
         let Ok(listener) = tokio::net::UnixListener::from_std(std_listener) else {
             let _ = std::fs::remove_file(&sock_path);
-            return;
+            return None;
         };
-        tokio::spawn(async move {
+        return Some(tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = stop_rx.changed() => {
@@ -121,26 +122,25 @@ pub(crate) fn spawn_peer_bridge<A, F, Fut>(
                 }
             }
             let _ = std::fs::remove_file(&sock_path);
-        });
-        return;
+        }));
     }
 
-    let Ok(std_listener) = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return };
+    let Ok(std_listener) = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return None };
     if std_listener.set_nonblocking(true).is_err() {
-        return;
+        return None;
     }
-    let Ok(addr) = std_listener.local_addr() else { return };
+    let Ok(addr) = std_listener.local_addr() else { return None };
     let secret = carrier::secret();
     let kept = Loopback { port: addr.port(), secret: secret.clone() };
     if write_loopback(&peer_bridge_loopback(&home), &kept).is_err() {
-        return;
+        return None;
     }
     let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
         let _ = std::fs::remove_file(peer_bridge_loopback(&home));
-        return;
+        return None;
     };
     let file_path = peer_bridge_loopback(&home);
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         loop {
             tokio::select! {
                 changed = stop_rx.changed() => {
@@ -174,7 +174,7 @@ pub(crate) fn spawn_peer_bridge<A, F, Fut>(
             }
         }
         let _ = std::fs::remove_file(&file_path);
-    });
+    }))
 }
 
 async fn handle_peer_bridge_client<R, W, F, Fut>(read: &mut R, write: &mut W, open_peer: std::sync::Arc<F>)
