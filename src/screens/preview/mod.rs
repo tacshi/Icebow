@@ -955,31 +955,40 @@ impl Surface for PreviewSurface {
             }
         };
 
-        let back_btn = small_icon_button(Icon::ArrowLeft, || "Back".into())
-            .disabled(move || !can_go_back.get())
-            .on_press(move || web_ref.go_back());
+        let compact_nav = |btn: nsh_base::ButtonElement| {
+            if is_desktop() { btn } else { btn.size(px(32.0)).hit_slop(EdgeInsets::all(px(6.0))) }
+        };
+        let back_btn = compact_nav(
+            small_icon_button(Icon::ArrowLeft, || "Back".into())
+                .disabled(move || !can_go_back.get())
+                .on_press(move || web_ref.go_back()),
+        );
 
-        let fwd_btn = small_icon_button(Icon::ArrowRight, || "Forward".into())
-            .disabled(move || !can_go_forward.get())
-            .on_press(move || web_ref.go_forward());
+        let fwd_btn = compact_nav(
+            small_icon_button(Icon::ArrowRight, || "Forward".into())
+                .disabled(move || !can_go_forward.get())
+                .on_press(move || web_ref.go_forward()),
+        );
 
-        let reload_btn = small_icon_button(Icon::Refresh, move || {
-            if loading.get() { "Stop loading".into() } else { "Reload preview".into() }
-        })
-        .on_press(move || {
-            if loading.get_untracked() {
-                web_ref.stop_loading();
-            } else {
-                error_msg.set(None);
-                web_ref.reload();
-            }
-        });
+        let reload_btn = compact_nav(
+            small_icon_button(Icon::Refresh, move || {
+                if loading.get() { "Stop loading".into() } else { "Reload preview".into() }
+            })
+            .on_press(move || {
+                if loading.get_untracked() {
+                    web_ref.stop_loading();
+                } else {
+                    error_msg.set(None);
+                    web_ref.reload();
+                }
+            }),
+        );
 
         let bar_ref = element_ref();
         let url_field = input()
             .element_ref(&bar_ref)
             .flex_1()
-            .min_w(px(72.0))
+            .min_w(px(0.0))
             .h(px(24.0))
             .px_2()
             .rounded(|| corner(Corner::Small))
@@ -1016,6 +1025,7 @@ impl Surface for PreviewSurface {
                 .flex_row()
                 .flex_1()
                 .min_w(px(0.0))
+                .overflow_hidden()
                 .items_center()
                 .gap_1()
                 .child(back_btn)

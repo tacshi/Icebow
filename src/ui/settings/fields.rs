@@ -127,11 +127,11 @@ pub(crate) fn masked_secret_field(
     let saved = when(
         move || kept() && !editing.get(),
         move || {
-            let mut row = view().flex_row().items_center().gap_2();
+            let mut row = view().flex_row().flex_wrap().items_center().gap_2();
             if show_dot {
-                row = row.child(view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Success)));
+                row = row.child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
             }
-            row.child(note(saved_note).flex_1().min_w(px(0.0)))
+            row.child(note(saved_note).flex_1().min_w(px(120.0)))
                 .child(row_button(change_lbl, false).on_press(move || editing.set(true)))
                 .child(row_button(clear_lbl, true).on_press(move || {
                     editing.set(false);
@@ -146,6 +146,7 @@ pub(crate) fn masked_secret_field(
         move || !kept() || editing.get(),
         move || {
             let mut field = styled_input(placeholder, field_label())
+                .min_w(px(140.0))
                 .value(move || typed.get())
                 .on_change(move |text: &str| typed.set(text.to_owned()))
                 .on_submit(move |_: &str| commit())
@@ -168,7 +169,7 @@ pub(crate) fn masked_secret_field(
                     })
                 },
             );
-            view().flex_row().items_center().gap_2().child(field).child(save).child(cancel)
+            view().flex_row().flex_wrap().items_center().gap_2().child(field).child(save).child(cancel)
         },
     );
     view().gap_1p5().child(saved).child(entry)

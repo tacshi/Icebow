@@ -776,6 +776,8 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
                     .gap_2()
                     .child(
                         label(move || summary_text.clone(), Type::Meta)
+                            .flex_1()
+                            .min_w(px(0.0))
                             .tabular_nums()
                             .font_weight(STRONG)
                             .text_color(|| theme().muted_foreground),

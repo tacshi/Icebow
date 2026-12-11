@@ -986,7 +986,8 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         exit_code: call.exit_code,
         file: call.file.clone(),
     };
-    if !detail.is_expandable() && detail.file.is_none() && detail.status == StepStatus::Done {
+    let had_detail = call.last_emitted.as_ref().is_some_and(|(_, prev)| prev.is_some());
+    if !had_detail && !detail.is_expandable() && detail.file.is_none() && detail.status == StepStatus::Done {
         return None;
     }
     Some(detail)
@@ -1032,5 +1033,35 @@ mod tests {
         assert!(capped.starts_with("HEAD_MARKER"));
         assert!(capped.ends_with("TAIL_MARKER"));
         assert!(capped.contains("output truncated"));
+    }
+
+    #[test]
+    fn non_expandable_running_call_keeps_detail_id_on_completion() {
+        let mut call = Call::new("sub_check_1".into(), 0);
+        let start = serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "sub_check_1",
+            "name": "manage_subagents",
+            "kind": "other",
+            "status": "in_progress",
+            "title": "manage_subagents",
+            "rawInput": { "Action": "list" }
+        });
+        let first = call.hear("tool_call", &start, false).expect("in-progress call emits step");
+        assert!(!first.update);
+        let first_detail = first.detail.expect("in-progress call carries Running detail");
+        assert_eq!(first_detail.id, "sub_check_1");
+        assert_eq!(first_detail.status, StepStatus::Running);
+
+        let end = serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "sub_check_1",
+            "status": "completed"
+        });
+        let finished = call.hear("tool_call_update", &end, false).expect("completion updates existing step");
+        assert!(finished.update);
+        let done_detail = finished.detail.expect("completion must keep StepDetail id so client folds in place");
+        assert_eq!(done_detail.id, "sub_check_1");
+        assert_eq!(done_detail.status, StepStatus::Done);
     }
 }

@@ -368,6 +368,7 @@ fn switcher_bar(
                 .gap_1()
                 .h(px(HEAD - 8.0))
                 .max_w(px(180.0))
+                .overflow_hidden()
                 .pl_2()
                 .pr_1()
                 .rounded(|| corner(Corner::Small))
@@ -380,7 +381,7 @@ fn switcher_bar(
                 .test_id(&tab_test_id)
                 .on_press(move || stage.focus_surface(switch_to.clone()))
                 .child(view().flex_shrink_0().child(icon_of(move || glyph, 12.0)))
-                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0))
+                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
                 .child(
                     small_icon_button(Icon::Close, move || close_aria.get())
                         .size(px(18.0))
@@ -509,8 +510,10 @@ fn surface_pane(
                 .items_center()
                 .gap_1p5()
                 .pl_1p5()
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(move || icon, 13.0)))
-                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0))
+                .child(
+                    view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(move || icon, 13.0)),
+                )
+                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         }
     };
 

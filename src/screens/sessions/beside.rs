@@ -168,7 +168,9 @@ impl Surface for SessionSurface {
                     move || {
                         label(subtitle, Type::Micro)
                             .number_of_lines(1_u32)
-                            .flex_shrink_0()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .max_w(px(160.0))
                             .tabular_nums()
                             .text_color(|| theme().muted_foreground)
                     },

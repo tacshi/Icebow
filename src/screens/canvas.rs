@@ -980,6 +980,8 @@ impl Surface for CanvasSurface {
                         .border_color(|| theme().border)
                         .child(
                             label(move || SharedString::from(error_msg.get().unwrap_or_default()), Type::Meta)
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .text_color(|| theme().muted_foreground),
                         )
                         .child(button(Variant::Default, Size::Sm, "Reload").on_press(move || {

@@ -274,7 +274,7 @@ fn tab(
                 .text_size(px(12.0))
                 .into_element();
         }
-        label(title, Type::Meta).number_of_lines(1).flex_shrink(1.0).into_element()
+        label(title, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)).into_element()
     });
     crate::ui::pressable()
         .flex_row()
@@ -284,6 +284,7 @@ fn tab(
         .pl_2p5()
         .pr_1()
         .max_w(px(200.0))
+        .overflow_hidden()
         .rounded(|| corner(Corner::Small))
         .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
         .style_when(selected, |s| s.bg(|| theme().muted))
@@ -304,7 +305,7 @@ fn tab(
             }
         })
         .style_when(pinned, |s| s.pr_2p5())
-        .child(icon_of(glyph, 12.0))
+        .child(view().flex_shrink_0().child(icon_of(glyph, 12.0)))
         .child(content)
         .child(when(move || !pinned() && !editing.get(), close))
 }
@@ -336,8 +337,8 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
                     shells.show_agent();
                 }
             })
-            .child(icon_of(|| Icon::Agent, 12.0))
-            .child(label(name, Type::Step).flex_1().number_of_lines(1))
+            .child(view().flex_shrink_0().child(icon_of(|| Icon::Agent, 12.0)))
+            .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
     };
     let count = move || -> SharedString { agents().len().to_string().into() };
     let more = move || {
@@ -489,14 +490,20 @@ fn machine_picker(desk: Desk, active: Host, on_pick: Rc<dyn Fn(Host)>) -> impl I
             .h(px(HEAD - 10.0))
             .px_2()
             .max_w(px(150.0))
+            .overflow_hidden()
             .rounded(|| corner(Corner::Small))
             .bg(|| theme().muted.opacity(0.6))
             .text_color(|| theme().foreground)
             .hover(|s| s.bg(|| theme().muted))
             .accessibility_label(move || Some(SharedString::from(format!("Terminal computer: {}", active_name()))))
-            .child(icon_of(|| Icon::Computer, 12.0))
-            .child(label(active_name, Type::Meta).number_of_lines(1).flex_shrink(1.0))
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::ChevronDown, 11.0)));
+            .child(view().flex_shrink_0().child(icon_of(|| Icon::Computer, 12.0)))
+            .child(label(active_name, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(|| Icon::ChevronDown, 11.0)),
+            );
         if !is_desktop() {
             let items = move || {
                 let entries = computers().into_iter().map(|host| {

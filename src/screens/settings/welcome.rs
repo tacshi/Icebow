@@ -199,6 +199,7 @@ fn import_body(host: Host) -> impl IntoElement {
     };
     let controls = view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .child(
@@ -216,7 +217,7 @@ fn import_body(host: Host) -> impl IntoElement {
                 .disabled(move || count() == 0 || busy())
                 .on_press(do_import),
         );
-    let action_row = setting("Selected sessions", status, controls, false);
+    let action_row = setting("Selected sessions", status, controls, true);
     view()
         .child(view().mb_6().child(note(about)))
         .child(group_of("Automatic", keep))

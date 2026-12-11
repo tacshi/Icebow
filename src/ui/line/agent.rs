@@ -722,6 +722,8 @@ where
                                 label(agent, Type::Meta)
                                     .font_weight(STRONG)
                                     .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
                                     .text_color(|| theme().foreground),
                             )
                             .child(active_quota)
@@ -769,6 +771,8 @@ where
                         label(heading_text, Type::Meta)
                             .font_weight(STRONG)
                             .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
                             .text_color(|| theme().foreground),
                     )
                     .child(active_quota)
@@ -1205,6 +1209,10 @@ where
                         nsh_base::button()
                             .h(px(28.0))
                             .px_2()
+                            .min_w(px(0.0))
+                            .flex_shrink(1.0)
+                            .max_w(relative(1.0))
+                            .overflow_hidden()
                             .flex_row()
                             .items_center()
                             .gap_1p5()
@@ -1233,14 +1241,31 @@ where
                                 });
                             })
                             .child(is_mode.then(|| {
-                                view().text_color(|| theme().muted_foreground).child(icon(Icon::Shield, 13.0))
+                                view()
+                                    .flex_shrink_0()
+                                    .text_color(|| theme().muted_foreground)
+                                    .child(icon(Icon::Shield, 13.0))
                             }))
-                            .child(label(current_says, Type::Micro).font_weight(STRONG).number_of_lines(1))
-                            .child(view().text_color(|| theme().muted_foreground).child(icon_of(
+                            .child(
+                                label(current_says, Type::Micro)
+                                    .font_weight(STRONG)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0)),
+                            )
+                            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(
                                 move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown },
                                 12.0,
                             )));
-                    view().flex_row().items_center().gap_1p5().child(caption).child(pill).into_element()
+                    view()
+                        .flex_row()
+                        .min_w(px(0.0))
+                        .max_w(relative(1.0))
+                        .items_center()
+                        .gap_1p5()
+                        .child(caption)
+                        .child(pill)
+                        .into_element()
                 };
 
                 let bar = dynamic(move || {

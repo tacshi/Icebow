@@ -128,6 +128,8 @@ pub(crate) fn border_glow(
                     .flex_row()
                     .items_center()
                     .gap_1p5()
+                    .max_w(relative(1.0))
+                    .overflow_hidden()
                     .px_2p5()
                     .py_1()
                     .rounded_full()
@@ -137,12 +139,19 @@ pub(crate) fn border_glow(
                     .shadow_md()
                     .child(when(move || kind() == GlowKind::Computer, || tidal_drop(Ink::Attention)))
                     .child(when(move || kind() == GlowKind::Browser, || tidal_drop(Ink::Live)))
-                    .child(icon_of(move || kind().glyph(), 12.0).text_color(move || tokens::ink(kind().text_ink())))
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .text_color(move || tokens::ink(kind().text_ink()))
+                            .child(icon_of(move || kind().glyph(), 12.0)),
+                    )
                     .child(
                         label(
                             move || current.with(|g| g.as_ref().map_or_else(SharedString::default, |g| g.text.clone())),
                             Type::Meta,
                         )
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
                         .text_color(move || tokens::ink(kind().text_ink()))
                         .number_of_lines(1),
                     );
@@ -175,6 +184,7 @@ pub(crate) fn border_glow(
                     .top(px(top_inset))
                     .left_0()
                     .right_0()
+                    .px_3()
                     .pt_safe_area()
                     .items_center()
                     .pointer_events(PointerEvents::BoxNone)

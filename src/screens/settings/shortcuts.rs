@@ -258,6 +258,7 @@ fn action_row(
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_1p5()
                 .child(label(action.label(), Type::Body).font_weight(FontWeight::MEDIUM))
@@ -265,6 +266,7 @@ fn action_row(
                     move || kb.is_customized(action),
                     || {
                         view()
+                            .flex_shrink_0()
                             .px_1p5()
                             .py(px(1.0))
                             .rounded_full()
@@ -299,19 +301,22 @@ fn action_row(
         },
     );
 
+    let narrow = crate::ui::compact();
     let controls = view()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_end()
+        .when(!narrow, |v| v.justify_end().max_w(px(280.0)).flex_shrink_0())
         .gap_1p5()
-        .max_w(px(280.0))
-        .flex_shrink_0()
         .child(binding_chips(kb, action))
         .child(record_btn)
         .child(reset_btn);
 
-    let main_row = view().py_2p5().flex_row().items_center().justify_between().gap_4().child(words).child(controls);
+    let main_row = if narrow {
+        view().py_2p5().gap_2().child(words).child(controls)
+    } else {
+        view().py_2p5().flex_row().items_center().justify_between().gap_4().child(words).child(controls)
+    };
 
     let recorder =
         when(is_recording, move || view().pb_2p5().child(key_recorder(kb, action, move || recording_action.set(None))));

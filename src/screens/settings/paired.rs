@@ -231,7 +231,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     "Agent model choice",
                     "Pause for approval when an agent requests a non-default model or effort.",
                     control,
-                    false,
+                    crate::ui::compact(),
                 ))
             });
             view()

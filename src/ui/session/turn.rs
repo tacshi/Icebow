@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{HandedFile, Mention, Quote, SessionId};
+use alton_proto::{HandedFile, Mention, Quote, SessionId, StepStatus};
 use nsh_base::{
     ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view,
     text_view::{CustomNode, MarkdownOptions},
@@ -336,6 +336,7 @@ struct TurnActions<Ask, Look, Go, Run, Read> {
 fn lines<Ask, LookFn, Go, Run, Read>(
     work_at: usize,
     all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
     unfolded: Unfolded,
     acts: TurnActions<Ask, LookFn, Go, Run, Read>,
 ) -> View
@@ -391,7 +392,12 @@ where
         };
         let detail = move || {
             line.with(|(_, line)| match line {
-                Line::Entry(Entry::Step { detail, .. }) => detail.clone(),
+                Line::Entry(Entry::Step { detail, .. }) => detail.clone().map(|mut d| {
+                    if !live() && d.status == StepStatus::Running {
+                        d.status = StepStatus::Done;
+                    }
+                    d
+                }),
                 _ => None,
             })
         };
@@ -571,7 +577,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(on_toggle)
-            .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
+            .child(view().w(px(DOT_SLOT)).items_center().flex_shrink_0().child(breathing_dot(Ink::Live)))
             .child(computer_chip(detail))
             .child(
                 label(base, Type::Step)
@@ -598,7 +604,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .items_center()
             .gap_1p5()
             .py_1()
-            .child(view().w(px(DOT_SLOT)).items_center().child(breathing_dot(Ink::Live)))
+            .child(view().w(px(DOT_SLOT)).items_center().flex_shrink_0().child(breathing_dot(Ink::Live)))
             .child(computer_chip(detail))
             .child(
                 label(base, Type::Step)
@@ -667,7 +673,7 @@ where
     view()
         .gap_1p5()
         .child(head(stretch, open, on_fold))
-        .child(when(move || any.get(), move || lines(work_at, shown, unfolded, acts)))
+        .child(when(move || any.get(), move || lines(work_at, shown, live, unfolded, acts)))
         .child(when(live, move || going(work_at, stretch, unfolded)))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }

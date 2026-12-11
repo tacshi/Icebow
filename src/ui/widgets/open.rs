@@ -35,11 +35,15 @@ pub fn open_in(
             .focus_visible(focus_ring)
     };
     let main = part()
+        .max_w(px(220.0))
+        .min_w(px(0.0))
         .gap_1p5()
         .pl_2()
         .pr_2()
-        .child(icon(Icon::External, 13.0))
-        .child(label(says, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(view().flex_shrink_0().child(icon(Icon::External, 13.0)))
+        .child(
+            label(says, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)),
+        )
         .on_press(move || {
             if let Some((key, _)) = first() {
                 on_open(&key);
@@ -68,10 +72,11 @@ pub fn open_in(
                     listed.set(false);
                     on_open(&key);
                 })
-                .child(label(name, Type::Step).flex_1().number_of_lines(1))
+                .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
                 .child(
                     view()
                         .size(px(16.0))
+                        .flex_shrink_0()
                         .text_color(|| tokens::ink(Ink::Live))
                         .style_when(move || !is_first(), |s| s.opacity(0.0))
                         .child(icon(Icon::Check, 16.0)),

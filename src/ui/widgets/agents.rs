@@ -66,13 +66,28 @@ fn named(agent: impl Fn() -> AgentRow + Copy + 'static, size: Type) -> View {
     let version = move || agent().version;
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .min_w(px(0.0))
-        .child(label(name, size).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(
+            label(name, size)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(relative(1.0)),
+        )
         .child(when(
             move || !agent().version.is_empty(),
-            move || mono(version, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+            move || {
+                mono(version, Type::Micro)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .max_w(relative(1.0))
+                    .text_color(|| theme().muted_foreground)
+            },
         ))
         .child(when(move || agent().usual, || pill("Default", false)))
         .child(when(move || agent().disabled, || pill("Off", true)))
@@ -128,12 +143,12 @@ pub fn agent_list<B: IntoElement + 'static>(
             )
             .child(words)
             .child(inline_quota)
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
         let act = when(
             move || !row().act.is_empty(),
             move || {
                 let spoken = move || agent.with(|agent| SharedString::from(format!("{} {}", agent.act, agent.name)));
-                view().pr_3().child(
+                view().flex_shrink_0().pr_3().child(
                     row_button(move || row().act, false)
                         .accessibility_label(move || Some(spoken()))
                         .on_press(move || on_act(&key.get())),
@@ -428,10 +443,12 @@ pub fn agent_split<B: IntoElement + 'static>(
             .border_b(px(1.0))
             .border_color(|| theme().border)
             .child(glyph())
-            .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(named(row, Type::Body).flex_wrap()).child(when(
-                move || !row().says.is_empty(),
-                move || label(move || row().says, Type::Step).text_pretty().text_color(|| theme().muted_foreground),
-            )))
+            .child(view().flex_1().min_w(px(0.0)).overflow_hidden().gap_0p5().child(named(row, Type::Body)).child(
+                when(
+                    move || !row().says.is_empty(),
+                    move || label(move || row().says, Type::Step).text_pretty().text_color(|| theme().muted_foreground),
+                ),
+            ))
             .child(view().flex_row().flex_shrink_0().items_center().gap_2().child(act()).child(switch()))
     };
     let detail = view().flex_1().min_w(px(0.0)).child(when(move || chosen.with(Option::is_some), header)).child(

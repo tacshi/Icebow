@@ -108,7 +108,7 @@ pub(crate) fn plugin_install_bar(
         .caret_color(|| color(theme().ring))
         .label("Plugin folder path")
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(px(160.0))
         .h(px(tokens::control()))
         .px_3()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
@@ -117,7 +117,7 @@ pub(crate) fn plugin_install_bar(
         .border_color(|| theme().border)
         .bg(|| theme().card);
 
-    let mut row = view().flex_row().items_center().gap_2().child(field);
+    let mut row = view().flex_row().flex_wrap().items_center().gap_2().child(field);
     if let Some(browse) = on_browse {
         row = row.child(button(Variant::Default, Size::Md, "Browse\u{2026}").on_press(browse));
     }

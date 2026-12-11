@@ -160,7 +160,7 @@ fn dressed(variant: Variant, size: Size) -> ButtonElement {
 }
 
 fn label_text(content: impl IntoReactive<SharedString>, variant: Variant, size: Size) -> Text {
-    let content = label(content, size.text()).number_of_lines(1);
+    let content = label(content, size.text()).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0));
     match variant {
         Variant::Primary => content.font_weight(STRONG),
         Variant::Default | Variant::Soft | Variant::Ghost | Variant::Danger => content.font_weight(FontWeight::MEDIUM),

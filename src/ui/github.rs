@@ -423,6 +423,7 @@ pub fn gh_detail_tabs(
         });
         let indicator = view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(|| theme().foreground));
         tab()
+            .flex_shrink_0()
             .selected(on)
             .on_press(move || on_choose(key))
             .min_h(px(min_h))
@@ -452,7 +453,7 @@ pub fn gh_detail_tabs(
     let strip = tabs()
         .orientation(Some(Axis::Horizontal))
         .accessibility_label("Pull request sections")
-        .w_full()
+        .min_w(relative(1.0))
         .max_w(px(GH_READING))
         .self_center()
         .flex_row()
@@ -460,7 +461,11 @@ pub fn gh_detail_tabs(
         .gap_1()
         .px_5()
         .child(items.into_iter().map(make).collect::<Vec<_>>());
-    view().flex_shrink_0().border_b_1().border_color(|| theme().border.opacity(0.6)).child(strip)
+    view()
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(|| theme().border.opacity(0.6))
+        .child(scroll().horizontal().child(strip))
 }
 
 /// One conversation comment card inside a pull request or issue detail view, holding a rendered

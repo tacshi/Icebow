@@ -20,8 +20,13 @@ use crate::{
 };
 
 pub(super) const DOT_SLOT: f32 = 14.0;
+const STEP_LINE: f32 = 18.0;
 const DRAWER_MAX_H: f32 = 260.0;
 const COPIED: Duration = Duration::from_millis(1500);
+
+fn step_row_height() -> f32 {
+    if tokens::fingers() { 28.0 } else { 20.0 }
+}
 
 const FILE_VERBS: &[&str] =
     &["Read", "Edit", "Write", "Append", "Create", "Update", "View", "Analyzed", "Analyze", "File"];
@@ -242,14 +247,21 @@ pub(super) fn step_key(work_at: usize, entry_at: usize, detail: Option<&StepDeta
     }
 }
 
-fn status_dot(status: impl Fn() -> StepStatus + Copy + 'static) -> impl IntoElement {
-    view().w(px(DOT_SLOT)).items_center().flex_shrink_0().child(dynamic(move || match status() {
-        StepStatus::Running => breathing_dot(Ink::Live).into_element(),
-        StepStatus::Failed => view().size(px(5.0)).rounded_full().bg(|| theme().destructive).into_element(),
-        StepStatus::Done | StepStatus::Unknown => {
-            view().size(px(5.0)).rounded_full().bg(|| theme().border).into_element()
-        }
-    }))
+fn status_dot(status: impl Fn() -> StepStatus + Copy + 'static, line_height: f32) -> impl IntoElement {
+    view()
+        .w(px(DOT_SLOT))
+        .h(px(line_height))
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .test_id("step-status-dot")
+        .child(dynamic(move || match status() {
+            StepStatus::Running => breathing_dot(Ink::Live).into_element(),
+            StepStatus::Failed => view().size(px(5.0)).rounded_full().bg(|| theme().destructive).into_element(),
+            StepStatus::Done | StepStatus::Unknown => {
+                view().size(px(5.0)).rounded_full().bg(|| theme().border).into_element()
+            }
+        }))
 }
 
 pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
@@ -329,7 +341,7 @@ fn file_chip_button(
         .gap_1()
         .px_1()
         .py_0p5()
-        .min_h(px(if tokens::fingers() { 28.0 } else { 20.0 }))
+        .min_h(px(step_row_height()))
         .max_w(relative(1.0))
         .rounded(|| tokens::corner(Corner::Small))
         .transition_all()
@@ -574,11 +586,12 @@ pub(super) fn step_row(
                 .on_press(on_toggle)
                 .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
         });
+        let row_h = step_row_height();
         view()
             .flex_row()
-            .items_center()
+            .items_start()
             .gap_1p5()
-            .child(status_dot(status))
+            .child(status_dot(status, row_h))
             .child(
                 view()
                     .flex_1()
@@ -586,8 +599,14 @@ pub(super) fn step_row(
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap_1()
-                    .child(label(verb, Type::Step).flex_shrink_0().text_color(|| theme().muted_foreground))
+                    .gap_0p5()
+                    .child(
+                        view()
+                            .h(px(row_h))
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(label(verb, Type::Step).text_color(|| theme().muted_foreground)),
+                    )
                     .child(file_chip_button(move || file_parts.get(), on_go))
                     .child(diff_badges(words))
                     .child(failure_badge(detail))
@@ -595,7 +614,13 @@ pub(super) fn step_row(
             )
             .child(when(
                 move || !times().is_empty(),
-                move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                move || {
+                    view()
+                        .h(px(row_h))
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+                },
             ))
     })
     .otherwise(move || {
@@ -614,13 +639,14 @@ pub(super) fn step_row(
                     format!("{text}{where_on}. Show details")
                 }))
             };
+            let row_h = step_row_height();
             nsh_base::button()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
                 .py_0p5()
                 .pr_1p5()
-                .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+                .min_h(px(row_h))
                 .self_start()
                 .max_w(relative(1.0))
                 .rounded(|| tokens::corner(Corner::Small))
@@ -632,7 +658,7 @@ pub(super) fn step_row(
                 .focus_visible(focus_ring)
                 .accessibility_label(spoken)
                 .on_press(on_toggle)
-                .child(status_dot(status))
+                .child(status_dot(status, row_h))
                 .child(computer_chip(detail))
                 .child(label(base, Type::Step).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)).style_with(
                     move |s| {
@@ -659,9 +685,10 @@ pub(super) fn step_row(
         .otherwise(move || {
             view()
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap_1p5()
-                .child(status_dot(status))
+                .py_0p5()
+                .child(status_dot(status, STEP_LINE))
                 .child(computer_chip(detail))
                 .child(
                     view()
@@ -672,6 +699,7 @@ pub(super) fn step_row(
                         .gap_1p5()
                         .child(
                             label(base, Type::Step)
+                                .line_height(px(STEP_LINE))
                                 .flex_shrink(1.0)
                                 .min_w(px(0.0))
                                 .text_color(|| theme().muted_foreground),
@@ -680,7 +708,13 @@ pub(super) fn step_row(
                 )
                 .child(when(
                     move || !times().is_empty(),
-                    move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                    move || {
+                        view()
+                            .h(px(STEP_LINE))
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+                    },
                 ))
         })
     });
@@ -916,5 +950,110 @@ mod tests {
 
         app.press("label:/Inspect host logs on ROCKYPC. Hide details/").unwrap();
         assert_eq!(app.screen().count("text:/File not found/").unwrap(), 0);
+    }
+
+    #[component]
+    fn WrappedVideoStepBench() -> impl IntoElement {
+        let video_detail = stored(StepDetail {
+            id: "vid-1".into(),
+            status: StepStatus::Done,
+            file: Some(StepFile { path: "ScreenRecording_12-11-2026 08-21-09_1.mp4".into(), lines: None }),
+            ..StepDetail::default()
+        });
+        let content = move || {
+            view().w(px(340.0)).p_4().child(step_row(
+                || SharedString::from("Read ScreenRecording_12-11-2026 08-21-09_1.mp4"),
+                move || Some(video_detail.get()),
+                SharedString::default,
+                || false,
+                || {},
+                |_| {},
+            ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn wrapped_video_file_step_aligns_dot_with_first_line_on_ios() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<WrappedVideoStepBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size::new(Points(375.0), Points(812.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:/ScreenRecording_12-11-2026/")?;
+
+        let dot = app.screen().layout("id:step-status-dot")?.ok_or("missing dot")?.bounds;
+        let verb = app.screen().layout("text:/^Read$/")?.ok_or("missing Read verb")?.bounds;
+        let dot_cy = dot.origin.y.0 + dot.size.height.0 / 2.0;
+        let verb_cy = verb.origin.y.0 + verb.size.height.0 / 2.0;
+        assert!(
+            (dot_cy - verb_cy).abs() <= 1.5,
+            "status dot must align vertically with Read on line 1: dot={dot:?}, verb={verb:?}"
+        );
+        Ok(())
+    }
+
+    #[component]
+    fn ExpandableSpacingBench() -> impl IntoElement {
+        let sub_a = stored(StepDetail {
+            id: "sub-a".into(),
+            status: StepStatus::Done,
+            output: Some("brief a".into()),
+            ..StepDetail::default()
+        });
+        let sub_b = stored(StepDetail {
+            id: "sub-b".into(),
+            status: StepStatus::Done,
+            output: Some("brief b".into()),
+            ..StepDetail::default()
+        });
+        let content = move || {
+            view()
+                .w(px(340.0))
+                .p_4()
+                .gap_1()
+                .child(step_row(
+                    || SharedString::from("Subagent \u{00b7} Settings Overflow Auditor"),
+                    move || Some(sub_a.get()),
+                    SharedString::default,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Subagent \u{00b7} App-Wide Overflow Auditor"),
+                    move || Some(sub_b.get()),
+                    SharedString::default,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn consecutive_expandable_steps_have_compact_spacing_on_ios() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<ExpandableSpacingBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size::new(Points(375.0), Points(812.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:/Settings Overflow Auditor/")?;
+
+        let first = app.screen().layout("text:/Settings Overflow Auditor/")?.ok_or("missing first")?.bounds;
+        let second = app.screen().layout("text:/App-Wide Overflow Auditor/")?.ok_or("missing second")?.bounds;
+        let pitch = second.origin.y.0 - first.origin.y.0;
+        assert!(
+            pitch <= 36.0,
+            "consecutive expandable steps should not have a 44pt+ vertical gap: pitch={pitch}, first={first:?}, second={second:?}"
+        );
+        Ok(())
     }
 }

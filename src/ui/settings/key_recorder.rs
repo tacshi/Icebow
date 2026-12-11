@@ -94,9 +94,13 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                 .gap_2()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(view().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Keyboard, 15.0)))
+                .child(
+                    view().flex_shrink_0().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Keyboard, 15.0)),
+                )
                 .child(
                     label("Press any key or controller button\u{2026}", Type::Step)
+                        .flex_1()
+                        .min_w(px(0.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(|| theme().foreground),
                 ),
