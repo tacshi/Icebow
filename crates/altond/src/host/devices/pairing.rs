@@ -241,6 +241,12 @@ impl Pairing {
         self.peer_notify.notify_one();
     }
 
+    /// Drops the host's handle to the closing [`alton_link::Linked`] so its underlying UDP socket
+    /// is released before the supervisor rebinds `host.port`.
+    pub(in crate::host) fn unlinked(&self) {
+        *self.linked.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub(in crate::host) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
         self.relays_changed.clone()
     }

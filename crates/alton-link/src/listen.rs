@@ -73,6 +73,8 @@ const SELF_PROBE_WAIT: Duration = Duration::from_secs(15);
 const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
 const TRUSTED_STREAMS: usize = 128;
+const PORT_REBIND_DELAYS: &[Duration] =
+    &[Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(150), Duration::from_millis(200)];
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct TailscaleAdvert {
@@ -418,6 +420,10 @@ pub struct Listening {
     linked: Linked,
     router: Router,
     presence_stop: tokio::sync::watch::Sender<bool>,
+    bridge_task: Option<tokio::task::JoinHandle<()>>,
+    presence_task: tokio::task::JoinHandle<()>,
+    health_task: tokio::task::JoinHandle<()>,
+    port_changed: bool,
 }
 
 impl Listening {
@@ -425,19 +431,38 @@ impl Listening {
         self.linked.clone()
     }
 
+    /// Whether binding fell back to a different IPv4 UDP port than the one previously saved in
+    /// `host.port`.
+    pub fn port_changed(&self) -> bool {
+        self.port_changed
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        carrier::port_of(&self.linked.endpoint)
+    }
+
     pub async fn close(self) {
-        let _ = self.presence_stop.send(true);
-        self.linked.offers.end();
-        for (_, conn) in self.linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        let Self { linked, router, presence_stop, bridge_task, presence_task, health_task, .. } = self;
+        let _ = presence_stop.send(true);
+        linked.offers.end();
+        for (_, conn) in linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             conn.close(0u32.into(), b"closing");
         }
-        for (_, conn) in self.linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        for (_, conn) in linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             conn.close(0u32.into(), b"closing");
         }
-        if let Some(ep) = self.linked.tailscale_peer_ep.lock().await.take() {
+        if let Some(ep) = linked.tailscale_peer_ep.lock().await.take() {
             ep.close().await;
         }
-        let _ = self.router.shutdown().await;
+        let _ = router.shutdown().await;
+        drop(router);
+        drop(linked);
+        let wait = Duration::from_secs(1);
+        if let Some(task) = bridge_task {
+            let _ = tokio::time::timeout(wait, task).await;
+        }
+        let _ = tokio::time::timeout(wait, health_task).await;
+        let _ = tokio::time::timeout(wait, presence_task).await;
     }
 }
 
@@ -645,6 +670,25 @@ fn should_nudge_network_change(
     prev_fingerprint != next_fingerprint || (matches!(relays, Relays::Public | Relays::Own(_)) && !has_connected_relay)
 }
 
+async fn bind_with_preferred_port(
+    secret: iroh::SecretKey,
+    relays: &Relays,
+    preferred: Option<u16>,
+    retry_delays: &[Duration],
+) -> Result<iroh::Endpoint> {
+    if let Some(port) = preferred {
+        for attempt in 0..=retry_delays.len() {
+            if let Ok(endpoint) = carrier::endpoint(secret.clone(), true, relays, Some(port)).await {
+                return Ok(endpoint);
+            }
+            if let Some(&delay) = retry_delays.get(attempt) {
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+    carrier::endpoint(secret, true, relays, None).await
+}
+
 pub async fn listen(key: &Path, gate: Arc<dyn Gate>, relays: &Relays) -> Result<Listening> {
     listen_with_health_interval(key, gate, relays, NETWORK_HEALTH_INTERVAL).await
 }
@@ -659,14 +703,12 @@ async fn listen_with_health_interval(
     let before = std::fs::read_to_string(&kept).ok().and_then(|port| port.trim().parse::<u16>().ok());
     let secret = carrier::identity(key)?;
     let active_proxy = crate::proxy::proxy();
-    let endpoint = match before {
-        Some(port) => match carrier::endpoint(secret.clone(), true, relays, Some(port)).await {
-            Ok(endpoint) => endpoint,
-            Err(_) => carrier::endpoint(secret.clone(), true, relays, None).await?,
-        },
-        None => carrier::endpoint(secret.clone(), true, relays, None).await?,
-    };
-    if let Some(port) = carrier::port_of(&endpoint) {
+    let endpoint = bind_with_preferred_port(secret.clone(), relays, before, PORT_REBIND_DELAYS).await?;
+    let bound_port = carrier::port_of(&endpoint);
+    let port_changed = before.is_some_and(|old| bound_port.is_some_and(|now| now != old));
+    if let Some(port) = bound_port
+        && before != Some(port)
+    {
         let _ = std::fs::write(&kept, port.to_string());
     }
     let host = HostId(carrier::name_of(endpoint.id()));
@@ -692,7 +734,7 @@ async fn listen_with_health_interval(
     let watch_relays = relays.clone();
     let host_for_presence = linked.host.clone();
     let (presence_stop, mut presence_rx) = tokio::sync::watch::channel(false);
-    if let Some(home_dir) = key.parent() {
+    let bridge_task = if let Some(home_dir) = key.parent() {
         let bridge_linked = linked.clone();
         let bridge_gate = gate.clone();
         spawn_peer_bridge(
@@ -727,10 +769,12 @@ async fn listen_with_health_interval(
                     }
                 }
             },
-        );
-    }
+        )
+    } else {
+        None
+    };
     let (near_tx, mut near_rx) = tokio::sync::watch::channel(carrier::near(&endpoint));
-    tokio::spawn(async move {
+    let presence_task = tokio::spawn(async move {
         let mut announced: Option<crate::nearby::Announced> = None;
         let mut last_near = Vec::new();
         loop {
@@ -765,7 +809,7 @@ async fn listen_with_health_interval(
         }
     });
     let mut health_stop = presence_stop.subscribe();
-    tokio::spawn(async move {
+    let health_task = tokio::spawn(async move {
         let mut addr_watch = watch_endpoint.watch_addr();
         let mut relay_status_watch = watch_endpoint.home_relay_status();
         let mut last_fingerprint =
@@ -835,7 +879,7 @@ async fn listen_with_health_interval(
     let door =
         Door { gate, linked: linked.clone(), untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)) };
     let router = Router::builder(endpoint).accept(ALPN, door).spawn();
-    Ok(Listening { linked, router, presence_stop })
+    Ok(Listening { linked, router, presence_stop, bridge_task, presence_task, health_task, port_changed })
 }
 
 #[cfg(test)]
@@ -1036,6 +1080,47 @@ mod tests {
                 "non-Tailscale mode must not report reach change when Tailscale metadata updates"
             );
             off_listening.close().await;
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listen_retries_briefly_occupied_preferred_port_and_reports_fallback_change() {
+        let dir = std::env::temp_dir().join(format!("alton-listen-port-rebind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let key = dir.join("host.key");
+        let port_file = dir.join("host.port");
+
+        carrier::runtime().block_on(async {
+            // 1. Transiently held preferred port: retry succeeds and reclaims the exact port.
+            let holder = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+            let preferred = holder.local_addr().unwrap().port();
+            std::fs::write(&port_file, preferred.to_string()).unwrap();
+            let releaser = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                drop(holder);
+            });
+
+            let reclaimed = listen(&key, Arc::new(NoopGate), &Relays::Off).await.unwrap();
+            releaser.join().unwrap();
+            assert_eq!(reclaimed.port(), Some(preferred), "must reclaim preferred port after brief hold");
+            assert!(!reclaimed.port_changed(), "reclaiming the same port must not report a port change");
+            reclaimed.close().await;
+
+            // 2. Permanently held preferred port: falls back to an ephemeral port and flags port_changed.
+            let blocker = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+            let occupied = blocker.local_addr().unwrap().port();
+            std::fs::write(&port_file, occupied.to_string()).unwrap();
+            let fallback = listen(&key, Arc::new(NoopGate), &Relays::Off).await.unwrap();
+            let new_port = fallback.port().expect("fallback must bind an IPv4 port");
+            assert_ne!(new_port, occupied, "fallback must bind a new port while preferred is occupied");
+            assert!(fallback.port_changed(), "falling back from saved host.port must report port_changed");
+            assert_eq!(std::fs::read_to_string(&port_file).unwrap().trim(), new_port.to_string());
+            fallback.close().await;
+            drop(blocker);
         });
 
         let _ = std::fs::remove_dir_all(&dir);

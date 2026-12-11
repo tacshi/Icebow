@@ -407,6 +407,7 @@ impl Host {
 
     /// Gracefully terminates managed plugin subprocesses on daemon exit.
     pub(crate) async fn shutdown(&self) {
+        self.pairing.unlinked();
         self.plugins.shutdown().await;
     }
 
@@ -1177,6 +1178,10 @@ impl Host {
 
     pub(crate) fn linked(&self, linked: alton_link::Linked) {
         self.pairing.linked(linked);
+    }
+
+    pub(crate) fn unlinked(&self) {
+        self.pairing.unlinked();
     }
 
     pub(crate) fn poll_tailscale(&self) {

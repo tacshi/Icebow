@@ -251,11 +251,16 @@ fn supervise_link(
                     let wanted = relays_of(fixed_relays.clone(), &host);
                     match serve::listen(host.clone(), terminals.clone(), &wanted).await {
                         Ok(listening) => {
+                            let port_changed = listening.port_changed();
+                            let bound_port = listening.port();
                             current = Some(listening);
                             retry_delay = None;
                             unrelayed_checks = 0;
-                            if std::mem::take(&mut pending_peer_sync) {
+                            if std::mem::take(&mut pending_peer_sync) || port_changed {
                                 host.sync_reach_to_peers();
+                            }
+                            if port_changed && let Some(port) = bound_port {
+                                host_log!("link port changed to {port}; syncing updated reach to peers");
                             }
                             host_log!(
                                 "link listening with {}",
@@ -301,12 +306,21 @@ fn supervise_link(
                             relay_probe.reset();
                             let wanted = relays_of(fixed_relays.clone(), &host);
                             if let Some(previous) = current.take() {
+                                host.unlinked();
                                 previous.close().await;
                             }
                             match serve::listen(host.clone(), terminals.clone(), &wanted).await {
                                 Ok(listening) => {
+                                    let port_changed = listening.port_changed();
+                                    let bound_port = listening.port();
                                     current = Some(listening);
                                     retry_delay = None;
+                                    if port_changed {
+                                        host.sync_reach_to_peers();
+                                        if let Some(port) = bound_port {
+                                            host_log!("link port changed to {port}; syncing updated reach to peers");
+                                        }
+                                    }
                                     host_log!(
                                         "link re-listening with {} after relay loss",
                                         alton_proto::ProxySettings::redact_url(wanted.name())
@@ -347,16 +361,22 @@ fn supervise_link(
                             }
                             pending_peer_sync = true;
                         }
+                        host.unlinked();
                         previous.close().await;
                     }
                     unrelayed_checks = 0;
                     relay_probe.reset();
                     match serve::listen(host.clone(), terminals.clone(), &next).await {
                         Ok(listening) => {
+                            let port_changed = listening.port_changed();
+                            let bound_port = listening.port();
                             current = Some(listening);
                             retry_delay = None;
-                            if std::mem::take(&mut pending_peer_sync) {
+                            if std::mem::take(&mut pending_peer_sync) || port_changed {
                                 host.sync_reach_to_peers();
+                            }
+                            if port_changed && let Some(port) = bound_port {
+                                host_log!("link port changed to {port}; syncing updated reach to peers");
                             }
                             host_log!(
                                 "link re-listening with {} (proxy: {})",
@@ -376,6 +396,7 @@ fn supervise_link(
             }
         }
         if let Some(listening) = current {
+            host.unlinked();
             listening.close().await;
         }
     });
@@ -448,7 +469,15 @@ pub fn start(config: Config) -> Result<Running> {
                 let fixed_relays = config.relays.clone();
                 let initial =
                     match serve::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await {
-                        Ok(listening) => Some(listening),
+                        Ok(listening) => {
+                            if listening.port_changed() {
+                                host.sync_reach_to_peers();
+                                if let Some(port) = listening.port() {
+                                    host_log!("link port changed to {port}; syncing updated reach to peers");
+                                }
+                            }
+                            Some(listening)
+                        }
                         Err(why) => {
                             host_log!("link could not listen: {why:#}");
                             None

@@ -376,6 +376,7 @@ fn switching_reachability_pushes_upcoming_reach_to_connected_device_and_paired_p
 
     let mac_id = alton_link::own_host(&mac_dir).expect("Mac host id");
     let pc_to_mac = alton_link::other(&pc_dir, &mac_id);
+    let initial_port = std::fs::read_to_string(mac_dir.join("host.port")).expect("Mac initial host.port");
 
     // Connect iPhone live to Mac while Mac is in `off` mode.
     let mac_ticket = invite_long(&mac_dir);
@@ -421,6 +422,11 @@ fn switching_reachability_pushes_upcoming_reach_to_connected_device_and_paired_p
 
     // Wait for iPhone to reconnect to Mac's new listener before testing the switch back to `off`.
     common::connected(&phone_updates);
+    assert_eq!(
+        std::fs::read_to_string(mac_dir.join("host.port")).expect("Mac host.port after switch"),
+        initial_port,
+        "switching reachability modes must release the old socket first and keep host.port stable"
+    );
 
     // Switch back to `off`: both iPhone and PC must drop the custom relay from their cached reach.
     assert!(mac_local.ask(Call::Set { key: "relays".into(), value: "off".into() }));
@@ -437,6 +443,11 @@ fn switching_reachability_pushes_upcoming_reach_to_connected_device_and_paired_p
         let reach = alton_link::reach_of(&pc_to_mac);
         (!reach.is_empty() && !reach.iter().any(|entry| entry == custom_relay)).then_some(())
     });
+    assert_eq!(
+        std::fs::read_to_string(mac_dir.join("host.port")).expect("Mac host.port after switch back"),
+        initial_port,
+        "switching back to off must keep host.port stable"
+    );
 
     drop(phone_mac);
     drop(mac_local);
@@ -445,4 +456,50 @@ fn switching_reachability_pushes_upcoming_reach_to_connected_device_and_paired_p
     let _ = std::fs::remove_dir_all(&mac_dir);
     let _ = std::fs::remove_dir_all(&pc_dir);
     let _ = std::fs::remove_dir_all(&phone_dir);
+}
+
+#[test]
+fn startup_port_change_syncs_new_port_to_paired_peer() {
+    let mac_dir = home("port-change-mac");
+    let pc_dir = home("port-change-pc");
+
+    let mac = linked_host(&mac_dir);
+    let pc = linked_host(&pc_dir);
+    pair_two_hosts(&mac_dir, &pc_dir);
+
+    let mac_id = alton_link::own_host(&mac_dir).expect("Mac host id");
+    let pc_to_mac = alton_link::other(&pc_dir, &mac_id);
+    let old_port: u16 = std::fs::read_to_string(mac_dir.join("host.port"))
+        .expect("Mac saved host.port")
+        .trim()
+        .parse()
+        .expect("valid old port");
+
+    // Stop Mac, occupy its saved UDP port so restart must fall back to a new port, then restart Mac.
+    drop(mac);
+    let blocker = common::eventually(|| std::net::UdpSocket::bind(("0.0.0.0", old_port)).ok());
+    let mac = linked_host(&mac_dir);
+
+    let new_port: u16 = std::fs::read_to_string(mac_dir.join("host.port"))
+        .expect("Mac updated host.port")
+        .trim()
+        .parse()
+        .expect("valid new port");
+    assert_ne!(new_port, old_port, "Mac must have bound a different port while old_port was held");
+
+    // Mac must automatically push its new port to PC via `Call::Join` without needing a mode switch.
+    let expected_suffix = format!(":{new_port}");
+    let old_suffix = format!(":{old_port}");
+    common::eventually(|| {
+        let reach = alton_link::reach_of(&pc_to_mac);
+        (reach.iter().any(|entry| entry.ends_with(&expected_suffix))
+            && !reach.iter().any(|entry| entry.ends_with(&old_suffix)))
+        .then_some(())
+    });
+
+    drop(mac);
+    drop(pc);
+    drop(blocker);
+    let _ = std::fs::remove_dir_all(&mac_dir);
+    let _ = std::fs::remove_dir_all(&pc_dir);
 }
