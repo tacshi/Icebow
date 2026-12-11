@@ -164,7 +164,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
             (None, Some(body)) => SharedString::from(body),
             (None, None) => SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words)))),
         };
-        let role_tag = role.as_ref().map(|(handle, _)| SharedString::from(format!("@{handle}")));
+        let role_tag = role.as_ref().map(|(handle, _)| SharedString::from(handle.to_owned()));
         let reply = move || SharedString::from(quote.with(|quote| flat(&quote.reply)));
         let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
         let name = move || {

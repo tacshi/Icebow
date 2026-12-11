@@ -468,7 +468,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     Offer {
                         key,
                         glyph: Icon::At,
-                        title: format!("@{}", role.handle).into(),
+                        title: role.handle.into(),
                         under: format!("{} \u{00b7} {who} \u{00b7} {access}", role.label).into(),
                     }
                 }

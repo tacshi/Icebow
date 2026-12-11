@@ -468,6 +468,18 @@ fn card_action_button(
     bindable(ActionId::CardPrimary, btn)
 }
 
+/// Label shown beside the leading header icon: avoids repeating `@` when `icon` is already
+/// [`Icon::At`].
+fn header_source(icon: Icon, source: SharedString) -> SharedString {
+    if icon == Icon::At
+        && let Some(handle) = source.strip_prefix('@')
+        && !handle.is_empty()
+    {
+        return SharedString::from(handle.to_owned());
+    }
+    source
+}
+
 /// Option A + D: Left-aligned System Event Card for automated Alton wakes, with a semantic accent
 /// stripe, structured header + summary, and a collapsible prompt toggle.
 pub(super) fn automated_card(
@@ -499,6 +511,7 @@ pub(super) fn automated_card(
     }
     let tone = move || notice().tone;
     let source = move || notice().source;
+    let shown_source = move || header_source(notice().icon, source());
     let subject = move || notice().subject;
     let badge = move || notice().badge;
     let summary = move || notice().summary;
@@ -546,7 +559,7 @@ pub(super) fn automated_card(
                         .text_color(|| theme().muted_foreground)
                         .child(icon_of(move || notice().icon, 13.0)),
                 )
-                .child(label(source, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+                .child(label(shown_source, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
                 .child(when(
                     move || subject().is_some(),
                     move || {
@@ -813,6 +826,15 @@ mod tests {
     }
 
     #[test]
+    fn header_source_avoids_duplicating_at_icon() {
+        assert_eq!(header_source(Icon::At, "@reviewer".into()).as_ref(), "reviewer");
+        assert_eq!(header_source(Icon::At, "reviewer".into()).as_ref(), "reviewer");
+        assert_eq!(header_source(Icon::At, "@".into()).as_ref(), "@");
+        assert_eq!(header_source(Icon::Eye, "PR Watch".into()).as_ref(), "PR Watch");
+        assert_eq!(header_source(Icon::Agent, "@reviewer".into()).as_ref(), "@reviewer");
+    }
+
+    #[test]
     fn ignores_normal_user_messages() {
         assert!(parse_automated("Fix the login bug").is_none());
         assert!(parse_automated("(note)\nPlease check this").is_none());
@@ -868,6 +890,8 @@ mod tests {
             config.viewport = nsh_core::Size::new(Points(width), Points(600.0));
             let mut app = Headless::start(config).unwrap();
             app.wait_for("id:open-reviewer").unwrap();
+            assert_eq!(app.screen().count("text:/^reviewer$/").unwrap(), 1);
+            assert_eq!(app.screen().count("text:/@reviewer/").unwrap(), 0);
 
             for (expected_label, expected_selected) in [("Open", false), ("Viewing", true), ("Run", false)] {
                 app.wait_for(expected_label).unwrap();
