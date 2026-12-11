@@ -1,7 +1,7 @@
 //! Shaping ACP tool calls into concise human-readable steps and expandable step details: file
 //! verbs, line-change counts, diff previews, ANSI-stripped capped output, and exit codes.
 
-use alton_proto::{StepDetail, StepFile, StepStatus, StepSubagent};
+use alton_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent};
 use serde_json::Value;
 
 use super::{STEP, line};
@@ -46,6 +46,7 @@ pub(super) struct Call {
     status: StepStatus,
     last_emitted: Option<(String, Option<StepDetail>)>,
     pictured: usize,
+    is_mcp: bool,
     is_proposal: bool,
     proposed: bool,
     /// Its place among the turn's calls, first 0.
@@ -229,6 +230,9 @@ impl Call {
         }
         if let Some(title) = update["title"].as_str() {
             title.clone_into(&mut self.title);
+        }
+        if is_mcp_call(update, &self.name, &self.title) {
+            self.is_mcp = true;
         }
         if update["rawInput"]["Append"] == true || update["rawInput"]["append"] == true {
             self.append = true;
@@ -1095,6 +1099,7 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
     let detail = StepDetail {
         id: call.id.clone(),
         status: call.status,
+        kind: call_kind(call),
         computer: None,
         command,
         cwd: call.cwd.clone(),
@@ -1107,6 +1112,7 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
     let had_detail = call.last_emitted.as_ref().is_some_and(|(_, prev)| prev.is_some());
     if !had_detail
         && !detail.is_expandable()
+        && detail.kind.is_none()
         && detail.file.is_none()
         && detail.subagent.is_none()
         && detail.status == StepStatus::Done
@@ -1114,6 +1120,68 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         return None;
     }
     Some(detail)
+}
+
+fn is_mcp_call(update: &Value, name: &str, title: &str) -> bool {
+    if update["_meta"]["is_mcp_tool_call"] == true || update["_meta"]["jetbrains"]["air"]["mcp"].is_object() {
+        return true;
+    }
+    if matches!(name, "call_mcp_tool" | "read_resource" | "list_resources")
+        || ["mcp__", "mcp.", "mcp/", "mcp_"].iter().any(|prefix| name.starts_with(prefix))
+    {
+        return true;
+    }
+    let trimmed = title.trim();
+    trimmed.starts_with("MCP Tool ") || trimmed.starts_with("mcp__")
+}
+
+fn call_kind(call: &Call) -> Option<StepKind> {
+    if call.subagent || call.subagent_meta.is_some() {
+        return Some(StepKind::Subagent);
+    }
+    if call.kind == "fetch"
+        || matches!(
+            call.name.as_str(),
+            "search_web"
+                | "web_search"
+                | "WebSearch"
+                | "web_fetch"
+                | "WebFetch"
+                | "read_url_content"
+                | "fetch_url"
+                | "open_browser_url"
+                | "browser_subagent"
+        )
+    {
+        return Some(StepKind::Web);
+    }
+    if let Some(verb) = file_verb(&call.name, &call.kind, call.append, call.writes, call.patches) {
+        return Some(match verb {
+            "Search" => StepKind::Search,
+            "Read" => StepKind::Read,
+            _ => StepKind::Edit,
+        });
+    }
+    match call.kind.as_str() {
+        "execute" => return Some(StepKind::Command),
+        "think" => return Some(StepKind::Think),
+        _ => {}
+    }
+    match call.name.as_str() {
+        "run_command" | "Bash" | "bash" | "shell" | "terminal" | "execute_command" | "command_status"
+        | "send_command_input" | "manage_task" => return Some(StepKind::Command),
+        "ToolSearch" => return Some(StepKind::Search),
+        "write_plan" | "update_steps" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "ExitPlanMode"
+        | "EnterPlanMode" => return Some(StepKind::Plan),
+        _ => {}
+    }
+    if call.is_mcp {
+        return Some(StepKind::Tool);
+    }
+    if call.command.is_some() {
+        return Some(StepKind::Command);
+    }
+    None
 }
 
 fn step(call: &Call) -> Option<String> {

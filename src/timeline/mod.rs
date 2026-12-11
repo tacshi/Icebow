@@ -375,6 +375,10 @@ impl Work {
         self.busy.clone().or_else(|| self.going()).or_else(|| self.going_todos())
     }
 
+    pub(crate) fn doing_is_todo(&self) -> bool {
+        self.stands == Stands::Live && self.busy.is_none() && self.going().is_none() && self.going_todos().is_some()
+    }
+
     fn going_todos(&self) -> Option<SharedString> {
         let items = self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Todos(items) => Some(items.as_slice()),
@@ -600,9 +604,21 @@ impl Building {
     }
 
     fn step(&mut self, text: &str, detail: Option<&StepDetail>) {
-        if detail.is_none()
-            && let Some(Entry::Step { text: before, times, detail: None }) = self.work.last_mut()
+        let collapsible = |d: Option<&StepDetail>| {
+            d.is_none_or(|d| {
+                d.id.is_empty()
+                    && d.status == alton_proto::StepStatus::Done
+                    && d.computer.is_none()
+                    && !d.is_expandable()
+                    && d.file.is_none()
+                    && d.subagent.is_none()
+            })
+        };
+        if collapsible(detail)
+            && let Some(Entry::Step { text: before, times, detail: prev }) = self.work.last_mut()
+            && collapsible(prev.as_ref())
             && before == text
+            && prev.as_ref().and_then(|d| d.kind) == detail.and_then(|d| d.kind)
         {
             *times += 1;
             return;
