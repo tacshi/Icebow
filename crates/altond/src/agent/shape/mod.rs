@@ -324,6 +324,7 @@ impl Turn {
                 Some("completed" | "failed" | "cancelled") => None,
                 _ => return None,
             },
+            "async_task_state_update" if self.waits => return self.wait(),
             _ if stepped => None,
             _ => return None,
         };
@@ -386,6 +387,14 @@ impl Turn {
         }
         if let Some(todos) = going_todos(&self.listed) {
             return todos;
+        }
+        let mut subagents: Vec<(usize, String)> =
+            self.calls.values().filter_map(Call::running_async_subagent_label).collect();
+        subagents.sort_by_key(|(order, _)| *order);
+        match subagents.as_slice() {
+            [] => {}
+            [(_, solo)] => return solo.clone(),
+            many => return format!("{} subagents running", many.len()),
         }
         WORKING.to_owned()
     }
@@ -480,26 +489,40 @@ impl Turn {
                 let emitted = call.hear(kind, update, proposed(update).is_some());
                 let is_poll = call.is_subagent_poll();
                 let poll_raw = if is_poll { call.raw_output().to_owned() } else { String::new() };
-                let is_kill = update["name"] == "manage_subagents"
-                    && matches!(update["rawInput"]["Action"].as_str(), Some("kill" | "kill_all"));
+                let close = call.take_subagent_close();
                 let mut extras = Vec::new();
-                if is_poll && !poll_raw.is_empty() {
-                    for entry in subagent::parse_poll_output(&poll_raw) {
-                        for tracked in self.calls.values_mut() {
-                            if let Some(updated) = tracked.update_subagent_live(
-                                Some(entry.id.as_str()),
-                                Some(entry.role.as_str()),
-                                entry.status,
-                                entry.activity.clone(),
-                            ) {
-                                extras.push(updated);
+                if is_poll
+                    && !poll_raw.is_empty()
+                    && let Some(entries) = subagent::parse_poll_output(&poll_raw)
+                {
+                    let mut seen_ids = std::collections::HashSet::new();
+                    for entry in entries {
+                        for (call_id, tracked) in &mut self.calls {
+                            if tracked.matches_subagent(Some(entry.id.as_str()), Some(entry.role.as_str())) {
+                                seen_ids.insert(call_id.clone());
+                                if let Some(updated) = tracked.update_subagent_live(
+                                    Some(entry.id.as_str()),
+                                    Some(entry.role.as_str()),
+                                    entry.status,
+                                    entry.activity.clone(),
+                                ) {
+                                    extras.push(updated);
+                                }
                             }
                         }
                     }
+                    for (call_id, tracked) in &mut self.calls {
+                        if !tracked.is_swarm_worker()
+                            && !seen_ids.contains(call_id)
+                            && let Some(updated) = tracked.finish_async_subagent()
+                        {
+                            extras.push(updated);
+                        }
+                    }
                 }
-                if is_kill {
+                if let Some(close) = close {
                     for tracked in self.calls.values_mut() {
-                        if let Some(updated) = tracked.finish_async_subagent() {
+                        if let Some(updated) = tracked.finish_async_subagent_matching(&close) {
                             extras.push(updated);
                         }
                     }

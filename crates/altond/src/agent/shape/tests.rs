@@ -466,8 +466,14 @@ fn parallel_in_flight_non_execute_calls_and_subagents_show_what_is_running() {
     turn.shown(&agent_call("a3", "Split src/screens/settings/mod.rs"));
     // When one finishes while others are still in flight (even without going quiet first), busy
     // immediately switches to what is still running.
-    assert!(turn.shown(&ended("a3")).contains(&Shown::Busy(Some("2 running \u{00b7} Split src/desk/mod.rs".into()))));
-    assert!(turn.shown(&ended("a1")).contains(&Shown::Busy(Some("Split src/screens/github/mod.rs".into()))));
+    assert!(
+        turn.shown(&ended("a3"))
+            .contains(&Shown::Busy(Some("2 running \u{00b7} Subagent \u{00b7} Split src/desk/mod.rs".into())))
+    );
+    assert!(
+        turn.shown(&ended("a1"))
+            .contains(&Shown::Busy(Some("Subagent \u{00b7} Split src/screens/github/mod.rs".into())))
+    );
     assert!(turn.shown(&ended("a2")).contains(&Shown::Busy(Some(WORKING.into()))));
 }
 
@@ -545,7 +551,7 @@ fn pending_tool_calls_and_antigravity_subagent_purposes_are_specific() {
         "status": "in_progress",
         "rawInput": { "Role": "Desk Splitter", "TypeName": "self", "Prompt": "Split it" }
     });
-    assert_eq!(new_step_texts(&turn.shown(&subagent)), ["Subagent: Desk Splitter"]);
+    assert_eq!(new_step_texts(&turn.shown(&subagent)), ["Subagent \u{00b7} Desk Splitter"]);
 
     let workflow = json!({
         "sessionUpdate": "tool_call",
@@ -556,7 +562,7 @@ fn pending_tool_calls_and_antigravity_subagent_purposes_are_specific() {
         "status": "in_progress",
         "rawInput": { "Description": "Refactor 5 modules" }
     });
-    assert_eq!(new_step_texts(&turn.shown(&workflow)), ["Refactor 5 modules"]);
+    assert_eq!(new_step_texts(&turn.shown(&workflow)), ["Workflow \u{00b7} Refactor 5 modules"]);
 }
 
 #[test]
@@ -1178,7 +1184,8 @@ fn subagent_tool_calls_show_distinct_roles_and_briefs_across_providers() {
         Some("Model: flash \u{00b7} Workspace: branch\n\nSplit src/desk/mod.rs into focused submodules.")
     );
 
-    // Follow-up completion without rawInput keeps the role label intact.
+    // Antigravity invoke_subagent is asynchronous: completion of the spawn RPC keeps the subagent
+    // Running, extracts its conversationId, and does not overwrite the brief with the raw receipt.
     let agy_done = json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": "sub_1",
@@ -1186,11 +1193,15 @@ fn subagent_tool_calls_show_distinct_roles_and_briefs_across_providers() {
         "rawOutput": "Launched subagent conversationId=abc"
     });
     let finished = turn.shown(&agy_done);
-    let Shown::Step { text, detail: Some(detail), update } = &finished[0] else { panic!("completed subagent") };
+    let Shown::Step { text, detail: Some(detail), update } = &finished[0] else { panic!("updated subagent") };
     assert_eq!(text, "Subagent \u{00b7} Split src/desk/mod.rs");
     assert!(update);
-    assert_eq!(detail.status, StepStatus::Done);
-    assert_eq!(detail.output.as_deref(), Some("Launched subagent conversationId=abc"));
+    assert_eq!(detail.status, StepStatus::Running);
+    assert_eq!(detail.subagent.as_ref().and_then(|s| s.agent_id.as_deref()), Some("abc"));
+    assert_eq!(
+        detail.output.as_deref(),
+        Some("Model: flash \u{00b7} Workspace: branch\n\nSplit src/desk/mod.rs into focused submodules.")
+    );
 
     // Deferred rawInput updates an in-progress fallback label immediately.
     let deferred_open = json!({
@@ -1236,6 +1247,18 @@ fn subagent_tool_calls_show_distinct_roles_and_briefs_across_providers() {
         detail.output.as_deref(),
         Some("Model: haiku \u{00b7} Type: Explore\n\nFind every auth middleware entrypoint.")
     );
+    let claude_done = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_3",
+        "status": "completed",
+        "rawOutput": "Found 3 auth middleware entrypoints."
+    });
+    let claude_finished = turn.shown(&claude_done);
+    let Shown::Step { detail: Some(done_detail), update: true, .. } = &claude_finished[0] else {
+        panic!("synchronous claude agent completion")
+    };
+    assert_eq!(done_detail.status, StepStatus::Done);
+    assert_eq!(done_detail.output.as_deref(), Some("Found 3 auth middleware entrypoints."));
 
     // Subagent management, messaging, workflow, swarm, and Codex tools.
     let msg_uuid = json!({
@@ -1353,6 +1376,219 @@ fn async_subagents_stay_running_on_receipt_and_fold_manage_subagents_polls_in_pl
     assert_eq!(done_detail.id, "sub_async_1");
     assert_eq!(done_detail.status, StepStatus::Done);
     assert_eq!(done_detail.subagent.as_ref().and_then(|s| s.activity.as_deref()), None);
+}
+
+#[test]
+fn antigravity_invoke_subagent_stays_running_without_receipt_and_parses_timestamped_receipts() {
+    let mut turn = Turn::default();
+
+    // Production Antigravity ACP often omits rawOutput/content on invoke_subagent completion.
+    let spawn_no_output = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_empty_1",
+        "name": "invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "invoke_subagent",
+        "rawInput": {
+            "TypeName": "research",
+            "Role": "Go Bridge Reviewer",
+            "Prompt": "Review Go bridge."
+        }
+    });
+    let started = turn.shown(&spawn_no_output);
+    let Shown::Step { detail: Some(detail), .. } = &started[0] else { panic!("expected subagent step") };
+    assert_eq!(detail.status, StepStatus::Running);
+
+    let completed_empty = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_empty_1",
+        "status": "completed"
+    });
+    let after_empty = turn.shown(&completed_empty);
+    assert!(
+        !after_empty.iter().any(|s| matches!(
+            s,
+            Shown::Step { detail: Some(d), .. } if d.id == "sub_empty_1" && d.status != StepStatus::Running
+        )),
+        "invoke_subagent completion with empty rawOutput must NOT mark subagent Done: {after_empty:?}"
+    );
+
+    // Timestamp-prefixed Antigravity spawn receipt must still parse conversationId and stay Running.
+    let spawn_ts = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_ts_1",
+        "name": "invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "invoke_subagent",
+        "rawInput": {
+            "TypeName": "research",
+            "Role": "Rust Link Reviewer",
+            "Prompt": "Review alton-link."
+        }
+    });
+    turn.shown(&spawn_ts);
+    let receipt_ts = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_ts_1",
+        "status": "completed",
+        "rawOutput": "Created At: 2026-12-11T21:41:52+08:00\nCompleted At: 2026-12-11T21:42:10+08:00\nCreated the following subagent:\n{\n  \"conversationId\": \"280b5892-93bc-4d99-8b74-71b293696f4c\"\n}\nThe subagent will send you a message when it has completed its task."
+    });
+    let after_ts = turn.shown(&receipt_ts);
+    let Shown::Step { detail: Some(ts_detail), update: true, .. } = &after_ts[0] else {
+        panic!("expected in-place agent_id update: {after_ts:?}")
+    };
+    assert_eq!(ts_detail.status, StepStatus::Running);
+    assert_eq!(
+        ts_detail.subagent.as_ref().and_then(|s| s.agent_id.as_deref()),
+        Some("280b5892-93bc-4d99-8b74-71b293696f4c")
+    );
+
+    // A failed invoke_subagent launch must still mark the step Failed and preserve the error text.
+    let spawn_fail = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "sub_fail_1",
+        "name": "invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "invoke_subagent",
+        "rawInput": { "Role": "Broken Reviewer", "Prompt": "Test." }
+    });
+    turn.shown(&spawn_fail);
+    let failed = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "sub_fail_1",
+        "status": "failed",
+        "rawOutput": "Subagent launch quota exceeded"
+    }));
+    let Shown::Step { detail: Some(fail_detail), update: true, .. } = &failed[0] else {
+        panic!("expected failed update: {failed:?}")
+    };
+    assert_eq!(fail_detail.status, StepStatus::Failed);
+    assert_eq!(fail_detail.output.as_deref(), Some("Subagent launch quota exceeded"));
+}
+
+#[test]
+fn targeted_kill_wait_empty_poll_and_background_agents_update_status_accurately() {
+    let mut turn = Turn::default();
+
+    // Two Antigravity subagents + one swarm worker + one Codex spawn_agent + one Claude background Agent.
+    for (call_id, role, conv_id) in [("ag_1", "Reviewer A", "conv-a"), ("ag_2", "Reviewer B", "conv-b")] {
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "invoke_subagent",
+            "kind": "other", "status": "in_progress", "title": "invoke_subagent",
+            "rawInput": { "Role": role, "Prompt": "Review." }
+        }));
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed",
+            "rawOutput": { "conversationId": conv_id }
+        }));
+    }
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "sw_1", "name": "swarm",
+        "kind": "other", "status": "in_progress", "title": "swarm",
+        "rawInput": { "action": "add", "name": "worker-1", "brief": "Implement fix." }
+    }));
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "sw_1", "status": "completed"
+    }));
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "cx_1", "name": "spawn_agent",
+        "kind": "other", "status": "in_progress", "title": "spawn_agent",
+        "rawInput": { "agent_type": "explorer", "message": "Inspect crates." }
+    }));
+    let cx_receipt = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "cx_1", "status": "completed",
+        "rawOutput": "{\"agent_id\": \"codex-1\"}"
+    }));
+    assert!(cx_receipt.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "cx_1"
+                && d.status == StepStatus::Running
+                && d.subagent.as_ref().and_then(|sub| sub.agent_id.as_deref()) == Some("codex-1")
+    )));
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "cc_bg", "name": "Agent",
+        "kind": "other", "status": "in_progress", "title": "Agent",
+        "rawInput": { "description": "Background audit", "prompt": "Audit.", "run_in_background": true }
+    }));
+    let cc_bg_spawn = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "cc_bg", "status": "completed"
+    }));
+    assert!(!cc_bg_spawn.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), .. } if d.id == "cc_bg" && d.status != StepStatus::Running
+    )));
+
+    // Targeted manage_subagents(kill) only finishes conv-a, leaving conv-b running.
+    let kill_a = turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "kill_1", "name": "manage_subagents",
+        "kind": "other", "status": "completed", "title": "manage_subagents",
+        "rawInput": { "Action": "kill", "ConversationIds": ["conv-a"] }
+    }));
+    assert!(kill_a.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "ag_1" && d.status == StepStatus::Done
+    )));
+    assert!(!kill_a.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), .. } if d.id == "ag_2"
+    )));
+
+    // Codex wait(ids: ["codex-1"]) completes cx_1 when wait finishes.
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "wait_1", "name": "wait",
+        "kind": "other", "status": "in_progress", "title": "wait",
+        "rawInput": { "ids": ["codex-1"] }
+    }));
+    let waited = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "wait_1", "status": "completed"
+    }));
+    assert!(waited.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "cx_1" && d.status == StepStatus::Done
+    )));
+
+    // Claude background Agent finishes on async_task_state_update.
+    let bg_done = turn.shown(&json!({
+        "sessionUpdate": "async_task_state_update",
+        "asyncTaskId": "task-bg-1",
+        "name": "Background audit",
+        "state": "completed"
+    }));
+    assert!(bg_done.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "cc_bg" && d.status == StepStatus::Done
+    )));
+
+    // Empty manage_subagents(list) settles remaining direct subagents (ag_2) without touching swarm worker sw_1.
+    let empty_poll = turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "poll_empty", "name": "manage_subagents",
+        "kind": "other", "status": "completed", "title": "manage_subagents",
+        "rawInput": { "Action": "list" },
+        "rawOutput": "You have 0 active subagent(s): []"
+    }));
+    assert!(empty_poll.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "ag_2" && d.status == StepStatus::Done
+    )));
+    assert!(!empty_poll.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), .. } if d.id == "sw_1"
+    )));
+
+    // swarm(action: "kill", name: "worker-1") completes the swarm worker.
+    let kill_swarm = turn.shown(&json!({
+        "sessionUpdate": "tool_call", "toolCallId": "sw_kill", "name": "swarm",
+        "kind": "other", "status": "completed", "title": "swarm",
+        "rawInput": { "action": "kill", "name": "worker-1" }
+    }));
+    assert!(kill_swarm.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "sw_1" && d.status == StepStatus::Done
+    )));
 }
 
 #[test]
