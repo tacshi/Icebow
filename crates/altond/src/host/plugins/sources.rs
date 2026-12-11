@@ -104,7 +104,7 @@ pub(super) fn extract_source_refs(text: &str, known_prefixes: &BTreeSet<String>)
             }
             continue;
         }
-        if text[i..].starts_with("plugin://") {
+        if bytes[i..].starts_with(b"plugin://") {
             let after = &text[i + "plugin://".len()..];
             let end = after
                 .bytes()
@@ -167,6 +167,19 @@ mod tests {
         assert_eq!(
             extract_source_refs(prompt, &known),
             vec![("linear".into(), "ENG-412".into()), ("sentry".into(), "ISSUE-9".into())]
+        );
+    }
+
+    #[test]
+    fn extract_source_refs_handles_multibyte_utf8_with_role_quotes_and_refs() {
+        let known: BTreeSet<String> = ["linear".to_owned()].into_iter().collect();
+        let role_quote = "Shared from a right-side role:\n\n> From @reviewer:\n> Yes — there are **4 design blockers** and ‘edge cases’.";
+        assert_eq!(extract_source_refs(role_quote, &known), Vec::<(String, String)>::new());
+
+        let mixed = "请检查 — @linear:ENG-412—详情 和 [@linear:ENG-413](plugin://linear/ENG-413) `—@linear:SKIP-1` 🚀";
+        assert_eq!(
+            extract_source_refs(mixed, &known),
+            vec![("linear".into(), "ENG-412".into()), ("linear".into(), "ENG-413".into())]
         );
     }
 }

@@ -390,4 +390,7 @@ fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
     assert!(clean.contains("`![Keep](/Users/victim/example.png)`"));
     assert!(clean.contains("![InFence](/Users/victim/fenced.png)"));
     assert!(clean.contains("\\[badref]: /Users/victim/ref.png"));
+
+    // `<img ...>` without `src` must terminate cleanly rather than looping on `>`.
+    assert_eq!(sanitize_github_markdown("<img alt=\"preview\"> <img alt>"), "[Image] [Image]");
 }

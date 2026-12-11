@@ -139,7 +139,10 @@ fn extract_img_tag_src(tag: &str) -> Option<String> {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] != b'=' {
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
+        if bytes[i] != b'=' {
             while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                 i += 1;
             }

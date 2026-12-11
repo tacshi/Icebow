@@ -71,7 +71,7 @@ pub enum PreviewCommand {
 /// Rejects userinfo (`@`), non-HTTP schemes, control characters, and ports below 1024.
 pub fn parse_loopback_http_url(url: &str) -> Option<(u16, String)> {
     let trimmed = url.trim();
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("http://") {
+    if !trimmed.get(..7).is_some_and(|head| head.eq_ignore_ascii_case("http://")) {
         return None;
     }
     if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -99,7 +99,7 @@ pub fn normalize_loopback_url(url: &str) -> Option<String> {
 fn strip_loopback_host(authority: &str) -> Option<&str> {
     const PREFIXES: &[&str] = &["localhost:", "127.0.0.1:", "[::1]:", "0.0.0.0:"];
     for prefix in PREFIXES {
-        if authority.len() >= prefix.len() && authority[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        if authority.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) {
             return Some(&authority[prefix.len()..]);
         }
     }
@@ -129,6 +129,8 @@ mod tests {
         assert_eq!(parse_loopback_http_url("http://user@localhost:3000/"), None);
         assert_eq!(parse_loopback_http_url("javascript:alert(1)"), None);
         assert_eq!(parse_loopback_http_url("http://localhost:3000/\nfoo"), None);
+        assert_eq!(parse_loopback_http_url("中文链接测试"), None);
+        assert_eq!(parse_loopback_http_url("http://中文.example.com:3000"), None);
     }
 
     #[test]

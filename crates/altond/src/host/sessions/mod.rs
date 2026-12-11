@@ -128,6 +128,34 @@ struct Live {
     compaction_guard: compact::CompactionGuard,
 }
 
+/// Ensures `Live` detachment and stuck-turn recovery still run if a session's spawned agent task
+/// panics or is aborted before reaching normal `agent_exited`.
+struct AgentExitGuard {
+    host: Arc<Sessions>,
+    session: SessionId,
+    id: u64,
+    browser: Option<agent::Browser>,
+    armed: bool,
+}
+
+impl Drop for AgentExitGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let session = self.session.clone();
+        let id = self.id;
+        let browser = self.browser.take();
+        let replaced = host.finish_agent_exit_sync(&session, id, true);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                host.finish_agent_exit_async(session, browser, replaced).await;
+            });
+        }
+    }
+}
+
 #[derive(Default)]
 struct Busy {
     told: Option<String>,
@@ -961,6 +989,13 @@ impl Sessions {
         }
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
+            let mut guard = AgentExitGuard {
+                host: Arc::clone(&host),
+                session: session.clone(),
+                id,
+                browser: browser.clone(),
+                armed: true,
+            };
             let mut start = start;
             let ready = match prepare {
                 Some(branching) => host.prepare_apart(&session, branching, &mut start).await,
@@ -970,6 +1005,7 @@ impl Sessions {
                 host.plugin_before_agent_spawn(&session, &agent_name, &mut start).await;
                 host.attend(&session, id, command, start, asked).await;
             }
+            guard.armed = false;
             host.agent_exited(session, id, browser).await;
         });
         Ok(())
@@ -1031,24 +1067,63 @@ impl Sessions {
     }
 
     async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
-        let (own, replaced) = {
+        let replaced = self.finish_agent_exit_sync(&session, id, false);
+        self.finish_agent_exit_async(session, browser, replaced).await;
+    }
+
+    fn finish_agent_exit_sync(self: &Arc<Self>, session: &SessionId, id: u64, panicked: bool) -> bool {
+        let (own, replaced, had_busy) = {
             let mut pending = self.rewinds();
             let mut live = self.live();
-            let running = live.get(&session).map(|agent| agent.id);
+            let running = live.get(session).map(|agent| agent.id);
             let own = running == Some(id);
-            if own {
-                pending.remove(&session);
-                live.remove(&session);
-            }
-            (own, running.is_some_and(|running| running != id))
+            let had_busy = if own {
+                pending.remove(session);
+                live.remove(session).is_some_and(|removed| removed.busy.shown().is_some())
+            } else {
+                false
+            };
+            (own, running.is_some_and(|running| running != id), had_busy)
         };
         if own {
-            let _ = self.keep_tasks(&session, &[]);
-            self.ci.forget(&session);
-            if let Ok((_, Some(event))) = self.store().release(&session, None) {
+            if had_busy {
+                self.tell(Change::Busy { session: session.clone(), text: None });
+            }
+            let _ = self.keep_tasks(session, &[]);
+            self.ci.forget(session);
+            if let Ok((_, Some(event))) = self.store().release(session, None) {
                 self.tell(Change::Shell(event));
             }
+            // If the session is still Running (or Waiting after a task panic) once its own agent
+            // task exits, settle it out of Running so it never wedges permanently on "Working".
+            let state = self.store().summary(session).ok().flatten().map(|summary| summary.state);
+            let stuck = match state {
+                Some(SessionState::Running) => true,
+                Some(SessionState::Waiting) if panicked => true,
+                _ => false,
+            };
+            if stuck {
+                let why = if panicked {
+                    "The agent task failed unexpectedly. Say more to continue."
+                } else {
+                    "The agent stopped unexpectedly."
+                };
+                if let Ok(ended) = self.asking.end(session, SessionState::Stopped, why)
+                    && matches!(ended, Ended::Now | Ended::Before)
+                {
+                    let _ = self.release(session);
+                }
+            }
         }
+        replaced
+    }
+
+    async fn finish_agent_exit_async(
+        self: &Arc<Self>,
+        session: SessionId,
+        browser: Option<agent::Browser>,
+        replaced: bool,
+    ) {
         // The browsers go with their agent, also when archiving ended the agent, but stay for a
         // newer agent of the session. They go before the worktrees: on Windows, a browser started
         // in one keeps it from being removed.
@@ -1613,7 +1688,8 @@ impl Sessions {
     }
 
     fn steering(&self, session: &SessionId) -> Option<u64> {
-        let turn = self.live().get(session).filter(|live| live.steers).map(|live| live.turn)?;
+        let turn =
+            self.live().get(session).filter(|live| live.steers && !live.asks.is_closed()).map(|live| live.turn)?;
         let state = self.store().summary(session).ok()??.state;
         let going = matches!(state, SessionState::Running);
         going.then_some(turn)

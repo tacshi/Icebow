@@ -634,7 +634,11 @@ fn touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, 
             if arg.starts_with('-') { rhs } else { arg.as_str() }
         } else if arg.starts_with('-') {
             // Check attached path on short flags like `grep -f/etc/passwd`, `grep -rnIf/etc/passwd`, or `-f../outside`.
-            let rest = if !arg.starts_with("--") && arg.len() > 2 { &arg[2..] } else { "" };
+            let rest = arg
+                .strip_prefix('-')
+                .filter(|s| !s.starts_with('-'))
+                .and_then(|s| s.chars().next().map(|c| &s[c.len_utf8()..]))
+                .unwrap_or("");
             if rest.starts_with('~') || rest.starts_with('/') || rest.starts_with('\\') || rest.contains("..") {
                 rest
             } else if let Some(idx) = rest.find(['~', '/', '\\']) {
@@ -1968,5 +1972,11 @@ mod tests {
         assert_eq!(classify(&search_no_path, &roots), Classification::Safe("Search".into()));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn touches_disallowed_path_handles_multibyte_utf8_short_flags_without_panicking() {
+        let cmd = vec!["rg".into(), "-—pattern".into(), "-中".into()];
+        assert!(!touches_disallowed_path_at(&cmd, None, &[]));
     }
 }

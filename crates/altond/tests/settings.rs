@@ -1858,4 +1858,47 @@ mod roles {
         // scripted_agent omits "Set to:" only when both model=="default" and mode=="ask".
         assert!(!third_reply.contains("Set to:"), "{third_reply}");
     }
+
+    #[test]
+    fn quoting_role_reply_with_multibyte_utf8_reaches_main_without_stalling() {
+        let home = home("roles-quote-utf8");
+        let plugin_dir = home.join("plugins").join("demo-src");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("alton-plugin.json"),
+            r#"{"id":"demo-src","name":"Demo Source","version":"0.1.0","alton":">=0.1.0","tier":"subprocess","runtime":{"command":["sh","-c","exit 0"]},"inject":["sources"],"sources":[{"prefix":"demo","label":"Demo"}]}"#,
+        )
+        .unwrap();
+        let _host = role_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        assert!(client.does(Call::Send(Saying { text: "Draft Phase 1 plan".into(), ..Saying::default() })));
+        let parent = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == parent && s.turns == 1 && s.state == SessionState::Done)
+        });
+
+        // Bringing back a @reviewer reply containing multi-byte UTF-8 (e.g. em-dash '—') must not
+        // panic in context-source scanning or leave Main wedged in Running.
+        let quote = alton_proto::Quote::role(
+            "reviewer",
+            "Yes \u{2014} there are **4 design blockers** and \u{2018}edge cases\u{2019}.",
+        );
+        assert!(client.does(Call::Send(Saying {
+            session: Some(parent.clone()),
+            text: String::new(),
+            about: vec![quote],
+            ..Saying::default()
+        })));
+        let done = sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == parent && s.turns == 2 && s.state == SessionState::Done)
+        });
+        let summary = done.iter().find(|s| s.id == parent).unwrap();
+        assert_eq!(summary.turns, 2);
+        assert_eq!(summary.state, SessionState::Done);
+    }
 }
