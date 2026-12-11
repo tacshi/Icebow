@@ -12,8 +12,9 @@ use super::{
 use crate::{
     desk::Desk,
     ui::{
-        Corner, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, group_of, kept_field,
-        kept_words, label, note, pick, row_button, rule, segmented, setting, spaced,
+        Corner, INSTANT, Icon, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
+        group_of, icon_of, ink, kept_words, label, note, pick, pressable, quiet_kept_field, row_button, rule,
+        segmented, setting, spaced,
     },
 };
 
@@ -80,8 +81,119 @@ fn canonical_option_key(option: Option<&AgentOption>, saved: Option<&str>) -> Sh
     SharedString::from(raw.to_owned())
 }
 
+fn context_mode_name(mode: RoleContextMode) -> &'static str {
+    match mode {
+        RoleContextMode::DiffAndGoal => "Diff & goal",
+        RoleContextMode::RepoOnly => "Repo only",
+        RoleContextMode::RecentSummary => "Recent chat",
+    }
+}
+
+fn context_mode_about(mode: RoleContextMode) -> &'static str {
+    match mode {
+        RoleContextMode::DiffAndGoal => {
+            "Sends your goal, current git diff, and untracked files (refreshed on follow-ups)."
+        }
+        RoleContextMode::RepoOnly => "Sends workspace folders and your prompt only \u{2014} no chat history or diff.",
+        RoleContextMode::RecentSummary => "Sends a short recap of recent messages from the main session.",
+    }
+}
+
+fn context_mode_choices() -> Vec<Pick> {
+    vec![
+        Pick {
+            key: RoleContextMode::DiffAndGoal.as_str().into(),
+            name: context_mode_name(RoleContextMode::DiffAndGoal).into(),
+            about: "Session goal, current git diff, and new files.".into(),
+        },
+        Pick {
+            key: RoleContextMode::RecentSummary.as_str().into(),
+            name: context_mode_name(RoleContextMode::RecentSummary).into(),
+            about: "Condensed recap of recent main-session messages.".into(),
+        },
+        Pick {
+            key: RoleContextMode::RepoOnly.as_str().into(),
+            name: context_mode_name(RoleContextMode::RepoOnly).into(),
+            about: "Workspace folders only, for fresh eyes.".into(),
+        },
+    ]
+}
+
+fn access_about(access: RoleAccess) -> &'static str {
+    match access {
+        RoleAccess::ReadOnly => "Blocks file edits, commits, and mutating commands.",
+        RoleAccess::Workspace => "Allows editing files and running commands like a normal session.",
+    }
+}
+
+fn hook_summary_label(event: RoleHookEvent, mode: RoleHookMode) -> Option<&'static str> {
+    match (event, mode) {
+        (_, RoleHookMode::Off) => None,
+        (RoleHookEvent::AfterTurnWithChanges, RoleHookMode::Offer) => Some("Offer after changes"),
+        (RoleHookEvent::AfterTurnWithChanges, RoleHookMode::Auto) => Some("Run after changes"),
+        (RoleHookEvent::OnPlanProposal, RoleHookMode::Offer) => Some("Offer on plan"),
+        (RoleHookEvent::OnPlanProposal, RoleHookMode::Auto) => Some("Run on plan"),
+        (RoleHookEvent::OnCiFail, RoleHookMode::Offer) => Some("Offer on CI fail"),
+        (RoleHookEvent::OnCiFail, RoleHookMode::Auto) => Some("Run on CI fail"),
+    }
+}
+
+fn role_summary(role: &RoleOffer, agents: &[(AgentOffer, Vec<SharedString>)], total_hosts: usize) -> SharedString {
+    let matched = matched_agent_offer(agents, role.agent.as_deref());
+    let agent = match role.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        None => "Auto".to_owned(),
+        Some(choice) => match matched {
+            Some((offer, where_at)) if total_hosts <= 1 || where_at.len() >= total_hosts => offer.name.clone(),
+            Some((offer, _)) => format!("{} (Auto elsewhere)", offer.name),
+            None => {
+                let name = if role.agent_name.is_empty() { choice } else { role.agent_name.as_str() };
+                format!("{name} (Auto fallback)")
+            }
+        },
+    };
+    let mut parts = vec![agent];
+    if role.agent.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+        let options = matched.map(|(offer, _)| offer.options.as_slice()).unwrap_or(&[]);
+        let model = OptionKind::Model.display_name(options, role.model.as_deref());
+        if !model.is_empty() {
+            parts.push(model);
+        }
+        let effort = OptionKind::Effort.display_name(options, role.effort.as_deref());
+        if !effort.is_empty() {
+            parts.push(effort);
+        }
+    }
+    let access = if role.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
+    parts.push(access.to_owned());
+    let spec = role.to_spec();
+    for event in [RoleHookEvent::AfterTurnWithChanges, RoleHookEvent::OnPlanProposal, RoleHookEvent::OnCiFail] {
+        if let Some(tag) = hook_summary_label(event, spec.hook_mode(event)) {
+            parts.push(tag.to_owned());
+        }
+    }
+    SharedString::from(parts.join(" \u{00b7} "))
+}
+
+fn advanced_summary(role: &RoleOffer) -> SharedString {
+    let access = if role.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
+    SharedString::from(format!("{access} \u{00b7} {}", context_mode_name(role.context_mode)))
+}
+
+fn prompt_mentions_read_only(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    ["read-only", "read only", "never attempt to edit", "never edit"].iter().any(|needle| lower.contains(needle))
+}
+
+fn section_heading(title: &'static str, about: Option<&'static str>) -> View {
+    view()
+        .pt_1()
+        .gap_0p5()
+        .child(label(title, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+        .child(about.map(note))
+}
+
 /// Settings → Roles: unified `@role` sidecars synced across paired computers, with their
-/// preferred provider, access, context, hooks, and templates to add or restore.
+/// preferred provider, auto-triggers, instructions, and advanced defaults.
 pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
     sync::look_all_settings(desk);
     let roles = move || sync::synced_roles(desk);
@@ -90,9 +202,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
     let new_label = signal(String::new());
     let new_error = signal(Option::<String>::None);
 
-    let intro = "Type @handle (such as @reviewer, @brainstormer, or @debugger) to run a read-only sidecar in the \
+    let intro = "Type @handle (such as @reviewer, @brainstormer, or @debugger) to run a sidecar in the \
                  Right Stage without switching your main session\u{2019}s provider. Roles sync across your paired \
-                 computers and can be edited or deleted freely.";
+                 computers.";
 
     let role_card = move |role: ReadSignal<RoleOffer>, _| {
         let handle = role.with_untracked(|r| r.handle.clone());
@@ -118,45 +230,22 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
         let title = move || role.with(|r| SharedString::from(format!("@{} \u{00b7} {}", r.handle, r.label)));
         let summary = move || {
             let (agents, total_hosts) = sync::synced_agents(desk);
-            role.with(|r| {
-                let matched = matched_agent_offer(&agents, r.agent.as_deref());
-                let agent = match r.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-                    None => "Auto".to_owned(),
-                    Some(choice) => match matched {
-                        Some((offer, where_at)) if total_hosts <= 1 || where_at.len() >= total_hosts => {
-                            offer.name.clone()
-                        }
-                        Some((offer, _)) => format!("{} (Auto elsewhere)", offer.name),
-                        None => {
-                            let name = if r.agent_name.is_empty() { choice } else { r.agent_name.as_str() };
-                            format!("{name} (Auto fallback)")
-                        }
-                    },
-                };
-                let mut parts = vec![agent];
-                if r.agent.as_deref().is_some_and(|a| !a.trim().is_empty()) {
-                    let options = matched.map(|(offer, _)| offer.options.as_slice()).unwrap_or(&[]);
-                    let model = OptionKind::Model.display_name(options, r.model.as_deref());
-                    if !model.is_empty() {
-                        parts.push(model);
-                    }
-                    let effort = OptionKind::Effort.display_name(options, r.effort.as_deref());
-                    if !effort.is_empty() {
-                        parts.push(effort);
-                    }
-                }
-                let access = if r.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
-                parts.push(access.to_owned());
-                SharedString::from(parts.join(" \u{00b7} "))
-            })
+            role.with(|r| role_summary(r, &agents, total_hosts))
         };
-        let header = crate::ui::pressable()
+        let header = pressable()
             .w_full()
             .flex_row()
             .items_center()
             .justify_between()
             .gap_3()
             .py_2()
+            .px_2()
+            .mx(px(-8.0))
+            .rounded(|| corner(Corner::Medium))
+            .transition_all()
+            .duration(INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
             .test_id(&format!("settings-role-{handle}"))
             .on_press(toggle_open)
             .child(
@@ -175,6 +264,8 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
             );
 
         let editor = when(is_open, move || {
+            let advanced_open = signal(false);
+
             let provider_choices = move || {
                 let mut choices = vec![Pick {
                     key: SharedString::default(),
@@ -286,7 +377,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                             save_role_with(desk, role, |s| s.model = next);
                         },
                     );
-                    setting("Model", "Leave on Default to follow this provider\u{2019}s default model.", control, false)
+                    setting("Model", "", control, false)
                 },
             );
 
@@ -321,12 +412,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                             save_role_with(desk, role, |s| s.effort = next);
                         },
                     );
-                    setting(
-                        "Effort",
-                        "Reasoning effort for this role. Leave on Default to follow the provider.",
-                        control,
-                        false,
-                    )
+                    setting("Effort", "", control, false)
                 },
             );
 
@@ -342,34 +428,6 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                     })
                 },
                 || note("Model and effort choices appear here once Alton has heard from this provider."),
-            );
-
-            let access_control = segmented(
-                "Role access",
-                SegmentedStyle::Standard,
-                vec![("read_only", None, "Read-only"), ("workspace", None, "Workspace")],
-                move || role.with(|r| r.access.as_str()),
-                move |choice| {
-                    if let Some(access) = RoleAccess::parse(choice) {
-                        save_role_with(desk, role, |s| s.access = access);
-                    }
-                },
-            );
-
-            let context_control = segmented(
-                "Role context",
-                SegmentedStyle::Standard,
-                vec![
-                    ("diff_and_goal", None, "Diff & goal"),
-                    ("repo_only", None, "Repo only"),
-                    ("recent_summary", None, "Recent chat"),
-                ],
-                move || role.with(|r| r.context_mode.as_str()),
-                move |choice| {
-                    if let Some(mode) = RoleContextMode::parse(choice) {
-                        save_role_with(desk, role, |s| s.context_mode = mode);
-                    }
-                },
             );
 
             let hook_control = move |event: RoleHookEvent, name: &'static str| {
@@ -421,12 +479,7 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                             }
                         },
                     );
-                    setting(
-                        "Minimum diff",
-                        "Skip tiny edits so the role only triggers on meaningful changes.",
-                        control,
-                        crate::ui::compact(),
-                    )
+                    setting("Minimum diff", "Skip small edits.", control, crate::ui::compact())
                 },
             );
 
@@ -438,12 +491,135 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
                 move |text| save_role_with(desk, role, |s| s.system_prompt = text),
             );
 
-            let default_ask = kept_field(
-                "Default prompt",
-                move || role.with(|r| SharedString::from(r.default_ask.clone())),
-                "Used when you send a bare @role",
-                false,
-                move |text| save_role_with(desk, role, |s| s.default_ask = text),
+            let access_drift_note = when(
+                move || role.with(|r| r.access == RoleAccess::Workspace && prompt_mentions_read_only(&r.system_prompt)),
+                || {
+                    view()
+                        .px_3()
+                        .py_2()
+                        .rounded(|| corner(Corner::Medium))
+                        .bg(|| ink(Ink::AttentionWash))
+                        .child(
+                            label(
+                                "Permissions are set to Workspace, but these instructions still tell the role to stay read-only.",
+                                Type::Meta,
+                            )
+                            .text_pretty()
+                            .text_color(|| theme().foreground),
+                        )
+                },
+            );
+
+            let advanced_chevron = move || if advanced_open.get() { Icon::ChevronDown } else { Icon::ChevronRight };
+            let advanced_toggle = pressable()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .py_2()
+                .px_2()
+                .mx(px(-8.0))
+                .rounded(|| corner(Corner::Medium))
+                .transition_all()
+                .duration(INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+                .test_id(&format!("settings-role-advanced-{}", handle_key.get()))
+                .accessibility_label(move || {
+                    let state = if advanced_open.get() { "Hide" } else { "Show" };
+                    Some(SharedString::from(format!(
+                        "Advanced. {state} starting context, permissions, and default prompt"
+                    )))
+                })
+                .on_press(move || advanced_open.update(|open| *open = !*open))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon_of(advanced_chevron, 14.0)),
+                        )
+                        .child(label("Advanced", Type::Step).font_weight(FontWeight::MEDIUM)),
+                )
+                .child(when(
+                    move || !advanced_open.get(),
+                    move || {
+                        label(move || role.with(advanced_summary), Type::Micro)
+                            .number_of_lines(1)
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ));
+
+            let advanced_body = when(
+                move || advanced_open.get(),
+                move || {
+                    let narrow = crate::ui::compact();
+                    let context_control = pick(
+                        PickStyle::Standard,
+                        || "Starting context".into(),
+                        context_mode_choices,
+                        move || role.with(|r| SharedString::from(r.context_mode.as_str())),
+                        || false,
+                        move |value: &SharedString| {
+                            if let Some(mode) = RoleContextMode::parse(value) {
+                                save_role_with(desk, role, |s| s.context_mode = mode);
+                            }
+                        },
+                    );
+                    let access_control = segmented(
+                        "Role permissions",
+                        SegmentedStyle::Standard,
+                        vec![("read_only", None, "Read-only"), ("workspace", None, "Workspace")],
+                        move || role.with(|r| r.access.as_str()),
+                        move |choice| {
+                            if let Some(access) = RoleAccess::parse(choice) {
+                                save_role_with(desk, role, |s| s.access = access);
+                            }
+                        },
+                    );
+                    let default_ask = quiet_kept_field(
+                        "Default prompt",
+                        move || role.with(|r| SharedString::from(r.default_ask.clone())),
+                        "Optional prompt when sent with no extra message",
+                        false,
+                        move |text| save_role_with(desk, role, |s| s.default_ask = text),
+                    );
+                    let bare_hint =
+                        SharedString::from(format!("Sent when you type @{} with no extra message.", handle_key.get()));
+
+                    view()
+                        .gap_1()
+                        .pt_1()
+                        .child(setting(
+                            "Starting context",
+                            move || role.with(|r| SharedString::from(context_mode_about(r.context_mode))),
+                            context_control,
+                            false,
+                        ))
+                        .child(setting(
+                            "Permissions",
+                            move || role.with(|r| SharedString::from(access_about(r.access))),
+                            access_control,
+                            narrow,
+                        ))
+                        .child(
+                            view()
+                                .py_2()
+                                .gap_1p5()
+                                .child(
+                                    view()
+                                        .gap_0p5()
+                                        .child(label("Default prompt", Type::Body).font_weight(FontWeight::MEDIUM))
+                                        .child(note(bare_hint)),
+                                )
+                                .child(default_ask),
+                        )
+                },
             );
 
             let delete_btn = row_button("Delete role", true).on_press(move || {
@@ -454,46 +630,56 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
 
             let narrow = crate::ui::compact();
             view()
-                .gap_3()
+                .gap_2()
                 .pt_2()
                 .pb_3()
-                .child(setting(
-                    "Provider",
-                    "Auto picks another installed agent for a second opinion. Falls back to Auto if a pinned provider isn\u{2019}t installed on a computer.",
-                    provider_control,
-                    false,
-                ))
-                .child(model_row)
-                .child(effort_row)
-                .child(unprobed_note)
-                .child(setting("Access", "Read-only blocks file edits and mutating commands.", access_control, narrow))
-                .child(setting("Context", "What Alton packs automatically when invoking this role.", context_control, narrow))
-                .child(setting(
-                    "After changes",
-                    "When a turn of the session changes files: offer a one-tap run, or run it at once.",
-                    after_changes,
-                    narrow,
-                ))
-                .child(min_diff)
-                .child(setting(
-                    "On a plan",
-                    "When the session's agent puts forward a plan, before you approve it.",
-                    on_plan,
-                    narrow,
-                ))
-                .child(setting(
-                    "On CI fail",
-                    "When PR Watch sees a check fail on the session's pull request.",
-                    on_ci_fail,
-                    narrow,
+                .child(section_heading("Agent", None))
+                .child(
+                    view()
+                        .child(setting(
+                            "Provider",
+                            "Auto picks another installed agent for a second opinion.",
+                            provider_control,
+                            false,
+                        ))
+                        .child(model_row)
+                        .child(effort_row)
+                        .child(unprobed_note),
+                )
+                .child(rule())
+                .child(section_heading(
+                    "Auto-triggers",
+                    Some("Offer shows a one-tap button; Run starts this role automatically."),
                 ))
                 .child(
-                    view().gap_1p5().child(label("Default prompt", Type::Meta).font_weight(STRONG)).child(default_ask),
+                    view()
+                        .child(setting(
+                            "After changes",
+                            "When a main session turn modifies files.",
+                            after_changes,
+                            narrow,
+                        ))
+                        .child(min_diff)
+                        .child(setting("On a plan", "When the main agent proposes a plan.", on_plan, narrow))
+                        .child(setting("On CI fail", "When PR Watch sees a failing check.", on_ci_fail, narrow)),
                 )
+                .child(rule())
                 .child(
-                    view().gap_1p5().child(label("System prompt", Type::Meta).font_weight(STRONG)).child(prompt_field),
+                    view()
+                        .pt_1()
+                        .gap_2()
+                        .child(
+                            view()
+                                .gap_0p5()
+                                .child(label("Instructions", Type::Body).font_weight(FontWeight::MEDIUM))
+                                .child(note("Guides how this role inspects and responds.")),
+                        )
+                        .child(prompt_field)
+                        .child(access_drift_note),
                 )
-                .child(view().flex_row().justify_end().child(delete_btn))
+                .child(rule())
+                .child(view().child(advanced_toggle).child(advanced_body))
+                .child(view().pt_1().flex_row().justify_end().child(delete_btn))
         });
 
         view().child(header).child(editor).child(rule())
@@ -600,9 +786,15 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{AgentOption, OptionChoice};
+    use alton_proto::{
+        AgentOffer, AgentOption, OptionChoice, RoleAccess, RoleContextMode, RoleHook, RoleHookEvent, RoleHookMode,
+        RoleOffer,
+    };
 
-    use super::{canonical_option_key, role_option_choices};
+    use super::{
+        advanced_summary, canonical_option_key, context_mode_about, context_mode_choices, prompt_mentions_read_only,
+        role_option_choices, role_summary,
+    };
 
     fn sample_effort_option() -> AgentOption {
         AgentOption {
@@ -635,5 +827,73 @@ mod tests {
         assert_eq!(with_synced.len(), 5);
         assert_eq!(with_synced[4].key.as_str(), "xhigh");
         assert_eq!(canonical_option_key(Some(&opt), Some("xhigh")).as_str(), "xhigh");
+    }
+
+    #[test]
+    fn role_summary_includes_active_triggers_only_when_configured() {
+        let agents = vec![(
+            AgentOffer {
+                id: "quill-acp".into(),
+                name: "Quill".into(),
+                options: vec![sample_effort_option()],
+                ..AgentOffer::default()
+            },
+            vec!["Mac".into()],
+        )];
+
+        let bare = RoleOffer {
+            handle: "brainstormer".into(),
+            label: "Brainstormer".into(),
+            access: RoleAccess::ReadOnly,
+            ..RoleOffer::default()
+        };
+        assert_eq!(role_summary(&bare, &agents, 1).as_str(), "Auto \u{00b7} Read-only");
+
+        let hooked = RoleOffer {
+            handle: "reviewer".into(),
+            label: "Reviewer".into(),
+            agent: Some("quill-acp".into()),
+            effort: Some("high".into()),
+            access: RoleAccess::Workspace,
+            hooks: vec![
+                RoleHook { event: RoleHookEvent::OnPlanProposal, mode: RoleHookMode::Offer, min_changed_lines: 0 },
+                RoleHook {
+                    event: RoleHookEvent::AfterTurnWithChanges,
+                    mode: RoleHookMode::Auto,
+                    min_changed_lines: 10,
+                },
+            ],
+            ..RoleOffer::default()
+        };
+        assert_eq!(
+            role_summary(&hooked, &agents, 1).as_str(),
+            "Quill \u{00b7} High \u{00b7} Workspace \u{00b7} Run after changes \u{00b7} Offer on plan"
+        );
+    }
+
+    #[test]
+    fn advanced_summary_and_context_choices_cover_all_modes() {
+        let choices = context_mode_choices();
+        assert_eq!(choices.len(), 3);
+        assert!(choices.iter().all(|c| !c.name.is_empty() && !c.about.is_empty()));
+
+        for mode in [RoleContextMode::DiffAndGoal, RoleContextMode::RepoOnly, RoleContextMode::RecentSummary] {
+            assert!(!context_mode_about(mode).is_empty());
+        }
+
+        let role = RoleOffer {
+            access: RoleAccess::Workspace,
+            context_mode: RoleContextMode::RecentSummary,
+            ..RoleOffer::default()
+        };
+        assert_eq!(advanced_summary(&role).as_str(), "Workspace \u{00b7} Recent chat");
+    }
+
+    #[test]
+    fn prompt_mentions_read_only_catches_workspace_instruction_drift() {
+        assert!(prompt_mentions_read_only("Stay read-only: never attempt to edit files or commit."));
+        assert!(prompt_mentions_read_only("Inspect files in read only mode."));
+        assert!(prompt_mentions_read_only("Never edit production files directly."));
+        assert!(!prompt_mentions_read_only("Review changes and apply small formatting fixes when helpful."));
     }
 }
