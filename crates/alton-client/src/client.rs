@@ -1046,6 +1046,11 @@ impl Keeper {
                 {
                     emit(&self.hear, Update::Plugins(plugins));
                 }
+                if let Some(preview) = value.get("preview")
+                    && let Ok(preview) = serde_json::from_value(preview.clone())
+                {
+                    emit(&self.hear, Update::PluginUpdatePreview(Box::new(preview)));
+                }
                 if let Some(source_items) = value.get("source_items")
                     && let (Some(prefix), Some(query), Ok(items)) = (
                         value["prefix"].as_str(),

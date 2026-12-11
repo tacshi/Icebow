@@ -8,7 +8,7 @@ use std::{path::Path, sync::OnceLock};
 use alton_proto::BuiltInPlugin;
 use anyhow::{Context, Result, bail};
 
-use super::manifest::{MANIFEST_FILE, PluginManifest};
+use super::manifest::{MANIFEST_FILE, PluginManifest, hash_files};
 
 struct BundledPlugin {
     id: &'static str,
@@ -114,6 +114,11 @@ pub(crate) fn catalog() -> Vec<BuiltInPlugin> {
         .clone()
 }
 
+/// Returns all bundled built-in plugin identifiers.
+pub(crate) fn all_ids() -> impl Iterator<Item = &'static str> {
+    BUNDLED_PLUGINS.iter().map(|b| b.id)
+}
+
 /// Returns the essential built-in plugin identifiers seeded once on a fresh host.
 pub(crate) fn seeded_ids() -> impl Iterator<Item = &'static str> {
     BUNDLED_PLUGINS.iter().filter(|b| b.seeded).map(|b| b.id)
@@ -123,6 +128,21 @@ pub(crate) fn seeded_ids() -> impl Iterator<Item = &'static str> {
 pub(crate) fn is_built_in(id: &str) -> bool {
     let trimmed = id.trim();
     BUNDLED_PLUGINS.iter().any(|b| b.id == trimmed)
+}
+
+/// Returns the deterministic SHA-256 content hash of bundled built-in plugin `id`.
+pub(crate) fn content_hash(id: &str) -> Option<String> {
+    let bundle = BUNDLED_PLUGINS.iter().find(|b| b.id == id.trim())?;
+    let files: Vec<(&str, &[u8])> = bundle.files.iter().map(|(rel, text)| (*rel, text.as_bytes())).collect();
+    Some(hash_files(&files))
+}
+
+/// Returns the manifest version of bundled built-in plugin `id`.
+pub(crate) fn version(id: &str) -> Option<String> {
+    let bundle = BUNDLED_PLUGINS.iter().find(|b| b.id == id.trim())?;
+    let (_, raw) = bundle.files.iter().find(|(rel, _)| *rel == MANIFEST_FILE)?;
+    let manifest: PluginManifest = serde_json::from_str(raw).ok()?;
+    Some(manifest.version)
 }
 
 /// Writes the embedded files for built-in plugin `id` into `staging_dir`.

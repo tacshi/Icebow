@@ -593,6 +593,15 @@ pub enum Call {
     RemovePlugin { plugin: String },
     #[serde(rename = "plugins.reload")]
     ReloadPlugin { plugin: String },
+    #[serde(rename = "plugins.checkUpdates")]
+    CheckPluginUpdates {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plugin: Option<String>,
+    },
+    #[serde(rename = "plugins.previewUpdate")]
+    PreviewPluginUpdate { plugin: String },
+    #[serde(rename = "plugins.applyUpdate")]
+    ApplyPluginUpdate { plugin: String, expected_hash: String },
     #[serde(rename = "plugins.enable")]
     SetPluginEnabled { plugin: String, enabled: bool },
     #[serde(rename = "plugins.call")]

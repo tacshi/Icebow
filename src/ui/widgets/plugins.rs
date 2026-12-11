@@ -91,9 +91,11 @@ pub(crate) fn plugin_scorecard_strip(
         .child(breaker)
 }
 
-/// Folder path bar for installing a local plugin package on the host's own screen.
+/// Path/URL bar for installing a plugin from a local folder, `github:owner/repo[:subdir]`, or
+/// `https://.../release.json`.
 pub(crate) fn plugin_install_bar(
     path: Signal<String>,
+    placeholder: &'static str,
     on_submit: impl Fn() + Copy + 'static,
     on_browse: Option<Box<dyn Fn()>>,
 ) -> View {
@@ -103,10 +105,10 @@ pub(crate) fn plugin_install_bar(
         .on_submit(move |_: &str| on_submit())
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
-        .placeholder("/path/to/plugin-folder (containing alton-plugin.json)")
+        .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label("Plugin folder path")
+        .label("Plugin folder path or remote URL")
         .flex_1()
         .min_w(px(160.0))
         .h(px(tokens::control()))
@@ -126,6 +128,23 @@ pub(crate) fn plugin_install_bar(
             .disabled(move || path.with(|s| s.trim().is_empty()))
             .on_press(on_submit),
     )
+}
+
+/// Reusable quiet surface box for inline plugin update status and permission review inside a
+/// plugin row's details section (no nested heavy border).
+pub(crate) fn plugin_update_box(test_id: &str) -> View {
+    view().gap_2().px_3().py_2p5().rounded(|| tokens::corner(Corner::Medium)).bg(|| theme().muted).test_id(test_id)
+}
+
+/// Reusable card container for plugin source installation forms (`Settings → Plugins`).
+pub(crate) fn plugin_source_card() -> View {
+    view()
+        .gap_2()
+        .p_3()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border.opacity(0.6))
+        .bg(|| theme().card)
 }
 
 #[cfg(test)]

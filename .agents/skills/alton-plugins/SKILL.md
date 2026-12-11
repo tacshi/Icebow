@@ -24,6 +24,7 @@ Alton plugins install once on the host daemon (`altond` under `<ALTON_HOME>/plug
   "name": "My Plugin",
   "version": "0.1.0",
   "description": "One-sentence description shown in Settings -> Plugins.",
+  "update": { "github": "owner/repo", "subdir": "plugins/my-plugin" },
   "tier": "subprocess",
   "runtime": {
     "command": ["node", "server.mjs"],

@@ -663,6 +663,7 @@ pub(crate) struct Host {
     canvases: Signal<Vec<Canvas>>,
     canvas_arrived: Signal<Option<CanvasArrival>>,
     plugin_answers: Signal<Vec<PluginAnswerEntry>>,
+    plugin_update_preview: Signal<Option<alton_proto::PluginUpdatePreview>>,
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
@@ -694,6 +695,7 @@ impl Host {
                 canvases: signal(Vec::new()),
                 canvas_arrived: signal(None),
                 plugin_answers: signal(Vec::new()),
+                plugin_update_preview: signal(None),
                 preview_commands: signal(Vec::new()),
                 source_items: signal(None),
                 source_query_seq: signal(0),
@@ -1624,6 +1626,14 @@ impl Host {
             .map(|(_, _, list)| list)
             .unwrap_or_default();
         Some(items)
+    }
+
+    pub(crate) fn plugin_update_preview(&self) -> Option<alton_proto::PluginUpdatePreview> {
+        self.plugin_update_preview.get()
+    }
+
+    pub(crate) fn clear_plugin_update_preview(&self) {
+        self.plugin_update_preview.set(None);
     }
 
     pub(crate) fn preview_commands(&self) -> Vec<IncomingPreviewCommand> {

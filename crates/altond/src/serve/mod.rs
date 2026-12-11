@@ -619,6 +619,9 @@ impl Connection {
                 | Call::AddMcpPlugin { .. }
                 | Call::RemovePlugin { .. }
                 | Call::ReloadPlugin { .. }
+                | Call::CheckPluginUpdates { .. }
+                | Call::PreviewPluginUpdate { .. }
+                | Call::ApplyPluginUpdate { .. }
                 | Call::SetPluginEnabled { .. }
                 | Call::SetPluginConfig { .. }
                 | Call::QueryPluginSource { .. }
