@@ -324,3 +324,125 @@ fn paired_computer_remains_reachable_over_reverse_peer_link_when_inbound_reach_i
     let _ = std::fs::remove_dir_all(&pc_dir);
     let _ = std::fs::remove_dir_all(&phone_dir);
 }
+
+fn switchable_host(dir: &Path) -> Running {
+    // Seed relays = "off" before starting with `relays: None` so the host never touches public
+    // relays at startup, yet honors live `Call::Set { key: "relays", .. }` switches.
+    let seed = altond::start(Config {
+        home: dir.to_path_buf(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    {
+        let (own, updates) = common::device(dir);
+        common::connected(&updates);
+        assert!(own.ask(Call::Set { key: "relays".into(), value: "off".into() }));
+        until(&updates, |u| match u {
+            Update::Settings(s) if s.relays == "off" => Some(()),
+            _ => None,
+        });
+    }
+    drop(seed);
+
+    altond::start(Config {
+        home: dir.to_path_buf(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: true,
+        relays: None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn switching_reachability_pushes_upcoming_reach_to_connected_device_and_paired_peer() {
+    let mac_dir = home("reach-switch-mac");
+    let pc_dir = home("reach-switch-pc");
+    let phone_dir = home("reach-switch-iphone");
+    std::fs::create_dir_all(&phone_dir).unwrap();
+
+    let mac = switchable_host(&mac_dir);
+    let pc = linked_host(&pc_dir);
+    pair_two_hosts(&mac_dir, &pc_dir);
+
+    let mac_id = alton_link::own_host(&mac_dir).expect("Mac host id");
+    let pc_to_mac = alton_link::other(&pc_dir, &mac_id);
+
+    // Connect iPhone live to Mac while Mac is in `off` mode.
+    let mac_ticket = invite_long(&mac_dir);
+    let (phone_mac, phone_updates) = {
+        let (tx, rx) = channel();
+        let client = Client::connect(
+            Host::Linked { home: phone_dir.clone(), code: Some(mac_ticket), name: "iPhone".into() },
+            move |u| {
+                let _ = tx.send(u);
+            },
+        );
+        (client, rx)
+    };
+    common::connected(&phone_updates);
+
+    let custom_relay = "https://00112233445566778899aabbccddeeff@relay.example.invalid";
+    let (mac_local, mac_local_updates) = common::device(&mac_dir);
+    common::connected(&mac_local_updates);
+
+    // Drain prior connection updates so we can observe the reconnect to Mac's new listener.
+    while phone_updates.try_recv().is_ok() {}
+
+    // Switch Mac's reachability mode from `off` -> custom relay.
+    assert!(mac_local.ask(Call::Set { key: "relays".into(), value: custom_relay.into() }));
+    until(&mac_local_updates, |u| match u {
+        Update::Settings(s) if s.relays == custom_relay => Some(()),
+        _ => None,
+    });
+
+    // 1) Connected iPhone receives the upcoming reach via `Frame::Reach` before the old listener
+    //    closes and persists the new relay address in its `host.json`.
+    common::eventually(|| {
+        let reach = alton_link::reach_of(&phone_dir);
+        reach.iter().any(|entry| entry == custom_relay).then_some(())
+    });
+
+    // 2) Paired PC receives Mac's updated reach via `Call::Join` so offline devices connected to
+    //    PC also learn Mac's new address through `Call::Computers`.
+    common::eventually(|| {
+        let reach = alton_link::reach_of(&pc_to_mac);
+        reach.iter().any(|entry| entry == custom_relay).then_some(())
+    });
+
+    // Wait for iPhone to reconnect to Mac's new listener before testing the switch back to `off`.
+    common::connected(&phone_updates);
+
+    // Switch back to `off`: both iPhone and PC must drop the custom relay from their cached reach.
+    assert!(mac_local.ask(Call::Set { key: "relays".into(), value: "off".into() }));
+    until(&mac_local_updates, |u| match u {
+        Update::Settings(s) if s.relays == "off" => Some(()),
+        _ => None,
+    });
+
+    common::eventually(|| {
+        let reach = alton_link::reach_of(&phone_dir);
+        (!reach.is_empty() && !reach.iter().any(|entry| entry == custom_relay)).then_some(())
+    });
+    common::eventually(|| {
+        let reach = alton_link::reach_of(&pc_to_mac);
+        (!reach.is_empty() && !reach.iter().any(|entry| entry == custom_relay)).then_some(())
+    });
+
+    drop(phone_mac);
+    drop(mac_local);
+    drop(pc);
+    drop(mac);
+    let _ = std::fs::remove_dir_all(&mac_dir);
+    let _ = std::fs::remove_dir_all(&pc_dir);
+    let _ = std::fs::remove_dir_all(&phone_dir);
+}

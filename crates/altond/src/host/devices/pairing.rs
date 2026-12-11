@@ -3,9 +3,10 @@
 
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -33,6 +34,7 @@ const DISOWN: &str = "disown:";
 const DISOWN_AGAIN: Duration = Duration::from_secs(60);
 const VOUCH_AGAIN: Duration = Duration::from_secs(15);
 const PEER_LINK_EVERY: Duration = Duration::from_secs(15);
+const REACH_SYNC_AGAIN: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingVouch {
@@ -73,6 +75,10 @@ pub(in crate::host) struct Pairing {
     vouch_notify: Arc<tokio::sync::Notify>,
     peer_linking: AtomicBool,
     peer_notify: Arc<tokio::sync::Notify>,
+    pending_reach_sync: Mutex<HashMap<HostId, u64>>,
+    reach_sync_gen: AtomicU64,
+    reach_syncing: AtomicBool,
+    reach_sync_notify: Arc<tokio::sync::Notify>,
 }
 
 /// The devices this host trusts, in `devices`: each by its key on the link, with the name it
@@ -159,6 +165,13 @@ fn active_magic_dns(status: &TailscaleStatus) -> Option<String> {
     status.running.then(|| status.dns_name.clone()).flatten()
 }
 
+fn active_tailscale_ips(status: &TailscaleStatus) -> Vec<IpAddr> {
+    if !status.running {
+        return Vec::new();
+    }
+    status.ips.iter().filter_map(|raw| raw.trim().parse::<IpAddr>().ok()).collect()
+}
+
 impl Pairing {
     pub(in crate::host) fn new(shared: Arc<Shared>) -> Arc<Self> {
         Arc::new(Self {
@@ -174,6 +187,10 @@ impl Pairing {
             vouch_notify: Arc::new(tokio::sync::Notify::new()),
             peer_linking: AtomicBool::new(false),
             peer_notify: Arc::new(tokio::sync::Notify::new()),
+            pending_reach_sync: Mutex::new(HashMap::new()),
+            reach_sync_gen: AtomicU64::new(0),
+            reach_syncing: AtomicBool::new(false),
+            reach_sync_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -186,11 +203,11 @@ impl Pairing {
     }
 
     pub(in crate::host) fn linked(self: &Arc<Self>, linked: alton_link::Linked) {
-        let cached_dns = {
+        let (cached_ips, cached_dns) = {
             let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
-            active_magic_dns(&cache.status)
+            (active_tailscale_ips(&cache.status), active_magic_dns(&cache.status))
         };
-        linked.set_magic_dns(cached_dns);
+        linked.set_tailscale(cached_ips, cached_dns);
         *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
         self.tell(Change::Settings);
         self.refresh_tailscale(true);
@@ -243,6 +260,7 @@ impl Pairing {
             let detected = tokio::task::spawn_blocking(move || alton_link::detect_tailscale(&endpoint_ips))
                 .await
                 .unwrap_or_default();
+            let ips = active_tailscale_ips(&detected);
             let dns = active_magic_dns(&detected);
             let (changed, routing_changed) = {
                 let mut cache = this.tailscale.lock().unwrap_or_else(|e| e.into_inner());
@@ -256,7 +274,7 @@ impl Pairing {
                 (changed, routing_changed)
             };
             if let Some(linked) = this.linked_ref() {
-                linked.set_magic_dns(dns);
+                linked.set_tailscale(ips, dns);
                 if routing_changed {
                     linked.network_change().await;
                 }
@@ -265,6 +283,29 @@ impl Pairing {
                 this.tell(Change::Settings);
             }
         });
+    }
+
+    pub(in crate::host) async fn tailscale_for_switch(self: &Arc<Self>) -> (Vec<IpAddr>, Option<String>) {
+        let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
+        let cached = {
+            let cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+            (cache.initialized && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL))
+                .then(|| alton_link::merge_tailscale_ips(cache.status.clone(), &endpoint_ips))
+        };
+        let status = match cached {
+            Some(status) => status,
+            None => {
+                let detected = tokio::task::spawn_blocking(move || alton_link::detect_tailscale(&endpoint_ips))
+                    .await
+                    .unwrap_or_default();
+                let mut cache = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+                cache.status = detected.clone();
+                cache.checked_at = Some(Instant::now());
+                cache.initialized = true;
+                detected
+            }
+        };
+        (active_tailscale_ips(&status), active_magic_dns(&status))
     }
 
     pub(in crate::host) fn poll_tailscale(self: &Arc<Self>) {
@@ -349,7 +390,9 @@ impl Pairing {
         }
         let folder = alton_link::other(self.shared.home(), host);
         let existing_screen = alton_link::screen_of(&folder);
-        if alton_link::paired(&folder) && existing_screen.as_ref().is_some_and(|kept| kept != asking) {
+        let same_computer = alton_link::paired(&folder)
+            && (existing_screen.as_ref() == Some(asking) || (existing_screen.is_some() && asking.0 == host.0));
+        if alton_link::paired(&folder) && !same_computer && existing_screen.is_some() {
             bail!("That computer is already paired with this host.")
         }
         if vouch::computer_screened_by(self.shared.home(), asking).is_some_and(|other| other != *host) {
@@ -363,12 +406,19 @@ impl Pairing {
             .into_iter()
             .find(|device| device.id == *asking)
             .is_some_and(|device| now_ms.saturating_sub(device.added_ms) <= 60_000);
-        if (!alton_link::paired(&folder) || existing_screen.is_none()) && !fresh {
+        if !same_computer && (!alton_link::paired(&folder) || existing_screen.is_none()) && !fresh {
             bail!("A computer can only be joined right after it is paired.")
         }
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
-        let screen = alton_link::pair_with(&folder, host, reach, name.trim())?;
-        alton_link::keep_screen(&folder, asking);
+        let screen = if same_computer {
+            alton_link::keep_reach(&folder, host, reach);
+            alton_link::keep_host_name(&folder, name.trim());
+            alton_link::device_of(&folder)?
+        } else {
+            let screen = alton_link::pair_with(&folder, host, reach, name.trim())?;
+            alton_link::keep_screen(&folder, asking);
+            screen
+        };
         self.tell_devices();
         self.peer_notify.notify_one();
         Ok(screen)
@@ -436,6 +486,7 @@ impl Pairing {
             self.vouch_notify.notify_one();
             self.vouch_later();
             self.disown_later();
+            self.reach_sync_notify.notify_one();
         }
     }
 
@@ -702,6 +753,104 @@ impl Pairing {
                     continue;
                 }
                 tokio::time::sleep(DISOWN_AGAIN).await;
+            }
+        });
+    }
+
+    /// Pushes this host's updated reach list to all paired peer computers via `Call::Join`
+    /// (retrying offline peers in the background) so paired computers and any devices connected
+    /// through them pick up reachability mode changes automatically.
+    pub(in crate::host) fn sync_reach_to_peers(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let generation = self.reach_sync_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let targets: Vec<HostId> = self
+            .computers()
+            .into_iter()
+            .filter(|computer| !alton_link::awaiting_vouch(&alton_link::other(self.shared.home(), &computer.id)))
+            .map(|computer| computer.id)
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        {
+            let mut pending = self.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner());
+            for id in targets {
+                pending.insert(id, generation);
+            }
+        }
+        self.reach_sync_notify.notify_one();
+        if self.reach_syncing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = self.clone();
+        handle.spawn(async move {
+            loop {
+                let batch: Vec<(HostId, u64)> = {
+                    let pending = host.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner());
+                    pending.iter().map(|(id, &g)| (id.clone(), g)).collect()
+                };
+                if batch.is_empty() {
+                    host.reach_syncing.store(false, Ordering::Release);
+                    let still_empty = host.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                    if still_empty || host.reach_syncing.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                if let Some(linked) = host.linked_ref() {
+                    let own_reach = linked.reach().await;
+                    if !own_reach.is_empty() {
+                        let known: HashMap<HostId, String> =
+                            host.computers().into_iter().map(|c| (c.id, c.name)).collect();
+                        let own_name =
+                            Settings::host_name(&host.shared).unwrap_or_else(|| "Another computer".to_owned());
+                        for (computer, queued_gen) in batch {
+                            let Some(peer_name) = known.get(&computer) else {
+                                let mut pending = host.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner());
+                                if pending.get(&computer).is_some_and(|&g| g <= queued_gen) {
+                                    pending.remove(&computer);
+                                }
+                                continue;
+                            };
+                            let call = Call::Join {
+                                host: linked.host.clone(),
+                                reach: own_reach.clone(),
+                                name: own_name.clone(),
+                            };
+                            let settled =
+                                match vouch::deliver(host.shared.home(), &computer, own_name.clone(), call).await {
+                                    Ok(alton_client::Delivered::Taken(_)) => {
+                                        crate::host_log!("updated reach on {peer_name}");
+                                        true
+                                    }
+                                    Ok(alton_client::Delivered::Refused(why)) => {
+                                        crate::host_log!("{peer_name} refused reach update: {why}");
+                                        true
+                                    }
+                                    Ok(alton_client::Delivered::Unreached(_)) | Err(_) => false,
+                                };
+                            if settled {
+                                let mut pending = host.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner());
+                                if pending.get(&computer).is_some_and(|&g| g <= queued_gen) {
+                                    pending.remove(&computer);
+                                }
+                            }
+                        }
+                    }
+                }
+                let has_more = !host.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if !has_more {
+                    host.reach_syncing.store(false, Ordering::Release);
+                    let still_empty = host.pending_reach_sync.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                    if still_empty || host.reach_syncing.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(REACH_SYNC_AGAIN) => {}
+                    _ = host.reach_sync_notify.notified() => {}
+                }
             }
         });
     }
