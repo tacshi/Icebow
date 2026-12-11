@@ -18,7 +18,10 @@ use super::{
     },
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
-    step::{DOT_SLOT, computer_chip, diff_badges, split_step_changes, step_drawer, step_key, step_row},
+    step::{
+        DOT_SLOT, StepGlyphKind, classify_step, computer_chip, diff_badges, split_step_changes, step_drawer,
+        step_glyph, step_key, step_row,
+    },
     subagents::{SubagentRun, extract_subagent_run, subagents_card},
     words,
 };
@@ -32,7 +35,6 @@ use crate::{
         icons::{Icon, icon, icon_of},
         line::{Along, Fill, Naming, Shown, went_along},
         motion,
-        status::breathing_dot,
         text::{STRONG, Type, label, quoted},
         tokens::{self, Corner, Ink},
     },
@@ -432,10 +434,11 @@ where
                 _ => None,
             })
         };
+        let is_moment = line.with_untracked(|(_, line)| matches!(line, Line::Entry(Entry::Moment(_))));
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
-        step_row(words, detail, times, expanded, on_toggle, acts.go).into_element()
+        step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go).into_element()
     };
     view().gap_1().child(each(keyed, |keyed: &((usize, Look), Line)| keyed.0, line))
 }
@@ -567,6 +570,14 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
     };
     let live_detail = move || stretch().doing_detail();
     let detail = move || live_detail().map(|(_, detail)| detail);
+    let live_kind = move || {
+        let work = stretch();
+        let text = work.doing().unwrap_or_else(|| "Working\u{2026}".into());
+        let det = work.doing_detail().map(|(_, d)| d);
+        let classified = classify_step(&text, det.as_ref(), false);
+        if classified == StepGlyphKind::Other && work.doing_is_todo() { StepGlyphKind::Plan } else { classified }
+    };
+    let live_line_h = if tokens::fingers() { 22.0 } else { 18.0 };
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
     let key = move || live_detail().map(|(entry_at, detail)| step_key(work_at, entry_at, Some(&detail)));
     let expanded = move || key().is_some_and(|k| unfolded.step_open(&k));
@@ -608,7 +619,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(on_toggle)
-            .child(view().w(px(DOT_SLOT)).items_center().flex_shrink_0().child(breathing_dot(Ink::Live)))
+            .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
             .child(computer_chip(detail))
             .child(
                 label(base, Type::Step)
@@ -635,7 +646,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .items_center()
             .gap_1p5()
             .py_1()
-            .child(view().w(px(DOT_SLOT)).items_center().flex_shrink_0().child(breathing_dot(Ink::Live)))
+            .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
             .child(computer_chip(detail))
             .child(
                 label(base, Type::Step)

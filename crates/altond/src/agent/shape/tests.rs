@@ -40,6 +40,14 @@ fn plain_step(text: &str) -> Shown {
     Shown::Step { text: text.to_owned(), detail: None, update: false }
 }
 
+fn kind_step(text: &str, kind: StepKind) -> Shown {
+    Shown::Step {
+        text: text.to_owned(),
+        detail: Some(StepDetail { kind: Some(kind), ..StepDetail::default() }),
+        update: false,
+    }
+}
+
 fn new_step_texts(shown: &[Shown]) -> Vec<String> {
     shown
         .iter()
@@ -67,9 +75,9 @@ fn the_names_codex_gives_its_thoughts_are_steps_and_a_thought_with_none_is_not()
         shown,
         vec![
             Shown::Busy(Some(THINKING.to_owned())),
-            plain_step("Checking required guidance"),
+            kind_step("Checking required guidance", StepKind::Think),
             Shown::Busy(None),
-            plain_step("Reading the docs")
+            kind_step("Reading the docs", StepKind::Think)
         ]
     );
     assert!(turn.shown(&thought("I should read the file before I change it.")).is_empty());
@@ -264,7 +272,7 @@ fn a_to_do_list_is_shown_whole_each_time_it_changes() {
             item("Run the tests", TodoState::Waiting),
         ])
     );
-    assert_eq!(shown[1], plain_step("Rename the field"));
+    assert_eq!(shown[1], kind_step("Rename the field", StepKind::Plan));
     assert_eq!(turn.shown(&list("in_progress")), [], "the same list again shows nothing");
     let done = turn.shown(&list("completed"));
     assert!(matches!(&done[..], [Shown::Todos(items)] if items[1].state == TodoState::Done));
@@ -293,7 +301,7 @@ fn the_steps_antigravity_keeps_with_its_own_tool_are_its_to_dos_and_the_call_no_
                 item("Create b.txt", TodoState::Going),
                 item("List the folder", TodoState::Waiting),
             ]),
-            plain_step("Create b.txt"),
+            kind_step("Create b.txt", StepKind::Plan),
         ]
     );
     assert_eq!(turn.shown(&call("tool_call_update", "completed", "in_progress")), []);
@@ -1345,4 +1353,65 @@ fn async_subagents_stay_running_on_receipt_and_fold_manage_subagents_polls_in_pl
     assert_eq!(done_detail.id, "sub_async_1");
     assert_eq!(done_detail.status, StepStatus::Done);
     assert_eq!(done_detail.subagent.as_ref().and_then(|s| s.activity.as_deref()), None);
+}
+
+#[test]
+fn tool_calls_classify_into_semantic_step_kinds() {
+    let mut turn = Turn::default();
+    let kind_of = |turn: &mut Turn, update: &Value| {
+        turn.shown(update).into_iter().find_map(|item| match item {
+            Shown::Step { detail, .. } => detail.and_then(|d| d.kind),
+            _ => None,
+        })
+    };
+
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k1", "name": "run_command", "kind": "execute", "status": "in_progress", "title": "cargo test", "rawInput": { "CommandLine": "cargo test" } })
+        ),
+        Some(StepKind::Command)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k2", "name": "read_file", "kind": "read", "status": "completed", "title": "Read main.rs", "rawInput": { "Path": "src/main.rs" } })
+        ),
+        Some(StepKind::Read)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k3", "name": "edit_file", "kind": "edit", "status": "completed", "title": "Edit main.rs", "rawInput": { "Path": "src/main.rs", "Target": "a", "Replacement": "b" } })
+        ),
+        Some(StepKind::Edit)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k4", "name": "grep_search", "kind": "search", "status": "completed", "title": "Search theme", "rawInput": { "Query": "theme" } })
+        ),
+        Some(StepKind::Search)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k5", "name": "search_web", "kind": "fetch", "status": "completed", "title": "Search NSH docs", "rawInput": { "query": "nsh" } })
+        ),
+        Some(StepKind::Web)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k6", "name": "call_mcp_tool", "kind": "other", "status": "completed", "title": "Used Docs from NSH", "_meta": { "is_mcp_tool_call": true }, "rawInput": { "ServerName": "nsh", "ToolName": "docs" } })
+        ),
+        Some(StepKind::Tool)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({ "sessionUpdate": "tool_call", "toolCallId": "k7", "name": "invoke_subagent", "kind": "other", "status": "in_progress", "title": "invoke_subagent", "rawInput": { "Role": "Auditor" } })
+        ),
+        Some(StepKind::Subagent)
+    );
 }

@@ -460,6 +460,7 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
     let make_detail = |status: StepStatus, output: Option<String>, cut: bool, exit_code: Option<i32>| StepDetail {
         id: step_id.clone(),
         status,
+        kind: Some(alton_proto::StepKind::Command),
         computer: Some(computer.clone()),
         command: Some(asked.command.clone()),
         cwd: asked.folder.clone(),

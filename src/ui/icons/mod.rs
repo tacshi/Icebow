@@ -104,6 +104,8 @@ pub enum Icon {
     Globe,
     Crosshair,
     Share,
+    Lightbulb,
+    Plug,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -360,14 +362,17 @@ impl Icon {
             Icon::Share => {
                 r#"<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" x2="12" y1="2" y2="15"/>"#
             }
+            Icon::Lightbulb => {
+                r#"<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>"#
+            }
+            Icon::Plug => {
+                r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#
+            }
         }
     }
 
     fn source(self) -> String {
-        data_url(&format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
-            self.body()
-        ))
+        svg_source(self.body())
     }
 
     /// The glyph as an iOS bar button shows it in place of an SF Symbol, for a button SF Symbols
@@ -391,12 +396,22 @@ pub(super) fn data_url(markup: &str) -> String {
     url
 }
 
+pub(crate) fn svg_source(body: &str) -> String {
+    data_url(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#,
+    ))
+}
+
 pub fn icon(icon: Icon, size: f32) -> Svg {
     svg(icon.source()).size(px(size)).flex_shrink_0()
 }
 
 pub fn icon_of(icon: impl Fn() -> Icon + 'static, size: f32) -> Svg {
     svg(move || icon().source()).size(px(size)).flex_shrink_0()
+}
+
+pub(crate) fn svg_layer(body: &'static str, size: f32) -> Svg {
+    svg(svg_source(body)).size(px(size)).flex_shrink_0()
 }
 
 #[cfg(test)]
@@ -497,5 +512,13 @@ mod tests {
     fn share_icon_draws_cleanly() {
         let drawing = nsh_core::svg::drawing(&Icon::Share.bar_symbol()).expect("valid share icon SVG");
         assert!(!drawing.ops.is_empty());
+    }
+
+    #[test]
+    fn step_icons_draw_cleanly() {
+        for glyph in [Icon::Lightbulb, Icon::Plug, Icon::Terminal, Icon::Search, Icon::Eye, Icon::Edit, Icon::Globe] {
+            let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid step icon SVG");
+            assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
+        }
     }
 }

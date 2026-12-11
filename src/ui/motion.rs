@@ -231,6 +231,80 @@ pub fn tide_halo() -> MotionSpec {
         .values(MotionChannel::Opacity, tide_samples(|p| 0.10 + 0.18 * p.settle))
 }
 
+const STEP_ORBIT_STEPS: usize = 24;
+const STEP_ORBIT_MS: f32 = 1920.0;
+const STEP_SMOOTH: Easing = Easing::Bezier(0.37, 0.0, 0.63, 1.0);
+
+fn orbit_samples(sample: impl Fn(f32) -> f32) -> [f32; STEP_ORBIT_STEPS + 1] {
+    let mut out = [0.0; STEP_ORBIT_STEPS + 1];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let angle = if i == STEP_ORBIT_STEPS { 0.0 } else { TAU * i as f32 / STEP_ORBIT_STEPS as f32 };
+        *slot = sample(angle);
+    }
+    out
+}
+
+/// Soft inner filament glow breathing behind a working Think lightbulb.
+pub fn step_think_glow() -> MotionSpec {
+    let timing = KeyframeTiming::new(1800.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.14, 0.44]).values(MotionChannel::Scale, [0.76, 1.12])
+}
+
+/// Calm luminosity breath for a working Think lightbulb stroke.
+pub fn step_think_bulb() -> MotionSpec {
+    let timing = KeyframeTiming::new(1800.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0]).values(MotionChannel::Scale, [0.97, 1.03])
+}
+
+/// Crisp terminal cursor blink for the `_` bar of a running Command step.
+pub fn step_command_cursor() -> MotionSpec {
+    let timing = KeyframeTiming::new(1100.0).easing(Easing::EaseInOut).infinite();
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [1.0, 1.0, 0.12, 0.12, 1.0])
+}
+
+/// Smooth oval scanning sweep for a running Search loupe.
+pub fn step_search_scan() -> MotionSpec {
+    let timing = KeyframeTiming::new(STEP_ORBIT_MS).easing(Easing::Linear).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateX, orbit_samples(|a| 1.15 * a.cos()))
+        .values(MotionChannel::TranslateY, orbit_samples(|a| 0.85 * a.sin()))
+        .values(MotionChannel::Scale, orbit_samples(|a| 0.98 + 0.03 * a.sin()))
+}
+
+/// Gentle left-to-right glance for the pupil inside a running Read eye.
+pub fn step_read_pupil() -> MotionSpec {
+    let timing = KeyframeTiming::new(1650.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::TranslateX, [-1.2, 1.2])
+}
+
+/// Subtle writing stroke motion for a running Edit/Write pencil.
+pub fn step_edit_write() -> MotionSpec {
+    let timing = KeyframeTiming::new(1200.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateX, [-0.85, 0.85])
+        .values(MotionChannel::TranslateY, [0.45, -0.45])
+        .values(MotionChannel::Scale, [0.97, 1.03])
+}
+
+/// Expanding soft halo pulse behind a running Web or Tool (MCP/plugin) glyph.
+pub fn step_halo_pulse() -> MotionSpec {
+    let timing = KeyframeTiming::new(1800.0).easing(OUT).infinite();
+    MotionSpec::new(timing).values(MotionChannel::Scale, [0.68, 1.14]).values(MotionChannel::Opacity, [0.28, 0.0])
+}
+
+/// Gentle vertical engagement pulse for a running Tool (MCP/plugin) plug icon.
+pub fn step_tool_pulse() -> MotionSpec {
+    let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::TranslateY, [0.65, -0.65]).values(MotionChannel::Opacity, [0.76, 1.0])
+}
+
+/// Calm opacity + scale breath for running Subagent, Plan, and Web glyphs.
+pub fn step_gentle_breath(duration_ms: f32) -> MotionSpec {
+    let timing =
+        KeyframeTiming::new(duration_ms).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.66, 1.0]).values(MotionChannel::Scale, [0.95, 1.04])
+}
+
 /// A breath of light with no change of size: a bar's while how far it has come is not known.
 pub fn glows() -> MotionSpec {
     let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
@@ -514,6 +588,25 @@ mod tests {
         // At rest (t = 0), lobe and bridge sit completely inside the core so the dot is a clean circle.
         assert!(TIDE_SATELLITE_SIZE * ss[0] < TIDE_CORE_SIZE * cs[0]);
         assert!(TIDE_NECK_SIZE * ns[0] < TIDE_CORE_SIZE * cs[0]);
+    }
+
+    #[test]
+    fn step_search_scan_loops_seamlessly_within_icon_slot() {
+        let scan = step_search_scan();
+        assert_eq!(scan.timing.easing, Easing::Linear);
+        for (channel, frames) in &scan.tracks {
+            assert_eq!(frames.len(), STEP_ORBIT_STEPS + 1);
+            assert_eq!(frames.first().unwrap().value, frames.last().unwrap().value, "{channel:?} must wrap cleanly");
+        }
+        for v in track_values(&scan, MotionChannel::TranslateX) {
+            assert!(v.abs() <= 1.2, "search scan X stays inside gutter: {v}");
+        }
+        for v in track_values(&scan, MotionChannel::TranslateY) {
+            assert!(v.abs() <= 0.9, "search scan Y stays inside gutter: {v}");
+        }
+        let cursor = step_command_cursor();
+        let opacities = track_values(&cursor, MotionChannel::Opacity);
+        assert_eq!(opacities.first(), opacities.last(), "cursor blink wraps seamlessly");
     }
 
     #[test]

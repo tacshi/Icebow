@@ -1,25 +1,28 @@
 //! Interactive timeline step rows: expandable command/tool output drawers and clickable file
 //! chips with optional line-range labels (`#L560-630`).
 
+mod icon;
+
 use std::time::Duration;
 
 use alton_proto::{StepDetail, StepFile, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use self::icon::STEP_ICON_SLOT;
+pub(super) use self::icon::{StepGlyphKind, classify_step, step_glyph};
 use crate::{
     timeline::{Going, StepKey},
     ui::{
         button::{focus_ring, hint_on},
         icons::{Icon, icon_of},
         motion,
-        status::breathing_dot,
         text::{STRONG, Type, label, mono},
         tokens::{self, Corner, Ink},
     },
 };
 
-pub(super) const DOT_SLOT: f32 = 14.0;
+pub(super) const DOT_SLOT: f32 = STEP_ICON_SLOT;
 const STEP_LINE: f32 = 18.0;
 const DRAWER_MAX_H: f32 = 260.0;
 const COPIED: Duration = Duration::from_millis(1500);
@@ -245,23 +248,6 @@ pub(super) fn step_key(work_at: usize, entry_at: usize, detail: Option<&StepDeta
         Some(detail) => StepKey::Id(SharedString::from(detail.id.clone())),
         None => StepKey::At(work_at, entry_at),
     }
-}
-
-fn status_dot(status: impl Fn() -> StepStatus + Copy + 'static, line_height: f32) -> impl IntoElement {
-    view()
-        .w(px(DOT_SLOT))
-        .h(px(line_height))
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .test_id("step-status-dot")
-        .child(dynamic(move || match status() {
-            StepStatus::Running => breathing_dot(Ink::Live).into_element(),
-            StepStatus::Failed => view().size(px(5.0)).rounded_full().bg(|| theme().destructive).into_element(),
-            StepStatus::Done | StepStatus::Unknown => {
-                view().size(px(5.0)).rounded_full().bg(|| theme().border).into_element()
-            }
-        }))
 }
 
 pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
@@ -543,6 +529,7 @@ pub(super) fn step_row(
     words: impl Fn() -> SharedString + Copy + 'static,
     detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
     times: impl Fn() -> SharedString + Copy + 'static,
+    is_moment: bool,
     expanded: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
@@ -556,6 +543,11 @@ pub(super) fn step_row(
     let has_file = move || file_parts.with(Option::is_some);
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
     let status = move || detail().map_or(StepStatus::Done, |d| d.status);
+    let kind = move || {
+        let text = words();
+        let det = detail();
+        classify_step(&text, det.as_ref(), is_moment)
+    };
     let base = move || {
         let whole = words();
         let (head, added, removed) = split_step_changes(&whole);
@@ -591,7 +583,7 @@ pub(super) fn step_row(
             .flex_row()
             .items_start()
             .gap_1p5()
-            .child(status_dot(status, row_h))
+            .child(step_glyph(kind, status, row_h))
             .child(
                 view()
                     .flex_1()
@@ -658,7 +650,7 @@ pub(super) fn step_row(
                 .focus_visible(focus_ring)
                 .accessibility_label(spoken)
                 .on_press(on_toggle)
-                .child(status_dot(status, row_h))
+                .child(step_glyph(kind, status, row_h))
                 .child(computer_chip(detail))
                 .child(label(base, Type::Step).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)).style_with(
                     move |s| {
@@ -688,7 +680,7 @@ pub(super) fn step_row(
                 .items_start()
                 .gap_1p5()
                 .py_0p5()
-                .child(status_dot(status, STEP_LINE))
+                .child(step_glyph(kind, status, STEP_LINE))
                 .child(computer_chip(detail))
                 .child(
                     view()
@@ -797,6 +789,7 @@ mod tests {
         let cmd_detail = StepDetail {
             id: "cmd-1".into(),
             status: StepStatus::Done,
+            kind: Some(alton_proto::StepKind::Command),
             computer: None,
             command: Some(r#"rg -n "state\.sqlite" crates/altond/src src"#.into()),
             cwd: Some("~/dev/projects/rust/Alton".into()),
@@ -823,6 +816,7 @@ mod tests {
                     || SharedString::from("Find state.sqlite path usage"),
                     move || Some(cmd_detail_stored.get()),
                     SharedString::default,
+                    false,
                     move || expanded.get(),
                     move || expanded.update(|open| *open = !*open),
                     move |_| {},
@@ -831,6 +825,7 @@ mod tests {
                     || SharedString::from("Read crates/altond/src/store/tests.rs"),
                     move || Some(file_detail_stored.get()),
                     SharedString::default,
+                    false,
                     || false,
                     || {},
                     move |going| {
@@ -908,6 +903,7 @@ mod tests {
         let remote_detail = stored(StepDetail {
             id: "job-7".into(),
             status: StepStatus::Failed,
+            kind: Some(alton_proto::StepKind::Command),
             computer: Some("ROCKYPC".into()),
             command: Some(r#"Get-Content "$env:USERPROFILE\.alton\host.log" -Tail 100"#.into()),
             cwd: None,
@@ -922,6 +918,7 @@ mod tests {
                 || SharedString::from("Inspect host logs"),
                 move || Some(remote_detail.get()),
                 SharedString::default,
+                false,
                 move || expanded.get(),
                 move || expanded.update(|open| *open = !*open),
                 move |_| {},
@@ -967,6 +964,7 @@ mod tests {
                 || SharedString::from("Read ScreenRecording_12-11-2026 08-21-09_1.mp4"),
                 move || Some(video_detail.get()),
                 SharedString::default,
+                false,
                 || false,
                 || {},
                 |_| {},
@@ -1021,6 +1019,7 @@ mod tests {
                     || SharedString::from("Subagent \u{00b7} Settings Overflow Auditor"),
                     move || Some(sub_a.get()),
                     SharedString::default,
+                    false,
                     || false,
                     || {},
                     |_| {},
@@ -1029,6 +1028,7 @@ mod tests {
                     || SharedString::from("Subagent \u{00b7} App-Wide Overflow Auditor"),
                     move || Some(sub_b.get()),
                     SharedString::default,
+                    false,
                     || false,
                     || {},
                     |_| {},
@@ -1056,6 +1056,147 @@ mod tests {
             pitch <= 36.0,
             "consecutive expandable steps should not have a 44pt+ vertical gap: pitch={pitch}, first={first:?}, second={second:?}"
         );
+        Ok(())
+    }
+
+    #[component]
+    fn StepKindsBench() -> impl IntoElement {
+        use alton_proto::StepKind;
+        let running = |id: &str, kind: StepKind| {
+            stored(StepDetail { id: id.into(), status: StepStatus::Running, kind: Some(kind), ..StepDetail::default() })
+        };
+        let done = |id: &str, kind: StepKind| {
+            stored(StepDetail { id: id.into(), status: StepStatus::Done, kind: Some(kind), ..StepDetail::default() })
+        };
+        let failed = stored(StepDetail {
+            id: "f1".into(),
+            status: StepStatus::Failed,
+            kind: Some(StepKind::Command),
+            exit_code: Some(2),
+            ..StepDetail::default()
+        });
+        let r_think = running("r1", StepKind::Think);
+        let r_cmd = running("r2", StepKind::Command);
+        let r_search = running("r3", StepKind::Search);
+        let r_read = running("r4", StepKind::Read);
+        let r_edit = running("r5", StepKind::Edit);
+        let r_web = running("r6", StepKind::Web);
+        let r_tool = running("r7", StepKind::Tool);
+        let d_tool = done("d1", StepKind::Tool);
+        let content = move || {
+            view()
+                .w(px(360.0))
+                .p_4()
+                .gap_1()
+                .child(step_row(
+                    || SharedString::from("Thinking\u{2026}"),
+                    move || Some(r_think.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Run cargo test"),
+                    move || Some(r_cmd.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Search theme tokens"),
+                    move || Some(r_search.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Read step.rs"),
+                    move || Some(r_read.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Edit step.rs +10 -2"),
+                    move || Some(r_edit.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Fetch nsh.dev docs"),
+                    move || Some(r_web.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Used Docs from NSH"),
+                    move || Some(r_tool.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Used Docs from NSH (done)"),
+                    move || Some(d_tool.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Search all system sound APIs"),
+                    move || Some(failed.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("You answered \"Yes\""),
+                    || None,
+                    SharedString::default,
+                    true,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn step_kinds_render_working_done_and_failed_icons_cleanly() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<StepKindsBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size::new(Points(420.0), Points(640.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:Thinking\u{2026}")?;
+        app.wait_for("text:Used Docs from NSH (done)")?;
+        app.wait_for("text:exit 2")?;
+        app.wait_for("text:/You answered/")?;
+        assert_eq!(app.screen().count("id:step-status-dot")?, 10);
         Ok(())
     }
 }

@@ -1140,6 +1140,24 @@ pub enum StepStatus {
     Unknown,
 }
 
+/// Semantic kind of an agent timeline step, used to pick a matching icon and working animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Think,
+    Command,
+    Search,
+    Read,
+    Edit,
+    Web,
+    Tool,
+    Subagent,
+    Plan,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StepFile {
     /// File path (absolute, `~/...`, or relative to the session's folders).
@@ -1198,6 +1216,9 @@ pub struct StepDetail {
     pub id: String,
     #[serde(default, skip_serializing_if = "is_step_done")]
     pub status: StepStatus,
+    /// Semantic kind of this step (command, read, edit, search, think, tool, web, subagent, plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<StepKind>,
     /// Paired computer name when this step ran remotely (rendered as an inline host chip).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
@@ -1235,6 +1256,7 @@ impl StepDetail {
     pub fn is_empty(&self) -> bool {
         self.id.is_empty()
             && self.status == StepStatus::Done
+            && self.kind.is_none()
             && self.computer.is_none()
             && !self.is_expandable()
             && self.file.is_none()
@@ -1518,6 +1540,7 @@ mod tests {
             detail: Some(StepDetail {
                 id: "call_1".into(),
                 status: StepStatus::Done,
+                kind: Some(StepKind::Search),
                 computer: Some("ROCKYPC".into()),
                 command: Some("rg -n state.sqlite src".into()),
                 cwd: Some("~/Alton".into()),
@@ -1530,6 +1553,15 @@ mod tests {
         };
         let detailed_json = serde_json::to_value(&detailed).unwrap();
         assert_eq!(serde_json::from_value::<Item>(detailed_json).unwrap(), detailed);
+        let unknown_kind = json!({
+            "item": "step",
+            "text": "Future step",
+            "detail": { "kind": "future_kind" }
+        });
+        let Item::Step { detail: Some(parsed), .. } = serde_json::from_value::<Item>(unknown_kind).unwrap() else {
+            panic!("step with detail")
+        };
+        assert_eq!(parsed.kind, Some(StepKind::Other));
         let sub_step = Item::Step {
             text: "Subagent \u{00b7} Settings Auditor".into(),
             moment: false,

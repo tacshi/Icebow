@@ -10,7 +10,7 @@ mod tests;
 
 use std::collections::HashMap;
 
-use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, StepStatus, Todo, TodoState};
+use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, StepKind, StepStatus, Todo, TodoState};
 use serde_json::{Value, json};
 
 pub(super) use self::calls::call_title;
@@ -528,7 +528,11 @@ impl Turn {
                 self.thought.drain(..end);
                 (!name.is_empty() && name != self.thinking).then(|| {
                     self.thinking.clone_from(&name);
-                    EmittedStep { text: name, detail: None, update: false }
+                    EmittedStep {
+                        text: name,
+                        detail: Some(StepDetail { kind: Some(StepKind::Think), ..StepDetail::default() }),
+                        update: false,
+                    }
                 })
             }
             "plan" => {
@@ -536,7 +540,11 @@ impl Turn {
                 let doing = line(doing["content"].as_str()?, STEP);
                 (doing != self.doing && !doing.is_empty()).then(|| {
                     self.doing.clone_from(&doing);
-                    EmittedStep { text: doing, detail: None, update: false }
+                    EmittedStep {
+                        text: doing,
+                        detail: Some(StepDetail { kind: Some(StepKind::Plan), ..StepDetail::default() }),
+                        update: false,
+                    }
                 })
             }
             kind @ ("tool_call" | "tool_call_update") => {
