@@ -26,6 +26,7 @@ struct Agent {
     finishing: bool,
     switching: bool,
     model: String,
+    model_sets: u32,
     mode: String,
     predicts: bool,
     compacts: bool,
@@ -289,6 +290,25 @@ impl Agent {
             let said = asked.rsplit("\n\n").next().unwrap_or_default();
             self.tool("t-heard", "read", "Read", "Read the message");
             self.says(&format!("**Carried on.** Heard while working: {said}"));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("confirm model") {
+            self.says(&format!("Model set calls: {} ({})", self.model_sets, self.model));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("missing plan model once") {
+            if self.model_sets < 2 {
+                self.says("\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model");
+            } else {
+                self.says("Recovered after model re-apply.");
+            }
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("missing plan model always") {
+            self.says("\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model");
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
@@ -1018,7 +1038,10 @@ test tides ... ok
             Some("session/set_config_option") => {
                 let value = params["value"].as_str().unwrap_or_default().to_owned();
                 match (params["configId"].as_str(), value.as_str()) {
-                    (Some("model"), "default" | "large") => self.model = value,
+                    (Some("model"), "default" | "large") => {
+                        self.model = value;
+                        self.model_sets += 1;
+                    }
                     (Some("mode"), "ask" | "plan" | "auto" | "bypass") => self.mode = value,
                     _ => {
                         let error = json!({ "code": -32602, "message": "not a value this option takes" });
@@ -1189,6 +1212,7 @@ fn main() {
         finishing: false,
         switching: false,
         model: "default".to_owned(),
+        model_sets: 0,
         mode: "ask".to_owned(),
         predicts: false,
         compacts: false,

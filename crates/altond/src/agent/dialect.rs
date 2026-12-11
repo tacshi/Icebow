@@ -45,6 +45,11 @@ pub(crate) struct Dialect {
     pub(super) append_meta_antigravity_prompt: bool,
     /// Whether the agent advertised native `session/compact` RPC support in `agentCapabilities`.
     pub(super) native_compact_rpc: bool,
+    /// Whether a newly opened (`session/new`) session should explicitly confirm its model via
+    /// `session/set_config_option` / `session/set_model` even when the reported `currentValue`
+    /// already matches, guarding against cold-start executor races (such as Antigravity's
+    /// `plan model not specified`).
+    pub(super) confirm_model_on_open: bool,
 }
 
 impl Dialect {
@@ -78,6 +83,7 @@ impl Dialect {
             auto_routine_git: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
             native_compact_rpc,
+            confirm_model_on_open: is_antigravity,
         }
     }
 
@@ -185,6 +191,7 @@ mod tests {
         assert!(!d.auto_routine_git);
         assert!(!d.append_meta_antigravity_prompt);
         assert!(!d.native_compact_rpc);
+        assert!(!d.confirm_model_on_open);
 
         let with_compact = json!({
             "agentCapabilities": { "session": { "compaction": {} } }
@@ -214,6 +221,7 @@ mod tests {
         assert_eq!(d_agy.guessing, Guessing::Aside);
         assert!(d_agy.auto_routine_git);
         assert!(d_agy.append_meta_antigravity_prompt);
+        assert!(d_agy.confirm_model_on_open);
 
         let mut place_agy = json!({ "cwd": "/tmp" });
         d_agy.apply_system_prompt(&mut place_agy, "be concise");
