@@ -15,6 +15,9 @@ HELP
 if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then show_help; exit 0; fi
 SIMULATOR="${1:-booted}"
 start_log ios-simulator
+SIM_TARGET="aarch64-apple-ios-sim"
+[[ "$(uname -m)" == arm64 ]] || SIM_TARGET="x86_64-apple-ios"
+build_tsnet_mobile "$SIM_TARGET"
 PACKAGE="$OUT/nsh/ios-simulator"
 echo "Building $APP_NAME $VERSION for the iOS simulator"
 nsh_package ios-simulator "$PACKAGE"

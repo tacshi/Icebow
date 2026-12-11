@@ -136,6 +136,7 @@ pub(crate) fn relays_of(reach: &[String]) -> Relays {
     }
     if reach.iter().any(|place| {
         tailscale::parse_magic_dns(place).is_some()
+            || tailscale::parse_tsnet_entry(place).is_some()
             || place.parse::<SocketAddr>().is_ok_and(|addr| on_tailnet(addr.ip()))
     }) {
         return Relays::Tailscale;

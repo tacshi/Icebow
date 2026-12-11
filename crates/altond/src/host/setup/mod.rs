@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
     KeepAwake, MachineInfo, OptionKind, ProxyMode, ProxySettings, RoleOffer, RoleSpec, SessionId, SessionState,
-    SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TaskState,
+    SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState,
 };
 use anyhow::{Result, bail};
 
@@ -38,6 +38,9 @@ use crate::{
 };
 
 const RELAYS: &str = "relays";
+const TAILSCALE_EMBEDDED: &str = "tailscale_embedded";
+const TAILSCALE_LOGIN: &str = "tailscale_login";
+const TAILSCALE_LOGOUT: &str = "tailscale_logout";
 const PROXY: &str = "proxy";
 const PROXY_MODE: &str = "proxy_mode";
 const PROXY_URL: &str = "proxy_url";
@@ -271,7 +274,9 @@ impl Setup {
             }
             Ok(())
         })?;
-        alton_link::set_proxy(clean);
+        if alton_link::set_proxy(clean) {
+            self.pairing.on_proxy_changed();
+        }
         self.pairing.notify_relays_changed();
         self.tell(Change::Settings);
         Ok(())
@@ -1353,6 +1358,32 @@ impl Setup {
         });
     }
 
+    pub(super) async fn set_async(&self, key: &str, value: &str, screen: Screen) -> Result<()> {
+        match key {
+            TAILSCALE_EMBEDDED => {
+                let on = match value.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "on" => true,
+                    "false" | "0" | "off" | "" => false,
+                    other => bail!("Built-in Tailscale must be on or off, not {other}."),
+                };
+                let listen = self.relays().as_deref() == Some("tailscale");
+                self.pairing.set_tsnet_enabled(on, listen).await
+            }
+            TAILSCALE_LOGIN => {
+                let req = if value.trim().is_empty() {
+                    TailscaleLoginRequest::default()
+                } else {
+                    serde_json::from_str::<TailscaleLoginRequest>(value)
+                        .map_err(|err| anyhow::anyhow!("Invalid Tailscale login request: {err}"))?
+                };
+                let listen = self.relays().as_deref() == Some("tailscale");
+                self.pairing.tsnet_login(req, listen).await
+            }
+            TAILSCALE_LOGOUT => self.pairing.tsnet_logout().await,
+            _ => self.set(key, value, screen),
+        }
+    }
+
     pub(super) fn set(&self, key: &str, value: &str, screen: Screen) -> Result<()> {
         let value = value.trim();
         if let Some(option) = key.strip_prefix(OPTION) {
@@ -1521,6 +1552,9 @@ impl Setup {
                 Ok(())
             }
             RELAYS => self.set_relays(value),
+            TAILSCALE_EMBEDDED | TAILSCALE_LOGIN | TAILSCALE_LOGOUT => {
+                bail!("Tailscale settings must be applied asynchronously.")
+            }
             PROXY => self.set_proxy_value(value),
             PROXY_MODE => {
                 let Some(mode) = ProxyMode::parse(value) else {

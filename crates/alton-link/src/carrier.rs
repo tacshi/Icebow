@@ -12,12 +12,12 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
     address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver},
     endpoint::{
-        Connection, LocalTransportAddr, RecvStream, SendStream, presets,
+        Connection, LocalTransportAddr, presets,
         transports::{Addr, AddrKind, PathSelection, PathSelectionContext, PathSelectionData, PathSelector},
     },
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{
     relays::{PUBLIC_RELAY_HINT, Relays, is_public_relay_url, relay, relays_of},
@@ -86,14 +86,14 @@ pub(crate) enum Open {
     },
 }
 
-pub(crate) async fn send_open(send: &mut SendStream, open: &Open) -> Result<()> {
+pub(crate) async fn send_open<W: AsyncWrite + Unpin>(send: &mut W, open: &Open) -> Result<()> {
     let body = serde_json::to_vec(open)?;
     send.write_u16(u16::try_from(body.len())?).await?;
     send.write_all(&body).await?;
     Ok(())
 }
 
-pub(crate) async fn recv_open(recv: &mut RecvStream) -> Result<Open> {
+pub(crate) async fn recv_open<R: AsyncRead + Unpin>(recv: &mut R) -> Result<Open> {
     let len = recv.read_u16().await? as usize;
     anyhow::ensure!(len <= HEADER, "a stream's header is too long");
     let mut body = vec![0; len];
@@ -528,6 +528,9 @@ pub(crate) fn near(endpoint: &Endpoint) -> Vec<String> {
 }
 
 pub(crate) fn is_local_ip(ip: IpAddr) -> bool {
+    if on_tailnet(ip) {
+        return false;
+    }
     match ip.to_canonical() {
         IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
         IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
@@ -567,9 +570,15 @@ fn build_reach(
     same_endpoint_relays: bool,
     extra_tailnet_ips: &[IpAddr],
     magic_dns: Option<&str>,
+    tsnet_entries: &[String],
 ) -> Vec<String> {
     let mut reach = near(endpoint);
     if *relays == Relays::Tailscale {
+        for entry in tsnet_entries {
+            if tailscale::parse_tsnet_entry(entry).is_some() && !reach.contains(entry) {
+                reach.push(entry.clone());
+            }
+        }
         for at in tailnet(endpoint).iter().map(ToString::to_string) {
             if !reach.contains(&at) {
                 reach.push(at);
@@ -640,8 +649,9 @@ pub(crate) fn reach_with_tailnet(
     relays: &Relays,
     extra_tailnet_ips: &[IpAddr],
     magic_dns: Option<&str>,
+    tsnet_entries: &[String],
 ) -> Vec<String> {
-    build_reach(endpoint, relays, true, extra_tailnet_ips, magic_dns)
+    build_reach(endpoint, relays, true, extra_tailnet_ips, magic_dns, tsnet_entries)
 }
 
 /// Computes the reach list that a host will advertise immediately after switching from `endpoint`'s
@@ -651,13 +661,14 @@ pub(crate) fn preview_reach(
     next_relays: &Relays,
     extra_tailnet_ips: &[IpAddr],
     magic_dns: Option<&str>,
+    tsnet_entries: &[String],
 ) -> Vec<String> {
-    build_reach(endpoint, next_relays, false, extra_tailnet_ips, magic_dns)
+    build_reach(endpoint, next_relays, false, extra_tailnet_ips, magic_dns, tsnet_entries)
 }
 
 #[cfg(test)]
 pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str>) -> Vec<String> {
-    reach_with_tailnet(endpoint, relays, &[], magic_dns)
+    reach_with_tailnet(endpoint, relays, &[], magic_dns, &[])
 }
 
 pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
@@ -667,6 +678,7 @@ pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
         place == PUBLIC_RELAY_HINT
             || relay(place).is_some()
             || tailscale::parse_magic_dns(place).is_some()
+            || tailscale::parse_tsnet_entry(place).is_some()
             || place
                 .parse::<SocketAddr>()
                 .is_ok_and(|sock| !sock.ip().is_loopback() && allows_ip_for_relays(sock.ip(), &relays))
@@ -1023,7 +1035,7 @@ mod tests {
             let extra_ips =
                 vec!["100.81.118.3".parse().unwrap(), "198.18.0.1".parse().unwrap(), "192.168.1.44".parse().unwrap()];
 
-            let to_ts = preview_reach(&ep, &Relays::Tailscale, &extra_ips, Some("rockymac.taild4099.ts.net"));
+            let to_ts = preview_reach(&ep, &Relays::Tailscale, &extra_ips, Some("rockymac.taild4099.ts.net"), &[]);
             assert_eq!(relays_of(&to_ts), Relays::Tailscale);
             assert!(to_ts.contains(&format!("100.81.118.3:{port}")), "must include CLI Tailscale IP: {to_ts:?}");
             assert!(
@@ -1035,7 +1047,7 @@ mod tests {
                 "extra_tailnet_ips must ignore non-tailnet IPs: {to_ts:?}"
             );
 
-            let to_public = preview_reach(&ep, &Relays::Public, &extra_ips, Some("rockymac.taild4099.ts.net"));
+            let to_public = preview_reach(&ep, &Relays::Public, &extra_ips, Some("rockymac.taild4099.ts.net"), &[]);
             assert_eq!(relays_of(&to_public), Relays::Public);
             assert!(to_public.contains(&PUBLIC_RELAY_HINT.to_owned()), "must include public relay hint: {to_public:?}");
             assert!(
@@ -1044,11 +1056,11 @@ mod tests {
             );
 
             let own_url = "https://00112233445566778899aabbccddeeff@relay.example.com";
-            let to_own = preview_reach(&ep, &Relays::Own(own_url.to_owned()), &extra_ips, None);
+            let to_own = preview_reach(&ep, &Relays::Own(own_url.to_owned()), &extra_ips, None, &[]);
             assert_eq!(relays_of(&to_own), Relays::Own(own_url.to_owned()));
             assert!(to_own.contains(&own_url.to_owned()), "must include own relay URL: {to_own:?}");
 
-            let to_off = preview_reach(&ep, &Relays::Off, &extra_ips, Some("rockymac.taild4099.ts.net"));
+            let to_off = preview_reach(&ep, &Relays::Off, &extra_ips, Some("rockymac.taild4099.ts.net"), &[]);
             assert_eq!(relays_of(&to_off), Relays::Off);
             assert!(
                 !to_off
@@ -1069,7 +1081,8 @@ mod tests {
             let v6_port = ipv6_port_of(&ep);
             let extra_ips = vec!["100.77.132.90".parse().unwrap(), "fd7a:115c:a1e0::4d39:845b".parse().unwrap()];
 
-            let reached = reach_with_tailnet(&ep, &Relays::Tailscale, &extra_ips, Some("rockypc.taild4099.ts.net"));
+            let reached =
+                reach_with_tailnet(&ep, &Relays::Tailscale, &extra_ips, Some("rockypc.taild4099.ts.net"), &[]);
             assert!(
                 reached.contains(&format!("100.77.132.90:{v4_port}")),
                 "IPv4 tailnet address must use bound IPv4 port: {reached:?}"

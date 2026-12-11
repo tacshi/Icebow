@@ -96,8 +96,10 @@ function Set-DebugApp {
     if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "there is no build in $Built to put in place" }
     $app = Join-Path $DebugApp "$Name.exe"
     $daemon = Join-Path $DebugApp 'altond.exe'
+    $tsnet = Join-Path $DebugApp 'alton-tsnet.exe'
     $wasOpen = Stop-Running $app 'the debug app, which is running'
     $hostRan = Stop-Running $daemon 'the host that runs from the debug app'
+    $null = Stop-Running $tsnet 'the built-in Tailscale helper'
     try {
         if (Test-Path -LiteralPath $DebugApp) { Remove-Item -LiteralPath $DebugApp -Recurse -Force }
         Copy-Item -LiteralPath $Built -Destination $DebugApp -Recurse
@@ -360,6 +362,33 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
         Copy-Item -LiteralPath (Join-Path $Target 'release\altond.exe') -Destination $Built
     }
+    $TsnetDir = Join-Path $Root 'tailscale-bridge'
+    $TsnetExe = Join-Path $Built 'alton-tsnet.exe'
+    if (Test-Path -LiteralPath $TsnetDir -PathType Container) {
+        if (Get-Command go -ErrorAction SilentlyContinue) {
+            $GoArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+            Write-Host "Building built-in Tailscale helper, alton-tsnet.exe ($GoArch)"
+            $prevCgo = $env:CGO_ENABLED
+            $prevGoos = $env:GOOS
+            $prevGoarch = $env:GOARCH
+            Push-Location $TsnetDir
+            try {
+                $env:CGO_ENABLED = '0'
+                $env:GOOS = 'windows'
+                $env:GOARCH = $GoArch
+                Invoke-Logged 'go' @('build', '-trimpath', '-ldflags=-s -w', '-o', $TsnetExe, './cmd/alton-tsnet')
+            } finally {
+                Pop-Location
+                if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
+                if ($null -eq $prevGoos) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGoos }
+                if ($null -eq $prevGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGoarch }
+            }
+        } elseif ($Mode -eq 'release') {
+            Stop-Build 'go is required for Windows release builds so built-in Tailscale (alton-tsnet.exe) is bundled.'
+        } else {
+            Write-Warning 'go not found; bundling debug build without built-in Tailscale helper (alton-tsnet.exe).'
+        }
+    }
 } finally {
     Pop-Location
 }
@@ -367,7 +396,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf))
 
 if ($Certificate) {
     Write-Host "Signing with $(Split-Path -Leaf $Certificate)"
-    Add-Signatures @("$Name.exe", 'altond.exe' | ForEach-Object { Join-Path $Built $_ })
+    $toSign = @("$Name.exe", 'altond.exe' | ForEach-Object { Join-Path $Built $_ })
+    if (Test-Path -LiteralPath (Join-Path $Built 'alton-tsnet.exe') -PathType Leaf) {
+        $toSign += (Join-Path $Built 'alton-tsnet.exe')
+    }
+    Add-Signatures $toSign
 } elseif ($Mode -eq 'release') {
     Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in ALTON_WIN_SIGN_CERT (see --help).'
 }

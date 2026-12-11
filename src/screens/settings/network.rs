@@ -1,7 +1,12 @@
 //! Settings → Network: reachability (public relays, Tailscale, local network, own relay),
 //! incoming and outgoing localhost previews, and outbound proxy (with collapsible custom editor).
 
-use alton_proto::{HostSettings, ProxyMode, ProxySettings, TailscaleStatus};
+use std::time::Duration;
+
+use alton_proto::{
+    EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings, TailscaleLoginRequest,
+    TailscaleStatus,
+};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -9,10 +14,21 @@ use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Corner, STRONG, SegmentedStyle, Size, Type, Variant, Way, button, corner, group_of, kept_field, label, note,
-        row_button, rule, segmented, setting, setting_with_status, spaced, toggle, ways,
+        Corner, STRONG, SegmentedStyle, Size, Type, Variant, Way, button, corner, group_of, is_safe_http_url,
+        kept_field, label, note, row_button, rule, segmented, setting, setting_with_status, spaced, toggle, ways,
     },
 };
+
+fn format_tailscale_endpoints(prefix: &[&str], ips: &[String], dns: Option<&str>) -> String {
+    let mut parts: Vec<String> = prefix.iter().map(|s| (*s).to_owned()).collect();
+    if let Some(ip) = ips.first() {
+        parts.push(ip.clone());
+    }
+    if let Some(dns) = dns {
+        parts.push(dns.to_owned());
+    }
+    parts.join(" \u{00b7} ")
+}
 
 fn effective_tailscale(settings: &HostSettings) -> TailscaleStatus {
     if !settings.tailscale.is_empty() {
@@ -41,24 +57,47 @@ pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> 
     };
     let own =
         if owning { "Its address, as alton-relay prints it:" } else { "A relay you run yourself, with alton-relay." };
-    let (ts_about, ts_says) = if tailscale.running {
-        let mut parts = vec!["Connected".to_owned()];
-        if let Some(ip) = tailscale.ips.first() {
-            parts.push(ip.clone());
+    let emb = tailscale.embedded.as_ref();
+    let (ts_about, ts_says) = if let Some(emb) = emb.filter(|e| e.enabled) {
+        match emb.state {
+            EmbeddedTailscaleState::Running => (
+                "No public relays. Devices on your tailnet reach this computer through Alton\u{2019}s built-in \
+                 Tailscale node without the Tailscale app.",
+                format_tailscale_endpoints(&["Built-in", "Connected"], &emb.ips, emb.dns_name.as_deref()),
+            ),
+            EmbeddedTailscaleState::NeedsLogin => (
+                "No public relays. Complete Tailscale sign-in in your browser to connect this computer without the \
+                 Tailscale app.",
+                "Built-in \u{00b7} Sign in required".to_owned(),
+            ),
+            EmbeddedTailscaleState::NeedsMachineAuth => (
+                "No public relays. Approve this device in your Tailscale admin console to finish connecting.",
+                "Built-in \u{00b7} Approval needed".to_owned(),
+            ),
+            EmbeddedTailscaleState::Starting => (
+                "No public relays. Starting Alton\u{2019}s built-in Tailscale node.",
+                "Built-in \u{00b7} Starting\u{2026}".to_owned(),
+            ),
+            EmbeddedTailscaleState::Error => {
+                ("No public relays. Built-in Tailscale ran into an error.", "Built-in \u{00b7} Error".to_owned())
+            }
+            EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => {
+                ("No public relays. Built-in Tailscale is stopped.", "Built-in \u{00b7} Stopped".to_owned())
+            }
         }
-        if let Some(dns) = &tailscale.dns_name {
-            parts.push(dns.clone());
-        }
+    } else if tailscale.running {
         (
             "No public relays. Devices on your tailnet reach this computer directly through Tailscale, or on the same \
              network.",
-            parts.join(" \u{00b7} "),
+            format_tailscale_endpoints(&["Connected"], &tailscale.ips, tailscale.dns_name.as_deref()),
         )
     } else if tailscale.installed {
         (
-            "No public relays. Start Tailscale on this computer so devices on your tailnet can reach it away from home.",
+            "No public relays. Start Tailscale on this computer, or sign in with built-in Tailscale below.",
             "Stopped".to_owned(),
         )
+    } else if emb.is_some_and(|e| e.available) {
+        ("No public relays. Sign in with built-in Tailscale below — no separate Tailscale app needed.", String::new())
     } else {
         (
             "No public relays. Install and sign in to Tailscale on this computer and your other devices to connect away \
@@ -87,6 +126,32 @@ pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> 
 
 pub(super) fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Option<String> {
     if chosen == "tailscale" {
+        if let Some(emb) = tailscale.embedded.as_ref().filter(|e| e.enabled) {
+            return match emb.state {
+                EmbeddedTailscaleState::Running => {
+                    let at = emb.ips.first().map(String::as_str).unwrap_or("tailnet");
+                    let named = emb.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
+                    Some(format!(
+                        "Built-in Tailscale is active at {at}{named}. Paired devices on your tailnet connect directly \
+                         without the Tailscale app."
+                    ))
+                }
+                EmbeddedTailscaleState::NeedsLogin => Some(
+                    "Finish signing in to Tailscale in your browser to connect this computer without the Tailscale app."
+                        .to_owned(),
+                ),
+                EmbeddedTailscaleState::NeedsMachineAuth => Some(
+                    "Your tailnet requires device approval. Approve this computer in the Tailscale admin console."
+                        .to_owned(),
+                ),
+                EmbeddedTailscaleState::Starting => Some("Starting built-in Tailscale\u{2026}".to_owned()),
+                EmbeddedTailscaleState::Error => {
+                    let detail = emb.error.as_deref().unwrap_or("Could not start built-in Tailscale.");
+                    Some(format!("Built-in Tailscale error: {detail}"))
+                }
+                EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => None,
+            };
+        }
         if tailscale.running {
             let at = tailscale.ips.first()?;
             let named = tailscale.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
@@ -101,6 +166,9 @@ pub(super) fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Optio
                     .to_owned(),
             );
         }
+        if tailscale.embedded.as_ref().is_some_and(|e| e.available) {
+            return None;
+        }
         return Some(
             "Tailscale was not found on this computer. Install and sign in to Tailscale to reach this computer away \
              from home."
@@ -108,6 +176,37 @@ pub(super) fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Optio
         );
     }
     None
+}
+
+pub(super) fn embedded_tailscale_status_line(emb: &EmbeddedTailscaleStatus, system_running: bool) -> (bool, String) {
+    if !emb.available {
+        return (false, "Built-in Tailscale is not included in this build.".to_owned());
+    }
+    if !emb.enabled {
+        return if system_running {
+            (false, "Off \u{00b7} Using system Tailscale app.".to_owned())
+        } else {
+            (false, "Not signed in \u{00b7} Connect without installing the Tailscale app.".to_owned())
+        };
+    }
+    match emb.state {
+        EmbeddedTailscaleState::Running => {
+            (true, format_tailscale_endpoints(&["Connected"], &emb.ips, emb.dns_name.as_deref()))
+        }
+        EmbeddedTailscaleState::Starting => (false, "Starting built-in Tailscale\u{2026}".to_owned()),
+        EmbeddedTailscaleState::NeedsLogin => {
+            if emb.auth_url.is_some() {
+                (false, "Waiting for browser sign-in\u{2026}".to_owned())
+            } else {
+                (false, "Preparing sign-in link\u{2026}".to_owned())
+            }
+        }
+        EmbeddedTailscaleState::NeedsMachineAuth => (false, "Waiting for tailnet admin approval.".to_owned()),
+        EmbeddedTailscaleState::Error => {
+            (false, emb.error.clone().unwrap_or_else(|| "Built-in Tailscale failed to start.".to_owned()))
+        }
+        EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => (false, "Stopped.".to_owned()),
+    }
 }
 
 pub(super) fn proxy_about(mode: ProxyMode, has_local_host: bool) -> &'static str {
@@ -156,6 +255,8 @@ fn save_proxy_settings(desk: Desk, settings: ProxySettings) -> Result<(), String
         && let Ok(encoded) = serde_json::to_string(&clean)
     {
         own.set("proxy", &encoded);
+    } else if changed {
+        desk.client_tsnet_on_proxy_changed();
     }
     if changed {
         for host in untracked(|| desk.hosts()) {
@@ -165,6 +266,382 @@ fn save_proxy_settings(desk: Desk, settings: ProxySettings) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingTsAction {
+    Connecting,
+    Stopping,
+    SigningOut,
+}
+
+fn embedded_tailscale_panel(
+    about: &'static str,
+    status: impl Fn() -> EmbeddedTailscaleStatus + Copy + 'static,
+    system_running: impl Fn() -> bool + Copy + 'static,
+    on_login: impl Fn(TailscaleLoginRequest) -> Result<(), String> + Copy + 'static,
+    on_toggle: impl Fn(bool) + Copy + 'static,
+    on_logout: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let show_advanced = signal(false);
+    let advanced_opened = signal(false);
+    let draft_auth_key = signal(String::new());
+    let draft_control_url = signal(String::new());
+    let draft_hostname = signal(String::new());
+    let validation_error = signal(Option::<String>::None);
+    let pending_action = signal(Option::<PendingTsAction>::None);
+    let copied_link = signal(false);
+    let want_auto_open = stored(false);
+    let last_opened_url = stored(Option::<String>::None);
+    let last_observed_state = stored((false, EmbeddedTailscaleState::Off));
+
+    // Automatically close Advanced when connecting/connected, clear pending busy state on state
+    // transitions, and open the browser ONLY in response to an explicit sign-in action.
+    effect(move || {
+        let emb = status();
+        let prev = last_observed_state.with(|p| *p);
+        let curr = (emb.enabled, emb.state);
+        if curr != prev {
+            last_observed_state.replace(curr);
+            pending_action.set(None);
+        }
+        if emb.enabled
+            && matches!(
+                emb.state,
+                EmbeddedTailscaleState::Starting | EmbeddedTailscaleState::NeedsLogin | EmbeddedTailscaleState::Running
+            )
+            && show_advanced.get_untracked()
+        {
+            show_advanced.set(false);
+            draft_auth_key.set(String::new());
+        }
+        if emb.enabled
+            && emb.state == EmbeddedTailscaleState::NeedsLogin
+            && want_auto_open.with(|w| *w)
+            && let Some(url) = emb.auth_url
+            && is_safe_http_url(&url)
+        {
+            let should_open = last_opened_url.with(|prev| prev.as_deref() != Some(url.as_str()));
+            if should_open {
+                last_opened_url.replace(Some(url.clone()));
+                want_auto_open.replace(false);
+                drop(open_url(url));
+            }
+        } else if !emb.enabled || emb.state == EmbeddedTailscaleState::Running {
+            want_auto_open.replace(false);
+        }
+    });
+
+    let reset_drafts = move || {
+        let emb = untracked(status);
+        draft_auth_key.set(String::new());
+        draft_control_url.set(emb.control_url.unwrap_or_default());
+        draft_hostname.set(emb.hostname.unwrap_or_default());
+        validation_error.set(None);
+        advanced_opened.set(false);
+    };
+
+    let toggle_advanced = move || {
+        if show_advanced.get_untracked() {
+            show_advanced.set(false);
+            reset_drafts();
+        } else {
+            let emb = untracked(status);
+            draft_auth_key.set(String::new());
+            draft_control_url.set(emb.control_url.unwrap_or_default());
+            draft_hostname.set(emb.hostname.unwrap_or_default());
+            validation_error.set(None);
+            advanced_opened.set(true);
+            show_advanced.set(true);
+        }
+    };
+
+    let start_login = move || {
+        let edited_adv = advanced_opened.get_untracked();
+        let auth_key = draft_auth_key.get_untracked();
+        let control_url = draft_control_url.get_untracked();
+        let hostname = draft_hostname.get_untracked();
+        if edited_adv {
+            if let Err(err) = alton_link::validate_tsnet_control_url(&control_url) {
+                validation_error.set(Some(format!("{err:#}")));
+                return;
+            }
+            if let Err(err) = alton_link::validate_tsnet_hostname(&hostname) {
+                validation_error.set(Some(format!("{err:#}")));
+                return;
+            }
+        }
+        let req = TailscaleLoginRequest {
+            auth_key: (!auth_key.trim().is_empty()).then_some(auth_key),
+            control_url: edited_adv.then(|| control_url.trim().to_owned()),
+            hostname: edited_adv.then(|| hostname.trim().to_owned()),
+        };
+        validation_error.set(None);
+        draft_auth_key.set(String::new());
+        show_advanced.set(false);
+        advanced_opened.set(false);
+        want_auto_open.replace(true);
+        pending_action.set(Some(PendingTsAction::Connecting));
+        if let Err(err) = on_login(req) {
+            pending_action.set(None);
+            want_auto_open.replace(false);
+            validation_error.set(Some(err));
+        }
+    };
+
+    let do_toggle = move |on: bool| {
+        validation_error.set(None);
+        want_auto_open.replace(false);
+        pending_action.set(Some(if on { PendingTsAction::Connecting } else { PendingTsAction::Stopping }));
+        on_toggle(on);
+    };
+
+    let do_logout = move || {
+        validation_error.set(None);
+        want_auto_open.replace(false);
+        reset_drafts();
+        show_advanced.set(false);
+        pending_action.set(Some(PendingTsAction::SigningOut));
+        on_logout();
+    };
+
+    let status_pair = move || {
+        if let Some(pending) = pending_action.get() {
+            let text = match pending {
+                PendingTsAction::Connecting => "Starting built-in Tailscale\u{2026}",
+                PendingTsAction::Stopping => "Stopping built-in Tailscale\u{2026}",
+                PendingTsAction::SigningOut => "Signing out\u{2026}",
+            };
+            return (false, text.to_owned());
+        }
+        embedded_tailscale_status_line(&status(), system_running())
+    };
+    let is_error =
+        move || pending_action.get().is_none() && status().enabled && status().state == EmbeddedTailscaleState::Error;
+    let is_busy = move || pending_action.get().is_some();
+
+    let make_controls = move || {
+        dynamic(move || {
+            let emb = status();
+            if !emb.available {
+                return view();
+            }
+            let sys_on = system_running();
+            let row = view().flex_row().flex_wrap().items_center().gap_2();
+            if !emb.enabled || matches!(emb.state, EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped) {
+                let primary_label = if sys_on { "Use built-in" } else { "Sign in" };
+                let primary = if sys_on {
+                    row_button(primary_label, false)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Use built-in Tailscale".into()))
+                        .on_press(start_login)
+                } else {
+                    button(Variant::Primary, Size::Sm, primary_label)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Sign in to built-in Tailscale".into()))
+                        .on_press(start_login)
+                };
+                let adv = row_button(
+                    move || SharedString::from(if show_advanced.get() { "Hide options" } else { "Advanced" }),
+                    false,
+                )
+                .disabled(is_busy)
+                .accessibility_label(|| Some("Advanced built-in Tailscale options".into()))
+                .on_press(toggle_advanced);
+                return row.child(adv).child(primary);
+            }
+            match emb.state {
+                EmbeddedTailscaleState::Starting => row.child(
+                    row_button("Cancel", false)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Cancel built-in Tailscale startup".into()))
+                        .on_press(move || do_toggle(false)),
+                ),
+                EmbeddedTailscaleState::NeedsLogin => {
+                    let safe_url = emb.auth_url.clone().filter(|u| is_safe_http_url(u));
+                    let open_btn = safe_url.clone().map(|url| {
+                        button(Variant::Primary, Size::Sm, "Open sign-in")
+                            .disabled(is_busy)
+                            .accessibility_label(|| Some("Open Tailscale sign-in page".into()))
+                            .on_press(move || drop(open_url(url.clone())))
+                    });
+                    let copy_btn = safe_url.map(|url| {
+                        row_button(
+                            move || SharedString::from(if copied_link.get() { "Copied" } else { "Copy link" }),
+                            false,
+                        )
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Copy Tailscale sign-in link".into()))
+                        .on_press(move || {
+                            drop(set_clipboard_text(url.clone()));
+                            copied_link.set(true);
+                            set_timeout(Duration::from_secs(2), move || copied_link.set(false));
+                        })
+                    });
+                    let cancel_btn = row_button("Cancel", false)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Cancel built-in Tailscale sign-in".into()))
+                        .on_press(move || do_toggle(false));
+                    row.child(cancel_btn).child(copy_btn).child(open_btn)
+                }
+                EmbeddedTailscaleState::Running => {
+                    let use_sys = sys_on.then(|| {
+                        row_button("Use system app", false)
+                            .disabled(is_busy)
+                            .accessibility_label(|| Some("Switch back to system Tailscale app".into()))
+                            .on_press(move || do_toggle(false))
+                    });
+                    let sign_out = row_button("Sign out", true)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Sign out of built-in Tailscale".into()))
+                        .on_press(do_logout);
+                    row.child(use_sys).child(sign_out)
+                }
+                EmbeddedTailscaleState::NeedsMachineAuth | EmbeddedTailscaleState::Error => {
+                    let adv = (emb.state == EmbeddedTailscaleState::Error).then(|| {
+                        row_button(
+                            move || SharedString::from(if show_advanced.get() { "Hide options" } else { "Advanced" }),
+                            false,
+                        )
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Advanced built-in Tailscale options".into()))
+                        .on_press(toggle_advanced)
+                    });
+                    let retry = row_button("Retry", false)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Retry built-in Tailscale sign-in".into()))
+                        .on_press(start_login);
+                    let sign_out = row_button("Sign out", true)
+                        .disabled(is_busy)
+                        .accessibility_label(|| Some("Sign out of built-in Tailscale".into()))
+                        .on_press(do_logout);
+                    row.child(adv).child(retry).child(sign_out)
+                }
+                EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => row,
+            }
+        })
+    };
+
+    let advanced_editor = when(
+        move || show_advanced.get(),
+        move || {
+            let make_input =
+                |val: Signal<String>, placeholder: &'static str, field_label: &'static str, secret: bool| {
+                    let height = if crate::ui::fingers() { 44.0 } else { 36.0 };
+                    let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
+                    let mut field = input()
+                        .value(move || val.get())
+                        .on_change(move |text: &str| {
+                            validation_error.set(None);
+                            val.set(text.to_owned());
+                        })
+                        .on_submit(move |_: &str| start_login())
+                        .placeholder(placeholder)
+                        .placeholder_color(|| color(theme().muted_foreground))
+                        .caret_color(|| color(theme().ring))
+                        .auto_capitalize(AutoCapitalize::None)
+                        .auto_correct(false)
+                        .label(field_label)
+                        .w_full()
+                        .h(px(height))
+                        .px_3()
+                        .text_size(px(text_px))
+                        .rounded(|| corner(Corner::Medium))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| if crate::ui::grouped() { theme().card } else { theme().background });
+                    if secret {
+                        field = field.masked(true);
+                    }
+                    field
+                };
+
+            let auth_input =
+                make_input(draft_auth_key, "tskey-auth-... (optional, for headless sign-in)", "Auth key", true);
+            let url_input = make_input(
+                draft_control_url,
+                "https://headscale.example.com (leave empty for Tailscale)",
+                "Control server URL",
+                false,
+            );
+            let host_input = make_input(draft_hostname, "alton-my-mac (optional)", "Node hostname", false);
+
+            view().child(rule()).child(
+                view()
+                    .py_3()
+                    .gap_2p5()
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("Auth key (optional)", Type::Micro).font_weight(STRONG))
+                            .child(auth_input),
+                    )
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(
+                                label("Control server URL (optional, for Headscale)", Type::Micro).font_weight(STRONG),
+                            )
+                            .child(url_input),
+                    )
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("Node hostname (optional)", Type::Micro).font_weight(STRONG))
+                            .child(host_input),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(row_button("Cancel", false).disabled(is_busy).on_press(move || {
+                                show_advanced.set(false);
+                                reset_drafts();
+                            }))
+                            .child(
+                                button(Variant::Primary, Size::Sm, "Connect")
+                                    .disabled(is_busy)
+                                    .accessibility_label(|| Some("Connect built-in Tailscale with options".into()))
+                                    .on_press(start_login),
+                            ),
+                    ),
+            )
+        },
+    );
+
+    let err_banner = when(
+        move || validation_error.get().is_some() || is_error(),
+        move || {
+            let msg = move || {
+                validation_error.get().or_else(|| {
+                    let emb = status();
+                    (emb.enabled && emb.state == EmbeddedTailscaleState::Error)
+                        .then(|| emb.error.unwrap_or_else(|| "Built-in Tailscale failed to start.".to_owned()))
+                })
+            };
+            view().pb_2().child(
+                label(move || SharedString::from(msg().unwrap_or_default()), Type::Meta)
+                    .text_pretty()
+                    .text_color(|| theme().destructive),
+            )
+        },
+    );
+
+    let header_row = dynamic(move || {
+        let stacked = crate::ui::compact();
+        setting_with_status(
+            "Built-in Tailscale",
+            about,
+            move || status_pair().0,
+            move || SharedString::from(if is_error() { "Error".to_owned() } else { status_pair().1 }),
+            make_controls(),
+            stacked,
+        )
+    });
+
+    view().child(header_row).child(err_banner).child(advanced_editor)
 }
 
 fn reachability_group(own: Host) -> impl IntoElement {
@@ -198,7 +675,32 @@ fn reachability_group(own: Host) -> impl IntoElement {
             })
         },
     );
-    let ts_note = move || tailscale_says(chosen().as_str(), &tailscale());
+    let show_built_in = move || {
+        let ts = tailscale();
+        ts.embedded.as_ref().is_some_and(|e| chosen() == "tailscale" || e.enabled)
+    };
+    // Avoid duplicating built-in Tailscale status copy when the dedicated Built-in Tailscale row is already visible.
+    let ts_note = move || {
+        let ts = tailscale();
+        if show_built_in() && ts.embedded.as_ref().is_some_and(|e| e.enabled) {
+            return None;
+        }
+        tailscale_says(chosen().as_str(), &ts)
+    };
+    let built_in_ts = when(show_built_in, move || {
+        view().child(rule()).child(embedded_tailscale_panel(
+            "Join your tailnet inside Alton without installing the Tailscale app or conflicting with other VPNs.",
+            move || tailscale().embedded.unwrap_or_default(),
+            move || tailscale().running,
+            move |req| {
+                let encoded = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+                own.set("tailscale_login", &encoded);
+                Ok(())
+            },
+            move |on| own.set("tailscale_embedded", if on { "on" } else { "off" }),
+            move || own.set("tailscale_logout", ""),
+        ))
+    });
     group_of(
         "Reachability",
         spaced(
@@ -212,12 +714,44 @@ fn reachability_group(own: Host) -> impl IntoElement {
                     |_| {},
                 ))
                 .child(address)
+                .child(built_in_ts)
                 .child(when(
                     move || ts_note().is_some(),
                     move || note(move || SharedString::from(ts_note().unwrap_or_default())),
                 )),
         ),
     )
+}
+
+fn client_tailscale_group(desk: Desk) -> Option<impl IntoElement> {
+    if !is_desktop() && !alton_link::is_tsnet_available() {
+        return None;
+    }
+    let system_running = signal(false);
+    if is_desktop() {
+        drop(spawn(async move {
+            if let Some(st) = crate::host::off_thread(|| alton_link::detect_tailscale(&[])).await {
+                system_running.set(st.running);
+            }
+        }));
+    }
+    let heading = if is_desktop() { "This computer\u{2019}s Tailscale" } else { "This device\u{2019}s Tailscale" };
+    let about = if is_desktop() {
+        "Connect this computer to your tailnet without installing the Tailscale app."
+    } else {
+        "Connect this device to your tailnet inside Alton without installing the Tailscale app or conflicting with other VPNs."
+    };
+    Some(group_of(
+        heading,
+        embedded_tailscale_panel(
+            about,
+            move || desk.client_tsnet_status(),
+            move || system_running.get(),
+            move |req| desk.client_tsnet_login(req),
+            move |on| desk.client_tsnet_set_enabled(on),
+            move || desk.client_tsnet_logout(),
+        ),
+    ))
 }
 
 fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
@@ -510,5 +1044,6 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
 }
 
 pub(super) fn network(desk: Desk, own: Option<Host>) -> impl IntoElement {
-    view().child(own.map(reachability_group)).child(previews_group(desk, own)).child(proxy_group(desk))
+    let client_ts = if own.is_none() { client_tailscale_group(desk) } else { None };
+    view().child(own.map(reachability_group)).child(client_ts).child(previews_group(desk, own)).child(proxy_group(desk))
 }

@@ -749,24 +749,111 @@ impl HostSettings {
     }
 }
 
-/// System Tailscale status observed on a host.
+/// State of Alton's built-in (`tsnet`) Tailscale node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddedTailscaleState {
+    #[default]
+    Off,
+    Starting,
+    NeedsLogin,
+    NeedsMachineAuth,
+    Running,
+    Stopped,
+    Error,
+}
+
+impl EmbeddedTailscaleState {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "starting" => Self::Starting,
+            "needs_login" => Self::NeedsLogin,
+            "needs_machine_auth" => Self::NeedsMachineAuth,
+            "running" => Self::Running,
+            "stopped" => Self::Stopped,
+            "error" => Self::Error,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Live status of Alton's built-in (`tsnet`) Tailscale node on a host or client.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct TailscaleStatus {
-    /// Whether Tailscale appears to be installed on this computer.
+pub struct EmbeddedTailscaleStatus {
+    /// Whether the `alton-tsnet` helper / embedded backend is available in this build.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub installed: bool,
-    /// Whether Tailscale is currently connected and routing traffic.
+    pub available: bool,
+    /// Whether the user has enabled built-in Tailscale on this machine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub running: bool,
-    /// Tailscale IP addresses assigned to this computer (IPv4 `100.64.0.0/10` / IPv6 `fd7a:115c:a1e0::/48`).
+    pub enabled: bool,
+    /// Current lifecycle state of the embedded `tsnet` node.
+    #[serde(default, skip_serializing_if = "EmbeddedTailscaleState::is_off")]
+    pub state: EmbeddedTailscaleState,
+    /// Interactive browser sign-in URL when `state == NeedsLogin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    /// Tailscale IP addresses assigned to the embedded node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ips: Vec<String>,
-    /// MagicDNS hostname without a trailing dot (e.g. `rockypc.tail1234.ts.net`), when available.
+    /// MagicDNS hostname without a trailing dot (e.g. `alton-rockymac.tail1234.ts.net`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_name: Option<String>,
-    /// Tailnet display name (e.g. `example.ts.net`), when available.
+    /// Tailnet display name (e.g. `tail1234.ts.net`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet_name: Option<String>,
+    /// Configured node hostname on the tailnet (defaults to `alton-<machine>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    /// Optional custom coordination server URL (e.g. Headscale).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_url: Option<String>,
+    /// Last error message when `state == Error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl EmbeddedTailscaleStatus {
+    pub fn is_running(&self) -> bool {
+        self.enabled && self.state == EmbeddedTailscaleState::Running
+    }
+}
+
+/// Optional parameters for signing in or reconfiguring Alton's built-in Tailscale node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TailscaleLoginRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}
+
+/// System and built-in Tailscale status observed on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TailscaleStatus {
+    /// Whether system Tailscale appears to be installed on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installed: bool,
+    /// Whether system Tailscale is currently connected and routing traffic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    /// System Tailscale IP addresses assigned to this computer (IPv4 `100.64.0.0/10` / IPv6 `fd7a:115c:a1e0::/48`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
+    /// System MagicDNS hostname without a trailing dot (e.g. `rockypc.tail1234.ts.net`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_name: Option<String>,
+    /// System tailnet display name (e.g. `example.ts.net`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_name: Option<String>,
+    /// Status of Alton's built-in (`tsnet`) Tailscale node, when supported by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<EmbeddedTailscaleStatus>,
 }
 
 impl TailscaleStatus {
@@ -776,6 +863,17 @@ impl TailscaleStatus {
             && self.ips.is_empty()
             && self.dns_name.is_none()
             && self.tailnet_name.is_none()
+            && self.embedded.is_none()
+    }
+
+    /// Whether built-in Tailscale is currently enabled and taking precedence over system Tailscale.
+    pub fn using_embedded(&self) -> bool {
+        self.embedded.as_ref().is_some_and(|e| e.enabled)
+    }
+
+    /// Whether either built-in or system Tailscale is actively connected.
+    pub fn effective_running(&self) -> bool {
+        self.embedded.as_ref().is_some_and(EmbeddedTailscaleStatus::is_running) || self.running
     }
 }
 

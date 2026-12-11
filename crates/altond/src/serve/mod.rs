@@ -617,6 +617,10 @@ impl Connection {
                 | Call::UninstallAgent { .. }
                 | Call::SignOutAgent { .. }
                 | Call::UseResetTicket { .. }
+        ) || matches!(
+            call,
+            Call::Set { key, .. }
+                if matches!(key.as_str(), "tailscale_embedded" | "tailscale_login" | "tailscale_logout")
         )
     }
 

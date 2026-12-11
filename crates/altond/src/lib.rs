@@ -350,18 +350,26 @@ fn supervise_link(
                         current.as_ref().is_some_and(|listening| *listening.linked().relays() != next);
                     if let Some(previous) = current.take() {
                         if relays_switched {
-                            let (ts_ips, ts_dns) = if next == alton_link::Relays::Tailscale {
+                            let (ts_ips, ts_dns, tsnet_entries) = if next == alton_link::Relays::Tailscale {
                                 host.tailscale_for_switch().await
                             } else {
-                                (Vec::new(), None)
+                                (Vec::new(), None, Vec::new())
                             };
-                            previous.linked().announce_reach_for(&next, &ts_ips, ts_dns.as_deref());
+                            previous.linked().announce_reach_for_with_tsnet(
+                                &next,
+                                &ts_ips,
+                                ts_dns.as_deref(),
+                                &tsnet_entries,
+                            );
                             if previous.linked().active_connections() > 0 {
                                 tokio::time::sleep(REACH_HANDOFF_WAIT).await;
                             }
                             pending_peer_sync = true;
                         }
                         host.unlinked();
+                        if next != alton_link::Relays::Tailscale {
+                            host.sync_tsnet_listener(&next);
+                        }
                         previous.close().await;
                     }
                     unrelayed_checks = 0;
@@ -372,6 +380,7 @@ fn supervise_link(
                             let bound_port = listening.port();
                             current = Some(listening);
                             retry_delay = None;
+                            host.sync_tsnet_listener(&next);
                             if std::mem::take(&mut pending_peer_sync) || port_changed {
                                 host.sync_reach_to_peers();
                             }
@@ -418,17 +427,17 @@ pub async fn serve(config: Config) -> Result<()> {
         config.tool,
         terminals.clone(),
     )?;
-    host.begin();
+    host.begin(config.relays.clone());
     let link =
         config.link.then(|| supervise_link(host.clone(), terminals.clone(), config.relays, InitialLink::Pending));
     let served = tokio::select! {
         served = serve::accept(door, host.clone(), terminals) => served,
         stopped = asked_to_stop() => stopped,
     };
-    host.shutdown().await;
     if let Some(link) = link {
         link.close().await;
     }
+    host.shutdown().await;
     machine::service::remove_pid(&config.home);
     served
 }
@@ -464,25 +473,26 @@ pub fn start(config: Config) -> Result<Running> {
                     return;
                 }
             };
-            host.begin();
+            host.begin(config.relays.clone());
             let link = if config.link {
                 let fixed_relays = config.relays.clone();
-                let initial =
-                    match serve::listen(host.clone(), terminals.clone(), &relays_of(config.relays, &host)).await {
-                        Ok(listening) => {
-                            if listening.port_changed() {
-                                host.sync_reach_to_peers();
-                                if let Some(port) = listening.port() {
-                                    host_log!("link port changed to {port}; syncing updated reach to peers");
-                                }
+                let wanted_relays = relays_of(config.relays, &host);
+                let initial = match serve::listen(host.clone(), terminals.clone(), &wanted_relays).await {
+                    Ok(listening) => {
+                        host.sync_tsnet_listener(&wanted_relays);
+                        if listening.port_changed() {
+                            host.sync_reach_to_peers();
+                            if let Some(port) = listening.port() {
+                                host_log!("link port changed to {port}; syncing updated reach to peers");
                             }
-                            Some(listening)
                         }
-                        Err(why) => {
-                            host_log!("link could not listen: {why:#}");
-                            None
-                        }
-                    };
+                        Some(listening)
+                    }
+                    Err(why) => {
+                        host_log!("link could not listen: {why:#}");
+                        None
+                    }
+                };
                 Some(supervise_link(host.clone(), terminals.clone(), fixed_relays, InitialLink::Tried(initial)))
             } else {
                 None
@@ -492,10 +502,10 @@ pub fn start(config: Config) -> Result<Running> {
                 _ = serve::accept(door, host.clone(), terminals) => {}
                 _ = stopped => {}
             }
-            host.shutdown().await;
             if let Some(link) = link {
                 link.close().await;
             }
+            host.shutdown().await;
         });
     });
     match is_ready.recv() {

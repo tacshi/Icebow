@@ -74,9 +74,10 @@ runs_under() {
 
 replace_debug_app() {
   [[ -d "$APP" ]] || die "there is no build in $APP to put in place"
-  local daemon="$DEBUG_APP/Contents/MacOS/altond" was_open="" host_ran="" failed=""
+  local daemon="$DEBUG_APP/Contents/MacOS/altond" tsnet="$DEBUG_APP/Contents/MacOS/alton-tsnet" was_open="" host_ran="" failed=""
   if stop_running "$DEBUG_APP/Contents/MacOS/$APP_NAME" "Closing the debug app that is running"; then was_open=1; fi
   if stop_running "$daemon" "Stopping the host that runs from the debug app"; then host_ran=1; fi
+  stop_running "$tsnet" "Stopping built-in Tailscale helper" || true
   if rm -rf "$DEBUG_APP" && ditto "$APP" "$DEBUG_APP"; then
     echo "Built $DEBUG_APP"
   else
@@ -203,6 +204,7 @@ write_macos_icon() {
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 HOST="$APP/Contents/MacOS/altond"
+TSNET="$APP/Contents/MacOS/alton-tsnet"
 if [[ "$MODE" == debug ]]; then
   command -v cargo >/dev/null 2>&1 || die "the cargo command is needed: https://rustup.rs"
   rm -rf "$PACKAGE"
@@ -231,6 +233,21 @@ else
 fi
 [[ -x "$APP/Contents/MacOS/$APP_NAME" ]] || die "build made no $APP/Contents/MacOS/$APP_NAME"
 
+if [[ -d "$ROOT/tailscale-bridge" ]]; then
+  TSNET_GOARCH="amd64"
+  [[ "$ARCH" == arm64 ]] && TSNET_GOARCH="arm64"
+  if PATH="${HOME}/.asdf/shims:${HOME}/.asdf/bin:${PATH}" command -v go >/dev/null 2>&1; then
+    echo "Building built-in Tailscale helper, alton-tsnet ($TSNET_GOARCH)"
+    quiet env GOOS=darwin GOARCH="$TSNET_GOARCH" bash "$ROOT/scripts/build-tsnet.sh" "$TSNET"
+  elif [[ "$MODE" == release ]]; then
+    die "go is required for macOS release builds so built-in Tailscale (alton-tsnet) is bundled"
+  elif [[ -x "$OUT/tsnet/alton-tsnet" ]] && lipo -archs "$OUT/tsnet/alton-tsnet" 2>/dev/null | grep -qw "$ARCH"; then
+    cp "$OUT/tsnet/alton-tsnet" "$TSNET"
+  else
+    echo "Note: go not found; bundling debug build without built-in Tailscale helper (alton-tsnet)." >&2
+  fi
+fi
+
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2
 else
@@ -243,6 +260,9 @@ HOST_INFO="$ROOT/packaging/macos/host-Info.plist"
 quiet plutil -replace NSAppleEventsUsageDescription -string   "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 quiet plutil -replace NSLocalNetworkUsageDescription -string  "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 quiet plutil -replace NSBonjourServices -json                 "$(plutil -extract NSBonjourServices json -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
+if [[ -x "$TSNET" ]]; then
+  quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.tsnet" "$TSNET"
+fi
 quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
 quiet codesign "${SIGNING[@]}" --preserve-metadata=entitlements "$APP"
 quiet codesign --verify --deep --strict "$APP"

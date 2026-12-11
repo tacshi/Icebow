@@ -73,3 +73,13 @@ remove_stale_builds() {
   done
   [[ -z "$removed" ]] || echo "Rebuilding the app: its code changed since it was built"
 }
+
+build_tsnet_mobile() {
+  [[ -d "$ROOT/tailscale-bridge" ]] || return 0
+  if PATH="${HOME}/.asdf/shims:${HOME}/.asdf/bin:${PATH}" command -v go >/dev/null 2>&1; then
+    echo "Preparing built-in Tailscale archive ($*)…"
+    quiet bash "$ROOT/scripts/build-tsnet-mobile.sh" "$@"
+  else
+    echo "Note: go not found; building without built-in Tailscale (libalton_tsnet)." >&2
+  fi
+}

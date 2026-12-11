@@ -3,7 +3,12 @@
 
 use std::io::{Read, Write};
 
-use crate::doors::Way;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::{
+    conn::{LinkConn, LinkRecv, LinkSend},
+    doors::Way,
+};
 
 pub struct Line {
     pub read: Box<dyn Read + Send>,
@@ -16,13 +21,13 @@ struct FromHost {
     heard: tokio::sync::mpsc::Receiver<Vec<u8>>,
     rest: Vec<u8>,
     cursor: usize,
-    connection_to_close: Option<iroh::endpoint::Connection>,
+    connection_to_close: Option<LinkConn>,
 }
 
 impl Drop for FromHost {
     fn drop(&mut self) {
         if let Some(conn) = &self.connection_to_close {
-            conn.close(0u32.into(), b"bye");
+            conn.close(0, b"bye");
         }
     }
 }
@@ -59,11 +64,11 @@ impl Write for ToHost {
     }
 }
 
-pub(crate) fn line_from_quic_streams(
-    mut send: iroh::endpoint::SendStream,
-    mut recv: iroh::endpoint::RecvStream,
-    dedicated_connection: Option<iroh::endpoint::Connection>,
-    way_connection: Option<iroh::endpoint::Connection>,
+pub(crate) fn line_from_streams(
+    mut send: LinkSend,
+    mut recv: LinkRecv,
+    dedicated_connection: Option<LinkConn>,
+    way_connection: Option<LinkConn>,
     ephemeral_ep_to_close: Option<iroh::Endpoint>,
 ) -> Line {
     let (heard, from_host) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
@@ -79,7 +84,7 @@ pub(crate) fn line_from_quic_streams(
                     }
                 }
                 res = recv.read(&mut chunk) => match res {
-                    Ok(Some(read)) => {
+                    Ok(read) if read > 0 => {
                         if heard.send(chunk[..read].to_vec()).await.is_err() {
                             break;
                         }
@@ -88,7 +93,7 @@ pub(crate) fn line_from_quic_streams(
                 },
             }
         }
-        let _ = recv.stop(0u32.into());
+        recv.stop();
         if let Some(ep) = ephemeral_ep_to_close {
             ep.close().await;
         }
@@ -112,14 +117,14 @@ pub(crate) fn line_from_quic_streams(
                 },
             }
         }
-        let _ = send.finish();
+        let _ = send.finish().await;
     });
-    let way = way_connection.or_else(|| dedicated_connection.clone()).map(Way::quic);
+    let way = way_connection.or_else(|| dedicated_connection.clone()).map(Way::direct);
     let for_hangup = dedicated_connection.clone();
     let hang_up = move || {
         let _ = stop_tx.send(true);
         if let Some(conn) = &for_hangup {
-            conn.close(0u32.into(), b"bye");
+            conn.close(0, b"bye");
         }
     };
     Line {

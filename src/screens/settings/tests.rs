@@ -1,6 +1,6 @@
 use alton_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, HostSettings, Permissions, ProxyMode, ProxySettings,
-    TailscaleStatus,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings,
+    Permissions, ProxyMode, ProxySettings, TailscaleStatus,
 };
 use nsh_core::{platform::Os, prelude::*};
 
@@ -11,7 +11,7 @@ use super::{
     },
     archived::read_log_tail,
     host_sidebar_detail,
-    network::{proxy_about, proxy_status, reach_ways, tailscale_says},
+    network::{embedded_tailscale_status_line, proxy_about, proxy_status, reach_ways, tailscale_says},
     paired::computer_state,
     workspace::{allowances_of, standing},
 };
@@ -77,6 +77,7 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         ips: vec!["100.77.132.90".to_owned(), "fd7a:115c:a1e0::1".to_owned()],
         dns_name: Some("rockypc.tail1234.ts.net".to_owned()),
         tailnet_name: Some("tail1234.ts.net".to_owned()),
+        embedded: None,
     };
 
     let ways_running = reach_ways(false, &running);
@@ -94,6 +95,27 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     assert!(active.contains("100.77.132.90 (rockypc.tail1234.ts.net)"), "{active}");
     assert_eq!(tailscale_says("off", &running), None);
     assert!(!ways_running[0].about.contains("Tailscale"), "Public relays description must not imply Tailscale routing");
+
+    let embedded_running = EmbeddedTailscaleStatus {
+        available: true,
+        enabled: true,
+        state: EmbeddedTailscaleState::Running,
+        ips: vec!["100.90.1.5".to_owned()],
+        dns_name: Some("alton-rockymac.tail1234.ts.net".to_owned()),
+        ..EmbeddedTailscaleStatus::default()
+    };
+    let with_embedded = TailscaleStatus { embedded: Some(embedded_running.clone()), ..TailscaleStatus::default() };
+    let ways_emb = reach_ways(false, &with_embedded);
+    assert!(ways_emb[1].says.contains("Built-in") && ways_emb[1].says.contains("100.90.1.5"));
+    assert!(tailscale_says("tailscale", &with_embedded).unwrap().contains("without the Tailscale app"));
+    assert_eq!(
+        embedded_tailscale_status_line(&embedded_running, false),
+        (true, "Connected \u{00b7} 100.90.1.5 \u{00b7} alton-rockymac.tail1234.ts.net".to_owned())
+    );
+    let embedded_off =
+        EmbeddedTailscaleStatus { available: true, enabled: false, ..EmbeddedTailscaleStatus::default() };
+    assert!(embedded_tailscale_status_line(&embedded_off, true).1.contains("system Tailscale"));
+    assert!(embedded_tailscale_status_line(&embedded_off, false).1.contains("Not signed in"));
 
     assert_eq!(
         computer_state(&alton_client::Link::Connected, true, false, Some(alton_client::Transport::Tailscale), false,),
