@@ -65,7 +65,7 @@ fn changed(folder: &Path) -> Vec<String> {
     let mut changed = Vec::new();
     let mut entries = paths(&said);
     while let Some(entry) = entries.next() {
-        let (kind, path) = entry.split_at(entry.len().min(3));
+        let (kind, path) = entry.split_at(entry.floor_char_boundary(entry.len().min(3)));
         if kind.starts_with('R') || kind.starts_with('C') {
             entries.next();
         }

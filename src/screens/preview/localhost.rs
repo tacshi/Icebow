@@ -52,7 +52,7 @@ enum PreviewDecision {
 /// port 1024+) into `(port, path_query_fragment)`.
 fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
     let trimmed = url.trim();
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("http://") {
+    if !trimmed.get(..7).is_some_and(|head| head.eq_ignore_ascii_case("http://")) {
         return None;
     }
     let after = &trimmed[7..];
@@ -68,7 +68,7 @@ fn parse_localhost_url(url: &str) -> Option<(u16, String)> {
 fn strip_loopback_host(authority: &str) -> Option<&str> {
     const PREFIXES: &[&str] = &["localhost:", "127.0.0.1:", "[::1]:", "0.0.0.0:"];
     for prefix in PREFIXES {
-        if authority.len() >= prefix.len() && authority[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        if authority.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) {
             return Some(&authority[prefix.len()..]);
         }
     }
@@ -695,5 +695,11 @@ mod tests {
             }],
         );
         assert_eq!(ambiguous, PreviewDecision::OpenLocal);
+    }
+
+    #[test]
+    fn parse_localhost_url_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_localhost_url("中文链接测试"), None);
+        assert_eq!(parse_localhost_url("http://中文.example.com:3000"), None);
     }
 }

@@ -717,7 +717,7 @@ fn strip_ansi(raw: &str) -> String {
                         i += 1;
                     }
                 }
-                _ => i += 1,
+                _ => i += raw[i..].chars().next().map_or(1, char::len_utf8),
             }
             continue;
         }
@@ -1254,5 +1254,10 @@ mod tests {
         let done_detail = finished.detail.expect("completion must keep StepDetail id so client folds in place");
         assert_eq!(done_detail.id, "sub_check_1");
         assert_eq!(done_detail.status, StepStatus::Done);
+    }
+
+    #[test]
+    fn strip_ansi_handles_escape_before_multibyte_utf8_without_panicking() {
+        assert_eq!(strip_ansi("before\x1b—after\x1b中end"), "beforeafterend");
     }
 }

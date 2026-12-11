@@ -66,7 +66,7 @@ fn parse_loopback_authority_and_path(candidate: &str) -> Option<(u16, &str)> {
 fn strip_loopback_host(authority: &str) -> Option<&str> {
     const PREFIXES: &[&str] = &["localhost:", "127.0.0.1:", "[::1]:", "0.0.0.0:", "[::]:"];
     for prefix in PREFIXES {
-        if authority.len() >= prefix.len() && authority[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        if authority.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) {
             return Some(&authority[prefix.len()..]);
         }
     }
@@ -171,5 +171,6 @@ Port 5173 is in use, trying another one...
         assert_eq!(detect_loopback_url("compiled 42 modules in 1200ms"), None);
         assert_eq!(detect_loopback_url("Generated report 2026 — server ready"), None);
         assert_eq!(detect_loopback_url("Error: listen EADDRINUSE: address already in use 127.0.0.1:3000"), None);
+        assert_eq!(detect_loopback_url("Visiting http://中文.example.com:3000/docs"), None);
     }
 }

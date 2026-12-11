@@ -119,3 +119,117 @@ async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[tokio::test]
+async fn steering_ignores_live_agents_whose_channel_is_closed() {
+    let home = std::env::temp_dir().join(format!("alton-steer-closed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("Closed steer", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let (asks, rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 1,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+        },
+    );
+    assert_eq!(sessions.steering(&session), Some(1));
+    drop(rx);
+    assert_eq!(sessions.steering(&session), None, "must not steer into a dead agent channel");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic() {
+    let home = std::env::temp_dir().join(format!("alton-exit-panic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. A panicked agent task settles a Running session via AgentExitGuard.
+    let panicked_session = sessions.begin("Panicked turn", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let (asks, _rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        panicked_session.clone(),
+        Live {
+            id: 10,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+        },
+    );
+    let guard_sessions = Arc::clone(sessions);
+    let guard_session_id = panicked_session.clone();
+    let join = tokio::spawn(async move {
+        let _guard =
+            AgentExitGuard { host: guard_sessions, session: guard_session_id, id: 10, browser: None, armed: true };
+        panic!("simulated before-turn panic");
+    })
+    .await;
+    assert!(join.is_err());
+    assert!(!sessions.live().contains_key(&panicked_session), "dead Live entry must be removed on panic");
+    let after_panic = sessions.store().summary(&panicked_session).unwrap().unwrap();
+    assert_eq!(after_panic.state, SessionState::Stopped);
+
+    // 2. Normal exit while a post-turn plan card is Waiting keeps the card intact.
+    let waiting_session = sessions.begin("Waiting plan", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let _ = sessions.asking.end(&waiting_session, SessionState::Done, "Done.").unwrap();
+    let request = Request {
+        id: "plan-1".into(),
+        title: "Approve plan?".into(),
+        what: None,
+        details: Vec::new(),
+        plan: Some("Step 1".into()),
+        choices: vec![alton_proto::Choice { id: "yes".into(), name: "Approve".into(), kind: ChoiceKind::AllowOnce }],
+        questions: Vec::new(),
+        errand: None,
+    };
+    let _answered = sessions.raise(&waiting_session, request).unwrap();
+    let (asks2, _rx2) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        waiting_session.clone(),
+        Live {
+            id: 20,
+            name: "Antigravity".into(),
+            asks: asks2,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+        },
+    );
+    sessions.agent_exited(waiting_session.clone(), 20, None).await;
+    assert!(!sessions.live().contains_key(&waiting_session));
+    let still_waiting = sessions.store().summary(&waiting_session).unwrap().unwrap();
+    assert_eq!(still_waiting.state, SessionState::Waiting, "idle exit must preserve post-turn waiting card");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
