@@ -70,14 +70,30 @@ struct Choosing {
 }
 
 /// Whether to ask the agent's session for `value`: one it offers and does not have yet, or any,
-/// when it has not said what it offers, as an agent picking a session up again may not.
-fn wanted(options: &[AgentOption], option: &str, value: &str) -> bool {
+/// when it has not said what it offers, as an agent picking a session up again may not. If the
+/// agent returned partial options that omitted the model option (e.g. a cold-start catalog fetch
+/// timed out), still try applying a configured model rather than silently dropping it. When
+/// `force` is set, re-send a valid offered choice even if `current` already matches.
+fn wanted(options: &[AgentOption], option: &str, value: &str, force: bool) -> bool {
     if options.is_empty() {
         return true;
     }
-    let offered = options.iter().find(|offered| offered.id == option);
-    offered
-        .is_some_and(|offered| offered.current != value && offered.choices.iter().any(|choice| choice.value == value))
+    match options.iter().find(|offered| offered.id == option) {
+        Some(offered) => {
+            (force || offered.current != value) && offered.choices.iter().any(|choice| choice.value == value)
+        }
+        None => is_model_option(options, option),
+    }
+}
+
+/// Whether an agent emitted an executor startup error reporting that no plan/LLM model was bound
+/// to the session (as Antigravity can on a cold `session/new` when model resolution lagged).
+fn is_missing_plan_model_error(message: &str) -> bool {
+    let trimmed = message.trim();
+    let body = trimmed.strip_prefix('\u{26a0}').unwrap_or(trimmed).trim();
+    let lower = body.to_ascii_lowercase();
+    lower.starts_with("failed to construct executor: plan model not specified")
+        || lower.starts_with("plan model not specified; you must specify a valid model")
 }
 
 /// Each option whose value `now` differs from the one known `before`, with its new value.
@@ -90,6 +106,7 @@ fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)
         .collect()
 }
 
+#[derive(Clone)]
 struct Said {
     turn: u64,
     of: Option<u64>,
@@ -149,6 +166,8 @@ struct Speaking {
     quiet: Option<tokio::time::Instant>,
     /// A plan the agent wrote for the person to review, held until its turn ends.
     proposed: Option<String>,
+    /// Whether this turn produced any tool step, plan, or picture before ending.
+    had_steps: bool,
 }
 
 /// What a turn that ended on a plan the agent wrote for the person to review comes to: while the
@@ -204,8 +223,16 @@ impl Speaking {
     fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
         for shown in self.seen.shown(update) {
             match shown {
-                shape::Shown::Proposal(plan) => self.proposed = Some(plan),
-                shown => did(turn, did_of(shown)),
+                shape::Shown::Proposal(plan) => {
+                    self.had_steps = true;
+                    self.proposed = Some(plan);
+                }
+                shown => {
+                    if matches!(shown, shape::Shown::Step { .. } | shape::Shown::Picture(_)) {
+                        self.had_steps = true;
+                    }
+                    did(turn, did_of(shown));
+                }
             }
         }
         let writing = update["sessionUpdate"] == "agent_message_chunk";
@@ -386,6 +413,17 @@ struct Runner<F> {
     /// Whether the person answered a plan approval card during the active turn (a rejected plan
     /// ends with `stopReason: "cancelled"` and no prose, which should finish cleanly in plan mode).
     plan_answered: bool,
+    /// Whether the next `choose()` pass should explicitly send the model option even if the
+    /// agent's reported `currentValue` already matches (fresh Antigravity `session/new` guard or
+    /// recovery after `plan model not specified`).
+    confirm_model: bool,
+    /// Latest model `(option_id, value)` requested by Alton Settings/session preferences.
+    desired_model: Option<(String, String)>,
+    /// Prompt currently running in `Doing::Prompted`, retained for a one-shot retry if the agent's
+    /// executor fails to start because no plan model was bound yet.
+    active_said: Option<Said>,
+    /// Turn number that already triggered a one-shot missing-plan-model retry.
+    retried_model_turn: Option<u64>,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -469,6 +507,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.read_only_denied = None;
         self.read_only_continuations = 0;
         self.plan_answered = false;
+        self.active_said = None;
         self.tool_calls.clear();
         match std::mem::replace(&mut self.doing, Doing::Idle) {
             Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
@@ -520,6 +559,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.read_only_denied = None;
         self.read_only_continuations = 0;
         self.plan_answered = false;
+        self.confirm_model = false;
+        self.active_said = None;
+        self.retried_model_turn = None;
         self.tool_calls.clear();
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
@@ -569,6 +611,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(turn, Did::Named(name));
         }
         (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
+        self.confirm_model = afresh && opened.wire.dialect.confirm_model_on_open;
         self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
         Ok(kept)
     }
@@ -598,12 +641,27 @@ impl<F: Fn(u64, Did)> Runner<F> {
         Err(refused("busy"))
     }
 
+    fn fallback_model_option(&self) -> Option<(String, String)> {
+        let opt = self.options.iter().find(|option| is_model_option(&self.options, &option.id))?;
+        let value = (!opt.current.is_empty())
+            .then(|| opt.current.clone())
+            .or_else(|| opt.choices.first().map(|choice| choice.value.clone()))?;
+        Some((opt.id.clone(), value))
+    }
+
     /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
     /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
     /// Code answers from its next request on; a turn begins once what was chosen is set.
     async fn choose(&mut self) {
-        if self.choosing.is_some() {
+        if self.choosing.is_some() || self.session.is_none() {
             return;
+        }
+        if self.confirm_model && !self.chosen.iter().any(|(option, _)| is_model_option(&self.options, option)) {
+            if let Some(model) = self.fallback_model_option() {
+                self.chosen.push_front(model);
+            } else {
+                self.confirm_model = false;
+            }
         }
         let Some(session) = self.session.as_mut() else { return };
         if self.start.read_only {
@@ -617,7 +675,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         while let Some((option, value)) = self.chosen.pop_front() {
-            if !wanted(&self.options, &option, &value) {
+            let force = self.confirm_model && is_model_option(&self.options, &option);
+            if force {
+                self.confirm_model = false;
+            }
+            if !wanted(&self.options, &option, &value, force) {
                 continue;
             }
             let (method, params) = if self.legacy_modes && is_mode_option(&self.options, &option) {
@@ -677,6 +739,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if said.wakes {
             (self.did)(said.turn, Did::Woke(String::new()));
         }
+        self.active_said = Some(said.clone());
         let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
         self.answering = said.of;
         self.stopping = None;
@@ -701,6 +764,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.steering.is_empty() {
             let turn = *turn;
             let (message, plan) = speaking.end();
+            self.active_said = None;
             self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
             let waiting_on_plan = if let Some(plan) = plan {
@@ -923,6 +987,41 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (self.did)(*turn, Did::ContextUsage(usage));
                 }
                 *asked = None;
+                if self.follow.is_empty()
+                    && self.steering.is_empty()
+                    && !speaking.had_steps
+                    && is_missing_plan_model_error(&speaking.seen.message())
+                {
+                    let turn = *turn;
+                    let detail = speaking.seen.take_message();
+                    let detail = detail.trim().strip_prefix('\u{26a0}').unwrap_or(detail.trim()).trim().to_owned();
+                    let model_target = self.desired_model.clone().or_else(|| self.fallback_model_option());
+                    if self.retried_model_turn != Some(turn)
+                        && let Some(said) = self.active_said.take()
+                        && let Some((opt, val)) = model_target
+                    {
+                        self.retried_model_turn = Some(turn);
+                        self.read_only_denied = None;
+                        self.doing = Doing::Idle;
+                        (self.did)(turn, Did::Saying(String::new()));
+                        (self.did)(
+                            turn,
+                            Did::Step { text: "Re-applying model and retrying".into(), detail: None, update: false },
+                        );
+                        self.confirm_model = true;
+                        self.chosen.push_front((opt, val));
+                        self.waiting.push_front(said);
+                        self.choose().await;
+                        return Ok(());
+                    }
+                    self.read_only_denied = None;
+                    self.active_said = None;
+                    self.start.words.clear();
+                    self.doing = Doing::Idle;
+                    (self.did)(turn, Did::Failed(detail));
+                    self.lost();
+                    return Ok(());
+                }
                 let plan_answered = std::mem::take(&mut self.plan_answered);
                 let empty_reply = speaking.said_nothing() && !plan_answered;
                 if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
@@ -986,10 +1085,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
             Ask::Turn { turn, of, text, files, chosen, .. } => {
+                self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
                 self.chosen = chosen.into();
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }
             Ask::Choose(chosen) => {
+                self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
                 self.chosen = chosen.into();
                 self.choose().await;
                 Ok(())
@@ -1191,6 +1292,10 @@ pub(super) async fn run(
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
+        confirm_model: false,
+        desired_model: None,
+        active_said: None,
+        retried_model_turn: None,
     };
     if let Err(why) = runner.go(&mut asks).await {
         let did = match unable(&why) {
@@ -1227,5 +1332,51 @@ mod tests {
             EmptyPromptEnd::Failed(msg) if msg.contains("turn was cancelled")
         ));
         assert_eq!(decide_empty_prompt_end(&ended, false, None, 0), EmptyPromptEnd::Finish);
+    }
+
+    #[test]
+    fn wanted_sends_missing_model_and_honors_force_without_sending_unknown_choices() {
+        let opt = |id: &str, cat: &str, current: &str, values: &[&str]| AgentOption {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            category: cat.into(),
+            choices: values
+                .iter()
+                .map(|v| alton_proto::OptionChoice { value: (*v).into(), name: (*v).into(), about: String::new() })
+                .collect(),
+            current: current.into(),
+            chosen: String::new(),
+        };
+        let partial_without_model = vec![opt("mode", "mode", "default", &["default", "auto"])];
+        assert!(wanted(&[], "model", "gemini-4-neon", false));
+        assert!(
+            wanted(&partial_without_model, "model", "gemini-4-neon", false),
+            "configured model is still sent when cold-start options omit model"
+        );
+        assert!(
+            !wanted(&partial_without_model, "thought_level", "high", false),
+            "unknown non-model option stays skipped when omitted"
+        );
+
+        let full = vec![
+            opt("model", "model", "gemini-4-neon", &["gemini-4-neon", "gemini-4-carbon"]),
+            opt("mode", "mode", "default", &["default", "auto"]),
+        ];
+        assert!(!wanted(&full, "model", "gemini-4-neon", false));
+        assert!(wanted(&full, "model", "gemini-4-neon", true));
+        assert!(!wanted(&full, "model", "not-a-model", true));
+    }
+
+    #[test]
+    fn missing_plan_model_detector_matches_executor_errors_and_ignores_prose() {
+        assert!(is_missing_plan_model_error(
+            "\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model"
+        ));
+        assert!(is_missing_plan_model_error("failed to construct executor: plan model not specified"));
+        assert!(is_missing_plan_model_error("plan model not specified; you must specify a valid model"));
+        assert!(!is_missing_plan_model_error(
+            "The error `failed to construct executor: plan model not specified` is not caused by role hooks."
+        ));
     }
 }

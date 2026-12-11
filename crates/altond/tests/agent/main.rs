@@ -491,6 +491,36 @@ fn a_message_while_antigravity_works_on_its_own_reaches_it_at_once() {
 }
 
 #[test]
+fn antigravity_confirms_model_on_new_session_and_recovers_from_missing_plan_model() {
+    let home = home("antigravity-plan-model");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // Fresh Antigravity session explicitly confirms its model even when currentValue already matches.
+    device.send("confirm model", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let reply = answer_of(&updates, &session, "Model set calls:");
+    assert_eq!(reply, "Model set calls: 1 (default)");
+    ended(&updates, &session, SessionState::Done);
+
+    // One-shot automatic retry when executor fails with `plan model not specified`.
+    device.send("missing plan model once", std::slice::from_ref(&storefront.id), None, None);
+    let recovered = started(&updates);
+    let reply = answer_of(&updates, &recovered, "Recovered");
+    assert_eq!(reply, "Recovered after model re-apply.");
+    ended(&updates, &recovered, SessionState::Done);
+
+    // Persistent `plan model not specified` after one retry stops as a failed turn instead of Done.
+    device.send("missing plan model always", std::slice::from_ref(&storefront.id), None, None);
+    let failed = started(&updates);
+    let stopped = ended(&updates, &failed, SessionState::Stopped);
+    assert!(stopped.says.contains("plan model not specified"), "got: {}", stopped.says);
+}
+
+#[test]
 fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole() {
     let (_home, _host, device, updates, storefront) = bench("saying");
     device.send("ponder this", std::slice::from_ref(&storefront.id), None, None);

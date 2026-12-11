@@ -699,7 +699,11 @@ impl Setup {
     }
 
     pub(super) fn keep_options(&self, agent: &str, said: &[AgentOption]) -> Result<()> {
-        self.set_setting(&format!("{OFFERS}{agent}"), &serde_json::to_string(said)?)
+        let key = format!("{OFFERS}{agent}");
+        let existing: Vec<AgentOption> =
+            self.setting(&key).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        let merged = merge_kept_options(existing, said);
+        self.set_setting(&key, &serde_json::to_string(&merged)?)
     }
 
     fn commands_of(&self, agent: &str) -> Vec<AgentCommand> {
@@ -1240,10 +1244,11 @@ impl Setup {
                     let _ = Settings::write(&host.shared, |s| {
                         s.set(&format!("{LOGINS}{name}"), &serde_json::to_string(&probed.logins).unwrap_or_default())?;
                         if !probed.options.is_empty() {
-                            s.set(
-                                &format!("{OFFERS}{name}"),
-                                &serde_json::to_string(&probed.options).unwrap_or_default(),
-                            )?;
+                            let key = format!("{OFFERS}{name}");
+                            let existing: Vec<AgentOption> =
+                                s.get(&key)?.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+                            let merged = merge_kept_options(existing, &probed.options);
+                            s.set(&key, &serde_json::to_string(&merged).unwrap_or_default())?;
                         }
                         if !probed.commands.is_empty() {
                             s.set(
@@ -1559,6 +1564,28 @@ impl Setup {
     }
 }
 
+/// Merges incoming ACP config options with previously cached options so a degraded cold-start
+/// payload that omits `Model` (e.g. a timed-out remote model-catalog fetch) does not wipe the
+/// host's cached model/effort catalog. When `incoming` does include a `Model` option, it replaces
+/// the cached list wholesale so model-dependent options (like `thought_level`) stay accurate.
+fn merge_kept_options(existing: Vec<AgentOption>, incoming: &[AgentOption]) -> Vec<AgentOption> {
+    let incoming_has_model = incoming.iter().any(|opt| opt.kind() == Some(OptionKind::Model));
+    if incoming_has_model {
+        return incoming.to_vec();
+    }
+    let incoming_has_effort = incoming.iter().any(|opt| opt.kind() == Some(OptionKind::Effort));
+    let mut merged: Vec<AgentOption> = existing
+        .into_iter()
+        .filter(|opt| {
+            let keep = opt.kind() == Some(OptionKind::Model)
+                || (!incoming_has_effort && opt.kind() == Some(OptionKind::Effort));
+            keep && !incoming.iter().any(|next| next.id == opt.id)
+        })
+        .collect();
+    merged.extend(incoming.iter().cloned());
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use std::{sync::mpsc, time::Duration};
@@ -1731,5 +1758,41 @@ mod tests {
         // Restore global proxy state back to default so other tests aren't affected.
         setup.set(PROXY, "system", Screen::Own).unwrap();
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn merge_kept_options_preserves_cached_model_on_partial_update_and_replaces_when_present() {
+        let opt = |id: &str, cat: &str, current: &str| AgentOption {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            category: cat.into(),
+            choices: vec![alton_proto::OptionChoice {
+                value: current.into(),
+                name: current.into(),
+                about: String::new(),
+            }],
+            current: current.into(),
+            chosen: String::new(),
+        };
+        let existing = vec![
+            opt("model", "model", "gemini-4-neon"),
+            opt("thought_level", "thought_level", "high"),
+            opt("mode", "mode", "default"),
+        ];
+
+        // A degraded payload with only `mode` preserves cached `model` and `thought_level`.
+        let partial = merge_kept_options(existing.clone(), &[opt("mode", "mode", "auto")]);
+        let ids: Vec<&str> = partial.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, vec!["model", "thought_level", "mode"]);
+        assert_eq!(partial[2].current, "auto");
+
+        // A full payload that includes `model` replaces the list so model-specific options stay exact.
+        let full = merge_kept_options(
+            existing,
+            &[opt("model", "model", "orchestrator"), opt("mode", "mode", "auto")],
+        );
+        let ids: Vec<&str> = full.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, vec!["model", "mode"]);
     }
 }
