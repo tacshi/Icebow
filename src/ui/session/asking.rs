@@ -123,13 +123,21 @@ impl Answers {
     }
 
     /// Picks `value`, or lets it go if it was picked: one of several for a question that takes
-    /// several, else in place of the one picked before.
-    fn pick(&self, question: &str, many: bool, value: &str) {
+    /// several, else in place of the one picked before. Returns whether `value` is now picked.
+    fn pick(&self, question: &str, many: bool, value: &str) -> bool {
+        let mut picked_now = false;
         self.change(question, |answer| match answer.picked.iter().position(|picked| picked == value) {
             Some(at) => drop(answer.picked.remove(at)),
-            None if many => answer.picked.push(value.to_owned()),
-            None => answer.picked = vec![value.to_owned()],
+            None if many => {
+                answer.picked.push(value.to_owned());
+                picked_now = true;
+            }
+            None => {
+                answer.picked = vec![value.to_owned()];
+                picked_now = true;
+            }
         });
+        picked_now
     }
 
     fn written(&self, question: &str) -> String {
@@ -148,6 +156,20 @@ impl Answers {
             answer.picked.clear();
             answer.written.clear();
         });
+    }
+
+    /// Whether the question at `index` has a valid answer given so far.
+    pub fn answered(&self, index: usize) -> bool {
+        self.1.with(|questions| {
+            let Some(question) = questions.get(index) else {
+                return false;
+            };
+            self.0.with(|all| {
+                let answer = all.iter().find(|a| a.question == question.id);
+                let has_answer = answer.is_some_and(|a| !a.picked.is_empty() || !a.written.trim().is_empty());
+                has_answer && question.answer_error(answer).is_none()
+            })
+        })
     }
 
     /// Whether anything is picked or written yet.
@@ -191,14 +213,15 @@ fn mark(many: bool, picked: impl Fn() -> bool + Copy + 'static) -> View {
 
 fn option_row(
     question: &Question,
+    question_index: usize,
     option: &OptionChoice,
     index: usize,
-    answers: Answers,
+    nav: QuestionNav,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> AnyElement {
     let (asked, many) = (stored(question.id.clone()), question.many);
     let value = stored(option.value.clone());
-    let picked = move || answers.picks(&asked.get(), &value.get());
+    let picked = move || nav.answers.picks(&asked.get(), &value.get());
     let about = (!option.about.is_empty()).then(|| {
         label(SharedString::from(option.about.clone()), Type::Meta)
             .text_pretty()
@@ -233,7 +256,9 @@ fn option_row(
             let state = if picked() { ", picked" } else { "" };
             Some(SharedString::from(format!("{name}{state}")))
         })
-        .on_press(move || answers.pick(&asked.get(), many, &value.get()))
+        .on_press(move || {
+            let _ = nav.pick_option(question_index, &value.get());
+        })
         .child(mark(many, picked))
         .child(words)
         .child(badge);
@@ -283,18 +308,40 @@ pub struct QuestionNav {
 }
 
 impl QuestionNav {
+    /// Whether the pager is currently on the final (or only) question.
+    pub fn is_last(self) -> bool {
+        let count = self.questions.with(|qs| qs.len());
+        self.at.get() + 1 >= count
+    }
+
+    /// Whether the currently shown question has a valid answer.
+    pub fn current_answered(self) -> bool {
+        self.answers.answered(self.at.get())
+    }
+
+    /// Picks or toggles `value` on `question_index`, advancing to the next question when a
+    /// single-choice option is picked on a non-last page.
+    fn pick_option(self, question_index: usize, value: &str) -> bool {
+        let target = self.questions.with(|qs| {
+            let q = qs.get(question_index)?;
+            Some((q.id.clone(), q.many, qs.len()))
+        });
+        let Some((qid, many, count)) = target else {
+            return false;
+        };
+        let picked = self.answers.pick(&qid, many, value);
+        if picked && !many && question_index + 1 < count && self.at.get_untracked() == question_index {
+            self.at.set(question_index + 1);
+        }
+        true
+    }
+
     pub fn toggle_option(self, option_index: usize) -> bool {
         let idx = self.at.get_untracked();
-        let target = self.questions.with(|qs| {
-            let q = qs.get(idx)?;
-            let opt = q.options.get(option_index)?;
-            Some((q.id.clone(), q.many, opt.value.clone()))
-        });
-        if let Some((qid, many, value)) = target {
-            self.answers.pick(&qid, many, &value);
-            true
-        } else {
-            false
+        let value = self.questions.with(|qs| Some(qs.get(idx)?.options.get(option_index)?.value.clone()));
+        match value {
+            Some(value) => self.pick_option(idx, &value),
+            None => false,
         }
     }
 
@@ -340,10 +387,12 @@ impl QuestionNav {
 /// what can be picked, and room for the person's own answer.
 fn question_block(
     question: Question,
-    answers: Answers,
+    question_index: usize,
+    nav: QuestionNav,
     asked_above: bool,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> View {
+    let answers = nav.answers;
     let named = match (question.header.is_empty(), question.many) {
         (true, false) => None,
         (true, true) => Some("Pick any".to_owned()),
@@ -358,7 +407,7 @@ fn question_block(
         .options
         .iter()
         .enumerate()
-        .map(|(idx, option)| option_row(&question, option, idx, answers, active))
+        .map(|(idx, option)| option_row(&question, question_index, option, idx, nav, active))
         .collect();
     let own = (question.own || question.options.is_empty()).then(|| own_words(&question, answers));
     let error =
@@ -386,7 +435,7 @@ pub fn questions_form(
         .iter()
         .enumerate()
         .map(|(n, question)| {
-            let block = question_block(question.clone(), answers, alone && question.text == title, active);
+            let block = question_block(question.clone(), n, nav, alone && question.text == title, active);
             if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
         })
         .collect();
@@ -482,5 +531,95 @@ Then the tests."
             ),
             "The plan"
         );
+    }
+
+    fn option(name: &str) -> OptionChoice {
+        OptionChoice { value: name.to_owned(), name: name.to_owned(), about: String::new() }
+    }
+
+    fn single(id: &str, options: &[&str]) -> Question {
+        Question {
+            id: id.to_owned(),
+            text: format!("Question {id}?"),
+            options: options.iter().map(|n| option(n)).collect(),
+            own: true,
+            ..Question::default()
+        }
+    }
+
+    fn multi(id: &str, options: &[&str]) -> Question {
+        Question { many: true, ..single(id, options) }
+    }
+
+    #[test]
+    fn picking_a_single_choice_auto_advances_except_on_deselect_multi_or_last() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let questions =
+            vec![single("q1", &["Alpha", "Beta"]), multi("q2", &["North", "South"]), single("q3", &["Yes", "No"])];
+        let answers = Answers::to(&questions);
+        let nav = QuestionNav { questions: stored(questions), answers, at: signal(0usize) };
+
+        assert!(!nav.is_last());
+        assert!(!nav.current_answered());
+
+        // Picking a single-choice option on page 1 auto-advances to page 2.
+        assert!(nav.pick_option(0, "Alpha"));
+        assert_eq!(nav.at.get_untracked(), 1);
+        assert!(answers.picks("q1", "Alpha"));
+
+        // Going back and deselecting the already-picked option stays on page 1.
+        assert!(nav.prev_page());
+        assert_eq!(nav.at.get_untracked(), 0);
+        assert!(nav.current_answered());
+        assert!(nav.pick_option(0, "Alpha"));
+        assert_eq!(nav.at.get_untracked(), 0, "deselecting must not auto-advance");
+        assert!(!nav.current_answered());
+
+        // Picking via keyboard shortcut on a single-choice question auto-advances too.
+        assert!(nav.toggle_option(1));
+        assert_eq!(nav.at.get_untracked(), 1);
+        assert!(answers.picks("q1", "Beta"));
+
+        // Multi-choice picks on a non-last page do not auto-advance, and enable Next.
+        assert!(!nav.current_answered());
+        assert!(nav.toggle_option(0));
+        assert_eq!(nav.at.get_untracked(), 1, "multi-choice must stay so more options can be picked");
+        assert!(nav.current_answered());
+        assert!(nav.toggle_option(1));
+        assert_eq!(nav.at.get_untracked(), 1);
+
+        // Stepping to the last question keeps focus there even after picking a single-choice option.
+        assert!(nav.next_page());
+        assert_eq!(nav.at.get_untracked(), 2);
+        assert!(nav.is_last());
+        assert!(nav.pick_option(2, "Yes"));
+        assert_eq!(nav.at.get_untracked(), 2);
+        assert!(answers.picks("q3", "Yes"));
+    }
+
+    #[test]
+    fn current_answered_requires_valid_non_empty_input() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let questions = vec![
+            Question {
+                id: "count".into(),
+                text: "How many?".into(),
+                numeric: Some(alton_proto::Numeric::Integer),
+                ..Question::default()
+            },
+            single("q2", &["Done"]),
+        ];
+        let answers = Answers::to(&questions);
+        let nav = QuestionNav { questions: stored(questions), answers, at: signal(0usize) };
+
+        assert!(!nav.current_answered());
+        answers.write("count", "   ");
+        assert!(!nav.current_answered(), "blank whitespace does not count as answered");
+        answers.write("count", "abc");
+        assert!(!nav.current_answered(), "invalid integer must not enable Next");
+        answers.write("count", "42");
+        assert!(nav.current_answered());
     }
 }

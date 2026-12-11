@@ -168,27 +168,36 @@ fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: 
 }
 
 /// What the agent asks the person to answer: each question, its options to pick and room for the
-/// person's own words, then Answer, or Skip.
+/// person's own words, stepping with Next through multi-question cards and Answer on the last, or
+/// Skip.
 fn questions(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let answers = Answers::to(&request.questions);
     let active_sig = signal(false);
     let active = move || active_sig.get();
     let (form, nav) = questions_form(&request.questions, answers, &request.title, active);
     let (to, asked) = (stored(session.clone()), stored(request.id.clone()));
-    let submit = Rc::new(move || {
+    let primary = Rc::new(move || {
+        if !untracked(|| nav.is_last()) {
+            if !untracked(|| nav.current_answered()) {
+                return false;
+            }
+            return nav.next_page();
+        }
         if !untracked(|| answers.given()) {
             return false;
         }
         host.command(Call::Reply { session: to.get(), request: asked.get(), answers: answers.all() });
         true
     });
-    let submit_btn = submit.clone();
+    let primary_btn = primary.clone();
+    let primary_label = move || SharedString::from(if nav.is_last() { "Answer" } else { "Next" });
+    let primary_disabled = move || if nav.is_last() { !answers.given() } else { !nav.current_answered() };
     let answer = bindable(
         ActionId::CardPrimary,
-        action_button(Variant::Primary, Size::Sm, "Answer", ActionId::CardPrimary, active)
-            .disabled(move || !answers.given())
+        action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active)
+            .disabled(primary_disabled)
             .on_press(move || {
-                let _ = submit_btn();
+                let _ = primary_btn();
             }),
     );
     let mut reject_handler: Option<Rc<dyn Fn() -> bool>> = None;
@@ -217,7 +226,7 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     let option_choices: Vec<Rc<dyn Fn() -> bool>> =
         (0..5).map(|idx| Rc::new(move || nav.toggle_option(idx)) as Rc<dyn Fn() -> bool>).collect();
     let handlers = CardHandlers {
-        primary: Some(submit),
+        primary: Some(primary),
         reject: reject_handler,
         choices: option_choices,
         prev_page: Some(Rc::new(move || nav.prev_page())),
