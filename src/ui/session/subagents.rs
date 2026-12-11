@@ -49,9 +49,15 @@ impl SubagentRun {
     }
 }
 
+fn is_spawn_receipt(text: &str) -> bool {
+    text.starts_with("Created the following subagent")
+        || text.contains("\nCreated the following subagent")
+        || text.starts_with("Launched subagent ")
+}
+
 fn is_legacy_brief_echo(output: &str, brief: Option<&str>) -> bool {
     let out = output.trim();
-    if out.is_empty() || out.starts_with("Created the following subagent") {
+    if out.is_empty() || is_spawn_receipt(out) {
         return true;
     }
     let Some(brief) = brief.map(str::trim).filter(|b| !b.is_empty()) else {
@@ -62,7 +68,7 @@ fn is_legacy_brief_echo(output: &str, brief: Option<&str>) -> bool {
 
 fn parse_legacy_meta(output: &str) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
     let trimmed = output.trim();
-    if trimmed.is_empty() || trimmed.starts_with("Created the following subagent") {
+    if trimmed.is_empty() || is_spawn_receipt(trimmed) {
         return (None, None, None, None);
     }
     let (header, rest) = match trimmed.split_once("\n\n") {
@@ -122,12 +128,16 @@ pub(super) fn extract_subagent_run(
         let non_empty =
             |opt: Option<&str>| opt.map(str::trim).filter(|s| !s.is_empty()).map(|s| SharedString::from(s.to_owned()));
         let brief = non_empty(sub.brief.as_deref());
-        let result = detail
-            .output
-            .as_deref()
-            .map(str::trim)
-            .filter(|out| !is_legacy_brief_echo(out, sub.brief.as_deref()))
-            .map(|out| SharedString::from(out.to_owned()));
+        let result = (status != StepStatus::Running)
+            .then(|| {
+                detail
+                    .output
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|out| !is_legacy_brief_echo(out, sub.brief.as_deref()))
+                    .map(|out| SharedString::from(out.to_owned()))
+            })
+            .flatten();
         let activity = (status == StepStatus::Running).then(|| non_empty(sub.activity.as_deref())).flatten();
         return Some(SubagentRun {
             key,
@@ -606,6 +616,19 @@ mod tests {
         assert_eq!(run.activity.as_deref(), Some("Reading plugins.rs"));
         assert_eq!(run.brief.as_deref(), Some("Audit settings for overflow."));
         assert_eq!(run.result, None, "legacy fallback brief echo must not duplicate as result");
+
+        let ts_receipt_detail = StepDetail {
+            status: StepStatus::Done,
+            output: Some(
+                "Created At: 2026-12-11T21:41:52+08:00\nCompleted At: 2026-12-11T21:42:10+08:00\nCreated the following subagent:\n{\n  \"conversationId\": \"conv-1\"\n}"
+                    .into(),
+            ),
+            ..detail.clone()
+        };
+        let ts_receipt =
+            extract_subagent_run(0, 1, "Subagent \u{00b7} Settings Overflow Auditor", Some(&ts_receipt_detail), true)
+                .expect("timestamped receipt run");
+        assert_eq!(ts_receipt.result, None, "timestamped spawn receipt must never render as result");
 
         let done_detail = StepDetail {
             status: StepStatus::Done,

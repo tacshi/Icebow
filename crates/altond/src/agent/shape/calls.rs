@@ -4,7 +4,7 @@
 use alton_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent};
 use serde_json::Value;
 
-use super::{STEP, line};
+use super::{STEP, line, subagent::SubagentClose};
 use crate::agent::tool;
 
 const MAX_STEP_OUTPUT: usize = 16 * 1024;
@@ -39,6 +39,7 @@ pub(super) struct Call {
     subagent: bool,
     subagent_meta: Option<StepSubagent>,
     subagent_poll: bool,
+    subagent_close: Option<SubagentClose>,
     async_spawned: bool,
     output: String,
     output_cut: bool,
@@ -77,12 +78,29 @@ impl Call {
         self.subagent_meta.is_some()
     }
 
+    pub(super) fn is_swarm_worker(&self) -> bool {
+        self.subagent_meta.as_ref().is_some_and(|meta| meta.kind.as_deref() == Some("swarm"))
+    }
+
     pub(super) fn is_subagent_poll(&self) -> bool {
         self.subagent_poll
     }
 
+    pub(super) fn take_subagent_close(&mut self) -> Option<SubagentClose> {
+        (self.ended && self.status != StepStatus::Failed).then(|| self.subagent_close.take()).flatten()
+    }
+
     pub(super) fn raw_output(&self) -> &str {
         &self.output
+    }
+
+    pub(super) fn matches_subagent(&self, agent_id: Option<&str>, role: Option<&str>) -> bool {
+        let Some(meta) = self.subagent_meta.as_ref() else {
+            return false;
+        };
+        let id_matches = agent_id.is_some_and(|id| !id.is_empty() && meta.agent_id.as_deref() == Some(id));
+        let role_matches = role.is_some_and(|r| !r.is_empty() && meta.role.eq_ignore_ascii_case(r));
+        id_matches || role_matches
     }
 
     pub(super) fn update_subagent_live(
@@ -92,12 +110,10 @@ impl Call {
         status: StepStatus,
         activity: Option<String>,
     ) -> Option<EmittedStep> {
-        let meta = self.subagent_meta.as_mut()?;
-        let id_matches = agent_id.is_some_and(|id| !id.is_empty() && meta.agent_id.as_deref() == Some(id));
-        let role_matches = role.is_some_and(|r| !r.is_empty() && meta.role.eq_ignore_ascii_case(r));
-        if !id_matches && !role_matches {
+        if !self.matches_subagent(agent_id, role) {
             return None;
         }
+        let meta = self.subagent_meta.as_mut()?;
         if meta.agent_id.is_none()
             && let Some(id) = agent_id.filter(|id| !id.is_empty())
         {
@@ -137,6 +153,35 @@ impl Call {
         }
         self.last_emitted = Some(next);
         Some(EmittedStep { text, detail, update: true })
+    }
+
+    pub(super) fn finish_async_subagent_matching(&mut self, close: &SubagentClose) -> Option<EmittedStep> {
+        if !self.async_spawned || self.status != StepStatus::Running {
+            return None;
+        }
+        let matches = match close {
+            SubagentClose::AllSubagents => !self.is_swarm_worker(),
+            SubagentClose::Ids(ids) => self
+                .subagent_meta
+                .as_ref()
+                .is_some_and(|meta| meta.agent_id.as_deref().is_some_and(|aid| ids.iter().any(|id| id == aid))),
+            SubagentClose::SwarmWorker(name) => {
+                self.is_swarm_worker()
+                    && self.subagent_meta.as_ref().is_some_and(|meta| meta.role.eq_ignore_ascii_case(name))
+            }
+            SubagentClose::AllSwarm => self.is_swarm_worker(),
+        };
+        if !matches {
+            return None;
+        }
+        self.finish_async_subagent()
+    }
+
+    pub(super) fn running_async_subagent_label(&self) -> Option<(usize, String)> {
+        if !self.async_spawned || self.status != StepStatus::Running || !self.shown {
+            return None;
+        }
+        Some((self.order, step(self)?))
     }
 
     /// Marks the plan written by this call as emitted, returning true only the first time.
@@ -258,7 +303,11 @@ impl Call {
         }
         if let Some(sub) = super::subagent::describe(update, &self.name, &self.title) {
             self.subagent = true;
-            self.subagent_poll |= sub.is_poll;
+            self.subagent_poll = sub.is_poll;
+            self.async_spawned |= sub.async_launch;
+            if let Some(close) = sub.close {
+                self.subagent_close = Some(close);
+            }
             if let Some(label) = sub.label {
                 self.purpose = Some(label);
             } else if self.purpose.is_none() {
@@ -336,7 +385,7 @@ impl Call {
             None => {}
         }
         if self.subagent_meta.is_some()
-            && let Some(agent_id) = super::subagent::parse_spawn_receipt(&self.output)
+            && let Some(agent_id) = super::subagent::parse_spawn_receipt_from(update, &self.output)
         {
             self.async_spawned = true;
             if let Some(meta) = self.subagent_meta.as_mut() {
@@ -351,14 +400,22 @@ impl Call {
             Some("completed") => {
                 if self.async_spawned && self.exit_code.is_none_or(|c| c == 0) {
                     self.status = StepStatus::Running;
+                    self.output.clear();
+                    self.output_cut = false;
                 } else {
                     self.status =
                         if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
                 }
             }
             _ if terminal_exited => {
-                self.status =
-                    if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                if self.async_spawned && self.exit_code.is_none_or(|c| c == 0) {
+                    self.status = StepStatus::Running;
+                    self.output.clear();
+                    self.output_cut = false;
+                } else {
+                    self.status =
+                        if self.exit_code.is_some_and(|c| c != 0) { StepStatus::Failed } else { StepStatus::Done };
+                }
             }
             _ => {}
         }
