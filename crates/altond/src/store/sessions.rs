@@ -484,6 +484,10 @@ impl Store {
         query_session_children(&self.db, row(parent)?)
     }
 
+    pub(crate) fn role_children(&self, parent: &SessionId) -> Result<Vec<SessionId>> {
+        query_role_children(&self.db, row(parent)?)
+    }
+
     pub(crate) fn has_human_said(&self, session: &SessionId) -> Result<bool> {
         query_has_human_said(&self.db, row(session)?)
     }
@@ -1235,6 +1239,12 @@ fn query_session_children(db: &Connection, parent: i64) -> Result<Vec<(HostId, S
         "SELECT child_host, child_session FROM session_children WHERE parent_session_id = ?1 ORDER BY child_host, child_session",
     )?;
     let found = of.query_map([parent], |r| Ok((HostId(r.get(0)?), SessionId(r.get(1)?))))?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
+
+fn query_role_children(db: &Connection, parent: i64) -> Result<Vec<SessionId>> {
+    let mut of = db.prepare("SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 ORDER BY role")?;
+    let found = of.query_map([parent], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
     Ok(found.collect::<rusqlite::Result<_>>()?)
 }
 

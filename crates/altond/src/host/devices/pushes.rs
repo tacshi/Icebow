@@ -7,13 +7,13 @@
 //! notice extension (packaging/ios/notices); what goes in the clear is the host and session it opens.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use alton_proto::{
-    Bytes, DeviceId, Event, HostId, ProxySettings, SessionId,
+    Bytes, DeviceId, Event, HostId, ProxySettings, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
     notice::{self, News, Notice, Opens, Seen},
 };
 use anyhow::{Result, bail};
@@ -50,6 +50,26 @@ pub(in crate::host) struct Pushes {
     token: Option<String>,
     http: Mutex<Option<(ProxySettings, reqwest::Client)>>,
     done_hold: Duration,
+    active_errands: Mutex<HashMap<SessionId, usize>>,
+}
+
+/// Keeps `parent` marked as having an in-flight delegated child session (local or remote) while
+/// the errand task runs, so `parent` does not push a premature `Done` notice.
+pub(crate) struct ActiveErrand {
+    pushes: Arc<Pushes>,
+    parent: SessionId,
+}
+
+impl Drop for ActiveErrand {
+    fn drop(&mut self) {
+        let mut active = self.pushes.active_errands.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = active.get_mut(&self.parent) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                active.remove(&self.parent);
+            }
+        }
+    }
 }
 
 impl Pushes {
@@ -65,14 +85,90 @@ impl Pushes {
             },
             None => (None, None),
         };
-        Arc::new(Self { shared, service, token: service_token(), http: Mutex::new(http), done_hold: notice::DONE_HOLD })
+        Arc::new(Self {
+            shared,
+            service,
+            token: service_token(),
+            http: Mutex::new(http),
+            done_hold: notice::DONE_HOLD,
+            active_errands: Mutex::new(HashMap::new()),
+        })
     }
 
     #[cfg(test)]
     fn with_done_hold(shared: Arc<Shared>, service: Option<String>, done_hold: Duration) -> Arc<Self> {
         let active_proxy = alton_link::proxy();
         let http = service.as_ref().and_then(|_| client().ok().map(|c| (active_proxy, c)));
-        Arc::new(Self { shared, service, token: None, http: Mutex::new(http), done_hold })
+        Arc::new(Self {
+            shared,
+            service,
+            token: None,
+            http: Mutex::new(http),
+            done_hold,
+            active_errands: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub(in crate::host) fn track_errand(self: &Arc<Self>, parent: &SessionId) -> ActiveErrand {
+        *self.active_errands.lock().unwrap_or_else(|e| e.into_inner()).entry(parent.clone()).or_insert(0) += 1;
+        ActiveErrand { pushes: self.clone(), parent: parent.clone() }
+    }
+
+    fn has_active_errands(&self, parent: &SessionId) -> bool {
+        self.active_errands.lock().unwrap_or_else(|e| e.into_inner()).get(parent).copied().unwrap_or(0) > 0
+    }
+
+    fn parent_of(&self, session: &SessionSummary) -> Option<SessionId> {
+        if let Some(role) = &session.role {
+            return Some(role.parent.clone());
+        }
+        if let Some(asker) = &session.from {
+            let on = asker.on.trim();
+            let own = Settings::host_name(&self.shared);
+            let same_host = on.is_empty()
+                || own.as_deref().is_some_and(|name| on.eq_ignore_ascii_case(name.trim()))
+                || self.shared.store().children(&asker.session).ok().is_some_and(|kids| {
+                    kids.iter().any(|(host, child)| host.0 == THIS_COMPUTER && *child == session.id)
+                });
+            if same_host {
+                return Some(asker.session.clone());
+            }
+        }
+        None
+    }
+
+    fn has_running_children(&self, parent: &SessionId) -> bool {
+        if self.has_active_errands(parent) {
+            return true;
+        }
+        let store = self.shared.store();
+        let mut visited = HashSet::from([parent.clone()]);
+        let mut queue = vec![parent.clone()];
+        while let Some(cursor) = queue.pop() {
+            let local_children = store
+                .children(&cursor)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(host, _)| host.0 == THIS_COMPUTER)
+                .map(|(_, child)| child);
+            let role_children = store.role_children(&cursor).unwrap_or_default();
+            for child in local_children.chain(role_children) {
+                if !visited.insert(child.clone()) {
+                    continue;
+                }
+                if let Ok(Some(summary)) = store.summary(&child)
+                    && !summary.archived
+                {
+                    if matches!(summary.state, SessionState::Running | SessionState::Waiting)
+                        || notice::has_background_jobs(&summary)
+                    {
+                        return true;
+                    }
+                    queue.push(child);
+                }
+            }
+        }
+        false
     }
 
     fn http_client(&self) -> Option<reqwest::Client> {
@@ -156,7 +252,21 @@ impl Pushes {
                         {
                             handle.abort();
                         }
-                        let heard = seen.heard(session.id.clone(), &session).filter(|_| !session.archived);
+                        let parent = pushes.parent_of(&session);
+                        let has_external_child = pushes.has_active_errands(&session.id);
+                        let heard = seen
+                            .heard_with(session.id.clone(), &session, parent, has_external_child)
+                            .filter(|_| !session.archived);
+                        if !session.archived
+                            && (matches!(session.state, SessionState::Running | SessionState::Waiting)
+                                || notice::has_background_jobs(&session))
+                        {
+                            for ancestor in seen.ancestors(&session.id) {
+                                if let Some(handle) = held.remove(&ancestor) {
+                                    handle.abort();
+                                }
+                            }
+                        }
                         if let Some((news, notice)) = heard {
                             if let Some(handle) = held.remove(&session.id) {
                                 handle.abort();
@@ -165,13 +275,14 @@ impl Pushes {
                                 let (pushes, session_id, hold) = (pushes.clone(), session.id.clone(), pushes.done_hold);
                                 let handle = tokio::spawn(async move {
                                     tokio::time::sleep(hold).await;
-                                    let still_clean = pushes
-                                        .shared
-                                        .store()
-                                        .summary(&session_id)
-                                        .ok()
-                                        .flatten()
-                                        .is_none_or(|latest| !notice::cancel_held_done(&latest));
+                                    let still_clean = !pushes.has_running_children(&session_id)
+                                        && pushes
+                                            .shared
+                                            .store()
+                                            .summary(&session_id)
+                                            .ok()
+                                            .flatten()
+                                            .is_none_or(|latest| !notice::cancel_held_done(&latest));
                                     if still_clean {
                                         pushes.tell(notice, |host| Opens::Session {
                                             host,
@@ -216,7 +327,8 @@ impl Pushes {
         let mut seen = Seen::default();
         if let Ok(Event::Snapshot { sessions, .. }) = self.shared.store().snapshot() {
             for session in &sessions {
-                seen.heard(session.id.clone(), session);
+                let parent = self.parent_of(session);
+                seen.heard_with(session.id.clone(), session, parent, false);
             }
         }
         seen
@@ -620,6 +732,150 @@ mod tests {
         shared.tell(pr_event("done", "Resolved conflicts and pushed."));
         let pushed = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
         assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Resolved conflicts and pushed.");
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn done_push_is_suppressed_while_background_jobs_are_still_running() {
+        let home = std::env::temp_dir().join(format!("alton-pushed-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone".into());
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        pushes.watch();
+
+        let event = |state: &str, says: &str, tasks: Value| {
+            let summary: alton_proto::SessionSummary = serde_json::from_value(json!({
+                "id": "w185", "title": "Codebase review", "state": state, "says": says, "tasks": tasks
+            }))
+            .unwrap();
+            Change::Shell(Event::Session { seq: alton_proto::Seq(1), session: Box::new(summary) })
+        };
+
+        // Turn ends while two background jobs are still running -> no push.
+        shared.tell(event("running", "", json!([])));
+        shared.tell(event(
+            "done",
+            "Running checks and tests in the background.",
+            json!([
+                {"id": "bg-1", "name": "Formatting", "state": "running"},
+                {"id": "bg-2", "name": "Targeted tests", "state": "running"}
+            ]),
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), heard.recv()).await.is_err(),
+            "must not push Done while background jobs are running"
+        );
+
+        // One job completes and the agent wakes up to report, while the other job still runs -> still no push.
+        shared.tell(event(
+            "running",
+            "Formatting finished",
+            json!([
+                {"id": "bg-1", "name": "Formatting", "state": "completed"},
+                {"id": "bg-2", "name": "Targeted tests", "state": "running"}
+            ]),
+        ));
+        shared.tell(event(
+            "done",
+            "Formatting passed; tests are still running.",
+            json!([
+                {"id": "bg-1", "name": "Formatting", "state": "completed"},
+                {"id": "bg-2", "name": "Targeted tests", "state": "running"}
+            ]),
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), heard.recv()).await.is_err(),
+            "must not push Done while another background job is still running"
+        );
+
+        // Second job completes, agent wakes up and finishes -> pushes Done with final summary.
+        let all_done = json!([
+            {"id": "bg-1", "name": "Formatting", "state": "completed"},
+            {"id": "bg-2", "name": "Targeted tests", "state": "completed"}
+        ]);
+        shared.tell(event("done", "Formatting passed; tests are still running.", all_done.clone()));
+        shared.tell(event("running", "Targeted tests finished", all_done.clone()));
+        shared.tell(event("done", "All checks and tests passed.", all_done));
+        let pushed = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} All checks and tests passed.");
+
+        // Monitor and daemon tasks do not suppress Done pushes.
+        shared.tell(event("running", "", json!([])));
+        shared.tell(event(
+            "done",
+            "Watching the deploy.",
+            json!([
+                {"id": "m1", "name": "Deploy watch", "kind": "monitor", "state": "running"},
+                {"id": "d1", "name": "File watcher", "kind": "daemon", "state": "running"}
+            ]),
+        ));
+        let pushed = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Watching the deploy.");
+
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn parent_done_push_is_suppressed_while_child_sessions_or_errands_are_running() {
+        let home = std::env::temp_dir().join(format!("alton-pushed-children-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone".into());
+        Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        pushes.watch();
+
+        let send = |wire: Value| {
+            let summary: alton_proto::SessionSummary = serde_json::from_value(wire).unwrap();
+            shared.tell(Change::Shell(Event::Session { seq: alton_proto::Seq(1), session: Box::new(summary) }));
+        };
+
+        // Role sidecar child w2 is running -> parent w1 Done push is suppressed.
+        send(json!({"id": "w1", "title": "Main task", "state": "running", "says": ""}));
+        send(json!({
+            "id": "w2", "title": "Reviewer", "state": "running", "says": "",
+            "role": {"handle": "reviewer", "label": "Reviewer", "parent": "w1", "access": "read_only"}
+        }));
+        send(json!({"id": "w1", "title": "Main task", "state": "done", "says": "Waiting on review."}));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), heard.recv()).await.is_err(),
+            "parent must not push Done while role sidecar child is running"
+        );
+
+        // Role sidecar finishes -> child pushes its own Done; next parent Done now pushes.
+        send(json!({
+            "id": "w2", "title": "Reviewer", "state": "done", "says": "Looks good.",
+            "role": {"handle": "reviewer", "label": "Reviewer", "parent": "w1", "access": "read_only"}
+        }));
+        let child_push = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(child_push["payload"]["session"].as_str(), Some("w2"));
+
+        // Active remote errand tracked via track_errand suppresses parent Done until dropped.
+        let errand = pushes.track_errand(&SessionId("w1".into()));
+        send(json!({"id": "w1", "title": "Main task", "state": "running", "says": ""}));
+        send(json!({"id": "w1", "title": "Main task", "state": "done", "says": "Delegated remotely."}));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), heard.recv()).await.is_err(),
+            "parent must not push Done while remote errand is active"
+        );
+        drop(errand);
+
+        send(json!({"id": "w1", "title": "Main task", "state": "running", "says": ""}));
+        send(json!({"id": "w1", "title": "Main task", "state": "done", "says": "All finished."}));
+        let parent_push = tokio::time::timeout(Duration::from_secs(2), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(parent_push["payload"]["session"].as_str(), Some("w1"));
+        assert_eq!(opened(&KEY, &parent_push["payload"])["body"], "Done \u{b7} All finished.");
+
         drop(pushes);
         drop(shared);
         let _ = std::fs::remove_dir_all(&home);

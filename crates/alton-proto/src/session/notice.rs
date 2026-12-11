@@ -6,7 +6,9 @@ use std::{collections::HashMap, hash::Hash, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChoiceKind, CiState, GitHubKind, HostId, PrOffer, Request, SessionId, SessionState, SessionSummary};
+use crate::{
+    ChoiceKind, CiState, GitHubKind, HostId, PrOffer, Request, SessionId, SessionState, SessionSummary, TaskState,
+};
 
 /// How long a `Done` notice waits when a session has an active or opening pull request, so an
 /// immediate PR Watch auto-wake (e.g. for merge conflicts) cancels it instead of pinging twice.
@@ -30,26 +32,90 @@ pub enum News {
 #[derive(Debug, Clone)]
 pub struct Seen<K> {
     stood: HashMap<K, Stands>,
+    parents: HashMap<K, K>,
 }
 
 impl<K> Default for Seen<K> {
     fn default() -> Self {
-        Seen { stood: HashMap::new() }
+        Seen { stood: HashMap::new(), parents: HashMap::new() }
     }
 }
 
-impl<K: Eq + Hash> Seen<K> {
+impl<K: Clone + Eq + Hash> Seen<K> {
     /// The news in `session`, named `key`, since it was last seen, and its notice. The first time
     /// a session is seen only marks how it stands.
     pub fn heard(&mut self, key: K, session: &SessionSummary) -> Option<(News, Notice)> {
+        self.heard_with(key, session, None, false)
+    }
+
+    /// Like [`Self::heard`], while also tracking `parent` (so a parent session's `Done` notice is
+    /// suppressed while any descendant session is still running) and `has_external_running_child`
+    /// for child sessions tracked outside this map (such as remote errands).
+    pub fn heard_with(
+        &mut self,
+        key: K,
+        session: &SessionSummary,
+        parent: Option<K>,
+        has_external_running_child: bool,
+    ) -> Option<(News, Notice)> {
+        match parent {
+            Some(parent) => {
+                self.parents.insert(key.clone(), parent);
+            }
+            None => {
+                self.parents.remove(&key);
+            }
+        }
         let now = Stands::of(session);
-        let news = self.stood.insert(key, now.clone())?.news(&now)?;
+        let before = self.stood.insert(key.clone(), now.clone())?;
+        let has_running_child = has_external_running_child || self.has_running_children(&key);
+        let news = before.news(&now, has_running_child)?;
         Some((news, notice(news, session)))
+    }
+
+    /// Whether any non-archived descendant session of `key` is currently running, waiting, or
+    /// still has finite background jobs running.
+    pub fn has_running_children(&self, key: &K) -> bool {
+        self.stood.iter().any(|(candidate, stands)| {
+            candidate != key && stands.is_active_child() && self.is_descendant(candidate, key)
+        })
+    }
+
+    /// Ancestor session keys of `key`, nearest parent first (cycle-guarded).
+    pub fn ancestors(&self, key: &K) -> Vec<K> {
+        let mut out = Vec::new();
+        let mut next = self.parents.get(key);
+        for _ in 0..32 {
+            let Some(parent) = next else {
+                break;
+            };
+            if out.contains(parent) {
+                break;
+            }
+            out.push(parent.clone());
+            next = self.parents.get(parent);
+        }
+        out
+    }
+
+    fn is_descendant(&self, key: &K, ancestor: &K) -> bool {
+        let mut next = self.parents.get(key);
+        for _ in 0..32 {
+            let Some(parent) = next else {
+                return false;
+            };
+            if parent == ancestor {
+                return true;
+            }
+            next = self.parents.get(parent);
+        }
+        false
     }
 
     /// Forgets a session that is gone.
     pub fn forget(&mut self, key: &K) {
         self.stood.remove(key);
+        self.parents.remove(key);
     }
 }
 
@@ -64,11 +130,26 @@ pub fn should_hold_done(session: &SessionSummary) -> bool {
             .is_some_and(|ci| ci.pr.is_some() || matches!(ci.state, CiState::PrOpening | CiState::Running))
 }
 
+fn is_daemon_or_monitor(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("monitor") || kind.eq_ignore_ascii_case("daemon")
+}
+
+/// Whether `session` still has finite background jobs running (such as background commands or
+/// subagents). Long-lived watches (`monitor`) and `daemon` tasks do not suppress `Done`.
+pub fn has_background_jobs(session: &SessionSummary) -> bool {
+    session
+        .tasks
+        .iter()
+        .any(|task| matches!(task.state, TaskState::Running | TaskState::Paused) && !is_daemon_or_monitor(&task.kind))
+}
+
 /// Whether a held `Done` notice for `session` should be cancelled: the session woke back up,
-/// needs the person, was archived, or PR Watch already found conflicts or an offer to show.
+/// needs the person, was archived, still has background jobs running, or PR Watch already found
+/// conflicts or an offer to show.
 pub fn cancel_held_done(session: &SessionSummary) -> bool {
     session.archived
         || session.state != SessionState::Done
+        || has_background_jobs(session)
         || session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts || watch.pending_offer.is_some())
 }
 
@@ -80,6 +161,8 @@ struct Stands {
     ci_failed: bool,
     offered: bool,
     pr_conflicts: bool,
+    in_background: bool,
+    archived: bool,
 }
 
 impl Stands {
@@ -94,11 +177,17 @@ impl Stands {
             ci_failed,
             offered,
             pr_conflicts,
+            in_background: has_background_jobs(session),
+            archived: session.archived,
         }
     }
 
+    fn is_active_child(&self) -> bool {
+        !self.archived && (matches!(self.state, SessionState::Running | SessionState::Waiting) || self.in_background)
+    }
+
     /// The news in a session that stood as `self` and stands as `now`.
-    fn news(&self, now: &Stands) -> Option<News> {
+    fn news(&self, now: &Stands, has_running_child: bool) -> Option<News> {
         let turned = match (self.state, now.state) {
             (_, SessionState::Waiting)
                 if now.request.is_some() && (self.state != now.state || self.request != now.request) =>
@@ -106,7 +195,9 @@ impl Stands {
                 Some(News::NeedsYou)
             }
             (SessionState::Running, SessionState::Waiting) => Some(News::NeedsYou),
-            (SessionState::Running | SessionState::Waiting, SessionState::Done) if !now.pr_conflicts => {
+            (SessionState::Running | SessionState::Waiting, SessionState::Done)
+                if !now.pr_conflicts && !now.in_background && !has_running_child =>
+            {
                 Some(News::Done)
             }
             _ => None,
@@ -233,7 +324,15 @@ mod tests {
     use super::*;
 
     fn stands(state: SessionState, ci_failed: bool) -> Stands {
-        Stands { request: None, state, ci_failed, offered: false, pr_conflicts: false }
+        Stands {
+            request: None,
+            state,
+            ci_failed,
+            offered: false,
+            pr_conflicts: false,
+            in_background: false,
+            archived: false,
+        }
     }
 
     fn session(wire: serde_json::Value) -> SessionSummary {
@@ -244,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_session_is_news_when_it_comes_to_need_the_person_or_a_turn_ends_well() {
-        let news = |before, now| stands(before, false).news(&stands(now, false));
+        let news = |before, now| stands(before, false).news(&stands(now, false), false);
         assert_eq!(news(SessionState::Running, SessionState::Waiting), Some(News::NeedsYou));
         assert_eq!(news(SessionState::Running, SessionState::Done), Some(News::Done));
         assert_eq!(news(SessionState::Waiting, SessionState::Done), Some(News::Done));
@@ -257,11 +356,14 @@ mod tests {
     #[test]
     fn a_session_is_news_again_when_the_ci_of_what_it_pushed_fails_or_its_pull_request_offers_something() {
         let done = stands(SessionState::Done, false);
-        assert_eq!(done.news(&stands(SessionState::Done, true)), Some(News::CiFailed));
-        assert_eq!(stands(SessionState::Done, true).news(&stands(SessionState::Done, true)), None);
-        assert_eq!(stands(SessionState::Running, false).news(&stands(SessionState::Done, true)), Some(News::Done));
-        assert_eq!(done.news(&done), None);
-        assert_eq!(done.news(&Stands { offered: true, ..done.clone() }), Some(News::Offered));
+        assert_eq!(done.news(&stands(SessionState::Done, true), false), Some(News::CiFailed));
+        assert_eq!(stands(SessionState::Done, true).news(&stands(SessionState::Done, true), false), None);
+        assert_eq!(
+            stands(SessionState::Running, false).news(&stands(SessionState::Done, true), false),
+            Some(News::Done)
+        );
+        assert_eq!(done.news(&done, false), None);
+        assert_eq!(done.news(&Stands { offered: true, ..done.clone() }, false), Some(News::Offered));
     }
 
     #[test]
@@ -345,6 +447,187 @@ mod tests {
             "state": "done",
             "pr_watch": {"number": 161, "pending_offer": {"kind": "ready_to_merge", "pr": 161}}
         }))));
+        assert!(cancel_held_done(&session(json!({
+            "state": "done",
+            "tasks": [{"id": "bg-1", "name": "Build", "state": "running"}]
+        }))));
+        assert!(cancel_held_done(&session(json!({
+            "state": "done",
+            "tasks": [{"id": "bg-1", "name": "Build", "state": "paused"}]
+        }))));
+        assert!(!cancel_held_done(&session(json!({
+            "state": "done",
+            "tasks": [{"id": "bg-1", "name": "Build", "state": "completed"}]
+        }))));
+    }
+
+    #[test]
+    fn done_does_not_notify_while_background_tasks_are_still_running() {
+        let mut seen = Seen::default();
+        let bg = |id: &str, state: &str| json!({"id": id, "name": id, "state": state});
+
+        // Turn 1 starts two background jobs and finishes: no Done notice yet.
+        assert_eq!(seen.heard("w1", &session(json!({"state": "running"}))), None);
+        assert_eq!(
+            seen.heard(
+                "w1",
+                &session(json!({
+                    "state": "done",
+                    "says": "Running tests in the background.",
+                    "tasks": [bg("bg-1", "running"), bg("bg-2", "running")]
+                }))
+            ),
+            None,
+            "still running in the background"
+        );
+
+        // One job finishes and the agent wakes up to report, while the second job still runs.
+        assert_eq!(
+            seen.heard(
+                "w1",
+                &session(json!({
+                    "state": "running",
+                    "tasks": [bg("bg-1", "completed"), bg("bg-2", "running")]
+                }))
+            ),
+            None
+        );
+        assert_eq!(
+            seen.heard(
+                "w1",
+                &session(json!({
+                    "state": "done",
+                    "says": "Clippy passed; tests are still going.",
+                    "tasks": [bg("bg-1", "completed"), bg("bg-2", "running")]
+                }))
+            ),
+            None,
+            "second background job is still running"
+        );
+
+        // A paused background job also suppresses Done, while NeedsYou still notifies.
+        let waiting = session(json!({
+            "state": "waiting",
+            "request": {"id": "r1", "title": "Approve?", "choices": []},
+            "tasks": [bg("bg-1", "completed"), bg("bg-2", "paused")]
+        }));
+        assert_eq!(seen.heard("w1", &waiting).map(|v| v.0), Some(News::NeedsYou));
+        assert_eq!(
+            seen.heard(
+                "w1",
+                &session(json!({
+                    "state": "done",
+                    "says": "Still waiting on bg-2.",
+                    "tasks": [bg("bg-1", "completed"), bg("bg-2", "paused")]
+                }))
+            ),
+            None,
+            "paused background job still counts as live"
+        );
+
+        // Once all background jobs complete, the agent wakes up and finishes -> notifies Done.
+        assert_eq!(
+            seen.heard(
+                "w1",
+                &session(json!({
+                    "state": "done",
+                    "tasks": [bg("bg-1", "completed"), bg("bg-2", "completed")]
+                }))
+            ),
+            None
+        );
+        assert_eq!(
+            seen.heard(
+                "w1",
+                &session(json!({
+                    "state": "running",
+                    "tasks": [bg("bg-1", "completed"), bg("bg-2", "completed")]
+                }))
+            ),
+            None
+        );
+        let (news, notice) = seen
+            .heard(
+                "w1",
+                &session(json!({
+                    "state": "done",
+                    "says": "All checks passed.",
+                    "tasks": [bg("bg-1", "completed"), bg("bg-2", "completed")]
+                })),
+            )
+            .unwrap();
+        assert_eq!((news, notice.body.as_str()), (News::Done, "Done \u{00b7} All checks passed."));
+    }
+
+    #[test]
+    fn monitor_and_daemon_tasks_do_not_suppress_done_notices() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.heard("w1", &session(json!({"state": "running"}))), None);
+        let monitor_only = session(json!({
+            "state": "done",
+            "says": "Watching the deploy.",
+            "tasks": [{"id": "m1", "name": "Deploy watch", "kind": "monitor", "state": "running"}]
+        }));
+        assert!(!has_background_jobs(&monitor_only));
+        assert!(!cancel_held_done(&monitor_only));
+        assert_eq!(seen.heard("w1", &monitor_only).map(|v| v.0), Some(News::Done));
+
+        assert_eq!(seen.heard("w1", &session(json!({"state": "running"}))), None);
+        let daemon_only = session(json!({
+            "state": "done",
+            "says": "Started file watcher.",
+            "tasks": [{"id": "d1", "name": "tsc --watch", "kind": "daemon", "state": "running"}]
+        }));
+        assert!(!has_background_jobs(&daemon_only));
+        assert!(!cancel_held_done(&daemon_only));
+        assert_eq!(seen.heard("w1", &daemon_only).map(|v| v.0), Some(News::Done));
+
+        // If a finite subagent or shell job is running alongside a daemon, Done is still suppressed.
+        assert_eq!(seen.heard("w1", &session(json!({"state": "running"}))), None);
+        let daemon_and_subagent = session(json!({
+            "state": "done",
+            "says": "Subagent still working.",
+            "tasks": [
+                {"id": "d1", "name": "tsc --watch", "kind": "daemon", "state": "running"},
+                {"id": "s1", "name": "Reviewer", "kind": "subagent", "state": "running"}
+            ]
+        }));
+        assert!(has_background_jobs(&daemon_and_subagent));
+        assert_eq!(seen.heard("w1", &daemon_and_subagent), None);
+    }
+
+    #[test]
+    fn parent_done_is_suppressed_while_descendant_sessions_are_running() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "running"})), None, false), None);
+        assert_eq!(seen.heard_with("w2", &session(json!({"id": "w2", "state": "running"})), Some("w1"), false), None);
+
+        // Parent finishes while direct child w2 is still running -> suppressed.
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "done", "says": "Delegated."})), None, false), None);
+        assert!(seen.has_running_children(&"w1"));
+
+        // Grandchild w3 running keeps parent w1 suppressed even after w2 finishes.
+        assert_eq!(seen.heard_with("w3", &session(json!({"id": "w3", "state": "running"})), Some("w2"), false), None);
+        assert_eq!(seen.ancestors(&"w3"), vec!["w2", "w1"]);
+        assert_eq!(seen.heard_with("w2", &session(json!({"id": "w2", "state": "done"})), Some("w1"), false), None);
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "running"})), None, false), None);
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "done"})), None, false), None);
+
+        // Once grandchild finishes, parent notifies on its next Done turn.
+        assert_eq!(
+            seen.heard_with("w3", &session(json!({"id": "w3", "state": "done"})), Some("w2"), false).map(|v| v.0),
+            Some(News::Done)
+        );
+        assert!(!seen.has_running_children(&"w1"));
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "running"})), None, false), None);
+        assert_eq!(
+            seen.heard_with("w1", &session(json!({"state": "done", "says": "All done."})), None, false).map(|v| v.0),
+            Some(News::Done)
+        );
+
+        // External running child (e.g. remote errand) also suppresses Done.
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "running"})), None, false), None);
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "done"})), None, true), None);
     }
 
     #[test]

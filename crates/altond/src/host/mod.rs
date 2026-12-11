@@ -1056,6 +1056,10 @@ impl Host {
         let _ = self.shared.store().add_child(parent, host, child);
     }
 
+    pub(crate) fn track_errand(&self, parent: &SessionId) -> devices::ActiveErrand {
+        self.pushes.track_errand(parent)
+    }
+
     pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         self.sessions.raise(session, request)
     }

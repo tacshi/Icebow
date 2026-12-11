@@ -77,10 +77,13 @@ impl Tasks {
             }
             "async_task_spawned" => {
                 let name = text(&update["name"]).or_else(|| text(&update["description"])).unwrap_or_default();
+                let is_daemon =
+                    update["isDaemon"].as_bool().unwrap_or(false) || update["daemon"].as_bool().unwrap_or(false);
+                let kind = if is_daemon { "daemon".to_owned() } else { text(&update["taskType"]).unwrap_or_default() };
                 let task = Task {
                     id: id.to_owned(),
                     name,
-                    kind: text(&update["taskType"]).unwrap_or_default(),
+                    kind,
                     state: TaskState::Running,
                     says: String::new(),
                     since_ms: now_ms,
@@ -277,5 +280,21 @@ mod tests {
             40,
         );
         assert_eq!(tasks.waiting_label(), None);
+    }
+
+    #[test]
+    fn daemon_flagged_tasks_are_recorded_with_daemon_kind() {
+        let mut tasks = Tasks::default();
+        tasks.hear(
+            &json!({
+                "sessionUpdate": "async_task_spawned",
+                "asyncTaskId": "d1",
+                "name": "Dev watcher",
+                "taskType": "shell",
+                "isDaemon": true
+            }),
+            10,
+        );
+        assert_eq!(tasks.listed()[0].task.kind, "daemon");
     }
 }
