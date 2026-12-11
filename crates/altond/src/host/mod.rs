@@ -532,7 +532,6 @@ impl Host {
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::InstallBuiltInPlugin { plugin } => {
-                own_screen(screen, "Built-in plugins are installed")?;
                 let summary = self.plugins.install_built_in(&plugin).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
@@ -549,25 +548,21 @@ impl Host {
                 Ok(json!({ "told": told }))
             }
             Call::RemovePlugin { plugin } => {
-                own_screen(screen, "Plugins are removed")?;
                 let removed = self.plugins.remove(&plugin).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "removed": removed, "plugins": self.plugins.list() }))
             }
             Call::ReloadPlugin { plugin } => {
-                own_screen(screen, "Plugins are reloaded")?;
                 let summary = self.plugins.reload(&plugin).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::SetPluginEnabled { plugin, enabled } => {
-                own_screen(screen, "Plugins are enabled or disabled")?;
                 let summary = self.plugins.set_enabled(&plugin, enabled).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::SetPluginConfig { plugin, key, value } => {
-                own_screen(screen, "Plugin settings are changed")?;
                 let summary = self.plugins.set_config(&plugin, &key, value).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
@@ -1215,5 +1210,87 @@ impl Host {
 
     pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<devices::CachedPeerInfo> {
         self.pairing.cached_peer_info(computer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_installs_and_secrets_stay_own_screen() {
+        let tmp = std::env::temp_dir().join(format!("alton-host-plugin-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let terminals = Arc::new(Terminals::default());
+        let host = Host::open(&tmp, Duration::from_millis(50), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+
+        let enabled = host
+            .answer_on(
+                Call::SetPluginEnabled { plugin: "release-checklist".into(), enabled: true },
+                None,
+                Screen::Elsewhere,
+            )
+            .await
+            .unwrap();
+        assert_eq!(enabled["plugin"]["enabled"], true);
+
+        let reloaded = host
+            .answer_on(Call::ReloadPlugin { plugin: "release-checklist".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert_eq!(reloaded["plugin"]["enabled"], true);
+
+        let removed = host
+            .answer_on(Call::RemovePlugin { plugin: "release-checklist".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert_eq!(removed["removed"], true);
+
+        let restored = host
+            .answer_on(Call::InstallBuiltInPlugin { plugin: "release-checklist".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert_eq!(restored["plugin"]["id"], "release-checklist");
+        assert_eq!(restored["plugin"]["enabled"], true);
+
+        let add_err = host
+            .answer_on(Call::AddPlugin { path: "/tmp/some-plugin".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap_err();
+        assert!(add_err.to_string().contains("host's own screen"), "{add_err}");
+
+        let mcp_err = host
+            .answer_on(
+                Call::AddMcpPlugin {
+                    id: "demo".into(),
+                    name: None,
+                    command: vec!["echo".into()],
+                    env: Default::default(),
+                    secret_env: Default::default(),
+                },
+                None,
+                Screen::Elsewhere,
+            )
+            .await
+            .unwrap_err();
+        assert!(mcp_err.to_string().contains("host's own screen"), "{mcp_err}");
+
+        let secret_err = host
+            .answer_on(
+                Call::SetPluginSecret {
+                    plugin: "linear".into(),
+                    key: "LINEAR_API_KEY".into(),
+                    value: Some("x".into()),
+                },
+                None,
+                Screen::Elsewhere,
+            )
+            .await
+            .unwrap_err();
+        assert!(secret_err.to_string().contains("host's own screen"), "{secret_err}");
+
+        host.plugins.shutdown().await;
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

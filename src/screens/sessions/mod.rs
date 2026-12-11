@@ -366,7 +366,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let field = LineField::default();
     effect(move || desk.set_asked(field.asked()));
     let finder = element_ref();
-    let trouble = when(move || desk.trouble().is_some(), move || toast(move || desk.trouble().unwrap_or_default()));
+    let trouble = when(
+        move || !ways.over() && desk.trouble().is_some(),
+        move || toast(move || desk.trouble().unwrap_or_default()),
+    );
     let speaks_to = computed(move || desk.current());
     let terminal_host: Signal<Option<Host>> = signal(None);
     let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
@@ -503,7 +506,19 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             ways.palette,
             palette::Actions { desk, field, settings: open, gh: ways.gh, composing, terminal_host },
         ))
-        .child(quick_bind_overlay(desk.keybindings()));
+        .child(quick_bind_overlay(desk.keybindings()))
+        .child(when(
+            move || ways.over() && desk.trouble().is_some(),
+            move || {
+                view()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_4()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(toast(move || desk.trouble().unwrap_or_default()))
+            },
+        ));
     let kb = desk.keybindings();
     kb.set_open_shortcuts_handler(move || {
         open.set(Some(settings::SHORTCUTS));
