@@ -1183,6 +1183,14 @@ impl Host {
         self.pairing.poll_tailscale();
     }
 
+    pub(crate) async fn tailscale_for_switch(&self) -> (Vec<std::net::IpAddr>, Option<String>) {
+        self.pairing.tailscale_for_switch().await
+    }
+
+    pub(crate) fn sync_reach_to_peers(&self) {
+        self.pairing.sync_reach_to_peers();
+    }
+
     pub(crate) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
         self.pairing.whereabouts()
     }

@@ -276,6 +276,7 @@ impl Connection {
                 wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
                 self.write.write_all(&wire).await?;
             }
+            self.write.flush().await?;
             return Ok(());
         }
         match frame {

@@ -105,6 +105,9 @@ const LINK_HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 const RELAY_PROBE_TICKS: u32 = 4;
 /// Consecutive failed self-probes before the link re-listens.
 const RELAY_PROBE_FAILURES: u32 = 2;
+/// Brief grace window after pushing an upcoming `Frame::Reach` on a reachability mode switch so
+/// connected remote devices receive and persist the new address before the old listener closes.
+const REACH_HANDOFF_WAIT: Duration = Duration::from_millis(750);
 
 /// Counts consecutive failed self-probes; says whether the link should re-listen.
 fn relay_probe_says_relisten(reached: Option<bool>, failures: &mut u32) -> bool {
@@ -231,6 +234,7 @@ fn supervise_link(
             InitialLink::Tried(None) => (None, Some(LINK_RETRY_INITIAL)),
         };
         let mut unrelayed_checks = 0u32;
+        let mut pending_peer_sync = false;
         let mut relay_probe = RelayProbe { ticks: RELAY_PROBE_TICKS - 1, ..RelayProbe::default() };
         let mut health_tick =
             tokio::time::interval_at(tokio::time::Instant::now() + LINK_HEALTH_INTERVAL, LINK_HEALTH_INTERVAL);
@@ -250,6 +254,9 @@ fn supervise_link(
                             current = Some(listening);
                             retry_delay = None;
                             unrelayed_checks = 0;
+                            if std::mem::take(&mut pending_peer_sync) {
+                                host.sync_reach_to_peers();
+                            }
                             host_log!(
                                 "link listening with {}",
                                 alton_proto::ProxySettings::redact_url(wanted.name())
@@ -325,7 +332,21 @@ fn supervise_link(
                     {
                         continue;
                     }
+                    let relays_switched =
+                        current.as_ref().is_some_and(|listening| *listening.linked().relays() != next);
                     if let Some(previous) = current.take() {
+                        if relays_switched {
+                            let (ts_ips, ts_dns) = if next == alton_link::Relays::Tailscale {
+                                host.tailscale_for_switch().await
+                            } else {
+                                (Vec::new(), None)
+                            };
+                            previous.linked().announce_reach_for(&next, &ts_ips, ts_dns.as_deref());
+                            if previous.linked().active_connections() > 0 {
+                                tokio::time::sleep(REACH_HANDOFF_WAIT).await;
+                            }
+                            pending_peer_sync = true;
+                        }
                         previous.close().await;
                     }
                     unrelayed_checks = 0;
@@ -334,6 +355,9 @@ fn supervise_link(
                         Ok(listening) => {
                             current = Some(listening);
                             retry_delay = None;
+                            if std::mem::take(&mut pending_peer_sync) {
+                                host.sync_reach_to_peers();
+                            }
                             host_log!(
                                 "link re-listening with {} (proxy: {})",
                                 alton_proto::ProxySettings::redact_url(next.name()),

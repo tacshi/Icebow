@@ -74,14 +74,22 @@ const UNTRUSTED_CONNECTIONS: usize = 32;
 const UNTRUSTED_STREAMS: usize = 4;
 const TRUSTED_STREAMS: usize = 128;
 
+#[derive(Clone, Default, PartialEq, Eq)]
+struct TailscaleAdvert {
+    ips: Vec<IpAddr>,
+    dns: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct Linked {
     pub host: HostId,
     endpoint: iroh::Endpoint,
+    secret: iroh::SecretKey,
+    tailscale_peer_ep: Arc<tokio::sync::Mutex<Option<iroh::Endpoint>>>,
     relays: Relays,
     proxy: ProxySettings,
     gate: Arc<dyn Gate>,
-    magic_dns: Arc<Mutex<Option<String>>>,
+    tailscale: Arc<Mutex<TailscaleAdvert>>,
     reach_tx: tokio::sync::watch::Sender<Vec<String>>,
     offers: Arc<Offers>,
     connections: Arc<Mutex<HashMap<usize, Connection>>>,
@@ -188,6 +196,21 @@ impl Linked {
         (taken[0] == 1).then_some((send, recv))
     }
 
+    async fn peer_endpoint_for(&self, peer_relays: &Relays) -> Option<iroh::Endpoint> {
+        if *peer_relays == Relays::Tailscale && matches!(self.relays, Relays::Public | Relays::Own(_)) {
+            let mut slot = self.tailscale_peer_ep.lock().await;
+            if let Some(ep) = slot.as_ref()
+                && !ep.is_closed()
+            {
+                return Some(ep.clone());
+            }
+            let ep = carrier::endpoint(self.secret.clone(), false, &Relays::Tailscale, None).await.ok()?;
+            *slot = Some(ep.clone());
+            return Some(ep);
+        }
+        Some(self.endpoint.clone())
+    }
+
     /// Opens a control [`Line`] to `peer`, multiplexing over an already-established bidirectional
     /// peer connection (outbound or reverse) if available, or dialing via this host's own
     /// [`iroh::Endpoint`] (`host.key`) so daemon-to-daemon RPCs never collide with the UI's `device.key`.
@@ -200,8 +223,10 @@ impl Linked {
         if *peer == self.host {
             return None;
         }
+        let peer_relays = relays::relays_of(reach);
+        let dial_ep = self.peer_endpoint_for(&peer_relays).await?;
         let addr = carrier::resolve_address(peer, reach).await.ok()?;
-        let conn = tokio::time::timeout(OPEN_WAIT, self.endpoint.connect(addr, ALPN)).await.ok()?.ok()?;
+        let conn = tokio::time::timeout(OPEN_WAIT, dial_ep.connect(addr, ALPN)).await.ok()?.ok()?;
         let Some((send, recv)) = self.open_control_on(&conn).await else {
             conn.close(0u32.into(), b"bye");
             return None;
@@ -219,17 +244,17 @@ impl Linked {
         if self.live_peer_connection(peer).is_some() {
             return true;
         }
+        let peer_relays = relays::relays_of(reach);
+        let Some(dial_ep) = self.peer_endpoint_for(&peer_relays).await else { return false };
         let Ok(addr) = carrier::resolve_address(peer, reach).await else { return false };
-        let mut conn = match tokio::time::timeout(RELAY_WAIT, self.endpoint.connect(addr.clone(), ALPN)).await {
+        let mut conn = match tokio::time::timeout(RELAY_WAIT, dial_ep.connect(addr.clone(), ALPN)).await {
             Ok(Ok(c)) => Some(c),
             _ => None,
         };
-        if conn.is_none() && matches!(self.relays, Relays::Public) {
+        if conn.is_none() && matches!(self.relays, Relays::Public) && peer_relays == Relays::Public {
             for url in carrier::alternate_relay_urls(&addr, &carrier::default_public_relay_urls()) {
                 let candidate = iroh::EndpointAddr::new(addr.id).with_relay_url(url);
-                if let Ok(Ok(c)) =
-                    tokio::time::timeout(PROBE_CONNECT_WAIT, self.endpoint.connect(candidate, ALPN)).await
-                {
+                if let Ok(Ok(c)) = tokio::time::timeout(PROBE_CONNECT_WAIT, dial_ep.connect(candidate, ALPN)).await {
                     conn = Some(c);
                     break;
                 }
@@ -285,16 +310,17 @@ impl Linked {
         true
     }
 
-    /// Updates the host's detected Tailscale MagicDNS name and pushes a fresh reach list to any
-    /// subscribers if the advertised addresses changed.
-    pub fn set_magic_dns(&self, dns: Option<String>) {
-        let mut slot = self.magic_dns.lock().unwrap_or_else(|e| e.into_inner());
-        if *slot == dns {
+    /// Updates the host's detected Tailscale IPs and MagicDNS name and pushes a fresh reach list
+    /// to any subscribers if the advertised addresses changed.
+    pub fn set_tailscale(&self, ips: Vec<IpAddr>, dns: Option<String>) {
+        let next_ts = TailscaleAdvert { ips, dns };
+        let mut slot = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == next_ts {
             return;
         }
-        *slot = dns.clone();
+        *slot = next_ts.clone();
         drop(slot);
-        let next = carrier::reach(&self.endpoint, &self.relays, dns.as_deref());
+        let next = carrier::reach_with_tailnet(&self.endpoint, &self.relays, &next_ts.ips, next_ts.dns.as_deref());
         self.reach_tx.send_if_modified(|current| {
             if *current != next {
                 *current = next;
@@ -303,6 +329,40 @@ impl Linked {
                 false
             }
         });
+    }
+
+    /// Computes and broadcasts the upcoming reach list for `next` to all currently watching
+    /// connections before this listener closes to rebind under `next`.
+    pub fn announce_reach_for(
+        &self,
+        next: &Relays,
+        extra_tailnet_ips: &[IpAddr],
+        magic_dns: Option<&str>,
+    ) -> Vec<String> {
+        let cached = self.tailscale.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut ips = cached.ips;
+        for &ip in extra_tailnet_ips {
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        let dns = magic_dns.or(cached.dns.as_deref());
+        let advertised = if *next == self.relays {
+            carrier::reach_with_tailnet(&self.endpoint, next, &ips, dns)
+        } else {
+            carrier::preview_reach(&self.endpoint, next, &ips, dns)
+        };
+        if !advertised.is_empty() {
+            self.reach_tx.send_if_modified(|current| {
+                if *current != advertised {
+                    *current = advertised.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        advertised
     }
 
     /// Subscribes to live updates of this host's reach list whenever its IPs, Tailscale address,
@@ -317,14 +377,14 @@ impl Linked {
     }
 
     pub fn reach(&self) -> Reached {
-        let (endpoint, relays, magic_dns, reach_tx) =
-            (self.endpoint.clone(), self.relays.clone(), self.magic_dns.clone(), self.reach_tx.clone());
+        let (endpoint, relays, tailscale, reach_tx) =
+            (self.endpoint.clone(), self.relays.clone(), self.tailscale.clone(), self.reach_tx.clone());
         Box::pin(async move {
             if matches!(relays, Relays::Public | Relays::Own(_)) {
                 let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
             }
-            let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let next = carrier::reach(&endpoint, &relays, dns.as_deref());
+            let ts = tailscale.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next = carrier::reach_with_tailnet(&endpoint, &relays, &ts.ips, ts.dns.as_deref());
             reach_tx.send_if_modified(|current| {
                 if *current != next {
                     *current = next.clone();
@@ -372,6 +432,9 @@ impl Listening {
         }
         for (_, conn) in self.linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             conn.close(0u32.into(), b"closing");
+        }
+        if let Some(ep) = self.linked.tailscale_peer_ep.lock().await.take() {
+            ep.close().await;
         }
         let _ = self.router.shutdown().await;
     }
@@ -598,24 +661,26 @@ async fn listen_with_health_interval(
     let endpoint = match before {
         Some(port) => match carrier::endpoint(secret.clone(), true, relays, Some(port)).await {
             Ok(endpoint) => endpoint,
-            Err(_) => carrier::endpoint(secret, true, relays, None).await?,
+            Err(_) => carrier::endpoint(secret.clone(), true, relays, None).await?,
         },
-        None => carrier::endpoint(secret, true, relays, None).await?,
+        None => carrier::endpoint(secret.clone(), true, relays, None).await?,
     };
     if let Some(port) = carrier::port_of(&endpoint) {
         let _ = std::fs::write(&kept, port.to_string());
     }
     let host = HostId(carrier::name_of(endpoint.id()));
-    let magic_dns = Arc::new(Mutex::new(None));
-    let initial_reach = carrier::reach(&endpoint, relays, None);
+    let tailscale = Arc::new(Mutex::new(TailscaleAdvert::default()));
+    let initial_reach = carrier::reach_with_tailnet(&endpoint, relays, &[], None);
     let (reach_tx, _) = tokio::sync::watch::channel(initial_reach);
     let linked = Linked {
         host,
         endpoint: endpoint.clone(),
+        secret,
+        tailscale_peer_ep: Arc::new(tokio::sync::Mutex::new(None)),
         relays: relays.clone(),
         proxy: active_proxy,
         gate: gate.clone(),
-        magic_dns: magic_dns.clone(),
+        tailscale: tailscale.clone(),
         reach_tx: reach_tx.clone(),
         offers: Arc::default(),
         connections: Arc::default(),
@@ -708,7 +773,7 @@ async fn listen_with_health_interval(
         health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let refresh_advertised = |ep: &iroh::Endpoint,
                                   relays: &Relays,
-                                  magic_dns: &Mutex<Option<String>>,
+                                  tailscale: &Mutex<TailscaleAdvert>,
                                   near_tx: &tokio::sync::watch::Sender<Vec<String>>,
                                   reach_tx: &tokio::sync::watch::Sender<Vec<String>>| {
             let next_near = carrier::near(ep);
@@ -720,8 +785,8 @@ async fn listen_with_health_interval(
                     false
                 }
             });
-            let dns = magic_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let next = carrier::reach(ep, relays, dns.as_deref());
+            let ts = tailscale.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next = carrier::reach_with_tailnet(ep, relays, &ts.ips, ts.dns.as_deref());
             reach_tx.send_if_modified(|current| {
                 if *current != next {
                     *current = next;
@@ -745,13 +810,13 @@ async fn listen_with_health_interval(
                     }
                     last_fingerprint =
                         interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
-                    refresh_advertised(&watch_endpoint, &watch_relays, &magic_dns, &near_tx, &reach_tx);
+                    refresh_advertised(&watch_endpoint, &watch_relays, &tailscale, &near_tx, &reach_tx);
                 }
                 relay_updated = relay_status_watch.updated() => {
                     if relay_updated.is_err() {
                         break;
                     }
-                    refresh_advertised(&watch_endpoint, &watch_relays, &magic_dns, &near_tx, &reach_tx);
+                    refresh_advertised(&watch_endpoint, &watch_relays, &tailscale, &near_tx, &reach_tx);
                 }
                 _ = health_tick.tick() => {
                     let next_fingerprint =
@@ -760,7 +825,7 @@ async fn listen_with_health_interval(
                     if should_nudge_network_change(&watch_relays, has_relay, &last_fingerprint, &next_fingerprint) {
                         last_fingerprint = next_fingerprint;
                         watch_endpoint.network_change().await;
-                        refresh_advertised(&watch_endpoint, &watch_relays, &magic_dns, &near_tx, &reach_tx);
+                        refresh_advertised(&watch_endpoint, &watch_relays, &tailscale, &near_tx, &reach_tx);
                     }
                 }
             }

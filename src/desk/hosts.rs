@@ -395,6 +395,12 @@ impl Desk {
             }
         }
         if !reach_updates.is_empty() {
+            let hosts_to_nudge: Vec<Host> = reach_updates
+                .iter()
+                .filter_map(|(folder, _, _)| {
+                    self.hosts.with_untracked(|all| all.iter().copied().find(|h| h.place().home() == folder))
+                })
+                .collect();
             self.owner.run(|| {
                 drop(spawn(async move {
                     let _ = off_thread(move || {
@@ -403,6 +409,11 @@ impl Desk {
                         }
                     })
                     .await;
+                    for host in hosts_to_nudge {
+                        if !host.connected() {
+                            host.reconnect();
+                        }
+                    }
                 }));
             });
         }

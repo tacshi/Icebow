@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    relays::{PUBLIC_RELAY_HINT, Relays, relay, relays_of},
+    relays::{PUBLIC_RELAY_HINT, Relays, is_public_relay_url, relay, relays_of},
     tailscale::{self, on_tailnet},
 };
 
@@ -550,7 +550,13 @@ pub(crate) fn tailnet(endpoint: &Endpoint) -> Vec<SocketAddr> {
     endpoint.addr().ip_addrs().copied().filter(|at| on_tailnet(at.ip())).collect()
 }
 
-pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str>) -> Vec<String> {
+fn build_reach(
+    endpoint: &Endpoint,
+    relays: &Relays,
+    same_endpoint_relays: bool,
+    extra_tailnet_ips: &[IpAddr],
+    magic_dns: Option<&str>,
+) -> Vec<String> {
     let mut reach = near(endpoint);
     if *relays == Relays::Tailscale {
         for at in tailnet(endpoint).iter().map(ToString::to_string) {
@@ -558,22 +564,36 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str
                 reach.push(at);
             }
         }
-        if let (Some(dns), Some(port)) = (magic_dns, port_of(endpoint))
-            && let Some(entry) = tailscale::magic_dns_entry(dns, port)
-            && !reach.contains(&entry)
-        {
-            reach.push(entry);
+        if let Some(port) = port_of(endpoint) {
+            for &ip in extra_tailnet_ips {
+                if on_tailnet(ip) {
+                    let at = SocketAddr::new(ip, port).to_string();
+                    if !reach.contains(&at) {
+                        reach.push(at);
+                    }
+                }
+            }
+            if let Some(dns) = magic_dns
+                && let Some(entry) = tailscale::magic_dns_entry(dns, port)
+                && !reach.contains(&entry)
+            {
+                reach.push(entry);
+            }
         }
     }
     match relays {
         Relays::Public => {
             let mut added_relay = false;
-            for connected in connected_relay_urls(endpoint) {
-                let text = connected.to_string();
-                if !reach.contains(&text) {
-                    reach.push(text);
+            if same_endpoint_relays {
+                for connected in connected_relay_urls(endpoint) {
+                    if is_public_relay_url(&connected) {
+                        let text = connected.to_string();
+                        if !reach.contains(&text) {
+                            reach.push(text);
+                        }
+                        added_relay = true;
+                    }
                 }
-                added_relay = true;
             }
             if !added_relay {
                 reach.push(PUBLIC_RELAY_HINT.to_owned());
@@ -582,15 +602,17 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str
         Relays::Own(own) => {
             let configured = relay(own).map(|(url, _)| url);
             let mut added_relay = false;
-            for connected in connected_relay_urls(endpoint) {
-                let text = match &configured {
-                    Some(url) if *url == connected => own.clone(),
-                    _ => connected.to_string(),
-                };
-                if !reach.contains(&text) {
-                    reach.push(text);
+            if same_endpoint_relays {
+                for connected in connected_relay_urls(endpoint) {
+                    let text = match &configured {
+                        Some(url) if *url == connected => own.clone(),
+                        _ => connected.to_string(),
+                    };
+                    if !reach.contains(&text) {
+                        reach.push(text);
+                    }
+                    added_relay = true;
                 }
-                added_relay = true;
             }
             if !added_relay && configured.is_some() && !reach.contains(own) {
                 reach.push(own.clone());
@@ -599,6 +621,31 @@ pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str
         Relays::Tailscale | Relays::Off => {}
     }
     reach
+}
+
+pub(crate) fn reach_with_tailnet(
+    endpoint: &Endpoint,
+    relays: &Relays,
+    extra_tailnet_ips: &[IpAddr],
+    magic_dns: Option<&str>,
+) -> Vec<String> {
+    build_reach(endpoint, relays, true, extra_tailnet_ips, magic_dns)
+}
+
+/// Computes the reach list that a host will advertise immediately after switching from `endpoint`'s
+/// current reachability mode to `next_relays` on the same bound port.
+pub(crate) fn preview_reach(
+    endpoint: &Endpoint,
+    next_relays: &Relays,
+    extra_tailnet_ips: &[IpAddr],
+    magic_dns: Option<&str>,
+) -> Vec<String> {
+    build_reach(endpoint, next_relays, false, extra_tailnet_ips, magic_dns)
+}
+
+#[cfg(test)]
+pub(crate) fn reach(endpoint: &Endpoint, relays: &Relays, magic_dns: Option<&str>) -> Vec<String> {
+    reach_with_tailnet(endpoint, relays, &[], magic_dns)
 }
 
 pub(crate) fn address(host: &HostId, reach: &[String]) -> Result<EndpointAddr> {
@@ -948,5 +995,51 @@ mod tests {
         let local_only = vec!["127.0.0.1:61880".to_owned()];
         let local_addr = address(&host, &local_only).unwrap();
         assert_eq!(local_addr.ip_addrs().map(ToString::to_string).collect::<Vec<_>>(), vec!["127.0.0.1:61880"]);
+    }
+
+    #[test]
+    fn preview_reach_covers_mode_switches_without_leaking_previous_relay() {
+        runtime().block_on(async {
+            let ep = endpoint(SecretKey::generate(), false, &Relays::Off, None).await.unwrap();
+            let port = port_of(&ep).expect("bound IPv4 port");
+            let extra_ips =
+                vec!["100.81.118.3".parse().unwrap(), "198.18.0.1".parse().unwrap(), "192.168.1.44".parse().unwrap()];
+
+            let to_ts = preview_reach(&ep, &Relays::Tailscale, &extra_ips, Some("rockymac.taild4099.ts.net"));
+            assert_eq!(relays_of(&to_ts), Relays::Tailscale);
+            assert!(to_ts.contains(&format!("100.81.118.3:{port}")), "must include CLI Tailscale IP: {to_ts:?}");
+            assert!(
+                to_ts.contains(&format!("ts:rockymac.taild4099.ts.net:{port}")),
+                "must include MagicDNS entry: {to_ts:?}"
+            );
+            assert!(
+                !to_ts.iter().any(|p| p.starts_with("198.18.0.1:") || p.starts_with("192.168.1.44:")),
+                "extra_tailnet_ips must ignore non-tailnet IPs: {to_ts:?}"
+            );
+
+            let to_public = preview_reach(&ep, &Relays::Public, &extra_ips, Some("rockymac.taild4099.ts.net"));
+            assert_eq!(relays_of(&to_public), Relays::Public);
+            assert!(to_public.contains(&PUBLIC_RELAY_HINT.to_owned()), "must include public relay hint: {to_public:?}");
+            assert!(
+                !to_public.iter().any(|p| p.starts_with("ts:") || p.starts_with("100.81.118.3:")),
+                "switching to public must not advertise Tailscale addresses: {to_public:?}"
+            );
+
+            let own_url = "https://00112233445566778899aabbccddeeff@relay.example.com";
+            let to_own = preview_reach(&ep, &Relays::Own(own_url.to_owned()), &extra_ips, None);
+            assert_eq!(relays_of(&to_own), Relays::Own(own_url.to_owned()));
+            assert!(to_own.contains(&own_url.to_owned()), "must include own relay URL: {to_own:?}");
+
+            let to_off = preview_reach(&ep, &Relays::Off, &extra_ips, Some("rockymac.taild4099.ts.net"));
+            assert_eq!(relays_of(&to_off), Relays::Off);
+            assert!(
+                !to_off
+                    .iter()
+                    .any(|p| p.starts_with("ts:") || p.starts_with("100.81.118.3:") || p == PUBLIC_RELAY_HINT),
+                "switching to off must advertise only local addresses: {to_off:?}"
+            );
+
+            ep.close().await;
+        });
     }
 }
