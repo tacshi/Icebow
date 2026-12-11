@@ -1,6 +1,7 @@
 target/
 .nsh/
 build/
+!/patches/ghostty-vt-sys/build/
 out/
 .DS_Store
 .cloudflare/

@@ -10,7 +10,7 @@ name = "Alton"
 path = "src/main.rs"
 
 [workspace]
-exclude = ["patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-system-controls"]
+exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-system-controls"]
 members = [
     "crates/alton-proto",
     "crates/alton-link",

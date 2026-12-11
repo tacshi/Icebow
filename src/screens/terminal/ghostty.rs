@@ -317,4 +317,9 @@ mod tests {
         emulator.feed(b"\x1b[2J\x1b[3J\x1b[Hfresh1\r\nfresh2\r\nfresh3\r\nfresh4");
         assert_eq!(texts(&emulator), ["fresh1", "fresh2", "fresh3", "fresh4"]);
     }
+
+    #[test]
+    fn links_libghostty_vt_1_1_0() {
+        assert_eq!(ghostty_vt::build_info::version_string().unwrap(), "1.1.0");
+    }
 }
