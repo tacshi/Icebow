@@ -1,15 +1,15 @@
 {
   "id": "linear",
   "name": "Linear Issues & Triage",
-  "version": "0.1.0",
-  "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and manage issues in the Stage Board.",
+  "version": "0.2.0",
+  "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and create or update issues via the Linear GraphQL API.",
   "alton": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
     "command": ["node", "server.mjs"],
     "persistent": false
   },
-  "inject": ["canvas", "tools", "sources", "sessions.wake", "storage", "secrets"],
+  "inject": ["canvas", "tools", "sources", "sessions.wake", "secrets"],
   "permissions": {
     "network": true,
     "filesystem": "none",
@@ -19,7 +19,7 @@
     {
       "prefix": "linear",
       "label": "Linear Issues",
-      "placeholder": "Search issues (ENG-412, outbox)…"
+      "placeholder": "Search Linear issues (ENG-412, outbox)…"
     }
   ],
   "commands": [
@@ -33,9 +33,9 @@
     {
       "key": "team_key",
       "label": "Default Team Key",
-      "description": "Team prefix used for new local or Linear issues (e.g. ENG).",
+      "description": "Optional Linear team key (e.g. ENG) to scope board queries and new issues. Leave blank to use your workspace's first team.",
       "kind": "string",
-      "default_value": "ENG"
+      "default_value": ""
     },
     {
       "key": "include_comments",
@@ -49,7 +49,7 @@
     {
       "key": "LINEAR_API_KEY",
       "label": "Linear Personal API Key",
-      "description": "Optional Linear API key (`lin_api_…`). Uses local board issues when unset."
+      "description": "Required Linear Personal API Key (`lin_api_…`) stored in your host OS Keychain."
     }
   ],
   "canvases": [
@@ -60,27 +60,28 @@
       "focus": "passive",
       "state": {
         "issues": [],
-        "mode": "local",
-        "team_key": "ENG"
+        "mode": "unconfigured",
+        "team_key": "",
+        "error": ""
       }
     }
   ],
   "tools": [
     {
       "name": "search_issues",
-      "description": "Searches Linear issues by identifier, title, or state.",
+      "description": "Searches Linear issues via the Linear GraphQL API by identifier, title, or description.",
       "read_only": true,
       "auto_allow": true,
       "input_schema": {
         "type": "object",
         "properties": {
-          "query": { "type": "string", "description": "Optional search substring." }
+          "query": { "type": "string", "description": "Optional issue identifier (e.g. ENG-412) or search text." }
         }
       }
     },
     {
       "name": "create_issue",
-      "description": "Creates a new issue on the Linear Board and updates the Stage Canvas.",
+      "description": "Creates a new issue in Linear via the GraphQL API and updates the Linear Board canvas.",
       "read_only": false,
       "auto_allow": false,
       "input_schema": {
@@ -88,20 +89,21 @@
         "properties": {
           "title": { "type": "string", "description": "Issue title." },
           "description": { "type": "string", "description": "Markdown issue description." },
-          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low"] }
+          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low"] },
+          "team_key": { "type": "string", "description": "Optional team key override (e.g. ENG)." }
         },
         "required": ["title"]
       }
     },
     {
       "name": "post_issue_card",
-      "description": "Posts an interactive native PluginCard for a Linear issue into the session timeline and Results Tray.",
+      "description": "Fetches a Linear issue and posts an interactive native PluginCard into the session timeline and Results Tray.",
       "read_only": false,
       "auto_allow": false,
       "input_schema": {
         "type": "object",
         "properties": {
-          "id": { "type": "string", "description": "Issue identifier (e.g. ENG-412)." }
+          "id": { "type": "string", "description": "Linear issue identifier (e.g. ENG-412)." }
         },
         "required": ["id"]
       }

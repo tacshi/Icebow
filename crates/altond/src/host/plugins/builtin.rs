@@ -26,15 +26,6 @@ macro_rules! bundled_file {
 
 const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     BundledPlugin {
-        id: "release-checklist",
-        seeded: true,
-        files: &[
-            bundled_file!("release-checklist", "alton-plugin.json"),
-            bundled_file!("release-checklist", "prompts/release-check.md"),
-            bundled_file!("release-checklist", "ui/checklist.html"),
-        ],
-    },
-    BundledPlugin {
         id: "repo-memory",
         seeded: true,
         files: &[
@@ -68,15 +59,6 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             bundled_file!("preview-tunnel", "alton-plugin.json"),
             bundled_file!("preview-tunnel", "server.mjs"),
             bundled_file!("preview-tunnel", "ui/panel.html"),
-        ],
-    },
-    BundledPlugin {
-        id: "ops-pulse",
-        seeded: false,
-        files: &[
-            bundled_file!("ops-pulse", "alton-plugin.json"),
-            bundled_file!("ops-pulse", "server.mjs"),
-            bundled_file!("ops-pulse", "ui/pulse.html"),
         ],
     },
 ];
@@ -199,7 +181,7 @@ mod tests {
         let list = catalog();
         assert_eq!(list.len(), BUNDLED_PLUGINS.len());
         let seeded: BTreeSet<&str> = seeded_ids().collect();
-        assert_eq!(seeded, BTreeSet::from(["preview-tunnel", "release-checklist", "repo-memory"]));
+        assert_eq!(seeded, BTreeSet::from(["preview-tunnel", "repo-memory"]));
         let tmp = std::env::temp_dir().join(format!("alton-builtin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();

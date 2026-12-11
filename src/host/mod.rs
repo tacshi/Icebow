@@ -1215,16 +1215,8 @@ impl Host {
         self.canvases.get()
     }
 
-    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Vec<Canvas> {
-        self.canvases.with(|list| {
-            list.iter()
-                .filter(|c| match &c.scope {
-                    CanvasScope::Host => true,
-                    CanvasScope::Session { session: scoped } => session == Some(scoped),
-                })
-                .cloned()
-                .collect()
-        })
+    pub(crate) fn session_canvases(&self, session: &SessionId) -> Vec<Canvas> {
+        self.canvases.with(|list| list.iter().filter(|c| c.scope.session_id() == Some(session)).cloned().collect())
     }
 
     pub(crate) fn canvas(&self, scope: &CanvasScope, producer: &str, id: &str) -> Option<Canvas> {

@@ -146,7 +146,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "Plugins",
             Icon::Plugin,
             workspace,
-            "plugins extensions built-in builtin stage canvas spells @linear @sentry keychain secrets linear repo-memory sqlite preview-tunnel ops-pulse release-checklist",
+            "plugins extensions built-in builtin stage canvas spells @linear @sentry keychain secrets linear repo-memory sqlite preview-tunnel",
         ));
     }
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };

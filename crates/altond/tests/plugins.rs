@@ -7,7 +7,7 @@ use alton_proto::{
 };
 use altond::Config;
 use rusqlite::Connection;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn repo_plugin_dir(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -260,9 +260,10 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     assert_eq!(forgotten["result"]["removed"], true);
     assert_eq!(forgotten["result"]["count"], 0);
 
-    // 7. Phase 3: Install Tier 0 `release-checklist` and Tier 1 `linear`, exercise `@linear:` source query,
-    //    schema config updates, write-only secrets, and `HostSettings.plugins` wire projection.
-    let checklist_dir = repo_plugin_dir("release-checklist");
+    // 7. Phase 3: Install Tier 0 `release-checklist` fixture and Tier 1 `linear` (backed by a local
+    //    mock Linear GraphQL API), exercise `@linear:` source query, schema config updates,
+    //    write-only secrets, and `HostSettings.plugins` wire projection.
+    let checklist_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/release-checklist");
     let added_checklist =
         alton_client::ask_once(&home, Call::AddPlugin { path: checklist_dir.to_string_lossy().into_owned() }).unwrap();
     let checklist_sum: PluginSummary = serde_json::from_value(added_checklist["plugin"].clone()).unwrap();
@@ -270,13 +271,41 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     assert_eq!(checklist_sum.commands[0].name, "release-check");
     assert!(!checklist_sum.running);
 
-    let linear_dir = repo_plugin_dir("linear");
+    let mock_linear_url = spawn_sync_mock_linear_graphql("lin_api_integration_xyz");
+    let linear_src = repo_plugin_dir("linear");
+    let linear_dir = ext_dir.join("linear-live");
+    std::fs::create_dir_all(linear_dir.join("ui")).unwrap();
+    std::fs::copy(linear_src.join("server.mjs"), linear_dir.join("server.mjs")).unwrap();
+    std::fs::copy(linear_src.join("ui/board.html"), linear_dir.join("ui/board.html")).unwrap();
+    let mut linear_manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(linear_src.join("alton-plugin.json")).unwrap()).unwrap();
+    linear_manifest["runtime"]["env"] = json!({ "LINEAR_API_URL": mock_linear_url });
+    std::fs::write(linear_dir.join("alton-plugin.json"), serde_json::to_string_pretty(&linear_manifest).unwrap())
+        .unwrap();
+
     let added_linear =
         alton_client::ask_once(&home, Call::AddPlugin { path: linear_dir.to_string_lossy().into_owned() }).unwrap();
     let linear_sum: PluginSummary = serde_json::from_value(added_linear["plugin"].clone()).unwrap();
     assert_eq!(linear_sum.id, "linear");
     assert_eq!(linear_sum.sources[0].prefix, "linear");
     assert_eq!(linear_sum.commands[0].name, "linear-triage");
+
+    let sec_updated = alton_client::ask_once(
+        &home,
+        Call::SetPluginSecret {
+            plugin: "linear".into(),
+            key: "LINEAR_API_KEY".into(),
+            value: Some("lin_api_integration_xyz".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(sec_updated["plugin"]["secrets"][0]["configured"], true);
+    let settings_wire = alton_client::ask_once(&home, Call::Settings {}).unwrap().to_string();
+    assert!(settings_wire.contains("\"linear\""));
+    assert!(
+        !settings_wire.contains("lin_api_integration_xyz"),
+        "secret value must never leak in Call::Settings response"
+    );
 
     let queried = alton_client::ask_once(
         &home,
@@ -292,23 +321,6 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     .unwrap();
     assert_eq!(cfg_updated["plugin"]["config_values"]["team_key"], "PLAT");
 
-    let sec_updated = alton_client::ask_once(
-        &home,
-        Call::SetPluginSecret {
-            plugin: "linear".into(),
-            key: "LINEAR_API_KEY".into(),
-            value: Some("lin_api_local_secret_xyz".into()),
-        },
-    )
-    .unwrap();
-    assert_eq!(sec_updated["plugin"]["secrets"][0]["configured"], true);
-    let settings_wire = alton_client::ask_once(&home, Call::Settings {}).unwrap().to_string();
-    assert!(settings_wire.contains("\"linear\""));
-    assert!(
-        !settings_wire.contains("lin_api_local_secret_xyz"),
-        "secret value must never leak in Call::Settings response"
-    );
-
     let created_issue = alton_client::ask_once(
         &home,
         Call::PluginToolCall {
@@ -323,7 +335,7 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
 
     // 8. Phase 4: Install `ops-pulse` (schedules, quota reporting, Stage opener), mount a live
     //    stdio MCP server via `Call::AddMcpPlugin`, and test one-tap `Call::ProposePlugin` Creator Mode.
-    let pulse_dir = repo_plugin_dir("ops-pulse");
+    let pulse_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ops-pulse");
     let added_pulse =
         alton_client::ask_once(&home, Call::AddPlugin { path: pulse_dir.to_string_lossy().into_owned() }).unwrap();
     let pulse_sum: PluginSummary = serde_json::from_value(added_pulse["plugin"].clone()).unwrap();
@@ -665,25 +677,25 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 6);
-    assert_eq!(installed.len(), 3);
+    assert_eq!(built_ins.len(), 4);
+    assert!(!built_ins.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
+    assert_eq!(installed.len(), 2);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
-    assert!(built_ins.iter().any(|p| p.id == "release-checklist" && p.tier == PluginTier::Declarative));
+    assert!(built_ins.iter().any(|p| p.id == "repo-memory"));
     assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
 
     let tools = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
 
     let enabled =
-        alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: "release-checklist".into(), enabled: true })
-            .unwrap();
+        alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: true }).unwrap();
     let summary: PluginSummary = serde_json::from_value(enabled["plugin"].clone()).unwrap();
-    assert_eq!(summary.id, "release-checklist");
+    assert_eq!(summary.id, "repo-memory");
     assert!(summary.built_in);
     assert!(summary.enabled);
-    assert_eq!(summary.canvases, vec!["checklist"]);
+    assert_eq!(summary.canvases, vec!["notes"]);
 
-    let removed = alton_client::ask_once(&home, Call::RemovePlugin { plugin: "release-checklist".into() }).unwrap();
+    let removed = alton_client::ask_once(&home, Call::RemovePlugin { plugin: "repo-memory".into() }).unwrap();
     assert_eq!(removed["removed"], true);
 
     // Restarting the daemon must not re-seed the deleted built-in plugin.
@@ -691,14 +703,13 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let running2 = start_host();
     let after_restart = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed_after: Vec<PluginSummary> = serde_json::from_value(after_restart["plugins"].clone()).unwrap();
-    assert_eq!(installed_after.len(), 2);
-    assert!(!installed_after.iter().any(|p| p.id == "release-checklist"));
+    assert_eq!(installed_after.len(), 1);
+    assert!(!installed_after.iter().any(|p| p.id == "repo-memory"));
 
     // Reinstalling a deleted seeded built-in or installing an optional built-in brings it in enabled.
-    let restored =
-        alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "release-checklist".into() }).unwrap();
+    let restored = alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "repo-memory".into() }).unwrap();
     let restored_summary: PluginSummary = serde_json::from_value(restored["plugin"].clone()).unwrap();
-    assert_eq!(restored_summary.id, "release-checklist");
+    assert_eq!(restored_summary.id, "repo-memory");
     assert!(restored_summary.built_in);
     assert!(restored_summary.enabled);
 
@@ -716,4 +727,120 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
 
     drop(running2);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+fn spawn_sync_mock_linear_graphql(expected_key: &'static str) -> String {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut issues = vec![json!({
+            "id": "uuid-412",
+            "identifier": "ENG-412",
+            "number": 412,
+            "title": "Prevent duplicate CI notifications",
+            "description": "Hold Done notices briefly.",
+            "url": "https://linear.app/acme/issue/ENG-412",
+            "priority": 2,
+            "priorityLabel": "High",
+            "state": { "id": "st-eng-prog", "name": "In Progress", "type": "started" },
+            "team": { "id": "team-eng", "key": "ENG", "name": "Engineering" },
+            "comments": { "nodes": [] }
+        })];
+        let teams = vec![
+            json!({ "id": "team-eng", "key": "ENG", "name": "Engineering" }),
+            json!({ "id": "team-plat", "key": "PLAT", "name": "Platform" }),
+        ];
+        for stream in listener.incoming().flatten() {
+            let mut sock = stream;
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = sock.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let hdr = String::from_utf8_lossy(&raw[..pos]);
+                    for line in hdr.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && raw.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let Some(end) = header_end else { continue };
+            let hdr_text = String::from_utf8_lossy(&raw[..end]);
+            let auth_ok = hdr_text.lines().any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.trim() == expected_key)
+            });
+            let (status, resp_body) = if !auth_ok {
+                ("401 Unauthorized", json!({ "errors": [{ "message": "Invalid API key" }] }))
+            } else {
+                let req: Value = serde_json::from_slice(&raw[end..end + content_len]).unwrap_or_default();
+                let query = req["query"].as_str().unwrap_or("");
+                let vars = &req["variables"];
+                if query.contains("query IssueById") {
+                    let wanted = vars["id"].as_str().unwrap_or("");
+                    let found = issues
+                        .iter()
+                        .find(|i| i["identifier"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(wanted)))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    ("200 OK", json!({ "data": { "issue": found } }))
+                } else if query.contains("query ListTeams") {
+                    ("200 OK", json!({ "data": { "teams": { "nodes": teams } } }))
+                } else if query.contains("mutation IssueCreate") {
+                    let input = &vars["input"];
+                    let team_id = input["teamId"].as_str().unwrap_or("team-eng");
+                    let team = teams
+                        .iter()
+                        .find(|t| t["id"].as_str() == Some(team_id))
+                        .cloned()
+                        .unwrap_or_else(|| teams[0].clone());
+                    let key = team["key"].as_str().unwrap_or("ENG");
+                    let num = 500 + issues.len();
+                    let created = json!({
+                        "id": format!("uuid-{num}"),
+                        "identifier": format!("{key}-{num}"),
+                        "number": num,
+                        "title": input["title"].as_str().unwrap_or(""),
+                        "description": input["description"].as_str().unwrap_or(""),
+                        "url": format!("https://linear.app/acme/issue/{key}-{num}"),
+                        "priority": input["priority"].as_u64().unwrap_or(0),
+                        "priorityLabel": "High",
+                        "state": { "id": "st-todo", "name": "Todo", "type": "unstarted" },
+                        "team": team,
+                        "comments": { "nodes": [] }
+                    });
+                    issues.insert(0, created.clone());
+                    ("200 OK", json!({ "data": { "issueCreate": { "success": true, "issue": created } } }))
+                } else {
+                    ("200 OK", json!({ "data": { "issues": { "nodes": issues } } }))
+                }
+            };
+            let body_str = resp_body.to_string();
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body_str.len(),
+                body_str
+            );
+            let _ = sock.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}/graphql")
 }

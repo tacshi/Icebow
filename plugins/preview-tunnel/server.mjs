@@ -319,19 +319,24 @@ async function handleHook(event, payload) {
     await pushCanvasState();
   } else if (event === 'dev_server.stopped') {
     const stoppedList = Array.isArray(payload?.stopped) ? payload.stopped : [];
+    let changed = false;
     for (const item of stoppedList) {
       if (item?.port) {
-        detectedServers.delete(`${payload?.session || 'host'}:${item.port}`);
-        stopTunnel(Number(item.port));
+        if (detectedServers.delete(`${payload?.session || 'host'}:${item.port}`)) changed = true;
+        if (stopTunnel(Number(item.port))) changed = true;
       }
     }
-    await pushCanvasState();
+    if (changed) await pushCanvasState();
   } else if (event === 'session.settled' && payload?.session) {
+    let changed = false;
     for (const [key, srv] of Array.from(detectedServers.entries())) {
-      if (srv.session === payload.session) detectedServers.delete(key);
+      if (srv.session === payload.session) {
+        detectedServers.delete(key);
+        changed = true;
+      }
     }
-    stopAllTunnels((entry) => entry.session === payload.session);
-    await pushCanvasState();
+    if (stopAllTunnels((entry) => entry.session === payload.session).length > 0) changed = true;
+    if (changed) await pushCanvasState();
   }
   return { ok: true };
 }

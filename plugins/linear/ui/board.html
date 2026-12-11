@@ -46,6 +46,10 @@
       cursor: pointer;
       white-space: nowrap;
     }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
     button.ghost {
       background: var(--alton-muted);
       color: var(--alton-fg);
@@ -75,16 +79,25 @@
       font-size: 11.5px;
       color: var(--alton-muted-fg);
     }
+    .notice {
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--alton-muted-fg);
+    }
+    .notice.error {
+      color: #ef4444;
+    }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="row" style="justify-content: space-between;">
-      <span id="modeLabel" class="meta">Local Board</span>
+      <span id="modeLabel" class="meta">Linear API</span>
       <button id="refreshBtn" class="ghost" type="button">Refresh</button>
     </div>
-    <div class="row">
-      <input id="titleInput" type="text" placeholder="New issue title…">
+    <div id="notice" class="notice" hidden></div>
+    <div class="row" id="createRow">
+      <input id="titleInput" type="text" placeholder="New Linear issue title…">
       <select id="prioSelect">
         <option value="High">High</option>
         <option value="Urgent">Urgent</option>
@@ -99,21 +112,72 @@
   <script>
     const listEl = document.getElementById('list');
     const modeEl = document.getElementById('modeLabel');
+    const noticeEl = document.getElementById('notice');
     const titleEl = document.getElementById('titleInput');
     const prioEl = document.getElementById('prioSelect');
+    const createBtn = document.getElementById('createBtn');
+    const refreshBtn = document.getElementById('refreshBtn');
 
-    document.getElementById('refreshBtn').onclick = () => window.alton.call('list', {});
-    document.getElementById('createBtn').onclick = async () => {
+    function showNotice(text, isError) {
+      if (!text) {
+        noticeEl.hidden = true;
+        noticeEl.textContent = '';
+        noticeEl.className = 'notice';
+        return;
+      }
+      noticeEl.hidden = false;
+      noticeEl.textContent = text;
+      noticeEl.className = isError ? 'notice error' : 'notice';
+    }
+
+    refreshBtn.onclick = async () => {
+      try {
+        showNotice('', false);
+        await window.alton.call('list', {});
+      } catch (err) {
+        showNotice(err?.message || String(err), true);
+      }
+    };
+
+    createBtn.onclick = async () => {
       const title = titleEl.value.trim();
       if (!title) return;
-      await window.alton.call('create_issue', { title, priority: prioEl.value });
-      titleEl.value = '';
+      createBtn.disabled = true;
+      try {
+        showNotice('', false);
+        await window.alton.call('create_issue', { title, priority: prioEl.value });
+        titleEl.value = '';
+      } catch (err) {
+        showNotice(err?.message || String(err), true);
+      } finally {
+        createBtn.disabled = window.alton.state?.mode === 'unconfigured';
+      }
     };
 
     function render(state) {
       const issues = Array.isArray(state?.issues) ? state.issues : [];
-      const mode = state?.mode === 'linear_api' ? 'Linear GraphQL API' : state?.mode === 'configured' ? 'API Key Set · Local Board' : 'Local Board';
-      modeEl.textContent = `${mode} · ${issues.length} issues`;
+      const mode = state?.mode || 'unconfigured';
+      const unconfigured = mode === 'unconfigured';
+      const teamSuffix = state?.team_key ? ` · ${state.team_key}` : '';
+
+      createBtn.disabled = unconfigured;
+      titleEl.disabled = unconfigured;
+      prioEl.disabled = unconfigured;
+
+      if (unconfigured) {
+        modeEl.textContent = 'Linear API · Not connected';
+        showNotice(
+          state?.error || 'Add LINEAR_API_KEY in Settings → Plugins → Linear Issues & Triage to connect your workspace.',
+          false,
+        );
+      } else if (mode === 'error') {
+        modeEl.textContent = `Linear API${teamSuffix} · Error`;
+        showNotice(state?.error || 'Failed to reach Linear API.', true);
+      } else {
+        modeEl.textContent = `Linear API${teamSuffix} · ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}`;
+        showNotice(state?.error || '', Boolean(state?.error));
+      }
+
       listEl.innerHTML = '';
       for (const issue of issues) {
         const box = document.createElement('div');
@@ -137,12 +201,22 @@
         const acts = document.createElement('div');
         acts.className = 'row';
         for (const nextState of ['Todo', 'In Progress', 'Done']) {
-          if (nextState === issue.state) continue;
+          if (nextState.toLowerCase() === String(issue.state || '').toLowerCase()) continue;
           const b = document.createElement('button');
           b.className = 'ghost';
           b.type = 'button';
           b.textContent = nextState;
-          b.onclick = () => window.alton.call('set_state', { id: issue.id, state: nextState });
+          b.onclick = async () => {
+            b.disabled = true;
+            try {
+              showNotice('', false);
+              await window.alton.call('set_state', { id: issue.id, state: nextState });
+            } catch (err) {
+              showNotice(err?.message || String(err), true);
+            } finally {
+              b.disabled = false;
+            }
+          };
           acts.appendChild(b);
         }
 
