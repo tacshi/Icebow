@@ -12,7 +12,6 @@ use nsh_core::prelude::*;
 use crate::ui::{
     icons::{Icon, icon, svg_layer},
     motion,
-    status::tidal_drop,
     tokens::{self, Ink},
 };
 
@@ -23,6 +22,34 @@ const COMMAND_CHEVRON_SVG: &str = r#"<polyline points="4 17 10 11 4 5"/>"#;
 const COMMAND_CURSOR_SVG: &str = r#"<line x1="12" x2="20" y1="19" y2="19"/>"#;
 const EYE_OUTLINE_SVG: &str = r#"<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>"#;
 const EYE_PUPIL_SVG: &str = r#"<circle cx="12" cy="12" r="3"/>"#;
+
+// S1: Guardian shield outline + internal scan bar
+const SHIELD_OUTLINE_SVG: &str = r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"#;
+const SHIELD_SCAN_SVG: &str = r#"<line x1="7.5" y1="12" x2="16.5" y2="12"/>"#;
+
+// A1: Compaction inward-squeezing diagonal arrows (split Icon::Shrink)
+const SHRINK_TR_SVG: &str = r#"<path d="M20 10h-6V4"/><path d="m14 10 7-7"/>"#;
+const SHRINK_BL_SVG: &str = r#"<path d="M4 14h6v6"/><path d="m3 21 7-7"/>"#;
+
+// A3: Claim / Lock split layers (split Icon::Lock)
+const LOCK_BODY_SVG: &str = r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>"#;
+const LOCK_SHACKLE_SVG: &str = r#"<path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#;
+
+// A4: GitHub / PR split layers (split Icon::PullRequest)
+const PR_STEM_SVG: &str =
+    r#"<circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>"#;
+const PR_NODE_SVG: &str = r#"<circle cx="18" cy="18" r="3"/>"#;
+
+// A5: Subagent / Swarm split layers (split Icon::Fork)
+const FORK_TRUNK_SVG: &str =
+    r#"<circle cx="12" cy="18" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#;
+const FORK_LEFT_NODE_SVG: &str = r#"<circle cx="6" cy="6" r="3"/>"#;
+const FORK_RIGHT_NODE_SVG: &str = r#"<circle cx="18" cy="6" r="3"/>"#;
+
+// A6: Plan / Checklist split layers (split Icon::Plan)
+const PLAN_FRAME_SVG: &str = r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#;
+const PLAN_ROW_1_SVG: &str = r#"<path d="M12 11h4"/><path d="M8 11h.01"/>"#;
+const PLAN_ROW_2_SVG: &str = r#"<path d="M12 16h4"/><path d="M8 16h.01"/>"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::ui::session) enum StepGlyphKind {
@@ -35,6 +62,12 @@ pub(in crate::ui::session) enum StepGlyphKind {
     Tool,
     Subagent,
     Plan,
+    Guardian,
+    Compact,
+    Remote,
+    Lock,
+    GitHub,
+    Canvas,
     Moment,
     Other,
 }
@@ -51,6 +84,7 @@ impl From<StepKind> for StepGlyphKind {
             StepKind::Tool => Self::Tool,
             StepKind::Subagent => Self::Subagent,
             StepKind::Plan => Self::Plan,
+            StepKind::Guardian => Self::Guardian,
             StepKind::Other => Self::Other,
         }
     }
@@ -68,10 +102,30 @@ impl StepGlyphKind {
             Self::Tool => Some(Icon::Plug),
             Self::Subagent => Some(Icon::Fork),
             Self::Plan => Some(Icon::Plan),
+            Self::Guardian => Some(Icon::Shield),
+            Self::Compact => Some(Icon::Shrink),
+            Self::Remote => Some(Icon::Computer),
+            Self::Lock => Some(Icon::Lock),
+            Self::GitHub => Some(Icon::PullRequest),
+            Self::Canvas => Some(Icon::Canvas),
             Self::Moment => Some(Icon::Comment),
             Self::Other => None,
         }
     }
+
+    pub(super) fn failed_icon(self) -> Option<Icon> {
+        match self {
+            Self::Guardian => Some(Icon::ShieldBlocked),
+            other => other.resting_icon(),
+        }
+    }
+}
+
+/// Returns whether `text` represents a blocked Guardian or read-only verdict (used to render the
+/// destructive `Icon::ShieldBlocked` state even for legacy persisted rows without `StepStatus::Failed`).
+pub(in crate::ui::session) fn is_blocked_guardian(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("Guardian blocked:") || trimmed.starts_with("Read-only blocked:")
 }
 
 fn starts_with_parallel_running(text: &str) -> bool {
@@ -120,10 +174,50 @@ fn classify_text(text: &str) -> StepGlyphKind {
     if text.is_empty() {
         return StepGlyphKind::Other;
     }
-    // Generic / fallback busy strings keep Alton's Tidal Drop.
-    if text == "Working\u{2026}" || text == "Working" || text == "Working..." || text.starts_with("Compacting context")
-    {
+    // Generic fallback busy strings render the three-dot Working cadence (W3).
+    if text == "Working\u{2026}" || text == "Working" || text == "Working..." {
         return StepGlyphKind::Other;
+    }
+
+    // Compaction (A1)
+    if text.starts_with("Compacting context") || text.starts_with("Compacted") || text.starts_with("Compaction ") {
+        return StepGlyphKind::Compact;
+    }
+
+    // Guardian & read-only permission verdicts / live reviews (S1)
+    if text.starts_with("Guardian allowed:")
+        || text.starts_with("Guardian blocked:")
+        || text.starts_with("Guardian reviewing")
+        || text.starts_with("Read-only allowed:")
+        || text.starts_with("Read-only blocked:")
+    {
+        return StepGlyphKind::Guardian;
+    }
+
+    // Remote host connection / repository sync (A2)
+    if text.starts_with("Connecting to ") || text.starts_with("Syncing repository to ") {
+        return StepGlyphKind::Remote;
+    }
+
+    // Resource claim / lock (A3; checked before generic "Waiting for " -> Command)
+    if text.starts_with("Claiming it")
+        || text.starts_with("Letting it go")
+        || (text.starts_with("Waiting for ") && text.contains(", held by "))
+    {
+        return StepGlyphKind::Lock;
+    }
+
+    // GitHub PR / issue / watch / approval (A4)
+    if text.starts_with("Linking GitHub ")
+        || text.starts_with("Updating PR watch")
+        || text.starts_with("Asking for GitHub approval")
+    {
+        return StepGlyphKind::GitHub;
+    }
+
+    // Stage Canvas (A8; checked before Read/Edit so "Reading canvas…" / "Updating canvas…" map here)
+    if text.starts_with("Opening canvas") || text.starts_with("Updating canvas") || text.starts_with("Reading canvas") {
+        return StepGlyphKind::Canvas;
     }
 
     // Think
@@ -212,11 +306,7 @@ fn classify_text(text: &str) -> StepGlyphKind {
     }
 
     // Read
-    if text.starts_with("Reading\u{2026}")
-        || text.starts_with("Reading...")
-        || text.starts_with("Reading canvas")
-        || text.starts_with("Reading CI logs")
-    {
+    if text.starts_with("Reading\u{2026}") || text.starts_with("Reading...") || text.starts_with("Reading CI logs") {
         return StepGlyphKind::Read;
     }
 
@@ -228,7 +318,6 @@ fn classify_text(text: &str) -> StepGlyphKind {
         || text.starts_with("Deleting a file")
         || text.starts_with("Moving a file")
         || text.starts_with("Drawing\u{2026}")
-        || text.starts_with("Updating canvas")
     {
         return StepGlyphKind::Edit;
     }
@@ -237,12 +326,6 @@ fn classify_text(text: &str) -> StepGlyphKind {
     if text.starts_with("MCP Tool ")
         || text.starts_with("mcp__")
         || text.starts_with("Used ")
-        || text.starts_with("Opening canvas")
-        || text.starts_with("Linking GitHub ")
-        || text.starts_with("Updating PR watch")
-        || text.starts_with("Asking for GitHub approval")
-        || text.starts_with("Claiming it")
-        || text.starts_with("Letting it go")
         || text.starts_with("Asking you to allow it")
         || text.starts_with("Proposing plugin")
     {
@@ -252,8 +335,8 @@ fn classify_text(text: &str) -> StepGlyphKind {
     classify_file_verb(text).unwrap_or(StepGlyphKind::Other)
 }
 
-fn static_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 'static) -> AnyElement {
-    match kind.resting_icon() {
+fn static_icon(glyph: Option<Icon>, color: impl Fn() -> AdaptiveColor + Copy + 'static) -> AnyElement {
+    match glyph {
         Some(glyph) => view()
             .size(px(STEP_ICON_SLOT))
             .items_center()
@@ -265,9 +348,97 @@ fn static_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 
     }
 }
 
+fn static_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 'static) -> AnyElement {
+    static_icon(kind.resting_icon(), color)
+}
+
+fn failed_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 'static) -> AnyElement {
+    static_icon(kind.failed_icon(), color)
+}
+
+/// W3 — Three-Dot Cadence: three crisp live dots in a calm horizontal wave, replacing Tidal Drop
+/// on generic `Working…` rows. Settles to three still graduated dots under reduced motion.
+fn working_dots(ink: Ink) -> AnyElement {
+    let dot_size = 2.6;
+    if reduce_motion() {
+        return view()
+            .size(px(STEP_ICON_SLOT))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(2.0))
+            .child(view().size(px(dot_size)).rounded_full().bg(move || tokens::ink(ink).opacity(0.45)))
+            .child(view().size(px(dot_size)).rounded_full().bg(move || tokens::ink(ink).opacity(0.75)))
+            .child(view().size(px(dot_size)).rounded_full().bg(move || tokens::ink(ink)))
+            .into_element();
+    }
+
+    let d1 = motion();
+    let d2 = motion();
+    let d3 = motion();
+    let _ = d1.play(motion::step_working_dot(0.0));
+    let _ = d2.play(motion::step_working_dot(180.0));
+    let _ = d3.play(motion::step_working_dot(360.0));
+    view()
+        .size(px(STEP_ICON_SLOT))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(2.0))
+        .child(view().size(px(dot_size)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&d1))
+        .child(view().size(px(dot_size)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&d2))
+        .child(view().size(px(dot_size)).rounded_full().bg(move || tokens::ink(ink)).bind_motion(&d3))
+        .into_element()
+}
+
+/// A1 — Compacting Context Inward Squeeze: split `Icon::Shrink` whose opposing diagonal arrows
+/// compress gently inward. Shared by both the timeline compaction divider and live `Compacting…` rows.
+pub(in crate::ui::session) fn compacting_glyph(size: f32) -> AnyElement {
+    let slot = size.max(12.0);
+    if reduce_motion() {
+        return view()
+            .size(px(slot))
+            .items_center()
+            .justify_center()
+            .text_color(|| tokens::ink(Ink::Live))
+            .child(icon(Icon::Shrink, size))
+            .into_element();
+    }
+
+    let tr = motion();
+    let bl = motion();
+    let _ = tr.play(motion::step_compact_arrow(1.0, -1.0));
+    let _ = bl.play(motion::step_compact_arrow(-1.0, 1.0));
+    view()
+        .relative()
+        .size(px(slot))
+        .items_center()
+        .justify_center()
+        .text_color(|| tokens::ink(Ink::Live))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .bind_motion(&tr)
+                .child(svg_layer(SHRINK_TR_SVG, size)),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .bind_motion(&bl)
+                .child(svg_layer(SHRINK_BL_SVG, size)),
+        )
+        .into_element()
+}
+
 fn running_glyph(kind: StepGlyphKind) -> AnyElement {
     if kind == StepGlyphKind::Other {
-        return tidal_drop(Ink::Live).into_element();
+        return working_dots(Ink::Live);
     }
     if reduce_motion() {
         return static_glyph(kind, || tokens::ink(Ink::Live));
@@ -414,32 +585,280 @@ fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 )
                 .into_element()
         }
+        // A5: Subagent / Swarm — alternating upper worker nodes on Icon::Fork
         StepGlyphKind::Subagent => {
-            let pulse = motion();
-            let _ = pulse.play(motion::step_gentle_breath(1500.0));
+            let left_node = motion();
+            let right_node = motion();
+            let left_halo = motion();
+            let right_halo = motion();
+            let _ = left_node.play(motion::step_subagent_node(false));
+            let _ = right_node.play(motion::step_subagent_node(true));
+            let _ = left_halo.play(motion::step_subagent_halo(false));
+            let _ = right_halo.play(motion::step_subagent_halo(true));
+            let pad = (STEP_ICON_SLOT - STEP_ICON_SIZE) / 2.0;
+            let halo_d = 4.6;
+            let left_x = pad + STEP_ICON_SIZE * (6.0 / 24.0) - halo_d / 2.0;
+            let right_x = pad + STEP_ICON_SIZE * (18.0 / 24.0) - halo_d / 2.0;
+            let node_y = pad + STEP_ICON_SIZE * (6.0 / 24.0) - halo_d / 2.0;
             view()
+                .relative()
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
                 .text_color(|| tokens::ink(Ink::Live))
-                .bind_motion(&pulse)
-                .child(icon(Icon::Fork, STEP_ICON_SIZE))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(left_x))
+                        .top(px(node_y))
+                        .size(px(halo_d))
+                        .rounded_full()
+                        .bg(|| tokens::ink(Ink::Live))
+                        .bind_motion(&left_halo),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(right_x))
+                        .top(px(node_y))
+                        .size(px(halo_d))
+                        .rounded_full()
+                        .bg(|| tokens::ink(Ink::Live))
+                        .bind_motion(&right_halo),
+                )
+                .child(svg_layer(FORK_TRUNK_SVG, STEP_ICON_SIZE))
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&left_node)
+                        .child(svg_layer(FORK_LEFT_NODE_SVG, STEP_ICON_SIZE)),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&right_node)
+                        .child(svg_layer(FORK_RIGHT_NODE_SVG, STEP_ICON_SIZE)),
+                )
                 .into_element()
         }
+        // A6: Plan / Checklist — sequential cascade down the clipboard lines
         StepGlyphKind::Plan => {
-            let pulse = motion();
-            let _ = pulse.play(motion::step_gentle_breath(1600.0));
+            let row1 = motion();
+            let row2 = motion();
+            let _ = row1.play(motion::step_plan_row(false));
+            let _ = row2.play(motion::step_plan_row(true));
             view()
+                .relative()
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
                 .text_color(|| tokens::ink(Ink::Live))
-                .bind_motion(&pulse)
-                .child(icon(Icon::Plan, STEP_ICON_SIZE))
+                .child(svg_layer(PLAN_FRAME_SVG, STEP_ICON_SIZE))
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&row1)
+                        .child(svg_layer(PLAN_ROW_1_SVG, STEP_ICON_SIZE)),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&row2)
+                        .child(svg_layer(PLAN_ROW_2_SVG, STEP_ICON_SIZE)),
+                )
+                .into_element()
+        }
+        // S1: Guardian Shield Scan — breathing shield outline + vertical internal scan bar
+        StepGlyphKind::Guardian => {
+            let shell = motion();
+            let scan = motion();
+            let _ = shell.play(motion::step_shield_shell());
+            let _ = scan.play(motion::step_shield_scan());
+            view()
+                .relative()
+                .size(px(STEP_ICON_SLOT))
+                .items_center()
+                .justify_center()
+                .text_color(|| tokens::ink(Ink::Live))
+                .child(
+                    view()
+                        .size(px(STEP_ICON_SLOT))
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&shell)
+                        .child(svg_layer(SHIELD_OUTLINE_SVG, STEP_ICON_SIZE)),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&scan)
+                        .child(svg_layer(SHIELD_SCAN_SVG, STEP_ICON_SIZE)),
+                )
+                .into_element()
+        }
+        // A1: Compacting Context — inward opposing arrows
+        StepGlyphKind::Compact => view()
+            .size(px(STEP_ICON_SLOT))
+            .items_center()
+            .justify_center()
+            .child(compacting_glyph(STEP_ICON_SIZE))
+            .into_element(),
+        // A2: Remote Host / Sync — monitor outline with pulsing live screen core + ping halo
+        StepGlyphKind::Remote => {
+            let dot = motion();
+            let halo = motion();
+            let _ = dot.play(motion::step_remote_dot());
+            let _ = halo.play(motion::step_remote_halo());
+            let pad = (STEP_ICON_SLOT - STEP_ICON_SIZE) / 2.0;
+            let cx = pad + STEP_ICON_SIZE * 0.5;
+            let cy = pad + STEP_ICON_SIZE * (10.0 / 24.0);
+            let dot_d = 2.6;
+            let halo_d = 3.2;
+            view()
+                .relative()
+                .size(px(STEP_ICON_SLOT))
+                .items_center()
+                .justify_center()
+                .text_color(|| tokens::ink(Ink::Live))
+                .child(icon(Icon::Computer, STEP_ICON_SIZE))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(cx - halo_d / 2.0))
+                        .top(px(cy - halo_d / 2.0))
+                        .size(px(halo_d))
+                        .rounded_full()
+                        .bg(|| tokens::ink(Ink::Live))
+                        .bind_motion(&halo),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(cx - dot_d / 2.0))
+                        .top(px(cy - dot_d / 2.0))
+                        .size(px(dot_d))
+                        .rounded_full()
+                        .bg(|| tokens::ink(Ink::Live))
+                        .bind_motion(&dot),
+                )
+                .into_element()
+        }
+        // A3: Resource Claim — padlock with gently lifting & seating shackle
+        StepGlyphKind::Lock => {
+            let shackle = motion();
+            let body = motion();
+            let _ = shackle.play(motion::step_lock_shackle());
+            let _ = body.play(motion::step_lock_body());
+            view()
+                .relative()
+                .size(px(STEP_ICON_SLOT))
+                .items_center()
+                .justify_center()
+                .text_color(|| tokens::ink(Ink::Live))
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&shackle)
+                        .child(svg_layer(LOCK_SHACKLE_SVG, STEP_ICON_SIZE)),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&body)
+                        .child(svg_layer(LOCK_BODY_SVG, STEP_ICON_SIZE)),
+                )
+                .into_element()
+        }
+        // A4: GitHub / PR — stem + pulsing incoming branch node + ripple ring
+        StepGlyphKind::GitHub => {
+            let node = motion();
+            let ring = motion();
+            let _ = node.play(motion::step_github_node());
+            let _ = ring.play(motion::step_github_ring());
+            let pad = (STEP_ICON_SLOT - STEP_ICON_SIZE) / 2.0;
+            let ring_d = 4.0;
+            let nx = pad + STEP_ICON_SIZE * (18.0 / 24.0) - ring_d / 2.0;
+            let ny = pad + STEP_ICON_SIZE * (18.0 / 24.0) - ring_d / 2.0;
+            view()
+                .relative()
+                .size(px(STEP_ICON_SLOT))
+                .items_center()
+                .justify_center()
+                .text_color(|| tokens::ink(Ink::Live))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(nx))
+                        .top(px(ny))
+                        .size(px(ring_d))
+                        .rounded_full()
+                        .bg(|| tokens::ink(Ink::Live))
+                        .bind_motion(&ring),
+                )
+                .child(svg_layer(PR_STEM_SVG, STEP_ICON_SIZE))
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&node)
+                        .child(svg_layer(PR_NODE_SVG, STEP_ICON_SIZE)),
+                )
+                .into_element()
+        }
+        // A8: Stage Canvas — frame with gently pulsing inner viewport bar
+        StepGlyphKind::Canvas => {
+            let inner = motion();
+            let _ = inner.play(motion::step_canvas_inner());
+            let pad = (STEP_ICON_SLOT - STEP_ICON_SIZE) / 2.0;
+            let bar_w = 5.6;
+            let bar_h = 1.4;
+            let bx = pad + (STEP_ICON_SIZE - bar_w) / 2.0;
+            let by = pad + STEP_ICON_SIZE * (14.5 / 24.0) - bar_h / 2.0;
+            view()
+                .relative()
+                .size(px(STEP_ICON_SLOT))
+                .items_center()
+                .justify_center()
+                .text_color(|| tokens::ink(Ink::Live))
+                .child(icon(Icon::Canvas, STEP_ICON_SIZE))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(bx))
+                        .top(px(by))
+                        .w(px(bar_w))
+                        .h(px(bar_h))
+                        .rounded_full()
+                        .bg(|| tokens::ink(Ink::Live))
+                        .bind_motion(&inner),
+                )
                 .into_element()
         }
         StepGlyphKind::Moment => static_glyph(kind, || tokens::ink(Ink::Live)),
-        StepGlyphKind::Other => tidal_drop(Ink::Live).into_element(),
+        StepGlyphKind::Other => working_dots(Ink::Live),
     }
 }
 
@@ -465,7 +884,7 @@ pub(in crate::ui::session) fn step_glyph(
             let (kind, status) = state.get();
             untracked(|| match status {
                 StepStatus::Running => running_glyph(kind),
-                StepStatus::Failed => static_glyph(kind, || theme().destructive),
+                StepStatus::Failed => failed_glyph(kind, || theme().destructive),
                 StepStatus::Done | StepStatus::Unknown => static_glyph(kind, move || {
                     if kind == StepGlyphKind::Other { theme().border } else { theme().muted_foreground.opacity(0.75) }
                 }),
@@ -525,11 +944,63 @@ mod tests {
         assert_eq!(classify_step("Used Docs from NSH", None, false), StepGlyphKind::Tool);
         assert_eq!(classify_step("Starting a subagent\u{2026}", None, false), StepGlyphKind::Subagent);
         assert_eq!(classify_step("Working\u{2026}", None, false), StepGlyphKind::Other);
+
+        // S1: Guardian & read-only verdicts + async review
+        assert_eq!(classify_step("Guardian allowed: cargo test", None, false), StepGlyphKind::Guardian);
+        assert_eq!(classify_step("Guardian blocked: rm -rf /", None, false), StepGlyphKind::Guardian);
+        assert_eq!(classify_step("Guardian reviewing\u{2026}", None, false), StepGlyphKind::Guardian);
+        assert_eq!(classify_step("Read-only allowed: git status", None, false), StepGlyphKind::Guardian);
+        assert_eq!(classify_step("Read-only blocked: write outside", None, false), StepGlyphKind::Guardian);
+        assert!(is_blocked_guardian("Guardian blocked: destructive"));
+        assert!(is_blocked_guardian("Read-only blocked: write denied"));
+        assert!(!is_blocked_guardian("Guardian allowed: cargo test"));
+        assert_eq!(StepGlyphKind::Guardian.resting_icon(), Some(Icon::Shield));
+        assert_eq!(StepGlyphKind::Guardian.failed_icon(), Some(Icon::ShieldBlocked));
+
+        // A1: Compaction
+        assert_eq!(classify_step("Compacting context\u{2026}", None, false), StepGlyphKind::Compact);
+        // A2: Remote host / sync
+        assert_eq!(classify_step("Connecting to StudioMac\u{2026}", None, false), StepGlyphKind::Remote);
+        assert_eq!(classify_step("Syncing repository to StudioMac\u{2026}", None, false), StepGlyphKind::Remote);
+        // A3: Claim / lock
+        assert_eq!(classify_step("Claiming it\u{2026}", None, false), StepGlyphKind::Lock);
+        assert_eq!(classify_step("Letting it go\u{2026}", None, false), StepGlyphKind::Lock);
+        assert_eq!(
+            classify_step("Waiting for the screen, held by \u{201c}Build\u{201d}", None, false),
+            StepGlyphKind::Lock
+        );
+        // A4: GitHub / PR
+        assert_eq!(classify_step("Linking GitHub item\u{2026}", None, false), StepGlyphKind::GitHub);
+        assert_eq!(classify_step("Updating PR watch\u{2026}", None, false), StepGlyphKind::GitHub);
+        assert_eq!(classify_step("Asking for GitHub approval\u{2026}", None, false), StepGlyphKind::GitHub);
+        // A8: Stage Canvas
+        assert_eq!(classify_step("Opening canvas\u{2026}", None, false), StepGlyphKind::Canvas);
+        assert_eq!(classify_step("Updating canvas\u{2026}", None, false), StepGlyphKind::Canvas);
+        assert_eq!(classify_step("Reading canvas\u{2026}", None, false), StepGlyphKind::Canvas);
     }
 
     #[test]
     fn split_layer_svg_parts_draw_cleanly() {
-        for body in [COMMAND_CHEVRON_SVG, COMMAND_CURSOR_SVG, EYE_OUTLINE_SVG, EYE_PUPIL_SVG] {
+        for body in [
+            COMMAND_CHEVRON_SVG,
+            COMMAND_CURSOR_SVG,
+            EYE_OUTLINE_SVG,
+            EYE_PUPIL_SVG,
+            SHIELD_OUTLINE_SVG,
+            SHIELD_SCAN_SVG,
+            SHRINK_TR_SVG,
+            SHRINK_BL_SVG,
+            LOCK_BODY_SVG,
+            LOCK_SHACKLE_SVG,
+            PR_STEM_SVG,
+            PR_NODE_SVG,
+            FORK_TRUNK_SVG,
+            FORK_LEFT_NODE_SVG,
+            FORK_RIGHT_NODE_SVG,
+            PLAN_FRAME_SVG,
+            PLAN_ROW_1_SVG,
+            PLAN_ROW_2_SVG,
+        ] {
             let markup = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
             );

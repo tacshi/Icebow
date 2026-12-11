@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 
-use alton_proto::AgentOption;
+use alton_proto::{AgentOption, StepDetail, StepKind, StepStatus};
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -237,7 +237,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     if let Some(yes) = shape::allow_once(params) {
                         (self.did)(
                             self.last,
-                            Did::Step { text: format!("Read-only allowed: {summary}"), detail: None, update: false },
+                            Did::Step {
+                                text: format!("Read-only allowed: {summary}"),
+                                detail: Some(StepDetail {
+                                    kind: Some(StepKind::Guardian),
+                                    status: StepStatus::Done,
+                                    ..StepDetail::default()
+                                }),
+                                update: false,
+                            },
                         );
                         let outcome = json!({ "outcome": "selected", "optionId": yes });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
@@ -250,7 +258,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.read_only_denied = Some(reason.clone());
                     (self.did)(
                         self.last,
-                        Did::Step { text: format!("Read-only blocked: {reason}"), detail: None, update: false },
+                        Did::Step {
+                            text: format!("Read-only blocked: {reason}"),
+                            detail: Some(StepDetail {
+                                kind: Some(StepKind::Guardian),
+                                status: StepStatus::Failed,
+                                ..StepDetail::default()
+                            }),
+                            update: false,
+                        },
                     );
                     let outcome = match shape::reject_once(params) {
                         Some(no) => json!({ "outcome": "selected", "optionId": no }),
@@ -275,12 +291,28 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return wire(&mut self.session)?.send(allowed).await;
         }
         if self.start.guardian && !planning {
-            match guardian::review(params, &roots, self.start.classifier.as_ref()).await {
+            let async_review = guardian::will_run_async_classifier(params, &roots, self.start.classifier.as_ref());
+            if async_review {
+                (self.did)(self.last, Did::Busy(Some("Guardian reviewing\u{2026}".into())));
+            }
+            let verdict = guardian::review(params, &roots, self.start.classifier.as_ref()).await;
+            if async_review {
+                (self.did)(self.last, Did::Busy(None));
+            }
+            match verdict {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
                         (self.did)(
                             self.last,
-                            Did::Step { text: format!("Guardian allowed: {summary}"), detail: None, update: false },
+                            Did::Step {
+                                text: format!("Guardian allowed: {summary}"),
+                                detail: Some(StepDetail {
+                                    kind: Some(StepKind::Guardian),
+                                    status: StepStatus::Done,
+                                    ..StepDetail::default()
+                                }),
+                                update: false,
+                            },
                         );
                         let outcome = json!({ "outcome": "selected", "optionId": yes });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
@@ -291,7 +323,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     if let Some(no) = shape::reject_once(params) {
                         (self.did)(
                             self.last,
-                            Did::Step { text: format!("Guardian blocked: {reason}"), detail: None, update: false },
+                            Did::Step {
+                                text: format!("Guardian blocked: {reason}"),
+                                detail: Some(StepDetail {
+                                    kind: Some(StepKind::Guardian),
+                                    status: StepStatus::Failed,
+                                    ..StepDetail::default()
+                                }),
+                                update: false,
+                            },
                         );
                         let outcome = json!({ "outcome": "selected", "optionId": no });
                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });

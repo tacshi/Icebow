@@ -6,7 +6,7 @@ use crate::ui::{
     button::focus_ring,
     icons::{Icon, data_url, icon, icon_of},
     motion,
-    status::breathing_dot,
+    status::crisp_ring,
     text::{Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -55,7 +55,7 @@ fn mark(state: TodoState, live: bool) -> AnyElement {
             slot.text_color(|| theme().muted_foreground).child(icon(Icon::Minus, 14.0)).into_element()
         }
         TodoState::Failed => slot.text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)).into_element(),
-        TodoState::Going if live => slot.child(breathing_dot(Ink::Live)).into_element(),
+        TodoState::Going if live => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
         TodoState::Going => slot
             .child(view().size(px(9.0)).rounded_full().border_1().border_color(|| tokens::ink(Ink::Live)))
             .into_element(),

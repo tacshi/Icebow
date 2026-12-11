@@ -5,15 +5,15 @@ use alton_proto::{CompactMode, CompactionStatus, CompactionTrigger};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
+use super::step::compacting_glyph;
 use crate::{
     timeline::{CompactionCard, Going},
     ui::{
         button::{Size as ButtonSize, Variant, button, focus_ring},
         icons::{Icon, icon, icon_of},
         motion,
-        status::breathing_dot,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Corner},
     },
 };
 
@@ -48,7 +48,7 @@ pub(super) fn compaction_divider(
     let trigger_text = move || SharedString::from(trigger_tag(shown().trigger));
 
     let lead = dynamic(move || match shown().status {
-        CompactionStatus::InProgress => breathing_dot(Ink::Live).into_element(),
+        CompactionStatus::InProgress => compacting_glyph(12.0),
         CompactionStatus::Failed => {
             view().text_color(|| theme().destructive).child(icon(Icon::Close, 12.0)).into_element()
         }

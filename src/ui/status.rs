@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::{prelude::*, shader::Shader};
 
 use super::{
-    icons::{Icon, icon},
+    icons::{Icon, icon, svg_layer},
     motion,
     text::{Type, label},
     tokens::{self, Ink},
@@ -155,6 +155,32 @@ pub fn tidal_drop(ink: Ink) -> View {
 
 pub fn breathing_dot(ink: Ink) -> View {
     tidal_drop(ink)
+}
+
+const CRISP_RING_TRACK_SVG: &str = r#"<circle cx="12" cy="12" r="9"/>"#;
+
+/// Crisp `1.75px`-stroke rotating ring indicator (faint track + spinning `Icon::Arc`), used for
+/// active todo rows and live subagent rows so they match the timeline's geometric stroke icons.
+/// Settles to a static arc in `ink` under reduced motion.
+pub fn crisp_ring(ink: Ink, size: f32) -> View {
+    let slot = view().relative().size(px(size)).flex_shrink_0().items_center().justify_center();
+    let track = view()
+        .absolute()
+        .inset_0()
+        .items_center()
+        .justify_center()
+        .text_color(move || tokens::ink(ink).opacity(0.22))
+        .child(svg_layer(CRISP_RING_TRACK_SVG, size));
+    if reduce_motion() {
+        return slot
+            .child(track)
+            .child(view().size(px(size)).text_color(move || tokens::ink(ink)).child(icon(Icon::Arc, size)));
+    }
+    let spin = motion();
+    let _ = spin.play(MotionPreset::Spin);
+    slot.child(track).child(
+        view().bind_motion(&spin).size(px(size)).text_color(move || tokens::ink(ink)).child(icon(Icon::Arc, size)),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

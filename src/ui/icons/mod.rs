@@ -63,6 +63,7 @@ pub enum Icon {
     Omp,
     About,
     Shield,
+    ShieldBlocked,
     Attach,
     Photo,
     Video,
@@ -261,6 +262,9 @@ impl Icon {
             Icon::About => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#,
             Icon::Shield => {
                 r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"#
+            }
+            Icon::ShieldBlocked => {
+                r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m14.5 9.5-5 5"/><path d="m9.5 9.5 5 5"/>"#
             }
             Icon::Attach => {
                 r#"<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>"#
@@ -516,7 +520,24 @@ mod tests {
 
     #[test]
     fn step_icons_draw_cleanly() {
-        for glyph in [Icon::Lightbulb, Icon::Plug, Icon::Terminal, Icon::Search, Icon::Eye, Icon::Edit, Icon::Globe] {
+        for glyph in [
+            Icon::Lightbulb,
+            Icon::Plug,
+            Icon::Terminal,
+            Icon::Search,
+            Icon::Eye,
+            Icon::Edit,
+            Icon::Globe,
+            Icon::Shield,
+            Icon::ShieldBlocked,
+            Icon::Shrink,
+            Icon::Computer,
+            Icon::Lock,
+            Icon::PullRequest,
+            Icon::Canvas,
+            Icon::Fork,
+            Icon::Plan,
+        ] {
             let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid step icon SVG");
             assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
         }
