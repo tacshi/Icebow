@@ -955,14 +955,14 @@ impl Stage {
         let logical_url = format!("http://localhost:{remote_port}{rest}");
         let (load_url, tunneled_remote, tunneled_local) = if host.elsewhere() {
             if !self.prefs.preview_tunnels() {
-                return Err("Turn on \u{201c}Tunnel localhost previews\u{201d} in Settings \u{2192} General to \
+                return Err("Turn on \u{201c}Preview remote servers locally\u{201d} in Settings \u{2192} Network to \
                      preview remote servers here."
                     .to_owned());
             }
             if !host.settings().is_some_and(|settings| settings.allow_tunnels) {
                 let name = host.computer_name();
                 return Err(format!(
-                    "Turn on \u{201c}Allow localhost previews\u{201d} in {name}\u{2019}s Settings \u{2192} General to \
+                    "Turn on \u{201c}Allow paired computers to preview here\u{201d} in {name}\u{2019}s Settings \u{2192} Network to \
                      preview its local servers here."
                 ));
             }

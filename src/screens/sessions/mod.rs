@@ -285,6 +285,7 @@ fn top(
             .child(bindable(
                 ActionId::NavSettings,
                 small_icon_button(Icon::Settings, action_tooltip(|| "Settings".into(), ActionId::NavSettings))
+                    .accessibility_label(|| Some("Settings".into()))
                     .test_id("open-settings")
                     .on_press(move || open.set(Some(settings::first(desk)))),
             ))

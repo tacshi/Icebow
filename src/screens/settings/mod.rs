@@ -1,6 +1,7 @@
 mod agents;
 mod archived;
 mod general;
+mod network;
 mod paired;
 mod plugins;
 mod roles;
@@ -18,6 +19,7 @@ use nsh_core::{ModalPresentation, prelude::*};
 pub(super) use agents::arrived;
 use archived::{about, archived};
 use general::{appearance, general};
+use network::network;
 use paired::{paired_elsewhere, paired_here};
 pub(crate) use welcome::{role, step as welcome_step, welcome};
 pub(crate) use workspace::Open;
@@ -38,11 +40,11 @@ const AGENT: &str = "agent";
 const ROLES: &str = "roles";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
-const IMPORT: &str = "import";
-const ARCHIVED: &str = "archived";
 const PROJECTS: &str = "projects";
 const PLUGINS: &str = "plugins";
+const SESSIONS: &str = "sessions";
 pub(crate) const PAIRED: &str = "paired";
+const NETWORK: &str = "network";
 pub(crate) const ABOUT: &str = "about";
 
 /// The sheet's first page, the parts of Settings listed.
@@ -76,7 +78,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "General",
             Icon::Sliders,
             None,
-            "local host client remote mode computer name machine hardware gpu specs note sleep keep awake power proxy network http https socks socks5 bypass no proxy system custom menu bar tray icon downloads files saved folder",
+            "local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon spelling grammar writing local editor ssh downloads files saved folder",
         ));
     }
     parts.push(part(
@@ -95,7 +97,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "shortcuts keybindings hotkeys keys buttons cards gamepad controller xbox playstation dualsense switch nintendo tv remote couch",
         ));
     }
-    let agents = Some("Sessions");
+    let agents = Some("Agents");
     parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
     parts.push(part(
         ROLES,
@@ -118,20 +120,6 @@ fn parts(desk: Desk) -> Vec<Part> {
         agents,
         "allow screen recording accessibility full disk access mouse keyboard",
     ));
-    parts.push(part(
-        IMPORT,
-        "Import",
-        Icon::Download,
-        agents,
-        "import bring in sessions history claude code codex earlier past apps",
-    ));
-    parts.push(part(
-        ARCHIVED,
-        "Archived",
-        Icon::Archive,
-        agents,
-        "archived sessions restore bring back hidden put away",
-    ));
     let workspace = Some("Workspace");
     parts.push(part(
         PROJECTS,
@@ -149,26 +137,37 @@ fn parts(desk: Desk) -> Vec<Part> {
             "plugins extensions built-in builtin stage canvas spells @linear @sentry keychain secrets linear repo-memory sqlite preview-tunnel",
         ));
     }
+    parts.push(part(
+        SESSIONS,
+        "Sessions",
+        Icon::Archive,
+        workspace,
+        "archived sessions restore bring back hidden put away import bring in history claude code codex earlier past apps",
+    ));
+    let system = Some("System");
     let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
     parts.push(part(
         PAIRED,
         paired,
         glyph,
-        workspace,
-        "phones computers pair pairing code relay tailscale tailnet away remove face id unlock password proxy network",
+        system,
+        "phones computers pair pairing code remove face id unlock password ssh host",
     ));
     parts.push(part(
-        ABOUT,
-        "About",
-        Icon::About,
-        Some("Alton"),
-        "version host build folder diagnostics logs debug copy",
+        NETWORK,
+        "Network",
+        Icon::Globe,
+        system,
+        "network reachability relay tailscale tailnet away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom",
     ));
+    parts.push(part(ABOUT, "About", Icon::About, system, "version host build folder diagnostics logs debug copy"));
     parts
 }
 
-fn import_sessions(desk: Desk, open: Open) -> impl IntoElement {
-    per_computer(desk, open, |host, _| welcome::import_on(host).into_element())
+fn sessions_page(desk: Desk, open: Open) -> impl IntoElement {
+    view()
+        .child(archived(desk, open))
+        .child(per_computer(desk, open, |host, _| welcome::import_on(host).into_element()))
 }
 
 fn host_sidebar_detail(
@@ -199,12 +198,12 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (ROLES, _) => roles::page(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
-        (IMPORT, _) => import_sessions(desk, open).into_element(),
-        (ARCHIVED, _) => archived(desk, open).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
         (PLUGINS, _) => plugins::page(desk, open).into_element(),
+        (SESSIONS, _) => sessions_page(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
+        (NETWORK, own) => network(desk, own).into_element(),
         (ABOUT, _) => about(desk).into_element(),
         _ => appearance(desk).into_element(),
     }

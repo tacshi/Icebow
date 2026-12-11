@@ -11,8 +11,8 @@ use crate::ui::{
     tokens::{self, Corner, Ink, grouped},
 };
 
-/// The card a group of settings is in: the system's on a phone or a tablet. On a computer the rows
-/// sit on the page under their group's name, apart by lines ([`rule`]).
+/// The card a group of settings is in: the system's grouped card on a phone or a tablet, and a
+/// subtle bordered card on a computer so every group reads as one cohesive unit.
 pub(super) fn card<M>(rows: impl IntoChild<M>) -> View {
     let rows = view().child(rows);
     if grouped() {
@@ -24,7 +24,15 @@ pub(super) fn card<M>(rows: impl IntoChild<M>) -> View {
             .rounded(|| tokens::corner(Corner::Large))
             .bg(tokens::grouped_card)
     } else {
-        rows
+        rows.w_full()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .px_4()
+            .py_0p5()
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
     }
 }
 
@@ -32,7 +40,7 @@ pub(super) fn card<M>(rows: impl IntoChild<M>) -> View {
 /// system's cards on a phone or a tablet have their own.
 pub fn spaced<M>(content: impl IntoChild<M>) -> View {
     let room = view().child(content);
-    if grouped() { room } else { room.py_2() }
+    if grouped() { room } else { room.py_2p5() }
 }
 
 /// The line between two rows of a card.
@@ -48,7 +56,8 @@ pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M
         let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
         return view().mt_6().gap_1p5().child(name).child(card(rows));
     }
-    view().mb_8().gap_1().child(label(name, Type::Title).font_weight(STRONG)).child(card(rows))
+    let name = label(name, Type::Step).font_weight(STRONG).px_1().text_color(|| theme().muted_foreground);
+    view().mb_6().gap_2().child(name).child(card(rows))
 }
 
 /// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
@@ -137,6 +146,74 @@ pub fn toggle(
                 .translate_x(move || if checked() { px(18.0) } else { px(0.0) })
                 .transition_transform()
         })
+}
+
+/// A compact live status line tucked inside a setting row's description column.
+pub fn inline_status(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
+    view()
+        .pt_0p5()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(
+            view()
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border }),
+        )
+        .child(label(says, Type::Meta).flex_1().min_w(px(0.0)).text_pretty().text_color(|| theme().muted_foreground))
+}
+
+/// A setting row whose description column also carries an inline live status indicator, keeping
+/// state directly bound to its control without adding a separate ruled row.
+pub fn setting_with_status<C>(
+    name: impl IntoReactive<SharedString>,
+    about: impl IntoReactive<SharedString>,
+    live: impl Fn() -> bool + Copy + 'static,
+    status: impl IntoReactive<SharedString>,
+    control: impl IntoChild<C>,
+    stacked: bool,
+) -> View {
+    let status_line = inline_status(live, status);
+    if stacked {
+        let words = if grouped() {
+            view().gap_1().child(label(name, Type::Body)).child(described(about)).child(status_line)
+        } else {
+            view()
+                .gap_0p5()
+                .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
+                .child(described(about))
+                .child(status_line)
+        };
+        return if grouped() {
+            view().py_2().gap_3().child(words).child(control)
+        } else {
+            view().py_3().gap_3().child(words).child(control)
+        };
+    }
+    if grouped() {
+        let named = view()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(label(name, Type::Body).flex_1().min_w(px(0.0)))
+            .child(view().flex_shrink_0().child(control));
+        return view().py_2().gap_1().child(named).child(described(about)).child(status_line);
+    }
+    let words = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap_0p5()
+        .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
+        .child(described(about))
+        .child(status_line);
+    if tokens::compact() {
+        view().py_3().gap_2().child(words).child(view().child(control))
+    } else {
+        view().py_3().flex_row().items_center().gap_6().child(words).child(view().flex_shrink_0().child(control))
+    }
 }
 
 /// A calm live status line inside a Settings card (e.g. active Keep awake assertion).
