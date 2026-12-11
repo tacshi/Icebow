@@ -1,4 +1,6 @@
 [patch.crates-io]
+ghostty-vt = { path = "patches/ghostty-vt" }
+ghostty-vt-sys = { path = "patches/ghostty-vt-sys" }
 nsh-base = { path = "patches/nsh-base" }
 nsh-platform-apple = { path = "patches/nsh-platform-apple" }
 nsh-platform-ios = { path = "patches/nsh-platform-ios" }
