@@ -243,7 +243,10 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 mod macos_keychain {
-    use std::ffi::{CString, c_char, c_void};
+    use std::{
+        ffi::{CString, c_char, c_void},
+        ptr::NonNull,
+    };
 
     type Ref = *const c_void;
 
@@ -293,17 +296,21 @@ mod macos_keychain {
     const ERR_SEC_SUCCESS: i32 = 0;
     const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
-    struct Owned(Ref);
+    pub(super) struct Owned(NonNull<c_void>);
 
     impl Owned {
-        fn new(object: Ref) -> Option<Self> {
-            (!object.is_null()).then_some(Self(object))
+        pub(super) fn new(object: Ref) -> Option<Self> {
+            NonNull::new(object.cast_mut()).map(Self)
+        }
+
+        fn as_ptr(&self) -> Ref {
+            self.0.as_ptr().cast_const()
         }
     }
 
     impl Drop for Owned {
         fn drop(&mut self) {
-            unsafe { CFRelease(self.0) }
+            unsafe { CFRelease(self.as_ptr()) }
         }
     }
 
@@ -338,24 +345,28 @@ mod macos_keychain {
             return false;
         };
         let del_query = unsafe {
-            cf_dict(&[(kSecClass, kSecClassGenericPassword), (kSecAttrService, svc.0), (kSecAttrAccount, acc.0)])
+            cf_dict(&[
+                (kSecClass, kSecClassGenericPassword),
+                (kSecAttrService, svc.as_ptr()),
+                (kSecAttrAccount, acc.as_ptr()),
+            ])
         };
         if let Some(q) = del_query {
             unsafe {
-                let _ = SecItemDelete(q.0);
+                let _ = SecItemDelete(q.as_ptr());
             }
         }
         let Some(attrs) = (unsafe {
             cf_dict(&[
                 (kSecClass, kSecClassGenericPassword),
-                (kSecAttrService, svc.0),
-                (kSecAttrAccount, acc.0),
-                (kSecValueData, val.0),
+                (kSecAttrService, svc.as_ptr()),
+                (kSecAttrAccount, acc.as_ptr()),
+                (kSecValueData, val.as_ptr()),
             ])
         }) else {
             return false;
         };
-        let status = unsafe { SecItemAdd(attrs.0, std::ptr::null_mut()) };
+        let status = unsafe { SecItemAdd(attrs.as_ptr(), std::ptr::null_mut()) };
         status == ERR_SEC_SUCCESS
     }
 
@@ -366,21 +377,21 @@ mod macos_keychain {
         let query = unsafe {
             cf_dict(&[
                 (kSecClass, kSecClassGenericPassword),
-                (kSecAttrService, svc.0),
-                (kSecAttrAccount, acc.0),
+                (kSecAttrService, svc.as_ptr()),
+                (kSecAttrAccount, acc.as_ptr()),
                 (kSecReturnData, kCFBooleanTrue),
                 (kSecMatchLimit, kSecMatchLimitOne),
                 (kSecUseAuthenticationUI, kSecUseAuthenticationUIFail),
             ])
         }?;
         let mut found: Ref = std::ptr::null();
-        let status = unsafe { SecItemCopyMatching(query.0, &mut found) };
-        let data = Owned::new(found)?;
+        let status = unsafe { SecItemCopyMatching(query.as_ptr(), &mut found) };
         if status != ERR_SEC_SUCCESS {
             return None;
         }
-        let len = usize::try_from(unsafe { CFDataGetLength(data.0) }).ok()?;
-        let ptr = unsafe { CFDataGetBytePtr(data.0) };
+        let data = Owned::new(found)?;
+        let len = usize::try_from(unsafe { CFDataGetLength(data.as_ptr()) }).ok()?;
+        let ptr = unsafe { CFDataGetBytePtr(data.as_ptr()) };
         if ptr.is_null() || len == 0 {
             return None;
         }
@@ -394,11 +405,15 @@ mod macos_keychain {
             return false;
         };
         let Some(query) = (unsafe {
-            cf_dict(&[(kSecClass, kSecClassGenericPassword), (kSecAttrService, svc.0), (kSecAttrAccount, acc.0)])
+            cf_dict(&[
+                (kSecClass, kSecClassGenericPassword),
+                (kSecAttrService, svc.as_ptr()),
+                (kSecAttrAccount, acc.as_ptr()),
+            ])
         }) else {
             return false;
         };
-        let status = unsafe { SecItemDelete(query.0) };
+        let status = unsafe { SecItemDelete(query.as_ptr()) };
         status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND
     }
 }
@@ -620,5 +635,13 @@ mod tests {
         assert!(!vault.is_configured("linear", "LINEAR_API_KEY"));
         assert!(vault.read_file_secret("linear", "LINEAR_API_KEY").unwrap().is_none());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keychain_missing_item_does_not_release_null() {
+        assert!(macos_keychain::Owned::new(std::ptr::null()).is_none());
+        let missing = macos_keychain::get("app.capyvibe.alton.plugin.nonexistent-test", "MISSING_KEY");
+        assert!(missing.is_none());
     }
 }

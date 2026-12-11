@@ -325,7 +325,9 @@ impl Pushes {
     /// How each session stands now, which what it comes to later is news against.
     fn standing(&self) -> Seen<SessionId> {
         let mut seen = Seen::default();
-        if let Ok(Event::Snapshot { sessions, .. }) = self.shared.store().snapshot() {
+        // Bind before `if let` so the `Store` mutex guard drops before `parent_of` locks it again.
+        let snapshot = self.shared.store().snapshot();
+        if let Ok(Event::Snapshot { sessions, .. }) = snapshot {
             for session in &sessions {
                 let parent = self.parent_of(session);
                 seen.heard_with(session.id.clone(), session, parent, false);
@@ -1041,6 +1043,53 @@ Content-Length: {}
         let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
         let body = opened(&KEY, &pushed["payload"])["body"].as_str().unwrap().to_owned();
         assert!(body.contains("answer from here"), "{body}");
+
+        drop(pushes);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn standing_with_delegated_session_does_not_deadlock() {
+        use std::sync::mpsc as std_mpsc;
+
+        use alton_proto::Asker;
+
+        use crate::store::Taken;
+
+        let home = std::env::temp_dir().join(format!("alton-pushed-standing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let asker = Asker { session: SessionId("w1".into()), title: "Parent".into(), on: String::new(), hops: 1 };
+        let child_id = {
+            let mut store = shared.store();
+            let _ = store
+                .start("Parent", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+                .unwrap();
+            let Event::Session { session, .. } = store
+                .start(
+                    "Helper",
+                    "Starting",
+                    &[],
+                    Taken { agent: "Claude Code", choice: "claude-acp", hops: 1 },
+                    Some(&asker),
+                )
+                .unwrap()
+            else {
+                panic!("expected child session");
+            };
+            session.id
+        };
+        let pushes = Pushes::new(shared.clone(), None);
+        let pushes_bg = pushes.clone();
+        let (tx, rx) = std_mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(pushes_bg.standing());
+        });
+        let seen = rx.recv_timeout(Duration::from_secs(2)).expect("Pushes::standing deadlocked on Shared::store()");
+        handle.join().unwrap();
+        assert_eq!(seen.ancestors(&child_id), vec![SessionId("w1".into())]);
 
         drop(pushes);
         drop(shared);

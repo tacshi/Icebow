@@ -51,7 +51,10 @@ impl WakeLock {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use std::ffi::{CString, c_char, c_void};
+    use std::{
+        ffi::{CString, c_char, c_void},
+        ptr::NonNull,
+    };
 
     type Ref = *const c_void;
     const UTF8: u32 = 0x0800_0100;
@@ -76,19 +79,27 @@ mod system {
         fn CFRelease(object: Ref);
     }
 
-    struct CfString(Ref);
+    pub(super) struct CfString(NonNull<c_void>);
 
     impl CfString {
+        pub(super) fn from_raw(raw: Ref) -> Option<Self> {
+            NonNull::new(raw.cast_mut()).map(Self)
+        }
+
         fn new(text: &str) -> Option<Self> {
             let cstr = CString::new(text).ok()?;
             let raw = unsafe { CFStringCreateWithCString(std::ptr::null(), cstr.as_ptr(), UTF8) };
-            (!raw.is_null()).then_some(Self(raw))
+            Self::from_raw(raw)
+        }
+
+        fn as_ptr(&self) -> Ref {
+            self.0.as_ptr().cast_const()
         }
     }
 
     impl Drop for CfString {
         fn drop(&mut self) {
-            unsafe { CFRelease(self.0) };
+            unsafe { CFRelease(self.as_ptr()) };
         }
     }
 
@@ -98,8 +109,9 @@ mod system {
         let kind = CfString::new(PREVENT_IDLE_SYSTEM_SLEEP)?;
         let reason = CfString::new(REASON)?;
         let mut id: u32 = 0;
-        let status = unsafe { IOPMAssertionCreateWithName(kind.0, ASSERTION_LEVEL_ON, reason.0, &mut id) };
-        (status == 0).then_some(Guard(id))
+        let status =
+            unsafe { IOPMAssertionCreateWithName(kind.as_ptr(), ASSERTION_LEVEL_ON, reason.as_ptr(), &mut id) };
+        if status == 0 { Some(Guard(id)) } else { None }
     }
 
     impl Drop for Guard {
@@ -217,5 +229,11 @@ mod tests {
             // In restricted sandboxes/containers without power management, acquiring returns false cleanly.
             assert!(!lock.active());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cf_string_null_does_not_release_null() {
+        assert!(system::CfString::from_raw(std::ptr::null()).is_none());
     }
 }
