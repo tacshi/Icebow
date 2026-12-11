@@ -55,11 +55,21 @@ impl HostBridge for FakeBridge {
         Ok(cur.clone())
     }
 
-    fn canvas_read(&self, scope: &CanvasScope, producer: &str, id: &str, _include_html: bool) -> Result<Value> {
+    fn canvas_read(&self, scope: &CanvasScope, producer: &str, id: &str, include_html: bool) -> Result<Value> {
         let map = self.canvases.lock().unwrap();
         let cur =
             map.get(&(scope.clone(), producer.to_owned(), id.to_owned())).ok_or_else(|| anyhow!("missing canvas"))?;
-        Ok(json!({ "id": cur.id, "rev": cur.rev, "state": cur.state }))
+        let mut out = json!({
+            "id": cur.id,
+            "producer": cur.producer,
+            "title": cur.title,
+            "rev": cur.rev,
+            "state": cur.state,
+        });
+        if include_html {
+            out["html"] = Value::String(cur.html.clone());
+        }
+        Ok(out)
     }
 
     fn canvas_close(&self, scope: &CanvasScope, producer: &str, id: &str) -> Result<bool> {
@@ -485,6 +495,235 @@ rl.on('line', (line) => {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let issues = Arc::new(Mutex::new(vec![
+        json!({
+            "id": "uuid-412",
+            "identifier": "ENG-412",
+            "number": 412,
+            "title": "Prevent duplicate CI notifications",
+            "description": "Hold Done notices briefly when PR Watch auto-wakes.",
+            "url": "https://linear.app/acme/issue/ENG-412",
+            "priority": 2,
+            "priorityLabel": "High",
+            "state": { "id": "st-eng-prog", "name": "In Progress", "type": "started" },
+            "team": { "id": "team-eng", "key": "ENG", "name": "Engineering" },
+            "comments": { "nodes": [{ "body": "Reproduced on iOS.", "user": { "name": "Alex" } }] }
+        }),
+        json!({
+            "id": "uuid-418",
+            "identifier": "ENG-418",
+            "number": 418,
+            "title": "Isolate plugin secrets from Seatbelt reads",
+            "description": "Deny plugins/secrets in SBPL.",
+            "url": "https://linear.app/acme/issue/ENG-418",
+            "priority": 1,
+            "priorityLabel": "Urgent",
+            "state": { "id": "st-eng-todo", "name": "Todo", "type": "unstarted" },
+            "team": { "id": "team-eng", "key": "ENG", "name": "Engineering" },
+            "comments": { "nodes": [] }
+        }),
+    ]));
+
+    let handle = tokio::spawn(async move {
+        let teams = vec![
+            json!({ "id": "team-eng", "key": "ENG", "name": "Engineering" }),
+            json!({ "id": "team-ops", "key": "OPS", "name": "Operations" }),
+            json!({ "id": "team-plat", "key": "PLAT", "name": "Platform" }),
+        ];
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { break };
+            let issues = issues.clone();
+            let teams = teams.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let Some(end) = header_end else { return };
+                let hdr_text = String::from_utf8_lossy(&raw[..end]);
+                let auth_ok = hdr_text.lines().any(|line| {
+                    line.split_once(':')
+                        .is_some_and(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.trim() == expected_key)
+                });
+                let (status, resp_body) = if !auth_ok {
+                    ("401 Unauthorized", json!({ "errors": [{ "message": "Invalid API key" }] }))
+                } else {
+                    let req: Value = serde_json::from_slice(&raw[end..end + content_len]).unwrap_or_default();
+                    let query = req["query"].as_str().unwrap_or("");
+                    let vars = &req["variables"];
+                    if query.contains("query IssueById") {
+                        let wanted = vars["id"].as_str().unwrap_or("");
+                        let found = issues
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|i| {
+                                i["identifier"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(wanted))
+                                    || i["id"].as_str() == Some(wanted)
+                            })
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        ("200 OK", json!({ "data": { "issue": found } }))
+                    } else if query.contains("query ListTeams") {
+                        ("200 OK", json!({ "data": { "teams": { "nodes": teams } } }))
+                    } else if query.contains("query TeamWorkflowStates") {
+                        let team_id = vars["filter"]["team"]["id"]["eq"].as_str().unwrap_or("team-eng");
+                        let nodes = json!([
+                            { "id": format!("st-{team_id}-todo"), "name": "Todo", "type": "unstarted", "position": 1 },
+                            { "id": format!("st-{team_id}-prog"), "name": "In Progress", "type": "started", "position": 2 },
+                            { "id": format!("st-{team_id}-done"), "name": "Done", "type": "completed", "position": 3 }
+                        ]);
+                        ("200 OK", json!({ "data": { "workflowStates": { "nodes": nodes } } }))
+                    } else if query.contains("mutation IssueCreate") {
+                        let input = &vars["input"];
+                        let team_id = input["teamId"].as_str().unwrap_or("team-eng");
+                        let team = teams
+                            .iter()
+                            .find(|t| t["id"].as_str() == Some(team_id))
+                            .cloned()
+                            .unwrap_or_else(|| teams[0].clone());
+                        let key = team["key"].as_str().unwrap_or("ENG");
+                        let mut guard = issues.lock().unwrap();
+                        let num = 500 + guard.len();
+                        let prio_num = input["priority"].as_u64().unwrap_or(0);
+                        let prio_label = match prio_num {
+                            1 => "Urgent",
+                            2 => "High",
+                            3 => "Medium",
+                            4 => "Low",
+                            _ => "No priority",
+                        };
+                        let created = json!({
+                            "id": format!("uuid-{num}"),
+                            "identifier": format!("{key}-{num}"),
+                            "number": num,
+                            "title": input["title"].as_str().unwrap_or(""),
+                            "description": input["description"].as_str().unwrap_or(""),
+                            "url": format!("https://linear.app/acme/issue/{key}-{num}"),
+                            "priority": prio_num,
+                            "priorityLabel": prio_label,
+                            "state": { "id": format!("st-{team_id}-todo"), "name": "Todo", "type": "unstarted" },
+                            "team": team,
+                            "comments": { "nodes": [] }
+                        });
+                        guard.insert(0, created.clone());
+                        ("200 OK", json!({ "data": { "issueCreate": { "success": true, "issue": created } } }))
+                    } else if query.contains("mutation IssueUpdate") {
+                        let id = vars["id"].as_str().unwrap_or("");
+                        let state_id = vars["input"]["stateId"].as_str().unwrap_or("");
+                        let (st_name, st_type) = if state_id.ends_with("-done") {
+                            ("Done", "completed")
+                        } else if state_id.ends_with("-prog") {
+                            ("In Progress", "started")
+                        } else {
+                            ("Todo", "unstarted")
+                        };
+                        let mut guard = issues.lock().unwrap();
+                        let updated = guard.iter_mut().find(|i| i["id"].as_str() == Some(id)).map(|i| {
+                            i["state"] = json!({ "id": state_id, "name": st_name, "type": st_type });
+                            i.clone()
+                        });
+                        if let Some(updated) = updated {
+                            ("200 OK", json!({ "data": { "issueUpdate": { "success": true, "issue": updated } } }))
+                        } else {
+                            ("200 OK", json!({ "errors": [{ "message": "Issue not found" }] }))
+                        }
+                    } else {
+                        let filter = &vars["filter"];
+                        let team_eq = filter["team"]["key"]["eq"].as_str();
+                        let or_arr = filter["or"].as_array();
+                        let nodes: Vec<Value> = issues
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|i| {
+                                if let Some(tk) = team_eq
+                                    && !i["team"]["key"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(tk))
+                                {
+                                    return false;
+                                }
+                                if let Some(ors) = or_arr {
+                                    return ors.iter().any(|cond| {
+                                        if let Some(q) = cond["title"]["containsIgnoreCase"].as_str() {
+                                            return i["title"]
+                                                .as_str()
+                                                .unwrap_or("")
+                                                .to_ascii_lowercase()
+                                                .contains(&q.to_ascii_lowercase());
+                                        }
+                                        if let Some(q) = cond["description"]["containsIgnoreCase"].as_str() {
+                                            return i["description"]
+                                                .as_str()
+                                                .unwrap_or("")
+                                                .to_ascii_lowercase()
+                                                .contains(&q.to_ascii_lowercase());
+                                        }
+                                        if let Some(num) = cond["number"]["eq"].as_u64() {
+                                            return i["number"].as_u64() == Some(num);
+                                        }
+                                        false
+                                    });
+                                }
+                                true
+                            })
+                            .cloned()
+                            .collect();
+                        ("200 OK", json!({ "data": { "issues": { "nodes": nodes } } }))
+                    }
+                };
+                let body_str = resp_body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_str.len(),
+                    body_str
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    (format!("http://{addr}/graphql"), handle)
+}
+
+fn stage_linear_plugin_with_url(plugins_root: &Path, dst: &Path, api_url: &str) {
+    let src = plugins_root.join("linear");
+    std::fs::create_dir_all(dst.join("ui")).unwrap();
+    std::fs::copy(src.join("server.mjs"), dst.join("server.mjs")).unwrap();
+    std::fs::copy(src.join("ui/board.html"), dst.join("ui/board.html")).unwrap();
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(src.join(MANIFEST_FILE)).unwrap()).unwrap();
+    manifest["runtime"]["env"] = json!({ "LINEAR_API_URL": api_url });
+    std::fs::write(dst.join(MANIFEST_FILE), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+}
+
 #[tokio::test]
 async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_links_config_and_secrets() {
     allow_unsandboxed_plugins_on_unsupported_os();
@@ -495,11 +734,15 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
         .and_then(|p| p.parent())
         .expect("workspace root")
         .join("plugins");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let (api_url, server) = spawn_mock_linear_graphql("lin_api_unit_token").await;
+    let linear_src = tmp.join("src-linear");
+    stage_linear_plugin_with_url(&root, &linear_src, &api_url);
 
     let bridge = Arc::new(FakeBridge::default());
     let (mgr, _) = open_manager(&tmp, bridge.clone());
 
-    let rel_sum = mgr.add_from_dir(&root.join("release-checklist")).await.unwrap();
+    let rel_sum = mgr.add_from_dir(&fixtures.join("release-checklist")).await.unwrap();
     assert_eq!(rel_sum.tier, PluginTier::Declarative);
     assert!(!rel_sum.running);
     assert_eq!(rel_sum.commands.len(), 1);
@@ -510,11 +753,22 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     assert!(expanded_spell.contains("target `v0.3.0`"));
     assert!(expanded_spell.contains("Guardian `HardGate`"));
 
-    let lin_sum = mgr.add_from_dir(&root.join("linear")).await.unwrap();
+    let lin_sum = mgr.add_from_dir(&linear_src).await.unwrap();
     assert_eq!(lin_sum.sources.len(), 1);
     assert_eq!(lin_sum.sources[0].prefix, "linear");
     assert_eq!(lin_sum.secrets[0].key, "LINEAR_API_KEY");
     assert!(!lin_sum.secrets[0].configured);
+
+    // Without an API key, Linear returns no fabricated issues and rejects mutations cleanly.
+    assert!(mgr.query_source("linear", "412", Some(&w1)).await.unwrap().is_empty());
+    let unconf_err =
+        mgr.call_tool(&w1, "linear", "create_issue", json!({ "title": "Should require API key" })).await.unwrap_err();
+    assert!(unconf_err.to_string().contains("LINEAR_API_KEY"), "{unconf_err}");
+
+    let sec_sum = mgr.set_secret("linear", "LINEAR_API_KEY", Some("lin_api_unit_token")).unwrap();
+    assert!(sec_sum.secrets[0].configured);
+    let wire_summary = serde_json::to_string(&sec_sum).unwrap();
+    assert!(!wire_summary.contains("lin_api_unit_token"), "secret value must never serialize in PluginSummary");
 
     let items = mgr.query_source("linear", "412", Some(&w1)).await.unwrap();
     assert_eq!(items.len(), 1);
@@ -547,21 +801,24 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
 
     let cfg_sum = mgr.set_config("linear", "team_key", json!("OPS")).await.unwrap();
     assert_eq!(cfg_sum.config_values["team_key"], json!("OPS"));
-    let sec_sum = mgr.set_secret("linear", "LINEAR_API_KEY", Some("lin_api_local_test_token")).unwrap();
-    assert!(sec_sum.secrets[0].configured);
-    let wire_summary = serde_json::to_string(&sec_sum).unwrap();
-    assert!(!wire_summary.contains("lin_api_local_test_token"), "secret value must never serialize in PluginSummary");
 
     let created = mgr
-        .call_tool(&w1, "linear", "create_issue", json!({ "title": "Add Android back gesture test" }))
+        .call_tool(
+            &w1,
+            "linear",
+            "create_issue",
+            json!({ "title": "Add Android back gesture test", "priority": "High" }),
+        )
         .await
         .unwrap();
     assert!(created["issue"]["id"].as_str().unwrap().starts_with("OPS-"));
+    assert_eq!(created["issue"]["priority"], "High");
 
     mgr.set_enabled("linear", false).await.unwrap();
     assert!(bridge.links.lock().unwrap().is_empty());
 
     mgr.shutdown().await;
+    server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -570,17 +827,13 @@ async fn ops_pulse_schedules_scoped_quotas_openers_mcp_camel_case_and_toctou_sta
     allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("alton-phase4-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("plugins");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ops-pulse");
 
     let bridge = Arc::new(FakeBridge::default());
     let (mgr, shared) = open_manager(&tmp, bridge.clone());
 
     // 1. Install `ops-pulse`: verify schedule, provider `ops-runner`, opener, and quota scoping.
-    let pulse_sum = mgr.add_from_dir(&root.join("ops-pulse")).await.unwrap();
+    let pulse_sum = mgr.add_from_dir(&fixture).await.unwrap();
     assert_eq!(pulse_sum.schedules.len(), 1);
     assert_eq!(pulse_sum.schedules[0].id, "heartbeat");
     assert_eq!(pulse_sum.providers, vec!["ops-runner"]);
@@ -797,46 +1050,43 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 6);
-    assert!(catalog.iter().any(|p| p.id == "release-checklist" && p.tier == PluginTier::Declarative));
+    assert_eq!(catalog.len(), 4);
+    assert!(!catalog.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
+    assert!(catalog.iter().any(|p| p.id == "repo-memory"));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
 
-    // Fresh host seeds only the 3 essential built-in plugins disabled, leaving optional ones installable.
+    // Fresh host seeds only the 2 essential built-in plugins disabled, leaving optional ones installable.
     let seeded = mgr.list();
-    assert_eq!(seeded.len(), 3);
+    assert_eq!(seeded.len(), 2);
     assert!(seeded.iter().all(|p| p.built_in && !p.enabled));
     let seeded_ids: Vec<&str> = seeded.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(seeded_ids, vec!["preview-tunnel", "release-checklist", "repo-memory"]);
+    assert_eq!(seeded_ids, vec!["preview-tunnel", "repo-memory"]);
     assert!(mgr.tools().is_empty());
     assert!(bridge.canvases.lock().unwrap().is_empty());
 
-    // Enabling a seeded built-in activates its canvas and commands.
-    let enabled = mgr.set_enabled("release-checklist", true).await.unwrap();
-    assert_eq!(enabled.id, "release-checklist");
+    // Enabling a seeded built-in activates its canvas and tools.
+    let enabled = mgr.set_enabled("repo-memory", true).await.unwrap();
+    assert_eq!(enabled.id, "repo-memory");
     assert!(enabled.built_in);
     assert!(enabled.enabled);
-    assert_eq!(enabled.canvases, vec!["checklist"]);
-    assert_eq!(enabled.commands.len(), 1);
-    assert!(bridge.canvases.lock().unwrap().contains_key(&(
-        CanvasScope::Host,
-        "release-checklist".into(),
-        "checklist".into()
-    )));
+    assert_eq!(enabled.canvases, vec!["notes"]);
+    assert!(!enabled.tools.is_empty());
+    assert!(bridge.canvases.lock().unwrap().contains_key(&(CanvasScope::Host, "repo-memory".into(), "notes".into())));
 
     // Unknown built-in IDs fail with a helpful error.
     assert!(mgr.install_built_in("does-not-exist").await.is_err());
 
     // Deleting a seeded built-in removes it and keeps it deleted across restarts.
-    assert!(mgr.remove("release-checklist").await.unwrap());
-    assert!(!mgr.list().iter().any(|p| p.id == "release-checklist"));
+    assert!(mgr.remove("repo-memory").await.unwrap());
+    assert!(!mgr.list().iter().any(|p| p.id == "repo-memory"));
     mgr.shutdown().await;
 
     let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared).unwrap();
-    assert_eq!(mgr2.list().len(), 2);
-    assert!(!mgr2.list().iter().any(|p| p.id == "release-checklist"), "deleted built-in must not reappear on restart");
+    assert_eq!(mgr2.list().len(), 1);
+    assert!(!mgr2.list().iter().any(|p| p.id == "repo-memory"), "deleted built-in must not reappear on restart");
 
     // Reinstalling a deleted seeded built-in or installing an optional built-in enables it cleanly.
-    let restored = mgr2.install_built_in("release-checklist").await.unwrap();
+    let restored = mgr2.install_built_in("repo-memory").await.unwrap();
     assert!(restored.built_in);
     assert!(restored.enabled);
 
@@ -856,63 +1106,64 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
 
-    // Initial boot seeds built-ins; enable release-checklist and save custom data in data/release-checklist.
+    // Initial boot seeds built-ins; enable repo-memory and save custom data in data/repo-memory.
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
-    let _ = mgr.set_enabled("release-checklist", true).await.unwrap();
-    let data_marker = tmp.join("plugins/data/release-checklist/marker.txt");
+    let _ = mgr.set_enabled("repo-memory", true).await.unwrap();
+    let data_marker = tmp.join("plugins/data/repo-memory/marker.txt");
     std::fs::create_dir_all(data_marker.parent().unwrap()).unwrap();
     std::fs::write(&data_marker, "keep-me").unwrap();
     mgr.shutdown().await;
 
-    // 1. Simulate an older altond binary having installed v0.0.1 of `release-checklist` (enabled)
-    //    and `repo-memory` (disabled), with matching `installed_hash` in state.json.
-    let rel_dir = tmp.join("plugins/release-checklist");
-    let old_manifest = std::fs::read_to_string(rel_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
-    std::fs::write(rel_dir.join(MANIFEST_FILE), &old_manifest).unwrap();
-    let old_rel_hash = hash_plugin_dir(&rel_dir).unwrap();
-
+    // 1. Simulate an older altond binary having installed v0.0.1 of `repo-memory` (enabled)
+    //    and `preview-tunnel` (disabled), with matching `installed_hash` in state.json.
     let mem_dir = tmp.join("plugins/repo-memory");
     let old_mem_manifest =
         std::fs::read_to_string(mem_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
     std::fs::write(mem_dir.join(MANIFEST_FILE), &old_mem_manifest).unwrap();
     let old_mem_hash = hash_plugin_dir(&mem_dir).unwrap();
 
+    let tun_dir = tmp.join("plugins/preview-tunnel");
+    let old_tun_manifest =
+        std::fs::read_to_string(tun_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
+    std::fs::write(tun_dir.join(MANIFEST_FILE), &old_tun_manifest).unwrap();
+    let old_tun_hash = hash_plugin_dir(&tun_dir).unwrap();
+
     let mut st = PluginsState::load(&tmp.join("plugins"), builtin::is_built_in);
-    st.upsert_install("release-checklist", true, PluginSource::BuiltIn, old_rel_hash);
-    st.upsert_install("repo-memory", false, PluginSource::BuiltIn, old_mem_hash);
+    st.upsert_install("repo-memory", true, PluginSource::BuiltIn, old_mem_hash);
+    st.upsert_install("preview-tunnel", false, PluginSource::BuiltIn, old_tun_hash);
     st.save(&tmp.join("plugins")).unwrap();
 
     // Reopening altond auto-updates BOTH unmodified built-ins while preserving enabled/disabled and data/.
     let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
-    let rel_after = mgr2.summary_of("release-checklist").unwrap();
-    assert_eq!(rel_after.version, builtin::version("release-checklist").unwrap());
-    assert!(rel_after.enabled, "enabled state must be preserved across auto-update");
-    assert!(rel_after.update.is_none());
-    assert_eq!(std::fs::read_to_string(&data_marker).unwrap(), "keep-me");
-
     let mem_after = mgr2.summary_of("repo-memory").unwrap();
     assert_eq!(mem_after.version, builtin::version("repo-memory").unwrap());
-    assert!(!mem_after.enabled, "disabled built-in must remain disabled after auto-update");
+    assert!(mem_after.enabled, "enabled state must be preserved across auto-update");
     assert!(mem_after.update.is_none());
+    assert_eq!(std::fs::read_to_string(&data_marker).unwrap(), "keep-me");
+
+    let tun_after = mgr2.summary_of("preview-tunnel").unwrap();
+    assert_eq!(tun_after.version, builtin::version("preview-tunnel").unwrap());
+    assert!(!tun_after.enabled, "disabled built-in must remain disabled after auto-update");
+    assert!(tun_after.update.is_none());
     mgr2.shutdown().await;
 
-    // 2. Now simulate a user locally editing `release-checklist` on disk WITHOUT updating state.json.
-    let edited_manifest = std::fs::read_to_string(rel_dir.join(MANIFEST_FILE))
+    // 2. Now simulate a user locally editing `repo-memory` on disk WITHOUT updating state.json.
+    let edited_manifest = std::fs::read_to_string(mem_dir.join(MANIFEST_FILE))
         .unwrap()
-        .replace("\"Release Checklist\"", "\"My Custom Checklist\"");
-    std::fs::write(rel_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
+        .replace("\"Repo Memory\"", "\"My Custom Memory\"");
+    std::fs::write(mem_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
 
     let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
-    let rel_mod = mgr3.summary_of("release-checklist").unwrap();
-    assert_eq!(rel_mod.name, "My Custom Checklist", "locally edited built-in must not be clobbered on startup");
-    let upd = rel_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
+    let mem_mod = mgr3.summary_of("repo-memory").unwrap();
+    assert_eq!(mem_mod.name, "My Custom Memory", "locally edited built-in must not be clobbered on startup");
+    let upd = mem_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
     assert!(upd.modified_locally);
     assert!(upd.can_apply);
 
     // Explicitly previewing and applying the update resets it back to the bundled version while preserving enabled.
-    let preview = mgr3.preview_update("release-checklist").await.unwrap();
-    let reset = mgr3.apply_update("release-checklist", &preview.staged_hash).await.unwrap();
-    assert_eq!(reset.name, "Release Checklist");
+    let preview = mgr3.preview_update("repo-memory").await.unwrap();
+    let reset = mgr3.apply_update("repo-memory", &preview.staged_hash).await.unwrap();
+    assert_eq!(reset.name, "Repo Memory");
     assert!(reset.enabled);
     assert!(reset.update.is_none());
 
@@ -1110,7 +1361,7 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
 
     // Stage three built-ins (leaving `preview-tunnel` absent to simulate a user-deleted seeded built-in)
     // plus one custom declarative plugin, and drop OS metadata junk into `repo-memory`.
-    builtin::stage("release-checklist", &plugins_dir.join("release-checklist")).unwrap();
+    builtin::stage("sqlite-viewer", &plugins_dir.join("sqlite-viewer")).unwrap();
     builtin::stage("repo-memory", &plugins_dir.join("repo-memory")).unwrap();
     builtin::stage("linear", &plugins_dir.join("linear")).unwrap();
     std::fs::write(plugins_dir.join("repo-memory/.DS_Store"), b"finder-junk").unwrap();
@@ -1125,12 +1376,12 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     .unwrap();
 
     // Write a pre-#295 legacy state.json where `repo-memory`, `linear`, and `my-custom` were disabled,
-    // `release-checklist` was enabled, and `preview-tunnel` had already been seeded and later deleted.
+    // `sqlite-viewer` was enabled, and `preview-tunnel` had already been seeded and later deleted.
     std::fs::write(
         plugins_dir.join("state.json"),
         r#"{
   "disabled": ["linear", "my-custom", "repo-memory"],
-  "seeded_builtins": ["linear", "preview-tunnel", "release-checklist", "repo-memory"]
+  "seeded_builtins": ["linear", "preview-tunnel", "repo-memory", "sqlite-viewer"]
 }"#,
     )
     .unwrap();
@@ -1139,10 +1390,10 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     let bridge = Arc::new(FakeBridge::default());
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
-    let rel = mgr.summary_of("release-checklist").expect("release-checklist should be installed");
-    assert!(rel.enabled, "previously enabled built-in must stay enabled");
-    assert_eq!(rel.source.kind, alton_proto::PluginSourceKind::BuiltIn);
-    assert!(rel.update.is_none());
+    let sql = mgr.summary_of("sqlite-viewer").expect("sqlite-viewer should be installed");
+    assert!(sql.enabled, "previously enabled built-in must stay enabled");
+    assert_eq!(sql.source.kind, alton_proto::PluginSourceKind::BuiltIn);
+    assert!(sql.update.is_none());
 
     let mem = mgr.summary_of("repo-memory").expect("repo-memory should be installed");
     assert!(!mem.enabled, "previously disabled built-in must stay disabled after legacy state migration");
@@ -1169,11 +1420,94 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     mgr.shutdown().await;
 
     let mgr2 = PluginManager::open(&tmp, bridge, shared).unwrap();
-    assert!(mgr2.summary_of("release-checklist").unwrap().enabled);
+    assert!(mgr2.summary_of("sqlite-viewer").unwrap().enabled);
     assert!(!mgr2.summary_of("repo-memory").unwrap().enabled);
     assert!(!mgr2.summary_of("linear").unwrap().enabled);
     assert!(!mgr2.summary_of("my-custom").unwrap().enabled);
     assert!(mgr2.summary_of("preview-tunnel").is_none());
+    mgr2.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn seeding_existing_plugin_canvas_preserves_state_and_rev_across_restarts_and_html_updates() {
+    let tmp = std::env::temp_dir().join(format!("alton-plugin-canvas-seed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("src-checklist");
+    std::fs::create_dir_all(src.join("ui")).unwrap();
+    std::fs::write(
+        src.join("alton-plugin.json"),
+        r#"{
+  "id": "demo-checklist",
+  "name": "Demo Checklist",
+  "version": "0.1.0",
+  "tier": "declarative",
+  "canvases": [
+    {
+      "id": "list",
+      "title": "Demo Checklist",
+      "file": "ui/list.html",
+      "focus": "passive",
+      "state": { "checked": {} }
+    }
+  ]
+}"#,
+    )
+    .unwrap();
+    std::fs::write(src.join("ui/list.html"), "<html><body>v1</body></html>").unwrap();
+
+    let bridge = Arc::new(FakeBridge::default());
+    let (mgr, shared) = open_manager(&tmp, bridge.clone());
+    mgr.add_from_dir(&src).await.unwrap();
+
+    let key = (CanvasScope::Host, "demo-checklist".to_owned(), "list".to_owned());
+    assert_eq!(bridge.canvases.lock().unwrap().get(&key).unwrap().rev, 1);
+
+    // Mutate state as a user or plugin tool would.
+    bridge
+        .canvas_update(CanvasMutation {
+            scope: &CanvasScope::Host,
+            producer: "demo-checklist",
+            id: "list",
+            title: None,
+            html: None,
+            patches: &[],
+            state: Some(json!({ "checked": { "tests": true } })),
+        })
+        .unwrap();
+    assert_eq!(bridge.canvases.lock().unwrap().get(&key).unwrap().rev, 2);
+
+    // Reloading or restarting with unchanged HTML/title must keep both rev and state intact.
+    mgr.reload("demo-checklist").await.unwrap();
+    {
+        let map = bridge.canvases.lock().unwrap();
+        let cur = map.get(&key).unwrap();
+        assert_eq!(cur.rev, 2, "unchanged reload must not bump rev");
+        assert_eq!(cur.state, json!({ "checked": { "tests": true } }), "unchanged reload must preserve state");
+    }
+
+    mgr.shutdown().await;
+    let home = tmp.join("home");
+    let mgr2 = PluginManager::open(&home, bridge.clone(), shared).unwrap();
+    {
+        let map = bridge.canvases.lock().unwrap();
+        let cur = map.get(&key).unwrap();
+        assert_eq!(cur.rev, 2, "daemon restart must not bump rev");
+        assert_eq!(cur.state, json!({ "checked": { "tests": true } }), "daemon restart must preserve state");
+    }
+
+    // Updating the plugin's HTML updates the template & bumps rev while keeping persisted state.
+    let installed_html = home.join("plugins/demo-checklist/ui/list.html");
+    std::fs::write(&installed_html, "<html><body>v2</body></html>").unwrap();
+    mgr2.reload("demo-checklist").await.unwrap();
+    {
+        let map = bridge.canvases.lock().unwrap();
+        let cur = map.get(&key).unwrap();
+        assert_eq!(cur.rev, 3, "HTML change should bump rev");
+        assert_eq!(cur.html, "<html><body>v2</body></html>");
+        assert_eq!(cur.state, json!({ "checked": { "tests": true } }), "HTML upgrade must preserve persisted state");
+    }
+
     mgr2.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

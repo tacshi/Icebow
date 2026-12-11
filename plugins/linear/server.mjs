@@ -1,57 +1,51 @@
 import { createInterface } from 'node:readline';
 
+const LINEAR_API_URL = process.env.LINEAR_API_URL || 'https://api.linear.app/graphql';
+const MISSING_KEY_MSG =
+  'Linear API key is not configured. Add LINEAR_API_KEY in Settings → Plugins → Linear Issues & Triage.';
+
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
-let cachedConfig = { team_key: 'ENG', include_comments: true };
-let storageChain = Promise.resolve();
+let cachedConfig = { team_key: '', include_comments: true };
 
-function withStorageLock(fn) {
-  const next = storageChain.then(fn, fn);
-  storageChain = next.catch(() => {});
-  return next;
-}
+const ISSUE_FIELDS = `
+  id
+  identifier
+  title
+  description
+  url
+  priority
+  priorityLabel
+  state { id name type }
+  team { id key name }
+  comments(first: 5) {
+    nodes {
+      body
+      user { name }
+    }
+  }
+`;
 
-function isLiveLinearKey(apiKey) {
-  return Boolean(
-    apiKey &&
-      apiKey.startsWith('lin_api_') &&
-      !apiKey.startsWith('lin_api_local_') &&
-      !apiKey.startsWith('lin_api_test_'),
-  );
-}
+const PRIORITY_TO_NUMBER = {
+  urgent: 1,
+  high: 2,
+  medium: 3,
+  normal: 3,
+  low: 4,
+};
 
-const SEEDED_ISSUES = [
-  {
-    id: 'ENG-412',
-    title: 'Prevent duplicate CI notifications when PR Watch auto-wakes',
-    state: 'In Progress',
-    priority: 'High',
-    url: 'https://linear.app/alton/issue/ENG-412',
-    description:
-      'Hold Done notices briefly when a session has an active PR so immediate conflict auto-wakes cancel redundant push notifications.',
-    comments: ['Reproduced on iOS pairing test.', 'Hold timer should be 10s (`DONE_HOLD`).'],
-  },
-  {
-    id: 'ENG-418',
-    title: 'Isolate plugin secrets from Seatbelt filesystem reads',
-    state: 'Todo',
-    priority: 'Urgent',
-    url: 'https://linear.app/alton/issue/ENG-418',
-    description:
-      'Ensure `<ALTON_HOME>/plugins/secrets` is denied in SBPL and Bubblewrap so subprocesses must request secrets through capability-gated `secrets.get`.',
-    comments: ['Verify `permissions.secrets` allowlist per key.'],
-  },
-  {
-    id: 'ENG-425',
-    title: 'Render @linear: mentions as native inline chips across desktop and mobile',
-    state: 'Todo',
-    priority: 'Medium',
-    url: 'https://linear.app/alton/issue/ENG-425',
-    description:
-      'Serialize external mentions as `[@linear:ID](plugin://linear/ID)` so ProseMirror and conversation history share the same chip atom.',
-    comments: [],
-  },
-];
+const STATE_NAME_TO_TYPE = {
+  backlog: 'backlog',
+  todo: 'unstarted',
+  'to do': 'unstarted',
+  unstarted: 'unstarted',
+  'in progress': 'started',
+  started: 'started',
+  done: 'completed',
+  completed: 'completed',
+  canceled: 'canceled',
+  cancelled: 'canceled',
+};
 
 function hostCall(method, params) {
   return new Promise((resolve, reject) => {
@@ -73,6 +67,12 @@ async function refreshConfig() {
   return cachedConfig;
 }
 
+function normalizedTeamKey(override) {
+  return String(override ?? cachedConfig.team_key ?? '')
+    .trim()
+    .toUpperCase();
+}
+
 async function readApiKey() {
   try {
     const res = await hostCall('secrets.get', { key: 'LINEAR_API_KEY' });
@@ -82,106 +82,290 @@ async function readApiKey() {
   }
 }
 
-async function loadLocalIssues() {
-  const res = await hostCall('storage.get', { key: 'issues' });
-  if (Array.isArray(res?.value) && res.value.length > 0) {
-    return res.value;
+async function requireApiKey() {
+  const apiKey = await readApiKey();
+  if (!apiKey) {
+    throw new Error(MISSING_KEY_MSG);
   }
-  await hostCall('storage.set', { key: 'issues', value: SEEDED_ISSUES });
-  return SEEDED_ISSUES;
+  return apiKey;
 }
 
-async function saveLocalIssues(issues, mode = 'local') {
-  await hostCall('storage.set', { key: 'issues', value: issues });
-  const cfg = await refreshConfig();
-  await hostCall('canvas.update', {
-    id: 'board',
-    state: {
-      issues,
-      mode,
-      team_key: String(cfg.team_key || 'ENG'),
-    },
-  });
-  return issues;
-}
-
-async function fetchLiveLinearIssues(apiKey, queryText) {
-  const gql = {
-    query: `query Issues($filter: IssueFilter) {
-      issues(first: 15, filter: $filter) {
-        nodes {
-          identifier
-          title
-          description
-          url
-          priorityLabel
-          state { name }
-          comments(first: 3) { nodes { body } }
-        }
-      }
-    }`,
-    variables: queryText
-      ? { filter: { title: { containsIgnoreCase: queryText } } }
-      : {},
+function normalizeIssue(n) {
+  return {
+    id: n.identifier,
+    uuid: n.id,
+    title: n.title || '',
+    state: n.state?.name || 'Todo',
+    state_type: n.state?.type || '',
+    priority: n.priorityLabel || 'No priority',
+    url: n.url || '',
+    description: n.description || '',
+    team_id: n.team?.id || '',
+    team_key: n.team?.key || '',
+    comments: Array.isArray(n.comments?.nodes)
+      ? n.comments.nodes
+          .map((c) => {
+            const body = String(c?.body || '').trim();
+            if (!body) return '';
+            const author = String(c?.user?.name || '').trim();
+            return author ? `${author}: ${body}` : body;
+          })
+          .filter(Boolean)
+      : [],
   };
-  const resp = await fetch('https://api.linear.app/graphql', {
+}
+
+async function linearGraphQL(apiKey, query, variables = {}) {
+  const resp = await fetch(LINEAR_API_URL, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       authorization: apiKey,
     },
-    body: JSON.stringify(gql),
-    signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(10000),
   });
-  if (!resp.ok) throw new Error(`Linear API HTTP ${resp.status}`);
-  const body = await resp.json();
-  const nodes = body?.data?.issues?.nodes;
-  if (!Array.isArray(nodes)) throw new Error('Malformed Linear GraphQL response');
-  return nodes.map((n) => ({
-    id: n.identifier,
-    title: n.title,
-    state: n.state?.name || 'Todo',
-    priority: n.priorityLabel || 'Medium',
-    url: n.url || '',
-    description: n.description || '',
-    comments: Array.isArray(n.comments?.nodes) ? n.comments.nodes.map((c) => c.body) : [],
-  }));
+  let body = null;
+  try {
+    body = await resp.json();
+  } catch {
+    // Handled below via status check.
+  }
+  if (!resp.ok) {
+    const detail = body?.errors?.[0]?.message || body?.message || '';
+    throw new Error(detail ? `Linear API HTTP ${resp.status}: ${detail}` : `Linear API HTTP ${resp.status}`);
+  }
+  if (Array.isArray(body?.errors) && body.errors.length > 0) {
+    const msg = body.errors.map((e) => e?.message || 'GraphQL error').join('; ');
+    throw new Error(`Linear API error: ${msg}`);
+  }
+  if (!body || typeof body.data !== 'object' || body.data === null) {
+    throw new Error('Malformed Linear GraphQL response.');
+  }
+  return body.data;
 }
 
-async function listIssues(queryText = '') {
-  const apiKey = await readApiKey();
-  let issues;
-  let mode = 'local';
-  if (isLiveLinearKey(apiKey)) {
-    try {
-      issues = await fetchLiveLinearIssues(apiKey, queryText);
-      mode = 'linear_api';
-    } catch {
-      issues = await loadLocalIssues();
-      mode = 'configured_fallback';
-    }
-  } else {
-    issues = await loadLocalIssues();
-    if (apiKey) mode = 'configured';
+async function syncBoard(state) {
+  try {
+    await hostCall('canvas.update', { id: 'board', state });
+  } catch {
+    // Host canvas may be closed.
   }
-  const q = String(queryText || '').trim().toLowerCase();
-  const filtered = q
-    ? issues.filter(
-        (i) =>
-          i.id.toLowerCase().includes(q) ||
-          i.title.toLowerCase().includes(q) ||
-          String(i.state || '').toLowerCase().includes(q),
-      )
-    : issues;
-  await hostCall('canvas.update', {
-    id: 'board',
-    state: { issues, mode, team_key: String(cachedConfig.team_key || 'ENG') },
-  });
-  return { issues: filtered, mode };
+}
+
+function isIssueIdentifier(raw) {
+  return /^[A-Z][A-Z0-9]*-\d+$/i.test(String(raw || '').trim());
+}
+
+async function fetchIssueById(apiKey, idOrKey) {
+  const clean = String(idOrKey || '').trim();
+  if (!clean) return null;
+  const data = await linearGraphQL(
+    apiKey,
+    `query IssueById($id: String!) {
+      issue(id: $id) {
+        ${ISSUE_FIELDS}
+      }
+    }`,
+    { id: clean },
+  );
+  return data.issue ? normalizeIssue(data.issue) : null;
+}
+
+async function fetchIssues(apiKey, queryText = '') {
+  const q = String(queryText || '').trim();
+  const teamKey = normalizedTeamKey();
+
+  if (isIssueIdentifier(q)) {
+    try {
+      const exact = await fetchIssueById(apiKey, q.toUpperCase());
+      if (exact) return [exact];
+    } catch {
+      // Fall through to filtered list query if exact lookup fails.
+    }
+  }
+
+  const filter = {};
+  if (teamKey) {
+    filter.team = { key: { eq: teamKey } };
+  }
+  if (q) {
+    const or = [
+      { title: { containsIgnoreCase: q } },
+      { description: { containsIgnoreCase: q } },
+    ];
+    if (/^\d+$/.test(q)) {
+      or.push({ number: { eq: Number(q) } });
+    }
+    filter.or = or;
+  }
+
+  const hasFilter = Object.keys(filter).length > 0;
+  const data = await linearGraphQL(
+    apiKey,
+    `query ListIssues($filter: IssueFilter) {
+      issues(first: 25, filter: $filter, orderBy: updatedAt) {
+        nodes {
+          ${ISSUE_FIELDS}
+        }
+      }
+    }`,
+    hasFilter ? { filter } : {},
+  );
+  const nodes = data?.issues?.nodes;
+  if (!Array.isArray(nodes)) {
+    throw new Error('Malformed Linear issues response.');
+  }
+  return nodes.map(normalizeIssue);
+}
+
+async function listIssues(queryText = '', { requireKey = false } = {}) {
+  await refreshConfig();
+  const teamKey = normalizedTeamKey();
+  const apiKey = await readApiKey();
+  if (!apiKey) {
+    await syncBoard({ issues: [], mode: 'unconfigured', team_key: teamKey, error: MISSING_KEY_MSG });
+    if (requireKey) throw new Error(MISSING_KEY_MSG);
+    return { issues: [], mode: 'unconfigured', error: MISSING_KEY_MSG };
+  }
+  try {
+    const issues = await fetchIssues(apiKey, queryText);
+    await syncBoard({ issues, mode: 'linear_api', team_key: teamKey, error: '' });
+    return { issues, mode: 'linear_api' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await syncBoard({ mode: 'error', team_key: teamKey, error: msg });
+    throw err;
+  }
+}
+
+async function resolveTeam(apiKey, preferredKey) {
+  const data = await linearGraphQL(
+    apiKey,
+    `query ListTeams {
+      teams(first: 50) {
+        nodes { id key name }
+      }
+    }`,
+  );
+  const teams = Array.isArray(data?.teams?.nodes) ? data.teams.nodes : [];
+  if (teams.length === 0) {
+    throw new Error('No Linear teams found for this API key.');
+  }
+  const wanted = normalizedTeamKey(preferredKey);
+  if (wanted) {
+    const match = teams.find((t) => String(t.key || '').toUpperCase() === wanted);
+    if (!match) {
+      const available = teams.map((t) => t.key).filter(Boolean).join(', ');
+      throw new Error(`Linear team \`${wanted}\` not found. Available teams: ${available || 'none'}.`);
+    }
+    return match;
+  }
+  return teams[0];
+}
+
+async function createIssue(args) {
+  await refreshConfig();
+  const title = String(args?.title || '').trim();
+  if (!title) throw new Error('Issue title is required.');
+
+  const apiKey = await requireApiKey();
+  const team = await resolveTeam(apiKey, args?.team_key);
+  const input = { title, teamId: team.id };
+
+  const description = String(args?.description || '').trim();
+  if (description) input.description = description;
+
+  const prioKey = String(args?.priority || '').trim().toLowerCase();
+  if (prioKey && PRIORITY_TO_NUMBER[prioKey] !== undefined) {
+    input.priority = PRIORITY_TO_NUMBER[prioKey];
+  }
+
+  const data = await linearGraphQL(
+    apiKey,
+    `mutation IssueCreate($input: IssueCreateInput!) {
+      issueCreate(input: $input) {
+        success
+        issue {
+          ${ISSUE_FIELDS}
+        }
+      }
+    }`,
+    { input },
+  );
+  if (!data?.issueCreate?.success || !data.issueCreate.issue) {
+    throw new Error('Linear rejected issue creation.');
+  }
+  const created = normalizeIssue(data.issueCreate.issue);
+  await listIssues('').catch(() => {});
+  return {
+    issue: created,
+    text: `Created Linear issue ${created.id}: ${created.title}${created.url ? ` (${created.url})` : ''}`,
+  };
+}
+
+async function resolveWorkflowState(apiKey, teamId, wantedName) {
+  const data = await linearGraphQL(
+    apiKey,
+    `query TeamWorkflowStates($filter: WorkflowStateFilter) {
+      workflowStates(filter: $filter) {
+        nodes { id name type position }
+      }
+    }`,
+    { filter: { team: { id: { eq: teamId } } } },
+  );
+  const states = Array.isArray(data?.workflowStates?.nodes) ? data.workflowStates.nodes : [];
+  const lower = String(wantedName || '').trim().toLowerCase();
+  const byName = states.find((s) => String(s.name || '').trim().toLowerCase() === lower);
+  if (byName) return byName;
+
+  const targetType = STATE_NAME_TO_TYPE[lower];
+  if (targetType) {
+    const byType = states
+      .filter((s) => String(s.type || '').toLowerCase() === targetType)
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))[0];
+    if (byType) return byType;
+  }
+
+  const available = states.map((s) => s.name).filter(Boolean).join(', ');
+  throw new Error(`Workflow state \`${wantedName}\` not found for team. Available states: ${available || 'none'}.`);
+}
+
+async function setIssueState(args) {
+  await refreshConfig();
+  const id = String(args?.id || '').trim();
+  const nextStateName = String(args?.state || '').trim();
+  if (!id) throw new Error('Issue id is required.');
+  if (!nextStateName) throw new Error('Target state is required.');
+
+  const apiKey = await requireApiKey();
+  const existing = await fetchIssueById(apiKey, id);
+  if (!existing) throw new Error(`Linear issue ${id} not found.`);
+  if (!existing.team_id) throw new Error(`Linear issue ${existing.id} is missing a team id.`);
+
+  const targetState = await resolveWorkflowState(apiKey, existing.team_id, nextStateName);
+  const data = await linearGraphQL(
+    apiKey,
+    `mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
+      issueUpdate(id: $id, input: $input) {
+        success
+        issue {
+          ${ISSUE_FIELDS}
+        }
+      }
+    }`,
+    { id: existing.uuid || existing.id, input: { stateId: targetState.id } },
+  );
+  if (!data?.issueUpdate?.success || !data.issueUpdate.issue) {
+    throw new Error(`Linear rejected state update for ${existing.id}.`);
+  }
+  const updated = normalizeIssue(data.issueUpdate.issue);
+  await listIssues('').catch(() => {});
+  return { issue: updated };
 }
 
 function toneForIssue(issue) {
-  if (issue.state === 'Done') return 'success';
+  if (issue.state_type === 'completed' || issue.state.toLowerCase() === 'done') return 'success';
   if (issue.priority === 'Urgent') return 'danger';
   if (issue.priority === 'High') return 'warning';
   return 'info';
@@ -190,11 +374,15 @@ function toneForIssue(issue) {
 async function postCardForIssue(session, issue) {
   if (!session) throw new Error('A session id is required to post an issue card.');
   const actions = [];
-  if (issue.state !== 'In Progress') {
+  if (issue.state_type !== 'started' && issue.state.toLowerCase() !== 'in progress') {
     actions.push({ id: 'state:In Progress', label: 'Start work', primary: true });
   }
-  if (issue.state !== 'Done') {
-    actions.push({ id: 'state:Done', label: 'Mark Done', primary: issue.state === 'In Progress' });
+  if (issue.state_type !== 'completed' && issue.state.toLowerCase() !== 'done') {
+    actions.push({
+      id: 'state:Done',
+      label: 'Mark Done',
+      primary: issue.state_type === 'started' || issue.state.toLowerCase() === 'in progress',
+    });
   }
   actions.push({ id: 'open_board', label: 'Open Board', primary: false, open_canvas: 'board' });
 
@@ -218,69 +406,25 @@ async function postCardForIssue(session, issue) {
 }
 
 async function dispatch(method, args, session) {
-  await refreshConfig();
-  if (method === 'list' || method === 'search_issues') {
-    return listIssues(args?.query || '');
+  if (method === 'list') {
+    return listIssues(args?.query || '', { requireKey: false });
+  }
+  if (method === 'search_issues') {
+    return listIssues(args?.query || '', { requireKey: true });
   }
   if (method === 'create_issue') {
-    const title = String(args?.title || '').trim();
-    if (!title) throw new Error('Issue title is required.');
-    return withStorageLock(async () => {
-      const issues = await loadLocalIssues();
-      const team =
-        String(cachedConfig.team_key || 'ENG')
-          .trim()
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '') || 'ENG';
-      const nextNum = 430 + issues.length;
-      const created = {
-        id: `${team}-${nextNum}`,
-        title,
-        state: 'Todo',
-        priority: String(args?.priority || 'Medium'),
-        url: `https://linear.app/alton/issue/${team}-${nextNum}`,
-        description: String(args?.description || '').trim(),
-        comments: [],
-      };
-      issues.unshift(created);
-      const apiKey = await readApiKey();
-      await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
-      return { issue: created, count: issues.length };
-    });
+    return createIssue(args || {});
   }
   if (method === 'set_state') {
-    const id = String(args?.id || '').trim().toUpperCase();
-    const state = String(args?.state || 'Todo').trim();
-    return withStorageLock(async () => {
-      const issues = await loadLocalIssues();
-      let found = issues.find((i) => i.id.toUpperCase() === id);
-      if (!found) {
-        const live = await listIssues('');
-        found = live.issues.find((i) => i.id.toUpperCase() === id);
-        if (found) {
-          found = { ...found, state };
-          issues.unshift(found);
-          const apiKey = await readApiKey();
-          await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
-          return { issue: found };
-        }
-        throw new Error(`Issue ${id} not found.`);
-      }
-      found.state = state;
-      const apiKey = await readApiKey();
-      await saveLocalIssues(issues, apiKey ? 'configured' : 'local');
-      return { issue: found };
-    });
+    return setIssueState(args || {});
   }
   if (method === 'post_issue_card') {
-    const wanted = String(args?.id || '').trim().toUpperCase();
-    const { issues } = await listIssues('');
-    let found = issues.find((i) => i.id.toUpperCase() === wanted);
-    if (!found) {
-      const localIssues = await loadLocalIssues();
-      found = localIssues.find((i) => i.id.toUpperCase() === wanted);
-    }
-    if (!found) throw new Error(`Issue ${wanted} not found.`);
+    await refreshConfig();
+    const wanted = String(args?.id || '').trim();
+    if (!wanted) throw new Error('Issue identifier is required.');
+    const apiKey = await requireApiKey();
+    const found = await fetchIssueById(apiKey, wanted);
+    if (!found) throw new Error(`Linear issue ${wanted} not found.`);
     await postCardForIssue(session, found);
     return { posted: found.id };
   }
@@ -331,7 +475,12 @@ rl.on('line', async (line) => {
     } else if (frame.method === 'plugin.tool_call') {
       reply(await dispatch(frame.params?.tool, frame.params?.arguments, frame.params?.session));
     } else if (frame.method === 'plugin.source_query') {
-      const { issues } = await listIssues(frame.params?.query || '');
+      const apiKey = await readApiKey();
+      if (!apiKey) {
+        reply({ items: [] });
+        return;
+      }
+      const { issues } = await listIssues(frame.params?.query || '', { requireKey: true });
       reply({
         items: issues.map((i) => ({
           id: i.id,
@@ -342,9 +491,13 @@ rl.on('line', async (line) => {
       });
     } else if (frame.method === 'plugin.source_resolve') {
       await refreshConfig();
-      const wanted = String(frame.params?.id || '').trim().toUpperCase();
-      const { issues } = await listIssues('');
-      const found = issues.find((i) => i.id.toUpperCase() === wanted);
+      const apiKey = await readApiKey();
+      const wanted = String(frame.params?.id || '').trim();
+      if (!apiKey || !wanted) {
+        reply({});
+        return;
+      }
+      const found = await fetchIssueById(apiKey, wanted);
       if (!found) {
         reply({});
         return;
@@ -353,6 +506,7 @@ rl.on('line', async (line) => {
         `Linear Issue ${found.id}: ${found.title}`,
         `State: ${found.state} | Priority: ${found.priority}`,
       ];
+      if (found.url) lines.push(`URL: ${found.url}`);
       if (found.description) lines.push(`Description: ${found.description}`);
       if (cachedConfig.include_comments && Array.isArray(found.comments) && found.comments.length > 0) {
         lines.push(`Recent comments:\n- ${found.comments.join('\n- ')}`);
@@ -365,17 +519,24 @@ rl.on('line', async (line) => {
         context: lines.join('\n'),
       });
     } else if (frame.method === 'plugin.command') {
+      await refreshConfig();
       const args = String(frame.params?.args || '').trim();
       const session = frame.params?.session;
-      const { issues } = await listIssues('');
-      const target =
-        issues.find((i) => args && i.id.toUpperCase() === args.toUpperCase()) || issues[0];
+      const apiKey = await requireApiKey();
+      let target = null;
+      if (isIssueIdentifier(args)) {
+        target = await fetchIssueById(apiKey, args.toUpperCase());
+      }
+      if (!target) {
+        const { issues } = await listIssues(args, { requireKey: true });
+        target = issues[0] || null;
+      }
       if (target && session) {
         await postCardForIssue(session, target);
       }
       const prompt = target
-        ? `Triage Linear issue ${target.id} ("${target.title}"):\n${target.description}\n\nPropose a root-cause fix and verification plan.`
-        : `Triage open Linear issues: ${args}`;
+        ? `Triage Linear issue ${target.id} ("${target.title}"):\n${target.description || '(No description)'}\n\nPropose a root-cause fix and verification plan.`
+        : `Triage open Linear issues${args ? `: ${args}` : ''}.`;
       reply({ prompt });
     } else if (frame.method === 'plugin.card_action') {
       const session = frame.params?.session;

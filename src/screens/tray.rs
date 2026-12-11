@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use alton_proto::{
-    Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId, SessionSummary, Shell, Task,
-    TerminalId,
+    Canvas, CanvasScope, Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId,
+    SessionSummary, Shell, Task, TerminalId,
 };
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
@@ -38,7 +38,7 @@ enum Kind {
     PrAutoWake,
     Background,
     Attached,
-    Canvas { producer: String, id: String },
+    Canvas { scope: CanvasScope, producer: String, id: String },
     PluginLink { plugin: String, id: String, kind_label: String, url: String, canvas: String },
 }
 
@@ -235,6 +235,29 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
     all
 }
 
+/// Only session-scoped canvases belong in a session's Results tray; host-scoped plugin canvases
+/// live on the host Stage and Plugin Settings rather than cluttering every session.
+fn canvas_rows(canvases: &[Canvas]) -> Vec<Row> {
+    canvases
+        .iter()
+        .filter(|canvas| matches!(canvas.scope, CanvasScope::Session { .. }))
+        .map(|canvas| {
+            let says =
+                if canvas.rev > 1 { format!("{} · rev {}", canvas.title, canvas.rev) } else { canvas.title.clone() };
+            Row {
+                kind: Kind::Canvas {
+                    scope: canvas.scope.clone(),
+                    producer: canvas.producer.clone(),
+                    id: canvas.id.clone(),
+                },
+                says,
+                live: false,
+                merged: false,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayTone {
     Quiet,
@@ -376,10 +399,9 @@ fn open(
         }
         Kind::Background => host.open_background(&session.id),
         Kind::Attached => host.open_files(&session.id, true),
-        Kind::Canvas { producer, id } => {
+        Kind::Canvas { scope, producer, id } => {
             if let Some(stage) = stage {
-                let scope = alton_proto::CanvasScope::Session { session: session.id.clone() };
-                stage.open(SurfaceId::canvas_scoped(&scope, producer, id));
+                stage.open(SurfaceId::canvas_scoped(scope, producer, id));
             }
         }
         Kind::PluginLink { plugin, url, canvas, .. } => {
@@ -431,15 +453,7 @@ fn lines(
             })
             .collect();
         items.extend(rows(&session));
-        for canvas in host.canvases_for(Some(&session.id)) {
-            let says = if canvas.rev > 1 { format!("{} · rev {}", canvas.title, canvas.rev) } else { canvas.title };
-            items.push(Row {
-                kind: Kind::Canvas { producer: canvas.producer, id: canvas.id },
-                says,
-                live: false,
-                merged: false,
-            });
-        }
+        items.extend(canvas_rows(&host.session_canvases(&session.id)));
         items
     };
     let line = move |row: ReadSignal<Row>, _| {
@@ -516,7 +530,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
         session()
             .map(|session| {
                 let (count, mut tone) = tray_summary(&session);
-                let canvases = host().canvases_for(Some(&session.id)).len();
+                let canvases = host().session_canvases(&session.id).len();
                 let servers = host().shells().dev_servers_for(&session.id);
                 if tone == TrayTone::Quiet && servers.iter().any(|shell| shell.ended.is_none()) {
                     tone = TrayTone::Live;
@@ -625,7 +639,7 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
     BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || {
         session().is_some_and(|(host, id)| {
             host.session(&id).is_some_and(|session| holds(&session))
-                || !host.canvases_for(Some(&id)).is_empty()
+                || !host.session_canvases(&id).is_empty()
                 || !host.shells().dev_servers_for(&id).is_empty()
         })
     })
@@ -1157,6 +1171,45 @@ mod tests {
         assert_eq!(dev_server_says(&make(None, None)), "web \u{b7} starting\u{2026}");
         assert_eq!(dev_server_chip_says(&make(None, None)), "web");
         assert_eq!(dev_server_says(&make(Some(5173), Some(1))), "web \u{b7} exited (1)");
+    }
+
+    #[test]
+    fn canvas_rows_include_only_session_canvases_and_preserve_scope() {
+        let session_id = SessionId("w1".into());
+        let host_canvas = Canvas {
+            id: "notes".into(),
+            producer: "repo-memory".into(),
+            scope: CanvasScope::Host,
+            title: "Repo Memory".into(),
+            rev: 321,
+            html: String::new(),
+            state: serde_json::Value::Null,
+            updated_at: 0,
+            focus: alton_proto::CanvasFocus::Passive,
+        };
+        let session_canvas = Canvas {
+            id: "pricing".into(),
+            producer: alton_proto::CANVAS_PRODUCER_AGENT.into(),
+            scope: CanvasScope::session(session_id.clone()),
+            title: "Pricing".into(),
+            rev: 2,
+            html: String::new(),
+            state: serde_json::Value::Null,
+            updated_at: 0,
+            focus: alton_proto::CanvasFocus::Auto,
+        };
+
+        let items = canvas_rows(&[host_canvas, session_canvas]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].kind,
+            Kind::Canvas {
+                scope: CanvasScope::session(session_id),
+                producer: alton_proto::CANVAS_PRODUCER_AGENT.into(),
+                id: "pricing".into(),
+            }
+        );
+        assert_eq!(items[0].says, "Pricing · rev 2");
     }
 
     #[component]

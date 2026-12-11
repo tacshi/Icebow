@@ -640,17 +640,44 @@ impl PluginManager {
         if fresh.enabled {
             let mut guard = fresh.scope.lock().unwrap_or_else(|p| p.into_inner());
             for seed in &seeds {
-                if let Ok(created) = self.bridge.canvas_open(CanvasUpsert {
-                    scope: &CanvasScope::Host,
-                    producer: &plugin_id,
-                    id: &seed.id,
-                    title: &seed.title,
-                    html: &seed.html,
-                    state: &seed.state,
-                    focus: seed.focus,
-                }) {
-                    new_canvases.insert((CanvasScope::Host, created.id.clone()));
-                    guard.track_canvas(CanvasScope::Host, created.id);
+                let seeded_id = match self.bridge.canvas_read(&CanvasScope::Host, &plugin_id, &seed.id, true) {
+                    Ok(existing) => {
+                        let same_title = existing["title"].as_str() == Some(seed.title.as_str());
+                        let same_html = existing["html"].as_str() == Some(seed.html.as_str());
+                        if same_title && same_html {
+                            Some(seed.id.clone())
+                        } else {
+                            self.bridge
+                                .canvas_update(CanvasMutation {
+                                    scope: &CanvasScope::Host,
+                                    producer: &plugin_id,
+                                    id: &seed.id,
+                                    title: Some(&seed.title),
+                                    html: Some(&seed.html),
+                                    patches: &[],
+                                    state: None,
+                                })
+                                .ok()
+                                .map(|updated| updated.id)
+                        }
+                    }
+                    Err(_) => self
+                        .bridge
+                        .canvas_open(CanvasUpsert {
+                            scope: &CanvasScope::Host,
+                            producer: &plugin_id,
+                            id: &seed.id,
+                            title: &seed.title,
+                            html: &seed.html,
+                            state: &seed.state,
+                            focus: seed.focus,
+                        })
+                        .ok()
+                        .map(|created| created.id),
+                };
+                if let Some(id) = seeded_id {
+                    new_canvases.insert((CanvasScope::Host, id.clone()));
+                    guard.track_canvas(CanvasScope::Host, id);
                 }
             }
             let _ = self.triggers.declare(&plugin_id, &fresh.manifest.schedules, now_unix_ms());

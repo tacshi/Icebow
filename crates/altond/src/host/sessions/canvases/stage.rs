@@ -79,6 +79,7 @@ impl Stage {
         let mut canvas = store
             .read(|tx| Ok(find(tx, &key, req.producer, req.id)?))?
             .ok_or_else(|| anyhow!("No canvas `{}` exists in this scope.", req.id))?;
+        let before = (canvas.title.clone(), canvas.html.clone(), canvas.state.clone());
         if let Some(title) = req.title.map(str::trim).filter(|t| !t.is_empty()) {
             canvas.title = title.to_owned();
         }
@@ -96,6 +97,9 @@ impl Stage {
         }
         if let Some(state) = req.state {
             alton_proto::merge_json_state(&mut canvas.state, state);
+        }
+        if canvas.title == before.0 && canvas.html == before.1 && canvas.state == before.2 {
+            return Ok(canvas);
         }
         if canvas.html.len() > alton_proto::MAX_CANVAS_HTML {
             bail!("Canvas HTML is too large: keep it under {} KB.", alton_proto::MAX_CANVAS_HTML / 1024);
@@ -364,7 +368,21 @@ mod tests {
         assert_eq!(patched.title, "Pricing v2");
         assert_eq!(patched.html, "<div>New</div>");
         assert_eq!(patched.state, json!({ "tier": "pro", "seats": 5, "trial": true }));
-        assert_eq!(stage.get(&scope, CANVAS_PRODUCER_AGENT, "pricing").unwrap(), Some(patched));
+        assert_eq!(stage.get(&scope, CANVAS_PRODUCER_AGENT, "pricing").unwrap(), Some(patched.clone()));
+
+        let unchanged = stage
+            .update(CanvasMutation {
+                scope: &scope,
+                producer: CANVAS_PRODUCER_AGENT,
+                id: "pricing",
+                title: Some("Pricing v2"),
+                html: None,
+                patches: &[],
+                state: Some(json!({ "seats": 5 })),
+            })
+            .unwrap();
+        assert_eq!(unchanged.rev, 2, "identical canvas update should not bump rev");
+        assert_eq!(unchanged, patched);
 
         let event = stage.heard(&scope, CANVAS_PRODUCER_AGENT, "pricing", "submit", &json!({ "ok": true })).unwrap();
         assert_eq!(event.action, "submit");
