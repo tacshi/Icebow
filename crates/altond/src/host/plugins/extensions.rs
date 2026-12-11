@@ -341,6 +341,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         version: "0.1.0".into(),
         description: String::new(),
         alton: String::new(),
+        update: None,
         tier: PluginTier::Declarative,
         runtime: Default::default(),
         inject: Vec::new(),

@@ -1,16 +1,18 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Component, Path},
+    net::IpAddr,
+    path::{Component, Path, PathBuf},
 };
 
 use alton_proto::{
     CanvasFocus, MAX_CANVAS_HTML, PluginCommandSpec, PluginConfigField, PluginConfigKind, PluginOpenerSpec,
-    PluginSourceSpec, PluginTier, PluginToolSpec, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
-    valid_plugin_tool_name,
+    PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolSpec, PluginUpdateStatus,
+    encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id, valid_plugin_tool_name,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     intercept::is_valid_manifest_env_key,
@@ -46,12 +48,122 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "secrets",
 ];
 
+/// Install provenance for an installed plugin, stored in `<ALTON_HOME>/plugins/state.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum PluginSource {
+    BuiltIn,
+    LocalDir {
+        path: PathBuf,
+    },
+    GitHub {
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdir: Option<String>,
+    },
+    RemoteUrl {
+        url: String,
+    },
+    #[default]
+    Custom,
+    Mcp,
+}
+
+impl PluginSource {
+    pub(super) fn to_info(&self) -> PluginSourceInfo {
+        match self {
+            Self::BuiltIn => PluginSourceInfo { kind: PluginSourceKind::BuiltIn, location: String::new() },
+            Self::LocalDir { path } => {
+                PluginSourceInfo { kind: PluginSourceKind::LocalDir, location: path.to_string_lossy().into_owned() }
+            }
+            Self::GitHub { repo, subdir } => {
+                let location = match subdir {
+                    Some(sub) if !sub.is_empty() => format!("{repo}:{sub}"),
+                    _ => repo.clone(),
+                };
+                PluginSourceInfo { kind: PluginSourceKind::GitHub, location }
+            }
+            Self::RemoteUrl { url } => PluginSourceInfo { kind: PluginSourceKind::RemoteUrl, location: url.clone() },
+            Self::Custom => PluginSourceInfo { kind: PluginSourceKind::Custom, location: String::new() },
+            Self::Mcp => PluginSourceInfo { kind: PluginSourceKind::Mcp, location: String::new() },
+        }
+    }
+}
+
+/// Persisted result of the latest update check when a newer version or bundled reset is available.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CachedUpdateCheck {
+    pub(super) available_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) available_hash: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) modified_locally: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) archive_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) archive_sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) can_apply: bool,
+    #[serde(default)]
+    pub(super) checked_at_ms: u64,
+}
+
+impl CachedUpdateCheck {
+    pub(super) fn to_status(&self) -> PluginUpdateStatus {
+        PluginUpdateStatus {
+            available_version: self.available_version.clone(),
+            modified_locally: self.modified_locally,
+            notes: self.notes.clone(),
+            url: self.url.clone(),
+            can_apply: self.can_apply,
+            checked_at_ms: self.checked_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct PluginRecord {
+    #[serde(default = "default_true")]
+    pub(super) enabled: bool,
+    #[serde(default)]
+    pub(super) source: PluginSource,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) installed_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) update: Option<CachedUpdateCheck>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) last_etag: String,
+    #[serde(default)]
+    pub(super) last_checked_ms: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for PluginRecord {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            source: PluginSource::Custom,
+            installed_hash: String::new(),
+            update: None,
+            last_etag: String::new(),
+            last_checked_ms: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct PluginsState {
     #[serde(default)]
-    disabled: BTreeSet<String>,
+    plugins: BTreeMap<String, PluginRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    seeded_builtins: BTreeSet<String>,
+    dismissed_builtins: BTreeSet<String>,
 }
 
 impl PluginsState {
@@ -69,28 +181,44 @@ impl PluginsState {
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
     }
 
+    pub(super) fn record(&self, id: &str) -> Option<&PluginRecord> {
+        self.plugins.get(id)
+    }
+
+    pub(super) fn record_mut(&mut self, id: &str) -> &mut PluginRecord {
+        self.plugins.entry(id.to_owned()).or_default()
+    }
+
     pub(super) fn is_enabled(&self, id: &str) -> bool {
-        !self.disabled.contains(id)
+        self.plugins.get(id).is_none_or(|r| r.enabled)
     }
 
     pub(super) fn set_enabled(&mut self, id: &str, enabled: bool) {
-        if enabled {
-            self.disabled.remove(id);
-        } else {
-            self.disabled.insert(id.to_owned());
+        self.record_mut(id).enabled = enabled;
+    }
+
+    pub(super) fn is_builtin_dismissed(&self, id: &str) -> bool {
+        self.dismissed_builtins.contains(id)
+    }
+
+    pub(super) fn undismiss_builtin(&mut self, id: &str) {
+        self.dismissed_builtins.remove(id);
+    }
+
+    pub(super) fn upsert_install(&mut self, id: &str, enabled: bool, source: PluginSource, installed_hash: String) {
+        let rec = self.record_mut(id);
+        rec.enabled = enabled;
+        rec.source = source;
+        rec.installed_hash = installed_hash;
+        rec.update = None;
+        rec.last_etag.clear();
+    }
+
+    pub(super) fn forget(&mut self, id: &str, remember_dismissed_builtin: bool) {
+        self.plugins.remove(id);
+        if remember_dismissed_builtin {
+            self.dismissed_builtins.insert(id.to_owned());
         }
-    }
-
-    pub(super) fn was_seeded(&self, id: &str) -> bool {
-        self.seeded_builtins.contains(id)
-    }
-
-    pub(super) fn mark_seeded(&mut self, id: &str) {
-        self.seeded_builtins.insert(id.to_owned());
-    }
-
-    pub(super) fn forget(&mut self, id: &str) {
-        self.disabled.remove(id);
     }
 }
 
@@ -278,6 +406,30 @@ fn default_tool_schema() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub(super) struct UpdateSpec {
+    #[serde(default)]
+    pub(super) github: Option<String>,
+    #[serde(default)]
+    pub(super) subdir: Option<String>,
+    #[serde(default)]
+    pub(super) url: Option<String>,
+}
+
+impl UpdateSpec {
+    pub(super) fn to_source(&self) -> Option<PluginSource> {
+        if let Some(repo) = self.github.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let subdir =
+                self.subdir.as_deref().map(|s| s.trim().trim_matches('/')).filter(|s| !s.is_empty()).map(str::to_owned);
+            return Some(PluginSource::GitHub { repo: repo.to_owned(), subdir });
+        }
+        if let Some(url) = self.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(PluginSource::RemoteUrl { url: url.to_owned() });
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct PluginManifest {
     pub(super) id: String,
@@ -289,6 +441,8 @@ pub(super) struct PluginManifest {
     #[serde(default)]
     #[allow(dead_code)]
     pub(super) alton: String,
+    #[serde(default)]
+    pub(super) update: Option<UpdateSpec>,
     #[serde(default)]
     pub(super) tier: PluginTier,
     #[serde(default)]
@@ -582,6 +736,30 @@ impl PluginManifest {
                 }
             }
         }
+        if let Some(upd) = &self.update {
+            let has_gh = upd.github.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_url = upd.url.as_deref().is_some_and(|s| !s.trim().is_empty());
+            if has_gh && has_url {
+                bail!("Plugin `{}` `update` cannot set both `github` and `url`.", self.id);
+            }
+            if !has_gh && !has_url {
+                bail!("Plugin `{}` `update` must specify either `github` or `url`.", self.id);
+            }
+            if let Some(repo) = upd.github.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && !valid_github_repo(repo)
+            {
+                bail!("Plugin `{}` `update.github` (`{repo}`) must be `owner/repo`.", self.id);
+            }
+            if let Some(sub) = upd.subdir.as_deref().map(|s| s.trim().trim_matches('/')).filter(|s| !s.is_empty())
+                && !is_safe_relative(Path::new(sub))
+            {
+                bail!("Plugin `{}` `update.subdir` (`{sub}`) must be a clean relative path.", self.id);
+            }
+            if let Some(url) = upd.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let _ = validate_url_syntax(url, FetchPolicy::Strict)
+                    .with_context(|| format!("plugin `{}` `update.url`", self.id))?;
+            }
+        }
         Ok(())
     }
 
@@ -696,6 +874,35 @@ pub(super) fn read_plugin_asset(plugin_dir: &Path, rel: &str) -> Result<String> 
     std::fs::read_to_string(&target).with_context(|| format!("could not read `{}`", target.display()))
 }
 
+/// Computes a deterministic SHA-256 hex digest over `(relative_path, content)` pairs.
+pub(super) fn hash_files(files: &[(&str, &[u8])]) -> String {
+    let mut sorted: BTreeMap<String, &[u8]> = BTreeMap::new();
+    for (rel, bytes) in files {
+        sorted.insert(rel.replace('\\', "/"), *bytes);
+    }
+    let mut hasher = Sha256::new();
+    for (rel, bytes) in sorted {
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hex_lower(&hasher.finalize())
+}
+
+pub(super) fn sha256_bytes(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 pub(super) fn is_safe_relative(path: &Path) -> bool {
     let mut has_normal = false;
     for comp in path.components() {
@@ -705,6 +912,90 @@ pub(super) fn is_safe_relative(path: &Path) -> bool {
         }
     }
     has_normal
+}
+
+/// Network security policy for remote plugin fetches (`Strict` in production; `AllowLoopbackHttp`
+/// in unit tests against local mock HTTP servers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FetchPolicy {
+    Strict,
+    #[cfg(test)]
+    AllowLoopbackHttp,
+}
+
+/// Validates a GitHub repository slug of the form `owner/repo`.
+pub(super) fn valid_github_repo(raw: &str) -> bool {
+    let Some((owner, repo)) = raw.split_once('/') else {
+        return false;
+    };
+    if repo.contains('/') || owner.is_empty() || repo.is_empty() {
+        return false;
+    }
+    let valid_part = |s: &str| {
+        s != "."
+            && s != ".."
+            && s.len() <= 100
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    valid_part(owner) && valid_part(repo)
+}
+
+pub(super) fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+pub(super) fn validate_url_syntax(raw: &str, policy: FetchPolicy) -> Result<reqwest::Url> {
+    let url = reqwest::Url::parse(raw.trim()).with_context(|| format!("invalid URL `{raw}`"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("Plugin update URL cannot include embedded credentials.");
+    }
+    let Some(host) = url.host_str() else {
+        bail!("Plugin update URL must specify a host.");
+    };
+    match policy {
+        FetchPolicy::Strict => {
+            if url.scheme() != "https" {
+                bail!("Plugin update URL `{raw}` must use `https://`.");
+            }
+            if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+                bail!("Plugin update URL host `{host}` is not allowed.");
+            }
+            let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = bare_host.parse::<IpAddr>()
+                && is_blocked_ip(ip)
+            {
+                bail!("Plugin update URL host `{host}` is a private or local address.");
+            }
+        }
+        #[cfg(test)]
+        FetchPolicy::AllowLoopbackHttp => {
+            if url.scheme() != "http" && url.scheme() != "https" {
+                bail!("Unsupported URL scheme `{}`.", url.scheme());
+            }
+        }
+    }
+    Ok(url)
 }
 
 #[cfg(test)]

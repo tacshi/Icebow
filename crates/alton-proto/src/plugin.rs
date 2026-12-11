@@ -239,6 +239,67 @@ pub struct BuiltInPlugin {
     pub secrets: Vec<String>,
 }
 
+/// Origin kind of an installed plugin, used for provenance and update checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSourceKind {
+    BuiltIn,
+    LocalDir,
+    GitHub,
+    RemoteUrl,
+    #[default]
+    Custom,
+    Mcp,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where an installed plugin came from and how it checks for updates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSourceInfo {
+    #[serde(default)]
+    pub kind: PluginSourceKind,
+    /// Human-readable origin label: local path, `owner/repo`, or release manifest URL.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub location: String,
+}
+
+/// Pending update information attached to an installed plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdateStatus {
+    pub available_version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub modified_locally: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_apply: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checked_at_ms: u64,
+}
+
+/// Staged preview of a pending plugin update with capability/permission diffs pinned to a content
+/// hash for TOCTOU-safe confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdatePreview {
+    pub plugin: String,
+    pub name: String,
+    pub current_version: String,
+    pub next_version: String,
+    pub tier: PluginTier,
+    pub staged_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
 /// Host-reported status and contributions of one installed plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginSummary {
@@ -251,6 +312,10 @@ pub struct PluginSummary {
     pub tier: PluginTier,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub built_in: bool,
+    #[serde(default)]
+    pub source: PluginSourceInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<PluginUpdateStatus>,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use alton_proto::{
     BuiltInPlugin, Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus,
-    PluginSummary, PluginTier,
+    PluginSourceKind, PluginSummary, PluginTier,
 };
 use nsh_base::{input, theme};
 use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
@@ -20,7 +20,7 @@ use crate::{
     ui::{
         Corner, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, group_of,
         ink, kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip, plugin_secret_field,
-        pressable, row_button, rule, segmented, setting, spaced, toggle,
+        plugin_source_card, plugin_update_box, pressable, row_button, rule, segmented, setting, spaced, toggle,
     },
 };
 
@@ -232,6 +232,9 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let built_ins = move || host.settings().map(|s| s.built_in_plugins).unwrap_or_default();
     let expanded: Signal<Option<String>> = signal(None);
     let installing: Signal<Option<String>> = signal(None);
+    let checking_updates = signal(false);
+    let previewing_update: Signal<Option<String>> = signal(None);
+    let applying_update: Signal<Option<String>> = signal(None);
     let add_mode: Signal<&'static str> = signal(ADD_MCP);
     let install_path = signal(String::new());
     let mcp_name = signal(String::new());
@@ -245,6 +248,24 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             && (failed || installed.iter().any(|p| p.id == pending))
         {
             installing.set(None);
+        }
+        if checking_updates.get_untracked() {
+            checking_updates.set(false);
+        }
+        if let Some(pid) = applying_update.get_untracked()
+            && (failed || installed.iter().find(|p| p.id == pid).is_some_and(|p| p.update.is_none()))
+        {
+            applying_update.set(None);
+        }
+    });
+
+    effect(move || {
+        let preview = host.plugin_update_preview();
+        let failed = desk.trouble().is_some();
+        if let Some(pid) = previewing_update.get_untracked()
+            && (failed || preview.as_ref().is_some_and(|p| p.plugin == pid))
+        {
+            previewing_update.set(None);
         }
     });
 
@@ -335,145 +356,157 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips)),
         );
 
-    // 3. Add an existing MCP server or local folder (host's own screen only)
-    let install_section = when(
-        move || !host.elsewhere(),
-        move || {
-            let submit_mcp = move || {
-                let command = split_command_line(&mcp_command.get_untracked());
-                if command.is_empty() {
-                    return;
-                }
-                let raw_name = mcp_name.get_untracked().trim().to_owned();
-                let id = slugify_plugin_id(&raw_name, &command);
-                let name = (!raw_name.is_empty()).then_some(raw_name);
-                let mut secret_env = BTreeMap::new();
-                let raw_sec = mcp_secret.get_untracked().trim().to_owned();
-                if !raw_sec.is_empty() {
-                    secret_env.insert(raw_sec.clone(), raw_sec.to_ascii_lowercase());
-                }
-                mcp_name.set(String::new());
-                mcp_command.set(String::new());
-                mcp_secret.set(String::new());
-                host.command(Call::AddMcpPlugin { id, name, command, env: BTreeMap::new(), secret_env });
-            };
+    // 3. Add an existing MCP server, local folder, or remote GitHub/HTTPS plugin
+    let submit_source = move || {
+        let raw = install_path.get_untracked().trim().to_owned();
+        if raw.is_empty() {
+            return;
+        }
+        install_path.set(String::new());
+        host.command(Call::AddPlugin { path: raw });
+    };
 
-            let submit_folder = move || {
-                let raw = install_path.get_untracked().trim().to_owned();
-                if raw.is_empty() {
-                    return;
-                }
-                install_path.set(String::new());
-                host.command(Call::AddPlugin { path: raw });
-            };
-
-            let switcher = segmented(
-                "Add plugin source",
-                SegmentedStyle::Standard,
-                vec![(ADD_MCP, None, "Connect MCP server"), (ADD_FOLDER, None, "From local folder")],
-                move || add_mode.get(),
-                move |next| add_mode.set(next),
-            );
-
-            let mcp_box = when(
-                move || add_mode.get() == ADD_MCP,
-                move || {
-                    view()
-                        .gap_2()
-                        .p_3()
-                        .rounded(|| corner(Corner::Medium))
-                        .border_1()
-                        .border_color(|| theme().border.opacity(0.6))
-                        .bg(|| theme().card)
-                        .test_id("plugins-mcp-form")
-                        .child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    view()
-                                        .w(px(140.0))
-                                        .flex_grow(1.0)
-                                        .child(mcp_text_field(mcp_name, "Name (e.g. Sentry)", "MCP plugin name", false)),
-                                )
-                                .child(
-                                    view()
-                                        .min_w(px(210.0))
-                                        .flex_grow(2.0)
-                                        .child(mcp_text_field(
-                                            mcp_command,
-                                            "npx -y @sentry/mcp-server",
-                                            "MCP server command",
-                                            true,
-                                        )),
-                                )
-                                .child(
-                                    view().w(px(148.0)).flex_grow(1.0).child(mcp_text_field(
-                                        mcp_secret,
-                                        "Secret ENV key",
-                                        "Optional secret environment variable",
-                                        true,
-                                    )),
-                                )
-                                .child(
-                                    button(Variant::Soft, Size::Md, "Add")
-                                        .test_id("plugins-add-mcp")
-                                        .disabled(move || mcp_command.with(|s| s.trim().is_empty()))
-                                        .on_press(submit_mcp),
-                                ),
-                        )
-                        .child(note(
-                            "Wraps any stdio MCP server into a sandboxed Alton plugin with OS Keychain secret injection.",
-                        ))
-                },
-            );
-
-            let folder_box = when(
-                move || add_mode.get() == ADD_FOLDER,
-                move || {
-                    let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
-                        Box::new(move || {
-                            spawn(async move {
-                                let dialog = OpenDialog::folders().title("Select plugin folder").button_label("Select");
-                                if let Ok(Some(mut folders)) = pick_paths(dialog).await
-                                    && let Some(chosen) = folders.pop()
-                                {
-                                    install_path.set(chosen.to_string_lossy().into_owned());
-                                }
-                            });
-                        }) as Box<dyn Fn()>
-                    });
-                    view()
-                        .gap_2()
-                        .p_3()
-                        .rounded(|| corner(Corner::Medium))
-                        .border_1()
-                        .border_color(|| theme().border.opacity(0.6))
-                        .bg(|| theme().card)
-                        .child(plugin_install_bar(install_path, submit_folder, browse_clone))
-                        .child(note("Point at a local folder containing alton-plugin.json."))
-                },
-            );
-
-            view()
+    let install_section = dynamic(move || {
+        if host.elsewhere() {
+            return view()
                 .mb_6()
                 .gap_2p5()
+                .child(label("Install from GitHub or URL", Type::Step).font_weight(STRONG))
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(label("Add an existing server or folder", Type::Step).font_weight(STRONG))
-                        .child(switcher),
+                    plugin_source_card()
+                        .child(plugin_install_bar(
+                            install_path,
+                            "github:owner/repo[:subdir] or https://.../release.json",
+                            submit_source,
+                            None,
+                        ))
+                        .child(note(
+                            "Install a release package directly onto this computer from GitHub or an HTTPS release manifest.",
+                        )),
                 )
-                .child(mcp_box)
-                .child(folder_box)
-        },
-    );
+                .into_element();
+        }
+
+        let submit_mcp = move || {
+            let command = split_command_line(&mcp_command.get_untracked());
+            if command.is_empty() {
+                return;
+            }
+            let raw_name = mcp_name.get_untracked().trim().to_owned();
+            let id = slugify_plugin_id(&raw_name, &command);
+            let name = (!raw_name.is_empty()).then_some(raw_name);
+            let mut secret_env = BTreeMap::new();
+            let raw_sec = mcp_secret.get_untracked().trim().to_owned();
+            if !raw_sec.is_empty() {
+                secret_env.insert(raw_sec.clone(), raw_sec.to_ascii_lowercase());
+            }
+            mcp_name.set(String::new());
+            mcp_command.set(String::new());
+            mcp_secret.set(String::new());
+            host.command(Call::AddMcpPlugin { id, name, command, env: BTreeMap::new(), secret_env });
+        };
+
+        let switcher = segmented(
+            "Add plugin source",
+            SegmentedStyle::Standard,
+            vec![(ADD_MCP, None, "Connect MCP server"), (ADD_FOLDER, None, "From folder or URL")],
+            move || add_mode.get(),
+            move |next| add_mode.set(next),
+        );
+
+        let mcp_box = when(
+            move || add_mode.get() == ADD_MCP,
+            move || {
+                view()
+                    .gap_2()
+                    .p_3()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border.opacity(0.6))
+                    .bg(|| theme().card)
+                    .test_id("plugins-mcp-form")
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(view().w(px(140.0)).flex_grow(1.0).child(mcp_text_field(
+                                mcp_name,
+                                "Name (e.g. Sentry)",
+                                "MCP plugin name",
+                                false,
+                            )))
+                            .child(view().min_w(px(210.0)).flex_grow(2.0).child(mcp_text_field(
+                                mcp_command,
+                                "npx -y @sentry/mcp-server",
+                                "MCP server command",
+                                true,
+                            )))
+                            .child(view().w(px(148.0)).flex_grow(1.0).child(mcp_text_field(
+                                mcp_secret,
+                                "Secret ENV key",
+                                "Optional secret environment variable",
+                                true,
+                            )))
+                            .child(
+                                button(Variant::Soft, Size::Md, "Add")
+                                    .test_id("plugins-add-mcp")
+                                    .disabled(move || mcp_command.with(|s| s.trim().is_empty()))
+                                    .on_press(submit_mcp),
+                            ),
+                    )
+                    .child(note(
+                        "Wraps any stdio MCP server into a sandboxed Alton plugin with OS Keychain secret injection.",
+                    ))
+            },
+        );
+
+        let folder_box = when(
+            move || add_mode.get() == ADD_FOLDER,
+            move || {
+                let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
+                    Box::new(move || {
+                        spawn(async move {
+                            let dialog = OpenDialog::folders().title("Select plugin folder").button_label("Select");
+                            if let Ok(Some(mut folders)) = pick_paths(dialog).await
+                                && let Some(chosen) = folders.pop()
+                            {
+                                install_path.set(chosen.to_string_lossy().into_owned());
+                            }
+                        });
+                    }) as Box<dyn Fn()>
+                });
+                plugin_source_card()
+                    .child(plugin_install_bar(
+                        install_path,
+                        "/path/to/plugin, github:owner/repo, or https://.../release.json",
+                        submit_source,
+                        browse_clone,
+                    ))
+                    .child(note(
+                        "Point at a local folder containing alton-plugin.json, a GitHub repo (github:owner/repo[:subdir]), or an HTTPS release.json.",
+                    ))
+            },
+        );
+
+        view()
+            .mb_6()
+            .gap_2p5()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(label("Add an existing server, folder, or URL", Type::Step).font_weight(STRONG))
+                    .child(switcher),
+            )
+            .child(mcp_box)
+            .child(folder_box)
+            .into_element()
+    });
 
     // 4. Installed plugins list with capability pills and Stage quick-open
     let render_plugin = move |plugin: ReadSignal<PluginSummary>, _| {
@@ -563,6 +596,14 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 let all_set = p.secrets.iter().all(|s| s.configured);
                 let text =
                     if all_set { "Keychain: set \u{2713}".to_owned() } else { "Keychain: needs secret".to_owned() };
+                pills.push(capability_badge(text, None).into_element());
+            }
+            if let Some(upd) = &p.update {
+                let text = if upd.modified_locally {
+                    format!("Bundled v{} available", upd.available_version)
+                } else {
+                    format!("Update v{}", upd.available_version)
+                };
                 pills.push(capability_badge(text, None).into_element());
             }
             if pills.is_empty() {
@@ -868,6 +909,137 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 )
             };
 
+            let pid_update = stored(pid.clone());
+            let source_line = move || {
+                plugin.with(|p| {
+                    let text = match p.source.kind {
+                        PluginSourceKind::BuiltIn => "Source: Built-in (auto-updates with altond)".to_owned(),
+                        PluginSourceKind::LocalDir if !p.source.location.is_empty() => {
+                            format!("Source: Local folder \u{00b7} {}", p.source.location)
+                        }
+                        PluginSourceKind::LocalDir => "Source: Local folder".to_owned(),
+                        PluginSourceKind::GitHub if !p.source.location.is_empty() => {
+                            format!("Source: GitHub \u{00b7} {}", p.source.location)
+                        }
+                        PluginSourceKind::GitHub => "Source: GitHub".to_owned(),
+                        PluginSourceKind::RemoteUrl if !p.source.location.is_empty() => {
+                            format!("Source: URL \u{00b7} {}", p.source.location)
+                        }
+                        PluginSourceKind::RemoteUrl => "Source: Remote URL".to_owned(),
+                        PluginSourceKind::Mcp => "Source: MCP server".to_owned(),
+                        PluginSourceKind::Custom | PluginSourceKind::Unknown => "Source: Custom".to_owned(),
+                    };
+                    SharedString::from(text)
+                })
+            };
+
+            let update_panel = dynamic(move || {
+                let p = plugin.get();
+                let preview = host.plugin_update_preview().filter(|pr| pr.plugin == p.id);
+                let Some(upd) = p.update.clone() else {
+                    return view().into_element();
+                };
+                let pid_for_preview = pid_update.get();
+                let pid_for_apply = pid_update.get();
+                let is_previewing =
+                    move || previewing_update.with(|cur| cur.as_deref() == Some(pid_update.get().as_str()));
+                let is_applying = move || applying_update.with(|cur| cur.as_deref() == Some(pid_update.get().as_str()));
+
+                let heading = if upd.modified_locally {
+                    format!("Modified locally \u{00b7} Bundled v{} available", upd.available_version)
+                } else {
+                    format!("Update available \u{00b7} v{} \u{2192} v{}", p.version, upd.available_version)
+                };
+
+                let mut box_el = plugin_update_box(&format!("settings-plugin-update-{}", p.id))
+                    .child(label(heading, Type::Meta).font_weight(STRONG));
+
+                if !upd.notes.is_empty() {
+                    box_el = box_el.child(note(upd.notes.clone()));
+                }
+
+                if let Some(prev) = preview {
+                    let files_line = format!(
+                        "Staged v{} ({} {})",
+                        prev.next_version,
+                        prev.files.len(),
+                        if prev.files.len() == 1 { "file" } else { "files" }
+                    );
+                    box_el = box_el.child(label(files_line, Type::Micro).text_color(|| theme().muted_foreground));
+                    if prev.warnings.is_empty() {
+                        box_el = box_el.child(
+                            label("No new permissions requested.", Type::Micro).text_color(|| theme().muted_foreground),
+                        );
+                    } else {
+                        for w in prev.warnings {
+                            box_el = box_el.child(
+                                label(format!("Permission notice: {w}"), Type::Micro)
+                                    .font_weight(STRONG)
+                                    .text_color(|| theme().foreground),
+                            );
+                        }
+                    }
+                    let next_ver = prev.next_version.clone();
+                    let expected_hash = prev.staged_hash.clone();
+                    let apply_caption = move || {
+                        if is_applying() {
+                            SharedString::from("Updating")
+                        } else {
+                            SharedString::from(format!("Update to v{next_ver}"))
+                        }
+                    };
+                    box_el = box_el.child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                button(Variant::Primary, Size::Xs, apply_caption)
+                                    .test_id(&format!("settings-plugin-apply-update-{}", p.id))
+                                    .disabled(is_applying)
+                                    .on_press(move || {
+                                        applying_update.set(Some(pid_for_apply.clone()));
+                                        host.clear_plugin_update_preview();
+                                        host.command(Call::ApplyPluginUpdate {
+                                            plugin: pid_for_apply.clone(),
+                                            expected_hash: expected_hash.clone(),
+                                        });
+                                    }),
+                            )
+                            .child(
+                                button(Variant::Default, Size::Xs, "Cancel")
+                                    .on_press(move || host.clear_plugin_update_preview()),
+                            ),
+                    );
+                } else if upd.can_apply {
+                    let review_caption = move || {
+                        if is_previewing() {
+                            SharedString::from("Preparing review")
+                        } else if upd.modified_locally {
+                            SharedString::from("Review reset")
+                        } else {
+                            SharedString::from("Review update")
+                        }
+                    };
+                    box_el = box_el.child(
+                        view().flex_row().items_center().gap_2().child(
+                            button(Variant::Primary, Size::Xs, review_caption)
+                                .test_id(&format!("settings-plugin-review-update-{}", p.id))
+                                .disabled(is_previewing)
+                                .on_press(move || {
+                                    previewing_update.set(Some(pid_for_preview.clone()));
+                                    host.command(Call::PreviewPluginUpdate { plugin: pid_for_preview.clone() });
+                                }),
+                        ),
+                    );
+                } else if !upd.url.is_empty() {
+                    box_el = box_el.child(note(format!("Download manually from {}", upd.url)));
+                }
+
+                box_el.into_element()
+            });
+
             let pid_reload = stored(pid.clone());
             let pid_remove = stored(pid);
             let actions = view()
@@ -891,6 +1063,8 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .pt_1()
                 .pb_3()
                 .pl(px(15.0))
+                .child(label(source_line, Type::Micro).text_color(|| theme().muted_foreground))
+                .child(update_panel)
                 .child(scorecard)
                 .child(schedules_row)
                 .child(canvases_row)
@@ -999,17 +1173,43 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         },
     );
 
+    let check_updates_bar = when(
+        move || !plugins().is_empty(),
+        move || {
+            let caption = move || {
+                if checking_updates.get() {
+                    SharedString::from("Checking")
+                } else {
+                    SharedString::from("Check for updates")
+                }
+            };
+            view().flex_row().items_center().justify_end().pb_2().child(
+                button(Variant::Soft, Size::Xs, caption)
+                    .test_id("plugins-check-updates")
+                    .disabled(move || checking_updates.get())
+                    .on_press(move || {
+                        if host.ask(Call::CheckPluginUpdates { plugin: None }) {
+                            checking_updates.set(true);
+                        } else {
+                            host.say("The host did not hear that.");
+                        }
+                    }),
+            )
+        },
+    );
+
     view()
         .child(anatomy)
         .child(creator_card)
         .child(install_section)
         .child(group_of(
             "Installed plugins",
-            spaced(view().child(when(move || plugins().is_empty(), move || note(empty_installed))).child(each(
-                plugins,
-                |p: &PluginSummary| p.id.clone(),
-                render_plugin,
-            ))),
+            spaced(
+                view()
+                    .child(check_updates_bar)
+                    .child(when(move || plugins().is_empty(), move || note(empty_installed)))
+                    .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin)),
+            ),
         ))
         .child(built_in_section)
 }

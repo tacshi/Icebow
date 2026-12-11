@@ -1,8 +1,8 @@
 use alton_proto::{
     Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
     HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem,
-    PluginSummary, Point, PreviewCommand, Project, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture,
-    TerminalId,
+    PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary, Shell, Simulator,
+    SimulatorPicture, TerminalId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +276,7 @@ pub enum Update {
         result: Result<serde_json::Value, String>,
     },
     Plugins(Vec<PluginSummary>),
+    PluginUpdatePreview(Box<PluginUpdatePreview>),
     PluginSourceItems {
         prefix: String,
         query: String,

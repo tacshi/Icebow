@@ -526,8 +526,10 @@ impl Host {
                 "built_in_plugins": self.plugins.built_in_catalog(),
             })),
             Call::AddPlugin { path } => {
-                own_screen(screen, "Plugins are installed")?;
-                let summary = self.plugins.add_from_dir(Path::new(&path)).await?;
+                if matches!(plugins::parse_install_target(&path)?, plugins::InstallTarget::LocalDir(_)) {
+                    own_screen(screen, "Local plugins are installed")?;
+                }
+                let summary = self.plugins.add_from_spec(&path).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
@@ -554,6 +556,20 @@ impl Host {
             }
             Call::ReloadPlugin { plugin } => {
                 let summary = self.plugins.reload(&plugin).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::CheckPluginUpdates { plugin } => {
+                let plugins = self.plugins.check_updates(plugin.as_deref()).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugins": plugins }))
+            }
+            Call::PreviewPluginUpdate { plugin } => {
+                let preview = self.plugins.preview_update(&plugin).await?;
+                Ok(json!({ "preview": preview }))
+            }
+            Call::ApplyPluginUpdate { plugin, expected_hash } => {
+                let summary = self.plugins.apply_update(&plugin, &expected_hash).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
@@ -1253,6 +1269,28 @@ mod tests {
             .unwrap();
         assert_eq!(restored["plugin"]["id"], "release-checklist");
         assert_eq!(restored["plugin"]["enabled"], true);
+
+        let checked = host
+            .answer_on(Call::CheckPluginUpdates { plugin: Some("release-checklist".into()) }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert!(checked["plugins"].is_array());
+
+        let preview = host
+            .answer_on(Call::PreviewPluginUpdate { plugin: "release-checklist".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        let staged_hash = preview["preview"]["staged_hash"].as_str().unwrap().to_owned();
+        let applied = host
+            .answer_on(
+                Call::ApplyPluginUpdate { plugin: "release-checklist".into(), expected_hash: staged_hash },
+                None,
+                Screen::Elsewhere,
+            )
+            .await
+            .unwrap();
+        assert_eq!(applied["plugin"]["id"], "release-checklist");
+        assert_eq!(applied["plugin"]["enabled"], true);
 
         let add_err = host
             .answer_on(Call::AddPlugin { path: "/tmp/some-plugin".into() }, None, Screen::Elsewhere)

@@ -11,6 +11,12 @@ pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client> {
     client_for(&alton_link::proxy(), timeout)
 }
 
+/// Builds a `reqwest::Client` with automatic HTTP redirects disabled so callers can validate each
+/// redirect target (e.g., SSRF guards) before connecting.
+pub(crate) fn client_no_redirect(timeout: Duration) -> Result<reqwest::Client> {
+    Ok(client_builder_for(&alton_link::proxy(), timeout)?.redirect(reqwest::redirect::Policy::none()).build()?)
+}
+
 /// Applies the host's active proxy environment variables to a `tokio::process::Command`.
 pub(crate) fn apply_proxy_env(cmd: &mut tokio::process::Command) {
     let env = alton_link::active_subprocess_env();
@@ -39,6 +45,10 @@ pub(crate) fn apply_curl_proxy(cmd: &mut tokio::process::Command) {
 
 /// Builds a `reqwest::Client` configured with `ring` + `webpki-roots` and explicit `proxy`.
 pub(crate) fn client_for(proxy: &ProxySettings, timeout: Duration) -> Result<reqwest::Client> {
+    Ok(client_builder_for(proxy, timeout)?.build()?)
+}
+
+fn client_builder_for(proxy: &ProxySettings, timeout: Duration) -> Result<reqwest::ClientBuilder> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()?
@@ -77,7 +87,7 @@ pub(crate) fn client_for(proxy: &ProxySettings, timeout: Duration) -> Result<req
             }
         }
     }
-    Ok(builder.build()?)
+    Ok(builder)
 }
 
 #[cfg(test)]

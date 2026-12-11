@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use alton_proto::{Canvas, PluginLink, PluginProposalAction};
 
-use super::*;
+use super::{
+    manifest::{FetchPolicy, sha256_bytes},
+    *,
+};
 use crate::host::shared::Shared;
 
 #[derive(Default)]
@@ -842,5 +845,258 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     assert!(optional.enabled);
 
     mgr2.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits() {
+    let tmp = std::env::temp_dir().join(format!("alton-plug-autoupd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let shared = Shared::open(&tmp).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+
+    // Initial boot seeds built-ins; enable release-checklist and save custom data in data/release-checklist.
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let _ = mgr.set_enabled("release-checklist", true).await.unwrap();
+    let data_marker = tmp.join("plugins/data/release-checklist/marker.txt");
+    std::fs::create_dir_all(data_marker.parent().unwrap()).unwrap();
+    std::fs::write(&data_marker, "keep-me").unwrap();
+    mgr.shutdown().await;
+
+    // 1. Simulate an older altond binary having installed v0.0.1 of `release-checklist` (enabled)
+    //    and `repo-memory` (disabled), with matching `installed_hash` in state.json.
+    let rel_dir = tmp.join("plugins/release-checklist");
+    let old_manifest = std::fs::read_to_string(rel_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
+    std::fs::write(rel_dir.join(MANIFEST_FILE), &old_manifest).unwrap();
+    let old_rel_hash = hash_plugin_dir(&rel_dir).unwrap();
+
+    let mem_dir = tmp.join("plugins/repo-memory");
+    let old_mem_manifest =
+        std::fs::read_to_string(mem_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
+    std::fs::write(mem_dir.join(MANIFEST_FILE), &old_mem_manifest).unwrap();
+    let old_mem_hash = hash_plugin_dir(&mem_dir).unwrap();
+
+    let mut st = PluginsState::load(&tmp.join("plugins"));
+    st.upsert_install("release-checklist", true, PluginSource::BuiltIn, old_rel_hash);
+    st.upsert_install("repo-memory", false, PluginSource::BuiltIn, old_mem_hash);
+    st.save(&tmp.join("plugins")).unwrap();
+
+    // Reopening altond auto-updates BOTH unmodified built-ins while preserving enabled/disabled and data/.
+    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let rel_after = mgr2.summary_of("release-checklist").unwrap();
+    assert_eq!(rel_after.version, builtin::version("release-checklist").unwrap());
+    assert!(rel_after.enabled, "enabled state must be preserved across auto-update");
+    assert!(rel_after.update.is_none());
+    assert_eq!(std::fs::read_to_string(&data_marker).unwrap(), "keep-me");
+
+    let mem_after = mgr2.summary_of("repo-memory").unwrap();
+    assert_eq!(mem_after.version, builtin::version("repo-memory").unwrap());
+    assert!(!mem_after.enabled, "disabled built-in must remain disabled after auto-update");
+    assert!(mem_after.update.is_none());
+    mgr2.shutdown().await;
+
+    // 2. Now simulate a user locally editing `release-checklist` on disk WITHOUT updating state.json.
+    let edited_manifest = std::fs::read_to_string(rel_dir.join(MANIFEST_FILE))
+        .unwrap()
+        .replace("\"Release Checklist\"", "\"My Custom Checklist\"");
+    std::fs::write(rel_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
+
+    let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let rel_mod = mgr3.summary_of("release-checklist").unwrap();
+    assert_eq!(rel_mod.name, "My Custom Checklist", "locally edited built-in must not be clobbered on startup");
+    let upd = rel_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
+    assert!(upd.modified_locally);
+    assert!(upd.can_apply);
+
+    // Explicitly previewing and applying the update resets it back to the bundled version while preserving enabled.
+    let preview = mgr3.preview_update("release-checklist").await.unwrap();
+    let reset = mgr3.apply_update("release-checklist", &preview.staged_hash).await.unwrap();
+    assert_eq!(reset.name, "Release Checklist");
+    assert!(reset.enabled);
+    assert!(reset.update.is_none());
+
+    mgr3.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn third_party_local_folder_update_checks_previews_diffs_and_enforces_hash() {
+    let tmp = std::env::temp_dir().join(format!("alton-plug-localupd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("src-my-tool");
+    std::fs::create_dir_all(src.join("ui")).unwrap();
+    std::fs::write(src.join("ui/panel.html"), "<h1>v1</h1>").unwrap();
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+          "id": "my-tool",
+          "name": "My Tool",
+          "version": "0.1.0",
+          "tier": "declarative",
+          "inject": ["canvas"],
+          "canvases": [{ "id": "panel", "file": "ui/panel.html" }],
+          "config": [{ "key": "env", "label": "Env", "kind": "string", "default_value": "dev" }]
+        }"#,
+    )
+    .unwrap();
+
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&home, bridge, shared).unwrap();
+
+    let installed = mgr.add_from_dir(&src).await.unwrap();
+    assert_eq!(installed.version, "0.1.0");
+    assert_eq!(installed.source.kind, alton_proto::PluginSourceKind::LocalDir);
+    assert!(installed.update.is_none());
+
+    // Persist a config value and disable the plugin to verify update preserves both!
+    let _ = mgr.set_config("my-tool", "env", json!("prod")).await.unwrap();
+    let _ = mgr.set_enabled("my-tool", false).await.unwrap();
+
+    // Bump source folder to v0.2.0 and add a new capability (`sessions.wake`).
+    std::fs::write(src.join("ui/panel.html"), "<h1>v2</h1>").unwrap();
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+          "id": "my-tool",
+          "name": "My Tool",
+          "version": "0.2.0",
+          "tier": "declarative",
+          "inject": ["canvas", "sessions.wake"],
+          "canvases": [{ "id": "panel", "file": "ui/panel.html" }],
+          "config": [{ "key": "env", "label": "Env", "kind": "string", "default_value": "dev" }]
+        }"#,
+    )
+    .unwrap();
+
+    let checked = mgr.check_updates(Some("my-tool")).await.unwrap();
+    let my = checked.iter().find(|p| p.id == "my-tool").unwrap();
+    let upd = my.update.as_ref().expect("update should be detected");
+    assert_eq!(upd.available_version, "0.2.0");
+    assert!(upd.can_apply);
+
+    let preview = mgr.preview_update("my-tool").await.unwrap();
+    assert_eq!(preview.current_version, "0.1.0");
+    assert_eq!(preview.next_version, "0.2.0");
+    assert!(
+        preview.warnings.iter().any(|w| w.contains("sessions.wake")),
+        "expected sessions.wake warning, got {:?}",
+        preview.warnings
+    );
+
+    // Empty or mismatched hash must be rejected (TOCTOU protection) without discarding the staged dir.
+    assert!(mgr.apply_update("my-tool", "").await.is_err());
+    assert!(mgr.apply_update("my-tool", "0000deadbeef").await.is_err());
+
+    // Applying with the original preview hash still succeeds because mismatch did not drop the staged dir!
+    let applied = mgr.apply_update("my-tool", &preview.staged_hash).await.unwrap();
+    assert_eq!(applied.version, "0.2.0");
+    assert!(!applied.enabled, "disabled state must be preserved on update");
+    assert_eq!(applied.config_values["env"], "prod", "plugin config must survive update");
+    assert!(applied.update.is_none());
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn third_party_remote_install_and_update_over_http() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let v1_tgz = updates::make_test_tar_gz(&[(
+        "remote-demo-0.1.0/alton-plugin.json",
+        br#"{"id":"remote-demo","name":"Remote Demo","version":"0.1.0","tier":"declarative"}"#,
+    )]);
+    let v1_sha = sha256_bytes(&v1_tgz);
+
+    let v2_tgz = updates::make_test_tar_gz(&[(
+        "remote-demo-0.2.0/alton-plugin.json",
+        br#"{"id":"remote-demo","name":"Remote Demo","version":"0.2.0","tier":"declarative"}"#,
+    )]);
+    let v2_sha = sha256_bytes(&v2_tgz);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let active_ver = Arc::new(Mutex::new((
+        "0.1.0".to_owned(),
+        format!("http://{addr}/v1.tar.gz"),
+        v1_sha.clone(),
+        "\"etag-1\"".to_owned(),
+    )));
+    let active_clone = active_ver.clone();
+    let v1_bytes = v1_tgz.clone();
+    let v2_bytes = v2_tgz.clone();
+    let server = tokio::spawn(async move {
+        for _ in 0..5 {
+            let Ok((mut sock, _)) = listener.accept().await else { break };
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.starts_with("GET /release.json ") {
+                let (ver, dl, sha, etag) = active_clone.lock().unwrap().clone();
+                let body = json!({
+                    "version": ver,
+                    "notes": format!("Release {ver}"),
+                    "url": "https://example.com/releases",
+                    "archive_url": dl,
+                    "sha256": sha,
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: {etag}\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            } else if req.starts_with("GET /v1.tar.gz ") {
+                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", v1_bytes.len());
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&v1_bytes).await;
+            } else if req.starts_with("GET /v2.tar.gz ") {
+                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", v2_bytes.len());
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&v2_bytes).await;
+            }
+        }
+    });
+
+    let tmp = std::env::temp_dir().join(format!("alton-plug-remoteupd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let shared = Shared::open(&tmp).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&tmp, bridge, shared).unwrap();
+
+    // 1. Direct remote install of v0.1.0.
+    let release_url = format!("http://{addr}/release.json");
+    let installed = mgr
+        .install_from_remote(PluginSource::RemoteUrl { url: release_url.clone() }, FetchPolicy::AllowLoopbackHttp)
+        .await
+        .unwrap();
+    assert_eq!(installed.id, "remote-demo");
+    assert_eq!(installed.version, "0.1.0");
+    assert_eq!(installed.source.kind, alton_proto::PluginSourceKind::RemoteUrl);
+
+    // 2. Publish v0.2.0 on the server, check updates, preview, and apply.
+    *active_ver.lock().unwrap() =
+        ("0.2.0".to_owned(), format!("http://{addr}/v2.tar.gz"), v2_sha.clone(), "\"etag-2\"".to_owned());
+    let checked = mgr.check_updates_with_policy(Some("remote-demo"), FetchPolicy::AllowLoopbackHttp).await.unwrap();
+    let p = checked.iter().find(|p| p.id == "remote-demo").unwrap();
+    let upd = p.update.as_ref().expect("remote v0.2.0 update should be detected");
+    assert_eq!(upd.available_version, "0.2.0");
+    assert_eq!(upd.notes, "Release 0.2.0");
+    assert!(upd.can_apply);
+
+    let preview = mgr.preview_update_with_policy("remote-demo", FetchPolicy::AllowLoopbackHttp).await.unwrap();
+    assert_eq!(preview.next_version, "0.2.0");
+    let applied = mgr.apply_update("remote-demo", &preview.staged_hash).await.unwrap();
+    assert_eq!(applied.version, "0.2.0");
+    assert!(applied.update.is_none());
+
+    mgr.shutdown().await;
+    server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -19,6 +19,7 @@ mod subprocess;
 #[cfg(test)]
 mod tests;
 mod triggers;
+mod updates;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -32,8 +33,8 @@ use std::{
 
 use alton_proto::{
     AgentQuota, BuiltInPlugin, CanvasFocus, CanvasScope, Opener, PluginProposal, PluginScheduleSummary,
-    PluginSecretStatus, PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec, SessionId, valid_plugin_id,
-    valid_source_item_id,
+    PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec,
+    PluginUpdateStatus, SessionId, valid_plugin_id, valid_source_item_id,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -47,6 +48,7 @@ pub(crate) use self::{
     },
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
     subprocess::{CanvasMutation, CanvasUpsert, HostBridge},
+    updates::{InstallTarget, parse_install_target},
 };
 use self::{
     extensions::{
@@ -57,7 +59,10 @@ use self::{
         CLASSIFY_INTERCEPT_TIMEOUT, COMPACT_INTERCEPT_TIMEOUT, CompactInterceptPatch, SPAWN_INTERCEPT_TIMEOUT,
         TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
     },
-    manifest::{MANIFEST_FILE, PluginManifest, PluginsState, ResolvedSeedCanvas, read_plugin_asset},
+    manifest::{
+        CachedUpdateCheck, MANIFEST_FILE, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas,
+        read_plugin_asset,
+    },
     mcp_bridge::McpBridgeProcess,
     outbox::Outbox,
     scope::{BreakerToken, EffectScope, PluginStorage},
@@ -68,6 +73,7 @@ use self::{
         sanitize_plugin_link,
     },
     triggers::{Schedules, StoredSchedule, now_unix_ms},
+    updates::{copy_plugin_source_to_staging, hash_plugin_dir},
 };
 
 const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -172,7 +178,12 @@ impl PluginSlot {
         }
     }
 
-    fn summary(&self, schedules: Vec<PluginScheduleSummary>) -> PluginSummary {
+    fn summary(
+        &self,
+        schedules: Vec<PluginScheduleSummary>,
+        source: PluginSourceInfo,
+        update: Option<PluginUpdateStatus>,
+    ) -> PluginSummary {
         let (running, sandboxed) = self.backend.try_lock().map_or((false, false), |g| g.status());
         let mut scope = self.scope.lock().unwrap_or_else(|p| p.into_inner());
         let secrets = self
@@ -193,6 +204,8 @@ impl PluginSlot {
             description: self.manifest.description.clone(),
             tier: self.manifest.tier,
             built_in: builtin::is_built_in(&self.manifest.id),
+            source,
+            update,
             enabled: self.enabled,
             running,
             sandboxed,
@@ -450,6 +463,18 @@ impl PluginSlot {
     }
 }
 
+struct StagedUpdate {
+    dir: PathBuf,
+    staged_hash: String,
+    source: PluginSource,
+}
+
+impl Drop for StagedUpdate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 pub(crate) struct PluginManager {
     alton_home: PathBuf,
     plugins_root: PathBuf,
@@ -464,6 +489,8 @@ pub(crate) struct PluginManager {
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     lifecycle_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     session_origins: Mutex<HashMap<SessionId, Option<String>>>,
+    staged_updates: Mutex<HashMap<String, StagedUpdate>>,
+    update_stop: Arc<AtomicBool>,
 }
 
 impl PluginManager {
@@ -486,8 +513,11 @@ impl PluginManager {
             slots: RwLock::new(BTreeMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
             session_origins: Mutex::new(HashMap::new()),
+            staged_updates: Mutex::new(HashMap::new()),
+            update_stop: Arc::new(AtomicBool::new(false)),
         });
         mgr.seed_built_ins();
+        mgr.sync_built_ins();
         mgr.discover_installed();
         Ok(mgr)
     }
@@ -545,49 +575,7 @@ impl PluginManager {
         }
         self.outbox.nudge();
         self.triggers.nudge();
-    }
-
-    /// Seeds each essential bundled built-in plugin once (disabled by default) if it has never been
-    /// seeded on this host before. Deleted built-in plugins stay recorded in `state.json` so they do
-    /// not reappear on restart, and optional or removed built-ins can be installed anytime via
-    /// `install_built_in`.
-    fn seed_built_ins(&self) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let mut changed = false;
-        for id in builtin::seeded_ids() {
-            if st.was_seeded(id) {
-                continue;
-            }
-            let dst = self.plugins_root.join(id);
-            if dst.exists() {
-                st.mark_seeded(id);
-                changed = true;
-                continue;
-            }
-            if let Err(why) = std::fs::create_dir_all(&self.plugins_root) {
-                crate::host_log!("could not create plugins dir for seeding: {why}");
-                break;
-            }
-            let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-            let staging = self.plugins_root.join(format!(".seed-{id}-{}-{seq}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&staging);
-            match builtin::stage(id, &staging).and_then(|()| {
-                std::fs::rename(&staging, &dst).with_context(|| format!("could not seed plugin into {}", dst.display()))
-            }) {
-                Ok(()) => {
-                    st.set_enabled(id, false);
-                    st.mark_seeded(id);
-                    changed = true;
-                }
-                Err(why) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    crate::host_log!("skipping built-in seed `{id}`: {why:#}");
-                }
-            }
-        }
-        if changed && let Err(why) = st.save(&self.plugins_root) {
-            crate::host_log!("could not save plugin seed state: {why:#}");
-        }
+        self.spawn_update_checker();
     }
 
     fn discover_installed(&self) {
@@ -704,7 +692,15 @@ impl PluginManager {
 
     fn slot_summary(&self, slot: &PluginSlot) -> PluginSummary {
         let schedules = if slot.enabled { self.schedule_summaries_for(&slot.manifest.id) } else { Vec::new() };
-        slot.summary(schedules)
+        let source = self.resolved_source(slot).to_info();
+        let update = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record(&slot.manifest.id)
+            .and_then(|r| r.update.as_ref())
+            .map(CachedUpdateCheck::to_status);
+        slot.summary(schedules, source, update)
     }
 
     fn get_slot(&self, id: &str) -> Result<Arc<PluginSlot>> {
@@ -784,6 +780,16 @@ impl PluginManager {
     }
 
     pub(crate) async fn add_from_dir(&self, source: &Path) -> Result<PluginSummary> {
+        let recorded_path = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        self.install_from_dir_with_source(source, PluginSource::LocalDir { path: recorded_path }, false).await
+    }
+
+    async fn install_from_dir_with_source(
+        &self,
+        source: &Path,
+        install_source: PluginSource,
+        preserve_enabled: bool,
+    ) -> Result<PluginSummary> {
         let prelim = PluginManifest::load(source)?;
         let plugin_id = prelim.id.clone();
         let lock = self.lifecycle_lock(&plugin_id);
@@ -797,15 +803,28 @@ impl PluginManager {
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_dir_all(&backup);
 
+        let target_enabled = if preserve_enabled {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&plugin_id)
+        } else {
+            true
+        };
+
         // Copy and validate inside staging BEFORE touching any existing installation.
         if let Err(why) = copy_plugin_source_to_staging(source, &staging) {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
-        if let Err(why) = self.prepare_slot(&staging, true) {
+        if let Err(why) = self.prepare_slot(&staging, target_enabled) {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
+        let installed_hash = match hash_plugin_dir(&staging) {
+            Ok(h) => h,
+            Err(why) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(why);
+            }
+        };
 
         let dst = self.plugins_root.join(&plugin_id);
         let had_existing = dst.exists();
@@ -820,7 +839,7 @@ impl PluginManager {
             return Err(why).with_context(|| format!("could not move plugin into {}", dst.display()));
         }
 
-        let prepared = match self.prepare_slot(&dst, true) {
+        let prepared = match self.prepare_slot(&dst, target_enabled) {
             Ok(ok) => ok,
             Err(why) => {
                 let _ = std::fs::remove_dir_all(&dst);
@@ -834,19 +853,20 @@ impl PluginManager {
 
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.set_enabled(&plugin_id, true);
-            if builtin::is_built_in(&plugin_id) {
-                st.mark_seeded(&plugin_id);
+            if install_source == PluginSource::BuiltIn {
+                st.undismiss_builtin(&plugin_id);
             }
+            st.upsert_install(&plugin_id, target_enabled, install_source, installed_hash);
             st.save(&self.plugins_root)?;
         }
+        self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).remove(&plugin_id);
 
         let (slot, seeds) = prepared;
         let prev = self.commit_slot_swap(slot.clone(), seeds, false);
         if let Some(old) = prev {
             old.stop_process().await;
         }
-        if let Err(why) = slot.ensure_warm(&self.alton_home, &self.bridge, &self.triggers).await {
+        if target_enabled && let Err(why) = slot.ensure_warm(&self.alton_home, &self.bridge, &self.triggers).await {
             slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
         }
         self.outbox.nudge();
@@ -869,7 +889,7 @@ impl PluginManager {
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
         std::fs::write(staging.join(MANIFEST_FILE), manifest_text)?;
-        let res = self.add_from_dir(&staging).await;
+        let res = self.install_from_dir_with_source(&staging, PluginSource::Mcp, false).await;
         let _ = std::fs::remove_dir_all(&staging);
         res
     }
@@ -887,7 +907,7 @@ impl PluginManager {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
-        let res = self.add_from_dir(&staging).await;
+        let res = self.install_from_dir_with_source(&staging, PluginSource::BuiltIn, false).await;
         let _ = std::fs::remove_dir_all(&staging);
         res
     }
@@ -902,7 +922,8 @@ impl PluginManager {
     }
 
     pub(crate) async fn apply_staged_proposal(&self, staged: StagedPluginProposal) -> Result<PluginSummary> {
-        self.add_from_dir(&staged.dir).await
+        let source = staged.manifest.update.as_ref().and_then(|u| u.to_source()).unwrap_or(PluginSource::Custom);
+        self.install_from_dir_with_source(&staged.dir, source, false).await
     }
 
     pub(crate) async fn remove(&self, id: &str) -> Result<bool> {
@@ -913,6 +934,7 @@ impl PluginManager {
         let lock = self.lifecycle_lock(id);
         let _guard = lock.lock().await;
 
+        self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         let removed_slot = self.slots.write().unwrap_or_else(|p| p.into_inner()).remove(id);
         let Some(slot) = removed_slot else {
             return Ok(false);
@@ -930,7 +952,7 @@ impl PluginManager {
             let _ = std::fs::remove_dir_all(&data_dir);
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.forget(id);
+        st.forget(id, builtin::is_built_in(id));
         let _ = st.save(&self.plugins_root);
         Ok(true)
     }
@@ -1882,8 +1904,10 @@ impl PluginManager {
 
     /// Gracefully stops background loops and terminates every plugin subprocess group.
     pub(crate) async fn shutdown(&self) {
+        self.update_stop.store(true, Ordering::SeqCst);
         self.outbox.stop();
         self.triggers.stop();
+        self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).clear();
         let slots: Vec<Arc<PluginSlot>> =
             self.slots.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
         for slot in slots {
@@ -1894,6 +1918,7 @@ impl PluginManager {
 
 impl Drop for PluginManager {
     fn drop(&mut self) {
+        self.update_stop.store(true, Ordering::SeqCst);
         self.outbox.stop();
         self.triggers.stop();
         if let Ok(slots) = self.slots.read() {
@@ -1909,27 +1934,4 @@ impl Drop for PluginManager {
             }
         }
     }
-}
-
-fn copy_plugin_source_to_staging(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst).with_context(|| format!("could not create {}", dst.display()))?;
-    for entry in std::fs::read_dir(src).with_context(|| format!("could not read {}", src.display()))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".git" || name == "target" {
-            continue;
-        }
-        let ftype = entry.file_type()?;
-        if ftype.is_symlink() {
-            bail!("Plugin directory cannot contain symlinks (`{}`).", entry.path().display());
-        }
-        let next_src = entry.path();
-        let next_dst = dst.join(&name);
-        if ftype.is_dir() {
-            copy_plugin_source_to_staging(&next_src, &next_dst)?;
-        } else if ftype.is_file() {
-            std::fs::copy(&next_src, &next_dst).with_context(|| format!("could not copy {}", next_src.display()))?;
-        }
-    }
-    Ok(())
 }

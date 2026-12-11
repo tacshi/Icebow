@@ -61,8 +61,8 @@ pub(crate) use session::{
 pub(crate) use settings::{
     Allowance, FolderBrowser, HostStatus, Kept, Listing, MaskedFieldCopy, Part, Pick, PickStyle, Projects,
     SegmentedStyle, Way, allowances, binding_chips, group_of, grouped_page, habits, kept_field, kept_words,
-    key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay, row_button, rule, scope_pick,
-    segmented, setting, settings_frame, settings_list, spaced, status_note, swatches, toggle, ways, workings,
+    key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay, row_button, rule, scope_pick, segmented,
+    setting, settings_frame, settings_list, spaced, status_note, swatches, toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
@@ -73,7 +73,9 @@ pub(crate) use tokens::{
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::open::open_in;
-pub(crate) use widgets::plugins::{plugin_install_bar, plugin_scorecard_strip, plugin_secret_field};
+pub(crate) use widgets::plugins::{
+    plugin_install_bar, plugin_scorecard_strip, plugin_secret_field, plugin_source_card, plugin_update_box,
+};
 pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
     quota_subtitle,

@@ -874,12 +874,96 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
             Ok(format!("Installed built-in plugin `{}` ({}) v{}.", p.id, p.name, p.version))
         }
-        [sub, folder] if sub == "add" => {
-            let abs = std::path::absolute(folder).map_err(|e| format!("{folder}: {e}"))?;
-            let ans = alton_client::ask_once(&home, Call::AddPlugin { path: abs.to_string_lossy().into_owned() })?;
+        [sub, target] if sub == "add" => {
+            let trimmed = target.trim();
+            let spec = if trimmed.starts_with("github:")
+                || trimmed.starts_with("https://")
+                || trimmed.starts_with("http://")
+            {
+                trimmed.to_owned()
+            } else {
+                std::path::absolute(trimmed)
+                    .map_err(|e| format!("{trimmed}: {e}"))?
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let ans = alton_client::ask_once(&home, Call::AddPlugin { path: spec })?;
             let p: alton_proto::PluginSummary =
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
             Ok(format!("Installed plugin `{}` ({}) v{}.", p.id, p.name, p.version))
+        }
+        [sub, rest @ ..] if sub == "check-updates" => {
+            let mut json_out = false;
+            let mut target_plugin: Option<String> = None;
+            for arg in rest {
+                if arg == "--json" {
+                    json_out = true;
+                } else if target_plugin.is_none() && !arg.starts_with('-') {
+                    target_plugin = Some(arg.clone());
+                } else {
+                    return Err("usage: altond plugin check-updates [<id>] [--json]".into());
+                }
+            }
+            let ans = alton_client::ask_once(&home, Call::CheckPluginUpdates { plugin: target_plugin })?;
+            if json_out {
+                return serde_json::to_string_pretty(&ans["plugins"]).map_err(|e| e.to_string());
+            }
+            let list: Vec<alton_proto::PluginSummary> =
+                serde_json::from_value(ans["plugins"].clone()).unwrap_or_default();
+            let updates: Vec<String> = list
+                .iter()
+                .filter_map(|p| {
+                    let u = p.update.as_ref()?;
+                    let kind = if u.modified_locally {
+                        format!("modified locally -> bundled v{}", u.available_version)
+                    } else {
+                        format!("v{} -> v{}", p.version, u.available_version)
+                    };
+                    Some(format!("{:<22} {}", p.id, kind))
+                })
+                .collect();
+            if updates.is_empty() {
+                Ok("All plugins are up to date.".into())
+            } else {
+                Ok(updates.join("\n"))
+            }
+        }
+        [sub, rest @ ..] if sub == "update" => {
+            let mut yes = false;
+            let mut target_id: Option<String> = None;
+            for arg in rest {
+                if arg == "--yes" || arg == "-y" {
+                    yes = true;
+                } else if target_id.is_none() && !arg.starts_with('-') {
+                    target_id = Some(arg.clone());
+                } else {
+                    return Err("usage: altond plugin update <id> [--yes]".into());
+                }
+            }
+            let Some(id) = target_id else {
+                return Err("usage: altond plugin update <id> [--yes]".into());
+            };
+            let prev_ans = alton_client::ask_once(&home, Call::PreviewPluginUpdate { plugin: id.clone() })?;
+            let preview: alton_proto::PluginUpdatePreview =
+                serde_json::from_value(prev_ans["preview"].clone()).map_err(|e| e.to_string())?;
+            if !preview.warnings.is_empty() && !yes {
+                let mut msg = vec![format!(
+                    "Update `{}` ({}) v{} -> v{} has permission notices:",
+                    preview.plugin, preview.name, preview.current_version, preview.next_version
+                )];
+                for w in &preview.warnings {
+                    msg.push(format!("  - {w}"));
+                }
+                msg.push(format!("Re-run `altond plugin update {id} --yes` to apply."));
+                return Err(msg.join("\n"));
+            }
+            let ans = alton_client::ask_once(
+                &home,
+                Call::ApplyPluginUpdate { plugin: id.clone(), expected_hash: preview.staged_hash },
+            )?;
+            let p: alton_proto::PluginSummary =
+                serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
+            Ok(format!("Updated plugin `{}` ({}) v{} -> v{}.", p.id, p.name, preview.current_version, p.version))
         }
         [sub, rest @ ..] if sub == "add-mcp" => {
             let parsed = parse_add_mcp(rest)?;
@@ -919,7 +1003,7 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             }
         }
         _ => Err(
-            "usage: altond plugin <ls [--json] | builtins [--json] | add-builtin <id> | add <folder> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...> | reload <id> | enable <id> | disable <id> | rm <id>>"
+            "usage: altond plugin <ls [--json] | builtins [--json] | add-builtin <id> | add <folder|github:owner/repo[:subdir]|https://.../release.json> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...> | check-updates [<id>] [--json] | update <id> [--yes] | reload <id> | enable <id> | disable <id> | rm <id>>"
                 .into(),
         ),
     }

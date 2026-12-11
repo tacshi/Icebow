@@ -64,6 +64,9 @@ impl Host {
                     }
                 });
             }
+            Update::PluginUpdatePreview(preview) => {
+                self.plugin_update_preview.set(Some(*preview));
+            }
             Update::PluginSourceItems { prefix, query, items } => {
                 self.source_items.set(Some((prefix, query, items)));
             }
