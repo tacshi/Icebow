@@ -498,7 +498,7 @@ impl PluginManager {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
         let secrets = Arc::new(SecretVault::open(&plugins_root)?);
-        let state = PluginsState::load(&plugins_root);
+        let state = PluginsState::load(&plugins_root, builtin::is_built_in);
         let mgr = Arc::new(Self {
             alton_home: home.to_path_buf(),
             plugins_root,

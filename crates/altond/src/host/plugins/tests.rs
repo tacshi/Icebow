@@ -877,7 +877,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
     std::fs::write(mem_dir.join(MANIFEST_FILE), &old_mem_manifest).unwrap();
     let old_mem_hash = hash_plugin_dir(&mem_dir).unwrap();
 
-    let mut st = PluginsState::load(&tmp.join("plugins"));
+    let mut st = PluginsState::load(&tmp.join("plugins"), builtin::is_built_in);
     st.upsert_install("release-checklist", true, PluginSource::BuiltIn, old_rel_hash);
     st.upsert_install("repo-memory", false, PluginSource::BuiltIn, old_mem_hash);
     st.save(&tmp.join("plugins")).unwrap();
@@ -1098,5 +1098,82 @@ async fn third_party_remote_install_and_update_over_http() {
 
     mgr.shutdown().await;
     server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_os_junk() {
+    let tmp = std::env::temp_dir().join(format!("alton-plug-legacy-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let plugins_dir = tmp.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+
+    // Stage three built-ins (leaving `preview-tunnel` absent to simulate a user-deleted seeded built-in)
+    // plus one custom declarative plugin, and drop OS metadata junk into `repo-memory`.
+    builtin::stage("release-checklist", &plugins_dir.join("release-checklist")).unwrap();
+    builtin::stage("repo-memory", &plugins_dir.join("repo-memory")).unwrap();
+    builtin::stage("linear", &plugins_dir.join("linear")).unwrap();
+    std::fs::write(plugins_dir.join("repo-memory/.DS_Store"), b"finder-junk").unwrap();
+    std::fs::write(plugins_dir.join("repo-memory/Thumbs.db"), b"explorer-junk").unwrap();
+
+    let custom_dir = plugins_dir.join("my-custom");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    std::fs::write(
+        custom_dir.join(MANIFEST_FILE),
+        r#"{"id":"my-custom","name":"My Custom","version":"0.1.0","tier":"declarative"}"#,
+    )
+    .unwrap();
+
+    // Write a pre-#295 legacy state.json where `repo-memory`, `linear`, and `my-custom` were disabled,
+    // `release-checklist` was enabled, and `preview-tunnel` had already been seeded and later deleted.
+    std::fs::write(
+        plugins_dir.join("state.json"),
+        r#"{
+  "disabled": ["linear", "my-custom", "repo-memory"],
+  "seeded_builtins": ["linear", "preview-tunnel", "release-checklist", "repo-memory"]
+}"#,
+    )
+    .unwrap();
+
+    let shared = Shared::open(&tmp).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+
+    let rel = mgr.summary_of("release-checklist").expect("release-checklist should be installed");
+    assert!(rel.enabled, "previously enabled built-in must stay enabled");
+    assert_eq!(rel.source.kind, alton_proto::PluginSourceKind::BuiltIn);
+    assert!(rel.update.is_none());
+
+    let mem = mgr.summary_of("repo-memory").expect("repo-memory should be installed");
+    assert!(!mem.enabled, "previously disabled built-in must stay disabled after legacy state migration");
+    assert_eq!(mem.source.kind, alton_proto::PluginSourceKind::BuiltIn);
+    assert!(mem.update.is_none(), ".DS_Store and Thumbs.db must not flag built-in as locally modified");
+
+    let lin = mgr.summary_of("linear").expect("linear should be installed");
+    assert!(!lin.enabled, "previously disabled optional built-in must stay disabled");
+    assert_eq!(lin.source.kind, alton_proto::PluginSourceKind::BuiltIn);
+
+    let custom = mgr.summary_of("my-custom").expect("my-custom should be installed");
+    assert!(!custom.enabled, "previously disabled custom plugin must stay disabled");
+    assert_eq!(custom.source.kind, alton_proto::PluginSourceKind::Custom);
+
+    assert!(
+        mgr.summary_of("preview-tunnel").is_none() && !plugins_dir.join("preview-tunnel").exists(),
+        "previously deleted seeded built-in must stay dismissed instead of being re-seeded"
+    );
+
+    // Persisted state.json should now use the new schema and survive another restart identically.
+    let saved_raw = std::fs::read_to_string(plugins_dir.join("state.json")).unwrap();
+    assert!(!saved_raw.contains("\"disabled\""), "legacy disabled field should not be written back");
+    assert!(!saved_raw.contains("\"seeded_builtins\""), "legacy seeded_builtins field should not be written back");
+    mgr.shutdown().await;
+
+    let mgr2 = PluginManager::open(&tmp, bridge, shared).unwrap();
+    assert!(mgr2.summary_of("release-checklist").unwrap().enabled);
+    assert!(!mgr2.summary_of("repo-memory").unwrap().enabled);
+    assert!(!mgr2.summary_of("linear").unwrap().enabled);
+    assert!(!mgr2.summary_of("my-custom").unwrap().enabled);
+    assert!(mgr2.summary_of("preview-tunnel").is_none());
+    mgr2.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

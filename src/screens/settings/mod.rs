@@ -177,8 +177,11 @@ fn host_sidebar_detail(
     link: &alton_client::Link,
     start_failed: bool,
 ) -> (bool, String) {
-    if let Some(settings) = settings {
-        return (true, format!("Running \u{00b7} {}", settings.build));
+    if matches!(link, alton_client::Link::Connected) {
+        return match settings {
+            Some(settings) => (true, format!("Running \u{00b7} {}", settings.build)),
+            None => (true, "Running".to_owned()),
+        };
     }
     match (elsewhere, link) {
         (false, alton_client::Link::NoHost) if !start_failed => (false, "Starting\u{2026}".to_owned()),
