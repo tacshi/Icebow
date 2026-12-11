@@ -580,6 +580,7 @@ async fn allowed(
 }
 
 async fn run(host: Arc<Host>, entry: Arc<Entry>, mut aim: Aim, text: String, from: Asker) {
+    let _tracking = host.track_errand(&entry.session);
     let failed = |why: anyhow::Error| {
         let why = format!("{why:#}");
         host.step(&entry.session, &brief(&why));

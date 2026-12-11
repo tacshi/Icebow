@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use alton_proto::{
     HostId, SessionId, SessionState,
@@ -235,6 +238,51 @@ fn push_here(desk: Desk) {
     });
 }
 
+type SessionKey = (PathBuf, SessionId);
+
+fn parent_key(listed: &Listed, hosts: &[Host]) -> Option<SessionKey> {
+    if let Some(role) = &listed.session.role {
+        return Some((listed.host.place().home().clone(), role.parent.clone()));
+    }
+    let asker = listed.session.from.as_ref()?;
+    let on = asker.on.trim();
+    if on.is_empty() {
+        return Some((listed.host.place().home().clone(), asker.session.clone()));
+    }
+    let host = hosts.iter().find(|host| host.answers_to(on))?;
+    Some((host.place().home().clone(), asker.session.clone()))
+}
+
+fn sessions_with_running_children(
+    sessions: &[Listed],
+    hosts: &[Host],
+) -> (HashMap<SessionKey, SessionKey>, HashSet<SessionKey>) {
+    let mut parents = HashMap::new();
+    for listed in sessions {
+        if let Some(parent) = parent_key(listed, hosts) {
+            parents.insert(listed.key(), parent);
+        }
+    }
+    let mut busy_parents = HashSet::new();
+    for listed in sessions {
+        let active = !listed.session.archived
+            && (matches!(listed.session.state, SessionState::Running | SessionState::Waiting)
+                || notice::has_background_jobs(&listed.session));
+        if !active {
+            continue;
+        }
+        let mut cursor = listed.key();
+        for _ in 0..32 {
+            let Some(parent) = parents.get(&cursor).cloned() else { break };
+            if !busy_parents.insert(parent.clone()) {
+                break;
+            }
+            cursor = parent;
+        }
+    }
+    (parents, busy_parents)
+}
+
 pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
     #[cfg(target_os = "ios")]
     push_here(desk);
@@ -247,11 +295,18 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         let sessions = desk.sessions();
         let away = lifecycle() != Lifecycle::Active;
         let notifying = untracked(|| prefs.notifications());
+        let (parents, busy_parents) = untracked(|| {
+            let hosts = desk.hosts();
+            sessions_with_running_children(&sessions, &hosts)
+        });
         let heard: Vec<(News, Notice, &Listed)> = seen.with(|seen| {
             sessions
                 .iter()
                 .filter_map(|listed| {
-                    let (news, notice) = seen.heard(listed.key(), &listed.session)?;
+                    let key = listed.key();
+                    let parent = parents.get(&key).cloned();
+                    let (news, notice) =
+                        seen.heard_with(key.clone(), &listed.session, parent, busy_parents.contains(&key))?;
                     Some((news, notice, listed))
                 })
                 .collect()
@@ -262,9 +317,11 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
         } else {
             held_done.with(|held| {
                 held.retain(|key, _| {
-                    sessions.iter().find(|listed| listed.key() == *key).is_some_and(|listed| {
-                        !desk.is_muted(&listed.host, &listed.session.id) && !notice::cancel_held_done(&listed.session)
-                    })
+                    !busy_parents.contains(key)
+                        && sessions.iter().find(|listed| listed.key() == *key).is_some_and(|listed| {
+                            !desk.is_muted(&listed.host, &listed.session.id)
+                                && !notice::cancel_held_done(&listed.session)
+                        })
                 });
             });
         }
