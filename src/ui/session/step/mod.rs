@@ -9,8 +9,8 @@ use alton_proto::{StepDetail, StepFile, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use self::icon::STEP_ICON_SLOT;
-pub(super) use self::icon::{StepGlyphKind, classify_step, step_glyph};
+use self::icon::{STEP_ICON_SLOT, is_blocked_guardian};
+pub(super) use self::icon::{StepGlyphKind, classify_step, compacting_glyph, step_glyph};
 use crate::{
     timeline::{Going, StepKey},
     ui::{
@@ -542,7 +542,15 @@ pub(super) fn step_row(
     });
     let has_file = move || file_parts.with(Option::is_some);
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
-    let status = move || detail().map_or(StepStatus::Done, |d| d.status);
+    let status = move || {
+        let text = words();
+        match detail().map(|d| d.status) {
+            Some(status) if status != StepStatus::Done => status,
+            _ if is_blocked_guardian(&text) => StepStatus::Failed,
+            Some(status) => status,
+            None => StepStatus::Done,
+        }
+    };
     let kind = move || {
         let text = words();
         let det = detail();
@@ -1082,7 +1090,18 @@ mod tests {
         let r_edit = running("r5", StepKind::Edit);
         let r_web = running("r6", StepKind::Web);
         let r_tool = running("r7", StepKind::Tool);
+        let r_sub = running("r8", StepKind::Subagent);
+        let r_plan = running("r9", StepKind::Plan);
+        let r_guard = running("r10", StepKind::Guardian);
+        let r_other = running("r11", StepKind::Other);
         let d_tool = done("d1", StepKind::Tool);
+        let d_guard = done("d2", StepKind::Guardian);
+        let b_guard = stored(StepDetail {
+            id: "f2".into(),
+            status: StepStatus::Failed,
+            kind: Some(StepKind::Guardian),
+            ..StepDetail::default()
+        });
         let content = move || {
             view()
                 .w(px(360.0))
@@ -1152,6 +1171,105 @@ mod tests {
                     |_| {},
                 ))
                 .child(step_row(
+                    || SharedString::from("Starting a subagent\u{2026}"),
+                    move || Some(r_sub.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Writing a plan\u{2026}"),
+                    move || Some(r_plan.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Guardian reviewing\u{2026}"),
+                    move || Some(r_guard.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Guardian allowed: cargo test"),
+                    move || Some(d_guard.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Guardian blocked: destructive command"),
+                    move || Some(b_guard.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Compacting context\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Syncing repository to StudioMac\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Claiming it\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Updating PR watch\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Updating canvas\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Working\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
                     || SharedString::from("Used Docs from NSH (done)"),
                     move || Some(d_tool.get()),
                     SharedString::default,
@@ -1190,13 +1308,16 @@ mod tests {
 
         let mut config = EngineConfig::new(Root::of::<StepKindsBench>());
         config.environment.os = Os::Windows;
-        config.viewport = nsh_core::Size::new(Points(420.0), Points(640.0));
+        config.viewport = nsh_core::Size::new(Points(420.0), Points(780.0));
         let mut app = Headless::start(config).map_err(|e| e.to_string())?;
         app.wait_for("text:Thinking\u{2026}")?;
+        app.wait_for("text:Guardian allowed: cargo test")?;
+        app.wait_for("text:Guardian blocked: destructive command")?;
+        app.wait_for("text:Working\u{2026}")?;
         app.wait_for("text:Used Docs from NSH (done)")?;
         app.wait_for("text:exit 2")?;
         app.wait_for("text:/You answered/")?;
-        assert_eq!(app.screen().count("id:step-status-dot")?, 10);
+        assert_eq!(app.screen().count("id:step-status-dot")?, 21);
         Ok(())
     }
 }

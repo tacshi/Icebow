@@ -305,6 +305,107 @@ pub fn step_gentle_breath(duration_ms: f32) -> MotionSpec {
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.66, 1.0]).values(MotionChannel::Scale, [0.95, 1.04])
 }
 
+/// Calm protective breath for the outer outline of a reviewing Guardian shield (S1).
+pub fn step_shield_shell() -> MotionSpec {
+    let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0]).values(MotionChannel::Scale, [0.98, 1.02])
+}
+
+/// Vertical scan bar sweeping top-to-bottom inside a reviewing Guardian shield (S1).
+pub fn step_shield_scan() -> MotionSpec {
+    let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateY, [-3.6, -1.2, 1.2, 3.6])
+        .values(MotionChannel::Opacity, [0.0, 0.95, 0.95, 0.0])
+}
+
+/// Staggered wave pulse for one dot of the three-dot Working cadence (W3).
+pub fn step_working_dot(delay_ms: f32) -> MotionSpec {
+    let timing = KeyframeTiming::new(1250.0).easing(STEP_SMOOTH).delay(delay_ms).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateY, [0.0, -1.6, 0.0, 0.0])
+        .values(MotionChannel::Scale, [0.82, 1.12, 0.82, 0.82])
+        .values(MotionChannel::Opacity, [0.32, 1.0, 0.32, 0.32])
+}
+
+/// Opposing inward compression glide for one arrow of a running Compaction glyph (A1).
+pub fn step_compact_arrow(dx: f32, dy: f32) -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateX, [dx, -dx * 0.65])
+        .values(MotionChannel::TranslateY, [dy, -dy * 0.65])
+        .values(MotionChannel::Opacity, [0.72, 1.0])
+}
+
+/// Live screen center dot pulse for a connecting/syncing Remote Host glyph (A2).
+pub fn step_remote_dot() -> MotionSpec {
+    let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Scale, [0.74, 1.14]).values(MotionChannel::Opacity, [0.38, 1.0])
+}
+
+/// Expanding screen ping halo for a connecting/syncing Remote Host glyph (A2).
+pub fn step_remote_halo() -> MotionSpec {
+    let timing = KeyframeTiming::new(1400.0).easing(OUT).infinite();
+    MotionSpec::new(timing).values(MotionChannel::Scale, [0.6, 1.8]).values(MotionChannel::Opacity, [0.45, 0.0])
+}
+
+/// Gentle shackle lift-and-seat motion for a claiming/waiting Lock glyph (A3).
+pub fn step_lock_shackle() -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateY, [0.0, -1.5, -1.5, 0.0])
+        .values(MotionChannel::Opacity, [0.85, 1.0, 1.0, 0.85])
+}
+
+/// Quiet opacity breath for the padlock body of a claiming/waiting Lock glyph (A3).
+pub fn step_lock_body() -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0])
+}
+
+/// Incoming branch node pulse for a running GitHub/PR glyph (A4).
+pub fn step_github_node() -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.42, 1.0])
+}
+
+/// Expanding ripple ring on the incoming branch node of a running GitHub/PR glyph (A4).
+pub fn step_github_ring() -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(OUT).infinite();
+    MotionSpec::new(timing).values(MotionChannel::Scale, [0.7, 1.75]).values(MotionChannel::Opacity, [0.45, 0.0])
+}
+
+/// Subtle viewport content bar pulse inside a running Stage Canvas glyph (A8).
+pub fn step_canvas_inner() -> MotionSpec {
+    let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.35, 1.0]).values(MotionChannel::Scale, [0.88, 1.04])
+}
+
+/// Alternating child-node opacity signal for a running Subagent/Swarm fork glyph (A5).
+pub fn step_subagent_node(inverted: bool) -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let opacities = if inverted { [1.0, 0.28] } else { [0.28, 1.0] };
+    MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
+}
+
+/// Alternating subtle halo behind each child node of a running Subagent/Swarm fork glyph (A5).
+pub fn step_subagent_halo(inverted: bool) -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let (scales, opacities) = if inverted { ([1.16, 0.72], [0.34, 0.08]) } else { ([0.72, 1.16], [0.08, 0.34]) };
+    MotionSpec::new(timing).values(MotionChannel::Scale, scales).values(MotionChannel::Opacity, opacities)
+}
+
+/// Sequential checklist row cascade for a running Plan clipboard glyph (A6).
+pub fn step_plan_row(second: bool) -> MotionSpec {
+    let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite();
+    let (opacities, shifts) = if second {
+        ([0.30, 0.30, 1.0, 0.30], [-0.45, -0.45, 0.45, -0.45])
+    } else {
+        ([0.30, 1.0, 0.35, 0.30], [-0.45, 0.45, -0.45, -0.45])
+    };
+    MotionSpec::new(timing).values(MotionChannel::Opacity, opacities).values(MotionChannel::TranslateX, shifts)
+}
+
 /// A breath of light with no change of size: a bar's while how far it has come is not known.
 pub fn glows() -> MotionSpec {
     let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
@@ -607,6 +708,30 @@ mod tests {
         let cursor = step_command_cursor();
         let opacities = track_values(&cursor, MotionChannel::Opacity);
         assert_eq!(opacities.first(), opacities.last(), "cursor blink wraps seamlessly");
+
+        // Verify new timeline icon motions wrap cleanly and stay bounded inside the 16px slot.
+        let dot = step_working_dot(180.0);
+        for (ch, frames) in &dot.tracks {
+            assert_eq!(frames.first().unwrap().value, frames.last().unwrap().value, "working dot {ch:?} wraps cleanly");
+        }
+        assert!(track_values(&dot, MotionChannel::TranslateY).into_iter().all(|v| v.abs() <= 2.0));
+
+        let scan = step_shield_scan();
+        let scan_op = track_values(&scan, MotionChannel::Opacity);
+        assert_eq!(scan_op.first(), scan_op.last(), "shield scan opacity fades cleanly at loop ends");
+        assert!(track_values(&scan, MotionChannel::TranslateY).into_iter().all(|v| v.abs() <= 4.0));
+
+        let shackle = step_lock_shackle();
+        let shackle_y = track_values(&shackle, MotionChannel::TranslateY);
+        assert_eq!(shackle_y.first(), shackle_y.last(), "lock shackle returns to seated position");
+        assert!(shackle_y.into_iter().all(|v| v.abs() <= 2.0));
+
+        for second in [false, true] {
+            let row = step_plan_row(second);
+            for (ch, frames) in &row.tracks {
+                assert_eq!(frames.first().unwrap().value, frames.last().unwrap().value, "plan row {ch:?} wraps");
+            }
+        }
     }
 
     #[test]

@@ -368,6 +368,18 @@ pub(super) fn review_auto_file_tool(params: &Value, allowed_roots: &[PathBuf]) -
     }
 }
 
+/// Returns whether reviewing `params` will invoke an async plugin or external classifier.
+pub(super) fn will_run_async_classifier(
+    params: &Value,
+    allowed_roots: &[PathBuf],
+    plugin_classifier: Option<&PluginClassifier>,
+) -> bool {
+    if classify(params, allowed_roots) != Classification::Ambiguous {
+        return false;
+    }
+    plugin_classifier.is_some() || std::env::var(CLASSIFIER_ENV).ok().is_some_and(|cmd| !cmd.trim().is_empty())
+}
+
 /// Evaluates an ACP permission request using the layered Guardian policy.
 pub(super) async fn review(
     params: &Value,

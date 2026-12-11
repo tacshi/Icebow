@@ -15,7 +15,7 @@ use crate::{
         button::focus_ring,
         icons::{Icon, icon, icon_of},
         motion,
-        status::breathing_dot,
+        status::crisp_ring,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
     },
@@ -186,7 +186,7 @@ fn meta_chip(text_val: SharedString) -> View {
 fn status_mark(status: StepStatus, live: bool) -> AnyElement {
     let slot = view().w(px(MARK_W)).h(px(ROW_LINE)).items_center().justify_center().flex_shrink_0();
     match status {
-        StepStatus::Running if live => slot.child(breathing_dot(Ink::Live)).into_element(),
+        StepStatus::Running if live => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
         StepStatus::Failed => slot.text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)).into_element(),
         StepStatus::Running | StepStatus::Done | StepStatus::Unknown => {
             slot.text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 13.5)).into_element()
@@ -515,7 +515,7 @@ pub(super) fn subagents_card(
             ClusterTone::Done => s.bg(|| tokens::ink(Ink::Success).opacity(0.13)),
             ClusterTone::Failed => s.bg(|| tokens::ink(Ink::DangerWash)),
         })
-        .child(when(move || summary_tone() == ClusterTone::Running && !open.get(), || breathing_dot(Ink::Live)))
+        .child(when(move || summary_tone() == ClusterTone::Running && !open.get(), || crisp_ring(Ink::Live, 11.0)))
         .child(label(summary_text, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1).style_with(
             move |s| match summary_tone() {
                 ClusterTone::Running => s.text_color(|| theme().foreground),
