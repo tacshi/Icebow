@@ -704,8 +704,16 @@ impl PluginManager {
     fn unwind_removed_slot(&self, slot: &PluginSlot) {
         slot.decommissioned.store(true, Ordering::SeqCst);
         let unwound = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).unwind();
+        let mut closed = HashSet::new();
         for (scope, canvas_id) in unwound.canvases {
-            let _ = self.bridge.canvas_close(&scope, &slot.manifest.id, &canvas_id);
+            if closed.insert((scope.clone(), canvas_id.clone())) {
+                let _ = self.bridge.canvas_close(&scope, &slot.manifest.id, &canvas_id);
+            }
+        }
+        for canvas in &slot.manifest.canvases {
+            if closed.insert((CanvasScope::Host, canvas.id.clone())) {
+                let _ = self.bridge.canvas_close(&CanvasScope::Host, &slot.manifest.id, &canvas.id);
+            }
         }
         let _ = self.bridge.remove_plugin_links(&slot.manifest.id);
         self.quotas.clear_plugin(&slot.manifest.id);

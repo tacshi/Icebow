@@ -1511,3 +1511,128 @@ async fn seeding_existing_plugin_canvas_preserves_state_and_rev_across_restarts_
     mgr2.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn retired_built_in_plugins_are_removed_when_unmodified_and_detached_when_edited() {
+    let tmp = std::env::temp_dir().join(format!("alton-plug-retired-builtin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let plugins_dir = home.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    // 1. Seed `ops-pulse` (disabled, unmodified) and `release-checklist` (enabled, locally edited)
+    //    as legacy built-in installs in state.json, plus an unmodified enabled `retired-demo` with
+    //    a persisted host canvas and data directory, plus a stale dismissed_builtins entry.
+    let ops_dst = plugins_dir.join("ops-pulse");
+    super::updates::copy_plugin_source_to_staging(&fixtures.join("ops-pulse"), &ops_dst).unwrap();
+    let ops_hash = hash_plugin_dir(&ops_dst).unwrap();
+
+    let rel_dst = plugins_dir.join("release-checklist");
+    super::updates::copy_plugin_source_to_staging(&fixtures.join("release-checklist"), &rel_dst).unwrap();
+    let rel_orig_hash = hash_plugin_dir(&rel_dst).unwrap();
+    // Locally edit `release-checklist` so its disk hash no longer matches `installed_hash`.
+    let edited_rel = std::fs::read_to_string(rel_dst.join(MANIFEST_FILE))
+        .unwrap()
+        .replace("Release Checklist", "My Custom Checklist");
+    std::fs::write(rel_dst.join(MANIFEST_FILE), edited_rel).unwrap();
+
+    let retired_dir = plugins_dir.join("retired-demo");
+    std::fs::create_dir_all(retired_dir.join("ui")).unwrap();
+    std::fs::write(
+        retired_dir.join(MANIFEST_FILE),
+        r#"{
+  "id": "retired-demo",
+  "name": "Retired Demo",
+  "version": "0.1.0",
+  "tier": "declarative",
+  "canvases": [{ "id": "panel", "title": "Panel", "file": "ui/panel.html" }]
+}"#,
+    )
+    .unwrap();
+    std::fs::write(retired_dir.join("ui/panel.html"), "<html><body>old</body></html>").unwrap();
+    let retired_hash = hash_plugin_dir(&retired_dir).unwrap();
+    let retired_data = plugins_dir.join("data/retired-demo/state.txt");
+    std::fs::create_dir_all(retired_data.parent().unwrap()).unwrap();
+    std::fs::write(&retired_data, "stale").unwrap();
+    bridge
+        .canvas_open(CanvasUpsert {
+            scope: &CanvasScope::Host,
+            producer: "retired-demo",
+            id: "panel",
+            title: "Panel",
+            html: "<html><body>old</body></html>",
+            state: &json!({}),
+            focus: CanvasFocus::Passive,
+        })
+        .unwrap();
+
+    std::fs::write(
+        plugins_dir.join("state.json"),
+        serde_json::to_string_pretty(&json!({
+            "plugins": {
+                "ops-pulse": { "enabled": false, "source": { "kind": "built_in" }, "installed_hash": ops_hash },
+                "release-checklist": { "enabled": true, "source": { "kind": "built_in" }, "installed_hash": rel_orig_hash },
+                "retired-demo": { "enabled": true, "source": { "kind": "built_in" }, "installed_hash": retired_hash }
+            },
+            "dismissed_builtins": ["ops-pulse"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Open PluginManager: unmodified retired built-ins must be removed; locally edited ones stay as Custom.
+    let mgr = PluginManager::open(&home, bridge.clone(), shared).unwrap();
+
+    assert!(mgr.summary_of("ops-pulse").is_none(), "unmodified retired built-in `ops-pulse` must be removed");
+    assert!(!ops_dst.exists(), "`ops-pulse` directory must be deleted");
+
+    assert!(mgr.summary_of("retired-demo").is_none(), "unmodified retired built-in `retired-demo` must be removed");
+    assert!(!retired_dir.exists(), "`retired-demo` directory must be deleted");
+    assert!(!plugins_dir.join("data/retired-demo").exists(), "`retired-demo` data dir must be deleted");
+    assert!(
+        !bridge.canvases.lock().unwrap().contains_key(&(
+            CanvasScope::Host,
+            "retired-demo".to_owned(),
+            "panel".to_owned()
+        )),
+        "persisted host canvas of retired built-in must be closed"
+    );
+
+    let custom_rel = mgr.summary_of("release-checklist").expect("locally edited retired built-in must be preserved");
+    assert_eq!(custom_rel.name, "My Custom Checklist");
+    assert!(!custom_rel.built_in);
+    assert_eq!(custom_rel.source.kind, alton_proto::PluginSourceKind::Custom);
+
+    let saved_raw = std::fs::read_to_string(plugins_dir.join("state.json")).unwrap();
+    assert!(!saved_raw.contains("ops-pulse"), "retired id should be pruned from plugins and dismissed_builtins");
+    assert!(!saved_raw.contains("retired-demo"), "retired id should be pruned from state.json");
+
+    // Disabling and then removing the detached custom plugin also closes its declared host canvas.
+    mgr.set_enabled("release-checklist", false).await.unwrap();
+    bridge
+        .canvas_open(CanvasUpsert {
+            scope: &CanvasScope::Host,
+            producer: "release-checklist",
+            id: "checklist",
+            title: "Release Checklist",
+            html: "<html><body>persisted</body></html>",
+            state: &json!({}),
+            focus: CanvasFocus::Passive,
+        })
+        .unwrap();
+    assert!(mgr.remove("release-checklist").await.unwrap());
+    assert!(
+        !bridge.canvases.lock().unwrap().contains_key(&(
+            CanvasScope::Host,
+            "release-checklist".to_owned(),
+            "checklist".to_owned()
+        )),
+        "removing a disabled plugin must still close any persisted declared host canvases"
+    );
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -226,6 +226,21 @@ fn plugins_on(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         .child(when(supported, move || plugins_body(desk, host, open)))
 }
 
+fn remove_plugin_button(
+    plugin_id: &str,
+    expanded: Signal<Option<String>>,
+    on_remove: impl Fn(String) + 'static,
+) -> impl IntoElement {
+    let pid_remove = stored(plugin_id.to_owned());
+    row_button("Remove", true).test_id(&format!("settings-plugin-remove-{plugin_id}")).on_press(move || {
+        // Read the owner-scoped `Stored` id BEFORE collapsing `expanded`, because setting
+        // `expanded` to `None` immediately disposes the `when(is_open, ...)` owner that owns it.
+        let plugin = pid_remove.get();
+        expanded.set(None);
+        on_remove(plugin);
+    })
+}
+
 fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let host_label = called(host);
     let plugins = move || host.settings().map(|s| s.plugins).unwrap_or_default();
@@ -1041,7 +1056,6 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             });
 
             let pid_reload = stored(pid.clone());
-            let pid_remove = stored(pid);
             let actions = view()
                 .flex_row()
                 .flex_wrap()
@@ -1053,9 +1067,8 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                     row_button("Reload plugin", false)
                         .on_press(move || host.command(Call::ReloadPlugin { plugin: pid_reload.get() })),
                 )
-                .child(row_button("Remove", true).on_press(move || {
-                    expanded.set(None);
-                    host.command(Call::RemovePlugin { plugin: pid_remove.get() });
+                .child(remove_plugin_button(&pid, expanded, move |plugin| {
+                    host.command(Call::RemovePlugin { plugin });
                 }));
 
             view()
@@ -1316,6 +1329,46 @@ mod tests {
             "summary must stay left of Details: summary={summary:?}, details={details:?}"
         );
         assert!(desc.size.width.0 >= 250.0, "description should span full card width below header: desc={desc:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn remove_plugin_button_reads_id_before_collapsing_details_owner() -> Result<(), String> {
+        use std::sync::{Arc, Mutex};
+
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        static REMOVED: Mutex<Option<Arc<Mutex<Vec<String>>>>> = Mutex::new(None);
+        let removed_log = Arc::new(Mutex::new(Vec::<String>::new()));
+        *REMOVED.lock().unwrap() = Some(removed_log.clone());
+
+        #[component]
+        fn RemovePluginBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let expanded: Signal<Option<String>> = signal(Some("ops-pulse".to_owned()));
+                let is_open = move || expanded.with(|cur| cur.as_deref() == Some("ops-pulse"));
+                let log = REMOVED.lock().unwrap().clone().unwrap();
+                let details = when(is_open, move || {
+                    let log = log.clone();
+                    remove_plugin_button("ops-pulse", expanded, move |pid| {
+                        log.lock().unwrap().push(pid);
+                    })
+                });
+                view()
+                    .child(details)
+                    .child(label(move || if expanded.get().is_none() { "collapsed" } else { "open" }, Type::Meta))
+            })
+        }
+
+        let config = EngineConfig::new(Root::of::<RemovePluginBench>());
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:settings-plugin-remove-ops-pulse")?;
+        app.press("id:settings-plugin-remove-ops-pulse")?;
+        app.wait_for("text:/^collapsed$/")?;
+
+        let calls = removed_log.lock().unwrap().clone();
+        assert_eq!(calls, vec!["ops-pulse".to_owned()], "Remove must fire RemovePlugin before owner disposal");
         Ok(())
     }
 }
