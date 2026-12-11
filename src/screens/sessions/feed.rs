@@ -15,11 +15,13 @@ use super::inbox::{gone, shown_state};
 use crate::{
     desk::Desk,
     host::{Host, ShownPage},
+    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
         LineField, Mentions, Named, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size, Unfolded, Variant,
-        Waiting, button, following, following_in_stage, history, note, offer_card, panes, row, unfolded, waiting_list,
+        Waiting, action_button, bindable, button, following, following_in_stage, history, note, offer_card, panes, row,
+        unfolded, waiting_list,
     },
 };
 
@@ -249,11 +251,39 @@ fn opened_feed_live(
         move || watch_offered.with(Option::is_some),
         move || {
             let pushed = move || watch_offered.get().map(|ci| pushed_line(&ci)).unwrap_or_default();
-            let watch = button(Variant::Primary, Size::Sm, "Watch CI")
-                .on_press(move || host.command(Call::WatchCi { session: id(), watch: true }));
+            let active_sig = signal(false);
+            let active = move || active_sig.get();
+            let do_watch = Rc::new(move || {
+                host.command(Call::WatchCi { session: id(), watch: true });
+                true
+            });
+            let do_ignore = Rc::new(move || {
+                host.command(Call::WatchCi { session: id(), watch: false });
+                true
+            });
+            if let Some(kb) = current_keybindings() {
+                let card_id = kb.register_card(
+                    CardPriority::Offer,
+                    CardHandlers {
+                        primary: Some(do_watch.clone()),
+                        reject: Some(do_ignore.clone()),
+                        choices: vec![do_watch.clone()],
+                        ..CardHandlers::default()
+                    },
+                );
+                effect(move || active_sig.set(kb.is_active_card(card_id)));
+            }
+            let watch = bindable(
+                ActionId::CardPrimary,
+                action_button(Variant::Primary, Size::Sm, "Watch CI", ActionId::CardPrimary, active).on_press(
+                    move || {
+                        let _ = do_watch();
+                    },
+                ),
+            );
             let what = "Alton asks GitHub how its checks went, says if they fail, and offers to fix them.";
             offer_card("Watch the CI of this push?", pushed, what, watch, move || {
-                host.command(Call::WatchCi { session: id(), watch: false })
+                let _ = do_ignore();
             })
         },
     );
@@ -261,11 +291,39 @@ fn opened_feed_live(
         move || pr_offered.with(Option::is_some),
         move || {
             let pushed = move || pr_offered.get().map(|ci| pushed_line(&ci)).unwrap_or_default();
-            let open = button(Variant::Primary, Size::Sm, "Open PR")
-                .on_press(move || host.command(Call::OpenPr { session: id(), open: true }));
+            let active_sig = signal(false);
+            let active = move || active_sig.get();
+            let do_open = Rc::new(move || {
+                host.command(Call::OpenPr { session: id(), open: true });
+                true
+            });
+            let do_ignore = Rc::new(move || {
+                host.command(Call::OpenPr { session: id(), open: false });
+                true
+            });
+            if let Some(kb) = current_keybindings() {
+                let card_id = kb.register_card(
+                    CardPriority::Offer,
+                    CardHandlers {
+                        primary: Some(do_open.clone()),
+                        reject: Some(do_ignore.clone()),
+                        choices: vec![do_open.clone()],
+                        ..CardHandlers::default()
+                    },
+                );
+                effect(move || active_sig.set(kb.is_active_card(card_id)));
+            }
+            let open = bindable(
+                ActionId::CardPrimary,
+                action_button(Variant::Primary, Size::Sm, "Open PR", ActionId::CardPrimary, active).on_press(
+                    move || {
+                        let _ = do_open();
+                    },
+                ),
+            );
             let what = "The agent writes it. Alton follows its checks, and settles this session once it is merged.";
             offer_card("Open a pull request for this branch?", pushed, what, open, move || {
-                host.command(Call::OpenPr { session: id(), open: false })
+                let _ = do_ignore();
             })
         },
     );
@@ -318,26 +376,55 @@ fn opened_feed_live(
                         })
                         .unwrap_or_default()
                 };
+                let active_sig = signal(false);
+                let active = move || active_sig.get();
+                let mut handlers = CardHandlers::default();
                 let buttons: Vec<AnyElement> = candidates
                     .into_iter()
                     .enumerate()
                     .map(|(index, (agent_id, agent_name))| {
                         let variant = if index == 0 { Variant::Primary } else { Variant::Default };
+                        let slot = match index {
+                            0 => ActionId::CardPrimary,
+                            1 => ActionId::CardSecondary,
+                            n => ActionId::card_choice(n).unwrap_or(ActionId::CardSecondary),
+                        };
                         let sid = sid.clone();
-                        button(variant, Size::Sm, format!("Continue with {agent_name}"))
-                            .on_press(move || {
-                                host.command(Call::SwitchAgent {
-                                    session: sid.clone(),
-                                    agent: agent_id.clone(),
-                                    resume: true,
-                                })
-                            })
-                            .into_element()
+                        let invoke = Rc::new(move || {
+                            host.command(Call::SwitchAgent {
+                                session: sid.clone(),
+                                agent: agent_id.clone(),
+                                resume: true,
+                            });
+                            true
+                        });
+                        handlers.choices.push(invoke.clone());
+                        if index == 0 {
+                            handlers.primary = Some(invoke.clone());
+                        } else if index == 1 {
+                            handlers.secondary = Some(invoke.clone());
+                        }
+                        bindable(
+                            slot,
+                            action_button(variant, Size::Sm, format!("Continue with {agent_name}"), slot, active)
+                                .on_press(move || {
+                                    let _ = invoke();
+                                }),
+                        )
                     })
                     .collect();
                 let dismiss_sid = sid.clone();
-                offer_card(title, "", what, buttons, move || {
+                let do_dismiss = Rc::new(move || {
                     dismissed_pause.set(Some((dismiss_sid.clone(), dismiss_since)));
+                    true
+                });
+                handlers.reject = Some(do_dismiss.clone());
+                if let Some(kb) = current_keybindings() {
+                    let card_id = kb.register_card(CardPriority::Offer, handlers);
+                    effect(move || active_sig.set(kb.is_active_card(card_id)));
+                }
+                offer_card(title, "", what, buttons, move || {
+                    let _ = do_dismiss();
                 })
                 .test_id("failover-offer")
                 .into_element()

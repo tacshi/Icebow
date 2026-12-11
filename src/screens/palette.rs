@@ -5,12 +5,13 @@ use nsh_core::{keymap::When, prelude::*};
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::ActionId,
     screens::{github, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Icon, Ink, LineField, STRONG, SegmentedStyle, Type, corner, icon, ink, label, mono, overlay_presence,
-        palette_closes, palette_opens, path_line, project_mark, segmented, small_icon_button,
+        Corner, Icon, Ink, LineField, STRONG, SegmentedStyle, Type, action_tooltip, bindable, corner, icon, ink, label,
+        mono, overlay_presence, palette_closes, palette_opens, path_line, project_mark, segmented, small_icon_button,
     },
 };
 
@@ -74,7 +75,7 @@ pub(crate) struct Actions {
     pub terminal_host: Signal<Option<Host>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandId {
     NewSession,
     ToggleTerminal,
@@ -84,6 +85,7 @@ enum CommandId {
     ToggleGlance,
     OpenGitHub,
     OpenSettings,
+    OpenShortcuts,
     OpenDiagnostics,
     OpenChanges,
     OpenPullRequest,
@@ -321,6 +323,30 @@ impl SessionResults {
     }
 }
 
+fn command_action(cmd: CommandId) -> Option<ActionId> {
+    match cmd {
+        CommandId::NewSession => Some(ActionId::SessionNew),
+        CommandId::ToggleTerminal => Some(ActionId::StageToggleTerminal),
+        CommandId::SplitTerminalRight => Some(ActionId::StageSplitTerminal),
+        CommandId::ZoomTerminalPane => Some(ActionId::StageZoomTerminal),
+        CommandId::ToggleGlance => Some(ActionId::NavGlance),
+        CommandId::OpenGitHub => Some(ActionId::NavGitHub),
+        CommandId::OpenSettings => Some(ActionId::NavSettings),
+        CommandId::OpenChanges => Some(ActionId::SessionChanges),
+        CommandId::OpenPullRequest => Some(ActionId::SessionPr),
+        CommandId::OpenFiles => Some(ActionId::SessionFiles),
+        CommandId::TogglePin => Some(ActionId::SessionPin),
+        CommandId::ToggleMute => Some(ActionId::SessionMute),
+        CommandId::OpenDevPreview
+        | CommandId::OpenShortcuts
+        | CommandId::OpenDiagnostics
+        | CommandId::OpenBackground
+        | CommandId::ThemeSystem
+        | CommandId::ThemeLight
+        | CommandId::ThemeDark => None,
+    }
+}
+
 fn build_commands(
     has_open: bool,
     open_pinned: Option<bool>,
@@ -389,6 +415,14 @@ fn build_commands(
             "⌘,",
             Icon::Settings,
             CommandId::OpenSettings,
+        ),
+        cmd(
+            "shortcuts",
+            "Customize Shortcuts & Controller",
+            "Define custom keys for buttons, cards, gamepads, and TV remotes",
+            "",
+            Icon::Keyboard,
+            CommandId::OpenShortcuts,
         ),
         cmd(
             "preview",
@@ -644,6 +678,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
             CommandId::OpenGitHub => github::open_default(desk.current(), gh),
             CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
+            CommandId::OpenShortcuts => settings_open.set(Some(settings::SHORTCUTS)),
             CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),
             CommandId::OpenChanges => {
                 let host = desk.current();
@@ -695,12 +730,15 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
 
 /// Top-bar button that opens the Command Palette (`⇧⌘P`).
 pub(crate) fn button(open: Open) -> impl IntoElement {
-    small_icon_button(Icon::Command, || "Command palette (⇧⌘P)".into())
-        .test_id("open-palette")
-        .on_press(move || open.set(Some(Mode::Commands)))
+    bindable(
+        ActionId::NavPaletteCommands,
+        small_icon_button(Icon::Command, action_tooltip(|| "Command palette".into(), ActionId::NavPaletteCommands))
+            .test_id("open-palette")
+            .on_press(move || open.set(Some(Mode::Commands))),
+    )
 }
 
-fn shortcut_cap(shortcut: &'static str) -> View {
+fn shortcut_cap(shortcut: SharedString) -> View {
     view()
         .flex_row()
         .flex_shrink_0()
@@ -719,12 +757,12 @@ fn shortcut_cap(shortcut: &'static str) -> View {
 fn render_row(
     index: usize,
     entry: Entry,
+    shortcut: SharedString,
     row_ref: &ElementRef,
     active: impl Fn() -> bool + Copy + 'static,
     reserve_repo_shortcut: bool,
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
-    let shortcut = entry.shortcut;
     let base = crate::ui::pressable()
         .element_ref(row_ref)
         .test_id(&format!("palette-row-{index}"))
@@ -1174,9 +1212,21 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     let row_ref = element_ref();
                     refs.push((section_header, row_ref));
                     let active = move || selected.get() == index;
-                    rows.push(render_row(index, entry, &row_ref, active, reserve_repo_shortcut, move || {
-                        execute(index)
-                    }));
+                    let live_shortcut = match &entry.kind {
+                        EntryKind::Command(cmd) => command_action(*cmd)
+                            .map(|act| actions.desk.keybindings().palette_shortcut(act))
+                            .unwrap_or_else(|| SharedString::from(entry.shortcut)),
+                        _ => SharedString::from(entry.shortcut),
+                    };
+                    rows.push(render_row(
+                        index,
+                        entry,
+                        live_shortcut,
+                        &row_ref,
+                        active,
+                        reserve_repo_shortcut,
+                        move || execute(index),
+                    ));
                 }
                 row_refs.replace(refs);
                 view().p_2().gap_0p5().child(rows).into_element()

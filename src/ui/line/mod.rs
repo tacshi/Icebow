@@ -489,13 +489,19 @@ where
         let commit = when(show_commit, move || {
             let on_stop = on_stop.clone();
             let talk_commit = talk_commit.clone();
-            commit_icon_button(glyph, name).disabled(move || !ready() || (!stops() && !talks() && empty())).on_press(
+            let btn = commit_icon_button(glyph, name).disabled(move || !ready() || (!stops() && !talks() && empty())).on_press(
                 move || match (&on_stop, &talk_commit) {
                     (Some(stop), _) if stops() => stop(),
                     (_, Some(talk)) if talks() => talk(),
                     _ => send(),
                 },
-            )
+            );
+            let target_action = if untracked(stops) {
+                crate::keybindings::ActionId::ComposerStop
+            } else {
+                crate::keybindings::ActionId::ComposerSend
+            };
+            crate::ui::button::bindable(target_action, btn)
         });
         let talk_pill = on_talk.clone();
         let listening_pill = when(listening, move || {

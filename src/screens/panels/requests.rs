@@ -1,17 +1,41 @@
 //! What a session's agent asks the person, as cards in the session: leave to do something, a plan
 //! to read and approve, or questions to answer; and which answer each offers first.
 
+use std::rc::Rc;
+
 use alton_proto::{Call, Choice, ChoiceKind, ErrandOffer, Request, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     ui::{
-        Answers, ErrandSelection, Size, Variant, asking_card, button, errand_request_body, plan_tile, questions_form,
-        request_card,
+        Answers, ErrandSelection, Size, Variant, action_button, asking_card, bindable, errand_request_body,
+        plan_tile_bound, questions_form, request_card,
     },
 };
+
+/// Assigns a semantic [`ActionId`] slot to each choice button in a request card.
+fn choice_action_slot(offered: &Choice, leads: Option<&str>, index: usize, has_secondary_before: bool) -> ActionId {
+    match offered.kind {
+        ChoiceKind::RejectOnce => ActionId::CardReject,
+        ChoiceKind::RejectAlways => ActionId::CardRejectAlways,
+        _ if leads == Some(offered.id.as_str()) => ActionId::CardPrimary,
+        ChoiceKind::AllowAlways if !has_secondary_before => ActionId::CardSecondary,
+        _ if !has_secondary_before && leads.is_some() => ActionId::CardSecondary,
+        _ => ActionId::card_choice(index).unwrap_or(ActionId::CardSecondary),
+    }
+}
+
+fn register_card_and_active(priority: CardPriority, handlers: CardHandlers) -> impl Fn() -> bool + Copy + 'static {
+    let kb = current_keybindings();
+    let card_id = kb.map(|kb| kb.register_card(priority, handlers));
+    move || match (kb, card_id) {
+        (Some(kb), Some(id)) => kb.is_active_card(id),
+        _ => false,
+    }
+}
 
 /// The answer a request offers first: its first choice that lets the agent go on, as the host puts
 /// the choices in the order to offer them.
@@ -40,28 +64,75 @@ pub(in crate::screens) fn asks(
     allows(host, session, request, place).into_element()
 }
 
-/// The buttons that answer a plan, as its agent names them: its first "yes" leads, and its "no"
-/// warns. Once the person has said something about the plan, sending that back leads instead, and
-/// the plain "no", which would leave what they said unsent, is not offered.
-pub(in crate::screens) fn plan_buttons(
+/// Builds both the plan buttons and their semantic [`CardHandlers`] so Plan cards and the Right
+/// Stage Plan Review surface share identical slot bindings.
+pub(in crate::screens) fn plan_buttons_bound(
     host: Host,
     session: &SessionId,
     request: &Request,
     saying: impl Fn() -> bool + Copy + 'static,
+    on_revise: Option<Rc<dyn Fn()>>,
     then: impl Fn() + Copy + 'static,
-) -> Vec<AnyElement> {
+    active: impl Fn() -> bool + Copy + 'static,
+) -> (Vec<AnyElement>, CardHandlers) {
     let leads = lead(request).map(|lead| lead.id.clone());
     let (session, asked) = (stored(session.clone()), stored(request.id.clone()));
-    let each = |offered: &Choice| {
+    let mut handlers = CardHandlers::default();
+    if let Some(revise) = on_revise.clone() {
+        handlers.primary = Some(Rc::new(move || {
+            if untracked(saying) {
+                revise();
+                true
+            } else {
+                false
+            }
+        }));
+    }
+    let mut secondary_assigned = false;
+    let mut buttons = Vec::with_capacity(request.choices.len());
+    for (idx, offered) in request.choices.iter().enumerate() {
         let (chosen, name) = (stored(offered.id.clone()), stored(SharedString::from(offered.name.trim().to_owned())));
+        let slot = choice_action_slot(offered, leads.as_deref(), idx, secondary_assigned);
+        if slot == ActionId::CardSecondary {
+            secondary_assigned = true;
+        }
+        let invoke = Rc::new(move || {
+            host.choose(&session.get(), &asked.get(), &chosen.get());
+            then();
+            true
+        });
+        let quiet = move || !saying();
+        let is_reject = matches!(offered.kind, ChoiceKind::RejectOnce | ChoiceKind::RejectAlways);
+        let invoke_guarded: Rc<dyn Fn() -> bool> = if is_reject {
+            let invoke = invoke.clone();
+            Rc::new(move || if untracked(quiet) { invoke() } else { false })
+        } else {
+            invoke.clone()
+        };
+        handlers.choices.push(invoke_guarded.clone());
+        match slot {
+            ActionId::CardPrimary => {
+                let prev = handlers.primary.take();
+                let next = invoke_guarded.clone();
+                handlers.primary =
+                    Some(Rc::new(move || if prev.as_ref().is_some_and(|p| p()) { true } else { next() }));
+            }
+            ActionId::CardSecondary if handlers.secondary.is_none() => handlers.secondary = Some(invoke_guarded),
+            ActionId::CardReject if handlers.reject.is_none() => handlers.reject = Some(invoke_guarded),
+            ActionId::CardRejectAlways if handlers.reject_always.is_none() => {
+                handlers.reject_always = Some(invoke_guarded);
+            }
+            _ => {}
+        }
+
         let shown = move |variant: Variant| {
-            button(variant, Size::Sm, name.get()).on_press(move || {
+            let btn = action_button(variant, Size::Sm, name.get(), slot, active).on_press(move || {
                 host.choose(&session.get(), &asked.get(), &chosen.get());
                 then();
-            })
+            });
+            bindable(slot, btn)
         };
-        let quiet = move || !saying();
-        match offered.kind {
+        let el = match offered.kind {
             ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => {
                 when(quiet, move || shown(Variant::Danger)).into_element()
             }
@@ -69,9 +140,10 @@ pub(in crate::screens) fn plan_buttons(
                 when(quiet, move || shown(Variant::Primary)).otherwise(move || shown(Variant::Default)).into_element()
             }
             _ => shown(Variant::Default).into_element(),
-        }
-    };
-    request.choices.iter().map(each).collect()
+        };
+        buttons.push(el);
+    }
+    (buttons, handlers)
 }
 
 /// The plan the agent asks to carry out: its name and how it begins, which open it whole, and the
@@ -79,8 +151,18 @@ pub(in crate::screens) fn plan_buttons(
 fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let plan = stored(SharedString::from(request.plan.clone().unwrap_or_default()));
     let open = stored(session.clone());
-    let tile = plan_tile(move || plan.get(), move || desk.stage().open_plan_in_stage(host, &open.get()));
-    let choices = plan_buttons(host, &session, &request, || false, || {});
+    let open_plan = Rc::new(move || desk.stage().open_plan_in_stage(host, &open.get()));
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    let (choices, mut handlers) = plan_buttons_bound(host, &session, &request, || false, None, || {}, active);
+    let open_for_inspect = open_plan.clone();
+    handlers.inspect = Some(Rc::new(move || {
+        open_for_inspect();
+        true
+    }));
+    let is_active = register_card_and_active(CardPriority::Request, handlers);
+    effect(move || active_sig.set(is_active()));
+    let tile = plan_tile_bound(move || plan.get(), active, move || open_plan());
     let means = vec!["Or say below what to change in it, and it plans again.".into()];
     asking_card(SharedString::from(request.title), tile, place, choices, means)
 }
@@ -89,16 +171,63 @@ fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: 
 /// person's own words, then Answer, or Skip.
 fn questions(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
     let answers = Answers::to(&request.questions);
-    let form = questions_form(&request.questions, answers, &request.title);
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    let (form, nav) = questions_form(&request.questions, answers, &request.title, active);
     let (to, asked) = (stored(session.clone()), stored(request.id.clone()));
-    let answer = button(Variant::Primary, Size::Sm, "Answer").disabled(move || !answers.given()).on_press(move || {
-        host.command(Call::Reply { session: to.get(), request: asked.get(), answers: answers.all() })
+    let submit = Rc::new(move || {
+        if !untracked(|| answers.given()) {
+            return false;
+        }
+        host.command(Call::Reply { session: to.get(), request: asked.get(), answers: answers.all() });
+        true
     });
-    let skips = request.choices.iter().map(|skip| {
-        let (chosen, name) = (stored(skip.id.clone()), SharedString::from(skip.name.clone()));
-        button(Variant::Default, Size::Sm, name).on_press(move || host.choose(&to.get(), &asked.get(), &chosen.get()))
-    });
-    let choices: Vec<_> = std::iter::once(answer).chain(skips).collect();
+    let submit_btn = submit.clone();
+    let answer = bindable(
+        ActionId::CardPrimary,
+        action_button(Variant::Primary, Size::Sm, "Answer", ActionId::CardPrimary, active)
+            .disabled(move || !answers.given())
+            .on_press(move || {
+                let _ = submit_btn();
+            }),
+    );
+    let mut reject_handler: Option<Rc<dyn Fn() -> bool>> = None;
+    let skips: Vec<AnyElement> = request
+        .choices
+        .iter()
+        .enumerate()
+        .map(|(idx, skip)| {
+            let (chosen, name) = (stored(skip.id.clone()), SharedString::from(skip.name.clone()));
+            let slot = if idx == 0 { ActionId::CardReject } else { ActionId::CardSecondary };
+            let press = Rc::new(move || {
+                host.choose(&to.get(), &asked.get(), &chosen.get());
+                true
+            });
+            if idx == 0 {
+                reject_handler = Some(press.clone());
+            }
+            bindable(
+                slot,
+                action_button(Variant::Default, Size::Sm, name, slot, active).on_press(move || {
+                    let _ = press();
+                }),
+            )
+        })
+        .collect();
+    let option_choices: Vec<Rc<dyn Fn() -> bool>> =
+        (0..5).map(|idx| Rc::new(move || nav.toggle_option(idx)) as Rc<dyn Fn() -> bool>).collect();
+    let handlers = CardHandlers {
+        primary: Some(submit),
+        reject: reject_handler,
+        choices: option_choices,
+        prev_page: Some(Rc::new(move || nav.prev_page())),
+        next_page: Some(Rc::new(move || nav.next_page())),
+        skip: Some(Rc::new(move || nav.skip())),
+        ..CardHandlers::default()
+    };
+    let is_active = register_card_and_active(CardPriority::Request, handlers);
+    effect(move || active_sig.set(is_active()));
+    let choices: Vec<AnyElement> = std::iter::once(answer).chain(skips).collect();
     asking_card(SharedString::from(request.title), form, place, choices, Vec::new())
 }
 
@@ -128,26 +257,29 @@ fn errand_allows(
             SharedString::from(format!("Start a session in {joined} on {}", offer.computer))
         }
     };
-    let choices: Vec<_> = request
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    let mut handlers = CardHandlers::default();
+    let mut secondary_assigned = false;
+    let choices: Vec<AnyElement> = request
         .choices
         .iter()
         .zip(named)
-        .map(|(offered, (name, _))| {
+        .enumerate()
+        .map(|(idx, (offered, (name, _)))| {
             let is_lead = leads.as_deref() == Some(offered.id.as_str());
             let variant = match offered.kind {
                 ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => Variant::Danger,
                 _ if is_lead => Variant::Primary,
                 _ => Variant::Default,
             };
+            let slot = choice_action_slot(offered, leads.as_deref(), idx, secondary_assigned);
+            if slot == ActionId::CardSecondary {
+                secondary_assigned = true;
+            }
             let is_allow = matches!(offered.kind, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways);
             let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-            let fallback = stored(name.clone());
-            let btn = if is_lead {
-                button(variant, Size::Sm, move || selection.primary_label(&fallback.get()))
-            } else {
-                button(variant, Size::Sm, name)
-            };
-            btn.on_press(move || {
+            let invoke = Rc::new(move || {
                 if is_allow && let Some((override_agent, override_chosen)) = selection.override_payload() {
                     host.command(Call::Choose {
                         session: session.clone(),
@@ -159,9 +291,34 @@ fn errand_allows(
                 } else {
                     host.choose(&session, &asked, &chosen);
                 }
-            })
+                true
+            });
+            handlers.choices.push(invoke.clone());
+            match slot {
+                ActionId::CardPrimary if handlers.primary.is_none() => handlers.primary = Some(invoke.clone()),
+                ActionId::CardSecondary if handlers.secondary.is_none() => handlers.secondary = Some(invoke.clone()),
+                ActionId::CardReject if handlers.reject.is_none() => handlers.reject = Some(invoke.clone()),
+                ActionId::CardRejectAlways if handlers.reject_always.is_none() => {
+                    handlers.reject_always = Some(invoke.clone());
+                }
+                _ => {}
+            }
+            let fallback = stored(name.clone());
+            let btn = if is_lead {
+                action_button(variant, Size::Sm, move || selection.primary_label(&fallback.get()), slot, active)
+            } else {
+                action_button(variant, Size::Sm, name, slot, active)
+            };
+            bindable(
+                slot,
+                btn.on_press(move || {
+                    let _ = invoke();
+                }),
+            )
         })
         .collect();
+    let is_active = register_card_and_active(CardPriority::Request, handlers);
+    effect(move || active_sig.set(is_active()));
     let body = errand_request_body(selection, SharedString::from(request.what.unwrap_or_default()), request.details);
     asking_card(title, body, place, choices, means)
 }
@@ -172,20 +329,50 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
     let leads = lead(&request).map(|lead| lead.id.clone());
     let named = named(&request.choices);
     let means = named.iter().filter_map(|(_, means)| means.clone()).collect();
-    let choices: Vec<_> = request
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    let mut handlers = CardHandlers::default();
+    let mut secondary_assigned = false;
+    let choices: Vec<AnyElement> = request
         .choices
         .iter()
         .zip(named)
-        .map(|(offered, (name, _))| {
+        .enumerate()
+        .map(|(idx, (offered, (name, _)))| {
             let variant = match offered.kind {
                 ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => Variant::Danger,
                 _ if leads.as_deref() == Some(offered.id.as_str()) => Variant::Primary,
                 _ => Variant::Default,
             };
+            let slot = choice_action_slot(offered, leads.as_deref(), idx, secondary_assigned);
+            if slot == ActionId::CardSecondary {
+                secondary_assigned = true;
+            }
             let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-            button(variant, Size::Sm, name).on_press(move || host.choose(&session, &asked, &chosen))
+            let invoke = Rc::new(move || {
+                host.choose(&session, &asked, &chosen);
+                true
+            });
+            handlers.choices.push(invoke.clone());
+            match slot {
+                ActionId::CardPrimary if handlers.primary.is_none() => handlers.primary = Some(invoke.clone()),
+                ActionId::CardSecondary if handlers.secondary.is_none() => handlers.secondary = Some(invoke.clone()),
+                ActionId::CardReject if handlers.reject.is_none() => handlers.reject = Some(invoke.clone()),
+                ActionId::CardRejectAlways if handlers.reject_always.is_none() => {
+                    handlers.reject_always = Some(invoke.clone());
+                }
+                _ => {}
+            }
+            bindable(
+                slot,
+                action_button(variant, Size::Sm, name, slot, active).on_press(move || {
+                    let _ = invoke();
+                }),
+            )
         })
         .collect();
+    let is_active = register_card_and_active(CardPriority::Request, handlers);
+    effect(move || active_sig.set(is_active()));
     request_card(
         SharedString::from(request.title),
         SharedString::from(request.what.unwrap_or_default()),

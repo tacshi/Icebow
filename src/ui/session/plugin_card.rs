@@ -1,13 +1,16 @@
 //! Schema-validated native NSH card for `Item::PluginCard` in the session timeline.
 
+use std::rc::Rc;
+
 use alton_proto::{PluginCardAction, PluginCardTone};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
 use crate::{
+    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     timeline::{Going, PluginCardData},
     ui::{
-        button::{Size as ButtonSize, Variant, button},
+        button::{Size as ButtonSize, Variant, action_button, bindable},
         icons::{Icon, icon},
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
@@ -65,21 +68,72 @@ pub(super) fn plugin_card(
             .markdown(move || Some(body()))
     });
 
+    let active_sig = signal(false);
+    let active = move || active_sig.get();
+    if let Some(kb) = current_keybindings() {
+        let fire_index = move |idx: usize| -> bool {
+            let cur = untracked(shown);
+            let Some(act) = cur.actions.get(idx) else { return false };
+            on_go(Going::PluginCardAction {
+                plugin: cur.plugin,
+                card_id: cur.card_id,
+                action_id: SharedString::from(act.id.clone()),
+                open_canvas: SharedString::from(act.open_canvas.clone()),
+            });
+            true
+        };
+        let fire_primary = move || -> bool {
+            let cur = untracked(shown);
+            let target = cur.actions.iter().position(|a| a.primary).or_else(|| (!cur.actions.is_empty()).then_some(0));
+            target.is_some_and(fire_index)
+        };
+        let fire_secondary = move || -> bool {
+            let cur = untracked(shown);
+            let primary_idx = cur.actions.iter().position(|a| a.primary).unwrap_or(0);
+            let target = (0..cur.actions.len()).find(|&i| i != primary_idx);
+            target.is_some_and(fire_index)
+        };
+        let choices: Vec<Rc<dyn Fn() -> bool>> =
+            (0..5).map(|idx| Rc::new(move || fire_index(idx)) as Rc<dyn Fn() -> bool>).collect();
+        let card_id = kb.register_card(
+            CardPriority::Plugin,
+            CardHandlers {
+                primary: Some(Rc::new(fire_primary)),
+                secondary: Some(Rc::new(fire_secondary)),
+                choices,
+                ..CardHandlers::default()
+            },
+        );
+        effect(move || active_sig.set(kb.is_active_card(card_id)));
+    }
+
     let action_row = when(has_actions, move || {
-        let one = move |act: ReadSignal<PluginCardAction>, _| {
+        let one = move |act: ReadSignal<PluginCardAction>, index: ReadSignal<usize>| {
             let act_id = act.with_untracked(|a| SharedString::from(a.id.clone()));
             let lbl = move || act.with(|a| SharedString::from(a.label.clone()));
-            let variant = if act.with_untracked(|a| a.primary) { Variant::Primary } else { Variant::Default };
-            button(variant, ButtonSize::Sm, lbl).on_press(move || {
-                let cur = untracked(shown);
-                let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
-                on_go(Going::PluginCardAction {
-                    plugin: cur.plugin,
-                    card_id: cur.card_id,
-                    action_id: act_id.clone(),
-                    open_canvas,
-                });
-            })
+            let is_primary = act.with_untracked(|a| a.primary);
+            let idx = index.get_untracked();
+            let slot = if is_primary || (idx == 0 && !untracked(actions).iter().any(|a| a.primary)) {
+                ActionId::CardPrimary
+            } else if idx <= 1 {
+                ActionId::CardSecondary
+            } else {
+                ActionId::card_choice(idx).unwrap_or(ActionId::CardSecondary)
+            };
+            let variant = if is_primary { Variant::Primary } else { Variant::Default };
+            bindable(
+                slot,
+                action_button(variant, ButtonSize::Sm, lbl, slot, active).on_press(move || {
+                    let cur = untracked(shown);
+                    let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
+                    on_go(Going::PluginCardAction {
+                        plugin: cur.plugin,
+                        card_id: cur.card_id,
+                        action_id: act_id.clone(),
+                        open_canvas,
+                    });
+                }),
+            )
         };
         view().flex_row().flex_wrap().items_center().gap_2().pt_1().child(each(
             actions,

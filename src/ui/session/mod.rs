@@ -19,7 +19,7 @@ pub(super) mod todos;
 pub(super) mod turn;
 mod words;
 
-pub use asking::{Answers, plan_name, plan_tile, questions_form};
+pub use asking::{Answers, plan_name, plan_tile_bound, questions_form};
 pub use errand::{ErrandSelection, errand_request_body};
 pub use glance::{Spot, glance, steps_aside};
 pub use notice::{RoleCardStatus, RoleCards};
@@ -915,7 +915,11 @@ pub fn offer_card<M>(
     on_ignore: impl Fn() + 'static,
 ) -> View {
     let title = label(title, Type::Body).font_weight(STRONG).pr(px(tokens::small()));
-    let ignore = small_icon_button(Icon::Close, || "Ignore".into()).absolute().top_2().right_2().on_press(on_ignore);
+    let ignore = super::button::bindable(
+        crate::keybindings::ActionId::CardReject,
+        small_icon_button(Icon::Close, || "Ignore".into()).on_press(on_ignore),
+    );
+    let ignore = view().absolute().top_2().right_2().child(ignore);
     let command = command.into_reactive();
     let has_command = command.clone();
     let what = when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card));

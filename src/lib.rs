@@ -2,6 +2,8 @@ mod desk;
 mod drafts;
 mod host;
 mod prefs;
+
+pub(crate) use prefs::keybindings;
 mod presence;
 mod remote;
 mod scanner;

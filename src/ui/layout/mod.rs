@@ -1250,6 +1250,7 @@ fn following_with<M>(
     let list = element_ref();
     let pinned = signal(true);
     let seen = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let max_scroll = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
     let counted = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
     effect(move || {
         let now = sent();
@@ -1271,7 +1272,25 @@ fn following_with<M>(
     let (wheeled, dragged) = (touched.clone(), touched.clone());
     if under_line {
         runs_underneath(list);
+        if let Some(kb) = crate::keybindings::current_keybindings() {
+            let seen_scroll = seen.clone();
+            let max_ref = max_scroll.clone();
+            let touched_scroll = touched.clone();
+            kb.set_feed_scroll(move |delta: f32| {
+                touched_scroll.set(unix_ms());
+                let end = max_ref.get();
+                let next = (seen_scroll.get() + delta).clamp(0.0, end);
+                seen_scroll.set(next);
+                if end - next <= FOLLOWS {
+                    pinned.set(true);
+                } else if delta < 0.0 {
+                    pinned.set(false);
+                }
+                list.scroll_to_offset(Points(next), false);
+            });
+        }
     }
+    let max_on_scroll = max_scroll.clone();
     let scroll = scrolling()
         .test_id(test_id)
         .label("Conversation")
@@ -1281,6 +1300,7 @@ fn following_with<M>(
         .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
         .on_scroll(move |moved: &ScrollEvent| {
             let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
+            max_on_scroll.set(end);
             let at = moved.offset.y.0;
             let went_up = at < seen.get() - 1.0;
             seen.set(at);

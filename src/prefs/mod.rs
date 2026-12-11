@@ -1,3 +1,5 @@
+pub(crate) mod keybindings;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

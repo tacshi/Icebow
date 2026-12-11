@@ -2,7 +2,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use alton_proto::{Cells, Quote, SessionId, Shell, TerminalId};
 use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, theme};
-use nsh_core::{element::desktop::MenuItem, keymap::When, platform::Os, prelude::*, time::unix_ms};
+use nsh_core::{element::desktop::MenuItem, keymap::When, prelude::*, time::unix_ms};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
@@ -129,15 +129,6 @@ pub(crate) fn toggle_keys(
         return;
     }
     let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-    let toggle = move |_: &str| {
-        if !stage.toggle(SurfaceId::terminal()) {
-            field.focus();
-        }
-    };
-    on_key_with("ctrl+`", first, toggle);
-    if os() == Os::MacOs {
-        on_key_with("mod+j", first, toggle);
-    }
     let visible = move || untracked(|| stage.is_surface_visible(&SurfaceId::terminal()));
     let keys = [("ctrl+shift+left", Way::Left), ("ctrl+shift+right", Way::Right)];
     let more = [("ctrl+shift+up", Way::Up), ("ctrl+shift+down", Way::Down)];
@@ -148,36 +139,66 @@ pub(crate) fn toggle_keys(
             }
         });
     }
-    let tabs = [("ctrl+pagedown", 1), ("ctrl+pageup", -1)];
-    for (key, by) in tabs {
-        on_key_with(key, first, move |_| {
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        use crate::keybindings::ActionId;
+        kb.register_action(ActionId::StageToggleTerminal, move || {
+            if !stage.toggle(SurfaceId::terminal()) {
+                field.focus();
+            }
+            true
+        });
+        kb.register_action(ActionId::TerminalNextTab, move || {
             if visible() {
-                shells().step_tab(by);
+                shells().step_tab(1);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::TerminalPrevTab, move || {
+            if visible() {
+                shells().step_tab(-1);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::StageSplitTerminal, move || {
+            if visible() {
+                shells().split(Across::Right, start());
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::StageZoomTerminal, move || {
+            if visible() {
+                shells().toggle_zoom_focused();
+                true
+            } else {
+                false
             }
         });
     }
-    let split = if os() == Os::MacOs { "mod+d" } else { "ctrl+shift+5" };
-    on_key_with(split, first, move |_| {
-        if visible() {
-            shells().split(Across::Right, start());
-        }
-    });
-    on_key_with("mod+shift+enter", first, move |_| {
-        if visible() {
-            shells().toggle_zoom_focused();
-        }
-    });
 }
 
 /// The terminal's tool: opens Terminal in the Right Stage, or puts it away while it is open.
 pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl IntoElement {
-    tool_button(Icon::Terminal, move || name(stage, shells), move || stage.is_surface_open(&SurfaceId::terminal()))
+    use crate::keybindings::ActionId;
+    crate::ui::bindable(
+        ActionId::StageToggleTerminal,
+        tool_button(
+            Icon::Terminal,
+            crate::ui::action_tooltip(move || name(stage, shells), ActionId::StageToggleTerminal),
+            move || stage.is_surface_open(&SurfaceId::terminal()),
+        )
         .test_id(KEY)
         .on_press(move || {
             if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
                 field.focus();
             }
-        })
+        }),
+    )
 }
 
 /// The terminal's tool in the system's bar (tablets), for the computer spoken to.

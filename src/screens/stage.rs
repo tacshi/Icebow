@@ -6,10 +6,11 @@
 use std::{cell::Cell, rc::Rc};
 
 use nsh_base::theme;
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, platform::Os, prelude::*, time::unix_ms};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time::unix_ms};
 
 use crate::{
     desk::Desk,
+    keybindings::ActionId,
     stage::{
         MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface, SurfaceContext, SurfaceId,
         clamp_split_ratio, clamp_stage_width, should_park_side,
@@ -236,27 +237,43 @@ pub(crate) fn controller(desk: Desk) {
         return;
     }
 
-    let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-    on_key_with("mod+shift+]", first, move |_| {
+    let kb = desk.keybindings();
+    kb.register_action(ActionId::StageNextSurface, move || {
         if untracked(|| stage.is_open()) {
             stage.cycle(1, panes());
+            true
+        } else {
+            false
         }
     });
-    on_key_with("mod+shift+[", first, move |_| {
+    kb.register_action(ActionId::StagePrevSurface, move || {
         if untracked(|| stage.is_open()) {
             stage.cycle(-1, panes());
+            true
+        } else {
+            false
         }
     });
-    let split_key = if os() == Os::MacOs { "mod+shift+j" } else { "ctrl+shift+`" };
-    on_key_with(split_key, first, move |_| {
+    kb.register_action(ActionId::StageToggleSplit, move || {
         if untracked(|| stage.is_open() && panes()) {
             if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
                 animate_split();
                 stage.toggle_split_below(candidate);
+                return true;
             } else if untracked(|| stage.split_bottom().is_some()) {
                 animate_split();
                 stage.unsplit();
+                return true;
             }
+        }
+        false
+    });
+    kb.register_action(ActionId::StageClose, move || {
+        if untracked(|| stage.is_open()) {
+            stage.close();
+            true
+        } else {
+            false
         }
     });
 }
