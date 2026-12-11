@@ -5,6 +5,7 @@ pub(crate) mod binding;
 mod catalog;
 mod dispatch;
 mod gamepad;
+mod macos_beep;
 pub(crate) mod store;
 
 pub(crate) use binding::{Binding, GlyphStyle, key_event_to_binding};

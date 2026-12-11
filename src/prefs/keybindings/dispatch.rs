@@ -127,6 +127,7 @@ impl Keybindings {
         let initial = KeybindingsConfig::read(&folder);
         let kb = Self::from_config(initial, Some(folder));
         if is_desktop() {
+            super::macos_beep::install();
             kb.spawn_gamepad_loop();
         }
         kb
