@@ -37,22 +37,41 @@ pub(crate) fn plugin_secret_field(
     )
 }
 
+/// Formats the compact scorecard summary line without mislabeling stopped or disabled plugins as
+/// running in the host process.
+pub(crate) fn plugin_scorecard_summary(enabled: bool, running: bool, sandboxed: bool, sc: &PluginScorecard) -> String {
+    if !enabled {
+        return "Disabled \u{00b7} Not running".to_owned();
+    }
+    if running {
+        let sb = if sandboxed { "Sandboxed" } else { "Host process" };
+        if sc.calls_ok == 0 && sc.calls_err == 0 {
+            return format!("{sb} \u{00b7} Running (0 calls)");
+        }
+        return format!(
+            "{sb} \u{00b7} {} ok \u{00b7} {} err \u{00b7} p50 {}ms / p95 {}ms \u{00b7} {} restarts",
+            sc.calls_ok, sc.calls_err, sc.p50_latency_ms, sc.p95_latency_ms, sc.restarts
+        );
+    }
+    if sc.calls_ok == 0 && sc.calls_err == 0 {
+        return "Idle \u{00b7} Starts on first use".to_owned();
+    }
+    format!(
+        "Idle \u{00b7} {} ok \u{00b7} {} err \u{00b7} p50 {}ms / p95 {}ms \u{00b7} {} restarts",
+        sc.calls_ok, sc.calls_err, sc.p50_latency_ms, sc.p95_latency_ms, sc.restarts
+    )
+}
+
 /// Compact scorecard strip summarizing plugin calls, latency percentiles, and circuit breaker state.
 pub(crate) fn plugin_scorecard_strip(
+    enabled: impl Fn() -> bool + Copy + 'static,
+    running: impl Fn() -> bool + Copy + 'static,
     sandboxed: impl Fn() -> bool + Copy + 'static,
     scorecard: impl Fn() -> PluginScorecard + Copy + 'static,
 ) -> View {
     let summary_line = move || -> SharedString {
         let sc = scorecard();
-        let sb = if sandboxed() { "Sandboxed" } else { "Host process" };
-        if sc.calls_ok == 0 && sc.calls_err == 0 {
-            return format!("{sb} \u{00b7} Idle (0 calls)").into();
-        }
-        format!(
-            "{sb} \u{00b7} {} ok \u{00b7} {} err \u{00b7} p50 {}ms / p95 {}ms \u{00b7} {} restarts",
-            sc.calls_ok, sc.calls_err, sc.p50_latency_ms, sc.p95_latency_ms, sc.restarts
-        )
-        .into()
+        plugin_scorecard_summary(enabled(), running(), sandboxed(), &sc).into()
     };
     let breaker = when(
         move || scorecard().breaker_open,
@@ -107,4 +126,36 @@ pub(crate) fn plugin_install_bar(
             .disabled(move || path.with(|s| s.trim().is_empty()))
             .on_press(on_submit),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scorecard_summary_distinguishes_disabled_idle_and_running_states() {
+        let empty = PluginScorecard::default();
+        assert_eq!(plugin_scorecard_summary(false, false, false, &empty), "Disabled \u{00b7} Not running");
+        assert_eq!(plugin_scorecard_summary(true, false, false, &empty), "Idle \u{00b7} Starts on first use");
+        assert_eq!(plugin_scorecard_summary(true, true, true, &empty), "Sandboxed \u{00b7} Running (0 calls)");
+        assert_eq!(plugin_scorecard_summary(true, true, false, &empty), "Host process \u{00b7} Running (0 calls)");
+
+        let used = PluginScorecard {
+            calls_ok: 4,
+            calls_err: 1,
+            p50_latency_ms: 12,
+            p95_latency_ms: 48,
+            restarts: 0,
+            breaker_open: false,
+            ..PluginScorecard::default()
+        };
+        assert_eq!(
+            plugin_scorecard_summary(true, true, true, &used),
+            "Sandboxed \u{00b7} 4 ok \u{00b7} 1 err \u{00b7} p50 12ms / p95 48ms \u{00b7} 0 restarts"
+        );
+        assert_eq!(
+            plugin_scorecard_summary(true, false, false, &used),
+            "Idle \u{00b7} 4 ok \u{00b7} 1 err \u{00b7} p50 12ms / p95 48ms \u{00b7} 0 restarts"
+        );
+    }
 }

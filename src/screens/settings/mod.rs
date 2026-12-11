@@ -127,7 +127,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         workspace,
         "folders add remove repositories github pull requests issues",
     ));
-    if desk.current().settings().is_some_and(|s| s.supports_plugins) {
+    if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.supports_plugins)) {
         parts.push(part(
             PLUGINS,
             "Plugins",

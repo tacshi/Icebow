@@ -12,9 +12,10 @@ use nsh_base::{input, theme};
 use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
 use serde_json::Value;
 
-use super::workspace::Open;
+use super::workspace::{Open, called, per_computer};
 use crate::{
     desk::Desk,
+    host::Host,
     stage::SurfaceId,
     ui::{
         Corner, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, group_of,
@@ -205,9 +206,28 @@ fn mcp_text_field(
 }
 
 pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
-    let host = move || desk.current();
-    let plugins = move || host().settings().map(|s| s.plugins).unwrap_or_default();
-    let built_ins = move || host().settings().map(|s| s.built_in_plugins).unwrap_or_default();
+    per_computer(desk, open, move |host, open| plugins_on(desk, host, open).into_element())
+}
+
+fn plugins_on(desk: Desk, host: Host, open: Open) -> impl IntoElement {
+    host.look_settings();
+    let where_at = called(host);
+    let supported = move || host.settings().is_some_and(|s| s.supports_plugins);
+    let unsupported_note = move || {
+        SharedString::from(match host.settings() {
+            None => format!("Asking {where_at} about its plugins\u{2026}"),
+            Some(_) => format!("Alton on {where_at} is too old for plugins. Update it there."),
+        })
+    };
+    view()
+        .child(when(move || !supported(), move || note(unsupported_note.clone())))
+        .child(when(supported, move || plugins_body(desk, host, open)))
+}
+
+fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
+    let host_label = called(host);
+    let plugins = move || host.settings().map(|s| s.plugins).unwrap_or_default();
+    let built_ins = move || host.settings().map(|s| s.built_in_plugins).unwrap_or_default();
     let expanded: Signal<Option<String>> = signal(None);
     let installing: Signal<Option<String>> = signal(None);
     let add_mode: Signal<&'static str> = signal(ADD_MCP);
@@ -227,16 +247,16 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
     });
 
     let start_creator_chat = move |prompt: &'static str| {
-        let current = host();
         batch(|| {
-            current.close_session();
-            desk.show(&current);
+            host.close_session();
+            desk.show(&host);
         });
         desk.drafts().draft().set(prompt.to_owned());
         open.set(None);
     };
 
     // 1. Visual capability anatomy tiles
+    let runs_on_note = SharedString::from(format!("Runs once on {host_label} \u{00b7} works from desktop & phone"));
     let anatomy = view()
         .gap_2p5()
         .mb_5()
@@ -248,10 +268,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .justify_between()
                 .gap_1()
                 .child(label("What plugins add to Alton", Type::Step).font_weight(STRONG))
-                .child(
-                    label("Runs once on this computer \u{00b7} works from desktop & phone", Type::Micro)
-                        .text_color(|| theme().muted_foreground),
-                ),
+                .child(label(runs_on_note, Type::Micro).text_color(|| theme().muted_foreground)),
         )
         .child(
             view()
@@ -316,9 +333,9 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips)),
         );
 
-    // 3. Add an existing MCP server or local folder
+    // 3. Add an existing MCP server or local folder (host's own screen only)
     let install_section = when(
-        move || !host().elsewhere(),
+        move || !host.elsewhere(),
         move || {
             let submit_mcp = move || {
                 let command = split_command_line(&mcp_command.get_untracked());
@@ -336,7 +353,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 mcp_name.set(String::new());
                 mcp_command.set(String::new());
                 mcp_secret.set(String::new());
-                host().command(Call::AddMcpPlugin { id, name, command, env: BTreeMap::new(), secret_env });
+                host.command(Call::AddMcpPlugin { id, name, command, env: BTreeMap::new(), secret_env });
             };
 
             let submit_folder = move || {
@@ -345,7 +362,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     return;
                 }
                 install_path.set(String::new());
-                host().command(Call::AddPlugin { path: raw });
+                host.command(Call::AddPlugin { path: raw });
             };
 
             let switcher = segmented(
@@ -488,6 +505,8 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                     "Disabled"
                 } else if p.scorecard.breaker_open {
                     "Circuit breaker open"
+                } else if !p.trouble.is_empty() {
+                    "Error"
                 } else if p.scorecard.calls_ok > 0 {
                     return SharedString::from(format!("{origin}{tier} \u{00b7} {}ms", p.scorecard.p50_latency_ms));
                 } else if p.running {
@@ -579,6 +598,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 let p_id = pid_stage.get();
                 button(Variant::Soft, Size::Xs, "Open Stage").on_press(move || {
                     if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
+                        desk.show(&host);
                         open.set(None);
                         desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
                     }
@@ -591,7 +611,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             format!("Enable {id}"),
             move || plugin.with(|p| p.enabled),
             move |on| {
-                host().command(Call::SetPluginEnabled { plugin: pid_toggle.get(), enabled: on });
+                host.command(Call::SetPluginEnabled { plugin: pid_toggle.get(), enabled: on });
             },
         );
 
@@ -610,15 +630,23 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .child(enabled_switch),
         );
 
+        let trouble = move || plugin.with(|p| SharedString::from(p.trouble.clone()));
+        let has_trouble = move || plugin.with(|p| !p.trouble.is_empty());
+        let trouble_banner = when(has_trouble, move || {
+            view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(|| theme().destructive))
+        });
+
+        let secret_host_note = host_label.clone();
         let details = when(is_open, move || {
             let pid = id_stored.get();
-            let trouble = move || plugin.with(|p| SharedString::from(p.trouble.clone()));
-            let has_trouble = move || plugin.with(|p| !p.trouble.is_empty());
+            let secret_host_note = secret_host_note.clone();
 
             let scorecard = when(
                 move || plugin.with(|p| p.tier != PluginTier::Declarative),
                 move || {
                     plugin_scorecard_strip(
+                        move || plugin.with(|p| p.enabled),
+                        move || plugin.with(|p| p.running),
                         move || plugin.with(|p| p.sandboxed),
                         move || plugin.with(|p| p.scorecard.clone()),
                     )
@@ -657,6 +685,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                         let p_id = pid_canvas.get();
                         let caption = format!("Open Stage: {slug}");
                         button(Variant::Soft, Size::Xs, caption).on_press(move || {
+                            desk.show(&host);
                             open.set(None);
                             desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
                         })
@@ -692,7 +721,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                     lbl_initial,
                                     move || cur_val().as_bool().unwrap_or(false),
                                     move |on| {
-                                        host().command(Call::SetPluginConfig {
+                                        host.command(Call::SetPluginConfig {
                                             plugin: p_id.get(),
                                             key: key_stored.get(),
                                             value: Value::Bool(on),
@@ -720,7 +749,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                         move || SharedString::from(cur_val().as_str().unwrap_or_default().to_owned()),
                                         || false,
                                         move |chosen: &SharedString| {
-                                            host().command(Call::SetPluginConfig {
+                                            host.command(Call::SetPluginConfig {
                                                 plugin: p_id.get(),
                                                 key: key_stored.get(),
                                                 value: Value::String(chosen.to_string()),
@@ -735,7 +764,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                                     "",
                                     false,
                                     move |val| {
-                                        host().command(Call::SetPluginConfig {
+                                        host.command(Call::SetPluginConfig {
                                             plugin: p_id.get(),
                                             key: key_stored.get(),
                                             value: Value::String(val),
@@ -758,6 +787,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 when(
                     move || !secrets().is_empty(),
                     move || {
+                        let where_at = secret_host_note.clone();
                         let one_sec = move |sec: ReadSignal<PluginSecretStatus>, _| {
                             let key = sec.with_untracked(|s| s.key.clone());
                             let lbl_reactive = move || sec.with(|s| SharedString::from(s.label.clone()));
@@ -765,29 +795,44 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                             let has_sec_desc = move || sec.with(|s| !s.description.is_empty());
                             let p_id = stored(pid_sec.get());
                             let key_stored = stored(key);
-                            let field = plugin_secret_field(
-                                lbl_reactive,
-                                move || sec.with(|s| s.configured),
-                                move |secret_val| {
-                                    host().command(Call::SetPluginSecret {
-                                        plugin: p_id.get(),
-                                        key: key_stored.get(),
-                                        value: Some(secret_val),
-                                    });
-                                },
-                                move || {
-                                    host().command(Call::SetPluginSecret {
-                                        plugin: p_id.get(),
-                                        key: key_stored.get(),
-                                        value: None,
-                                    });
-                                },
-                            );
+                            let control: AnyElement = if host.elsewhere() {
+                                let host_name = where_at.clone();
+                                let status = move || {
+                                    if sec.with(|s| s.configured) {
+                                        SharedString::from(format!(
+                                            "Stored in Keychain \u{00b7} managed on {host_name}"
+                                        ))
+                                    } else {
+                                        SharedString::from(format!("Not set \u{00b7} set on {host_name}"))
+                                    }
+                                };
+                                label(status, Type::Micro).text_color(|| theme().muted_foreground).into_element()
+                            } else {
+                                plugin_secret_field(
+                                    lbl_reactive,
+                                    move || sec.with(|s| s.configured),
+                                    move |secret_val| {
+                                        host.command(Call::SetPluginSecret {
+                                            plugin: p_id.get(),
+                                            key: key_stored.get(),
+                                            value: Some(secret_val),
+                                        });
+                                    },
+                                    move || {
+                                        host.command(Call::SetPluginSecret {
+                                            plugin: p_id.get(),
+                                            key: key_stored.get(),
+                                            value: None,
+                                        });
+                                    },
+                                )
+                                .into_element()
+                            };
                             view()
                                 .gap_1()
                                 .child(label(lbl_reactive, Type::Meta).font_weight(STRONG))
                                 .child(when(has_sec_desc, move || note(desc_reactive)))
-                                .child(field)
+                                .child(control)
                         };
                         view().gap_2p5().child(each(secrets, |s: &PluginSecretStatus| s.key.clone(), one_sec))
                     },
@@ -803,17 +848,12 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .pt_1()
                 .child(
                     row_button("Reload plugin", false)
-                        .on_press(move || host().command(Call::ReloadPlugin { plugin: pid_reload.get() })),
+                        .on_press(move || host.command(Call::ReloadPlugin { plugin: pid_reload.get() })),
                 )
-                .child(when(
-                    move || !host().elsewhere(),
-                    move || {
-                        row_button("Remove", true).on_press(move || {
-                            expanded.set(None);
-                            host().command(Call::RemovePlugin { plugin: pid_remove.get() });
-                        })
-                    },
-                ));
+                .child(row_button("Remove", true).on_press(move || {
+                    expanded.set(None);
+                    host.command(Call::RemovePlugin { plugin: pid_remove.get() });
+                }));
 
             view()
                 .gap_3()
@@ -822,18 +862,17 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
                 .pl(px(15.0))
                 .child(scorecard)
                 .child(schedules_row)
-                .child(when(has_trouble, move || label(trouble, Type::Micro).text_color(|| theme().destructive)))
                 .child(canvases_row)
                 .child(config_fields)
                 .child(secret_fields)
                 .child(actions)
         });
 
-        view().child(header).child(details).child(rule())
+        view().child(header).child(trouble_banner).child(details).child(rule())
     };
 
-    // 5. Removed built-in plugins available to restore in one tap
-    let removed_built_ins = move || {
+    // 5. Optional and removed built-in plugins available to install in one tap
+    let available_built_ins = move || {
         let installed = plugins();
         built_ins().into_iter().filter(|b| !installed.iter().any(|p| p.id == b.id)).collect::<Vec<_>>()
     };
@@ -864,27 +903,21 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
             view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills).into_element()
         });
 
-        let restore_test_id = format!("settings-builtin-plugin-restore-{id}");
-        let action = dynamic(move || {
-            if host().elsewhere() {
-                return label("Host screen", Type::Micro).text_color(|| theme().muted_foreground).into_element();
-            }
-            let caption = move || {
-                if is_installing() { SharedString::from("Restoring\u{2026}") } else { SharedString::from("Restore") }
-            };
-            button(Variant::Soft, Size::Xs, caption)
-                .test_id(&restore_test_id)
-                .disabled(is_installing)
-                .on_press(move || {
-                    let pid = id_stored.get();
-                    if host().ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
-                        installing.set(Some(pid));
-                    } else {
-                        host().say("The host did not hear that.");
-                    }
-                })
-                .into_element()
-        });
+        let install_test_id = format!("settings-builtin-plugin-install-{id}");
+        let caption = move || {
+            if is_installing() { SharedString::from("Installing\u{2026}") } else { SharedString::from("Install") }
+        };
+        let action = button(Variant::Soft, Size::Xs, caption)
+            .test_id(&install_test_id)
+            .disabled(is_installing)
+            .on_press(move || {
+                let pid = id_stored.get();
+                if host.ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
+                    installing.set(Some(pid));
+                } else {
+                    host.say("The host did not hear that.");
+                }
+            });
 
         let row = view()
             .flex_row()
@@ -916,21 +949,21 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
     };
 
     let empty_installed = move || {
-        if removed_built_ins().is_empty() {
+        if available_built_ins().is_empty() {
             SharedString::from("No plugins installed yet \u{2014} pick a starter above or connect an MCP server.")
         } else {
             SharedString::from(
-                "No plugins installed yet \u{2014} restore a built-in plugin below, pick a starter above, or connect an MCP server.",
+                "No plugins installed yet \u{2014} install a built-in plugin below, pick a starter above, or connect an MCP server.",
             )
         }
     };
 
     let built_in_section = when(
-        move || !removed_built_ins().is_empty(),
+        move || !available_built_ins().is_empty(),
         move || {
             group_of(
-                "Built-in plugins",
-                spaced(view().child(each(removed_built_ins, |p: &BuiltInPlugin| p.id.clone(), render_built_in))),
+                "Available built-in plugins",
+                spaced(view().child(each(available_built_ins, |p: &BuiltInPlugin| p.id.clone(), render_built_in))),
             )
         },
     );

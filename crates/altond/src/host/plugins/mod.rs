@@ -547,13 +547,14 @@ impl PluginManager {
         self.triggers.nudge();
     }
 
-    /// Seeds each bundled built-in plugin once (disabled by default) if it has never been seeded
-    /// on this host before. Deleted built-in plugins stay recorded in `state.json` so they do not
-    /// reappear on restart, and can be restored anytime via `install_built_in`.
+    /// Seeds each essential bundled built-in plugin once (disabled by default) if it has never been
+    /// seeded on this host before. Deleted built-in plugins stay recorded in `state.json` so they do
+    /// not reappear on restart, and optional or removed built-ins can be installed anytime via
+    /// `install_built_in`.
     fn seed_built_ins(&self) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = false;
-        for id in builtin::ids() {
+        for id in builtin::seeded_ids() {
             if st.was_seeded(id) {
                 continue;
             }

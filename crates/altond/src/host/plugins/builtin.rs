@@ -12,6 +12,9 @@ use super::manifest::{MANIFEST_FILE, PluginManifest};
 
 struct BundledPlugin {
     id: &'static str,
+    /// Seeded once on a fresh host (disabled by default); users can delete it and reinstall later.
+    /// Non-seeded built-ins stay in the catalog and install on demand.
+    seeded: bool,
     files: &'static [(&'static str, &'static str)],
 }
 
@@ -24,6 +27,7 @@ macro_rules! bundled_file {
 const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     BundledPlugin {
         id: "release-checklist",
+        seeded: true,
         files: &[
             bundled_file!("release-checklist", "alton-plugin.json"),
             bundled_file!("release-checklist", "prompts/release-check.md"),
@@ -32,6 +36,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     },
     BundledPlugin {
         id: "repo-memory",
+        seeded: true,
         files: &[
             bundled_file!("repo-memory", "alton-plugin.json"),
             bundled_file!("repo-memory", "server.mjs"),
@@ -40,6 +45,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     },
     BundledPlugin {
         id: "linear",
+        seeded: false,
         files: &[
             bundled_file!("linear", "alton-plugin.json"),
             bundled_file!("linear", "server.mjs"),
@@ -48,6 +54,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     },
     BundledPlugin {
         id: "sqlite-viewer",
+        seeded: false,
         files: &[
             bundled_file!("sqlite-viewer", "alton-plugin.json"),
             bundled_file!("sqlite-viewer", "server.mjs"),
@@ -56,6 +63,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     },
     BundledPlugin {
         id: "preview-tunnel",
+        seeded: true,
         files: &[
             bundled_file!("preview-tunnel", "alton-plugin.json"),
             bundled_file!("preview-tunnel", "server.mjs"),
@@ -64,6 +72,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     },
     BundledPlugin {
         id: "ops-pulse",
+        seeded: false,
         files: &[
             bundled_file!("ops-pulse", "alton-plugin.json"),
             bundled_file!("ops-pulse", "server.mjs"),
@@ -105,9 +114,9 @@ pub(crate) fn catalog() -> Vec<BuiltInPlugin> {
         .clone()
 }
 
-/// Returns all bundled built-in plugin identifiers.
-pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
-    BUNDLED_PLUGINS.iter().map(|b| b.id)
+/// Returns the essential built-in plugin identifiers seeded once on a fresh host.
+pub(crate) fn seeded_ids() -> impl Iterator<Item = &'static str> {
+    BUNDLED_PLUGINS.iter().filter(|b| b.seeded).map(|b| b.id)
 }
 
 /// Returns whether `id` matches one of Alton's bundled first-party plugins.
@@ -169,6 +178,8 @@ mod tests {
 
         let list = catalog();
         assert_eq!(list.len(), BUNDLED_PLUGINS.len());
+        let seeded: BTreeSet<&str> = seeded_ids().collect();
+        assert_eq!(seeded, BTreeSet::from(["preview-tunnel", "release-checklist", "repo-memory"]));
         let tmp = std::env::temp_dir().join(format!("alton-builtin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();

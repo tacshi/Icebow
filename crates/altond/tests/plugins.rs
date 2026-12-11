@@ -666,9 +666,10 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
     assert_eq!(built_ins.len(), 6);
-    assert_eq!(installed.len(), 6);
+    assert_eq!(installed.len(), 3);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
     assert!(built_ins.iter().any(|p| p.id == "release-checklist" && p.tier == PluginTier::Declarative));
+    assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
 
     let tools = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
@@ -690,16 +691,23 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let running2 = start_host();
     let after_restart = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed_after: Vec<PluginSummary> = serde_json::from_value(after_restart["plugins"].clone()).unwrap();
-    assert_eq!(installed_after.len(), 5);
+    assert_eq!(installed_after.len(), 2);
     assert!(!installed_after.iter().any(|p| p.id == "release-checklist"));
 
-    // Restoring brings it back enabled.
+    // Reinstalling a deleted seeded built-in or installing an optional built-in brings it in enabled.
     let restored =
         alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "release-checklist".into() }).unwrap();
     let restored_summary: PluginSummary = serde_json::from_value(restored["plugin"].clone()).unwrap();
     assert_eq!(restored_summary.id, "release-checklist");
     assert!(restored_summary.built_in);
     assert!(restored_summary.enabled);
+
+    let installed_opt =
+        alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "sqlite-viewer".into() }).unwrap();
+    let opt_summary: PluginSummary = serde_json::from_value(installed_opt["plugin"].clone()).unwrap();
+    assert_eq!(opt_summary.id, "sqlite-viewer");
+    assert!(opt_summary.built_in);
+    assert!(opt_summary.enabled);
 
     assert!(
         alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "unknown-plugin".into() }).is_err(),

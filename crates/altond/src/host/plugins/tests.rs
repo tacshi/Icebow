@@ -798,10 +798,12 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     assert!(catalog.iter().any(|p| p.id == "release-checklist" && p.tier == PluginTier::Declarative));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
 
-    // Fresh host seeds all 6 built-in plugins disabled with zero active tools or canvases.
+    // Fresh host seeds only the 3 essential built-in plugins disabled, leaving optional ones installable.
     let seeded = mgr.list();
-    assert_eq!(seeded.len(), 6);
+    assert_eq!(seeded.len(), 3);
     assert!(seeded.iter().all(|p| p.built_in && !p.enabled));
+    let seeded_ids: Vec<&str> = seeded.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(seeded_ids, vec!["preview-tunnel", "release-checklist", "repo-memory"]);
     assert!(mgr.tools().is_empty());
     assert!(bridge.canvases.lock().unwrap().is_empty());
 
@@ -821,19 +823,23 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     // Unknown built-in IDs fail with a helpful error.
     assert!(mgr.install_built_in("does-not-exist").await.is_err());
 
-    // Deleting a built-in removes it and keeps it deleted across restarts.
+    // Deleting a seeded built-in removes it and keeps it deleted across restarts.
     assert!(mgr.remove("release-checklist").await.unwrap());
     assert!(!mgr.list().iter().any(|p| p.id == "release-checklist"));
     mgr.shutdown().await;
 
     let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared).unwrap();
-    assert_eq!(mgr2.list().len(), 5);
+    assert_eq!(mgr2.list().len(), 2);
     assert!(!mgr2.list().iter().any(|p| p.id == "release-checklist"), "deleted built-in must not reappear on restart");
 
-    // Restoring reinstalls and enables it cleanly.
+    // Reinstalling a deleted seeded built-in or installing an optional built-in enables it cleanly.
     let restored = mgr2.install_built_in("release-checklist").await.unwrap();
     assert!(restored.built_in);
     assert!(restored.enabled);
+
+    let optional = mgr2.install_built_in("sqlite-viewer").await.unwrap();
+    assert!(optional.built_in);
+    assert!(optional.enabled);
 
     mgr2.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
