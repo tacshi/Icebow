@@ -617,6 +617,14 @@ impl Connection {
                 | Call::UninstallAgent { .. }
                 | Call::SignOutAgent { .. }
                 | Call::UseResetTicket { .. }
+                | Call::RexList { .. }
+                | Call::RexAddHost { .. }
+                | Call::RexRemoveHost { .. }
+                | Call::RexSetEnabled { .. }
+                | Call::RexSetNotifyBlocked { .. }
+                | Call::RexSend { .. }
+                | Call::RexRead { .. }
+                | Call::RexTailnetPeers {}
         ) || matches!(
             call,
             Call::Set { key, .. }

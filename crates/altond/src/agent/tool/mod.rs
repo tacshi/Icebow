@@ -45,6 +45,9 @@ const CI_LOGS: &str = "read_ci_logs";
 const GH_APPROVAL: &str = "request_github_approval";
 const LIST_TERMINALS: &str = "list_terminals";
 const READ_TERMINAL: &str = "read_terminal";
+const LIST_REX: &str = "list_rex";
+const MESSAGE_REX: &str = "message_rex";
+const READ_REX: &str = "read_rex";
 const START_DEV_SERVER: &str = "start_dev_server";
 const STOP_DEV_SERVER: &str = "stop_dev_server";
 const LIST_ROLES: &str = "list_roles";
@@ -58,7 +61,7 @@ pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 31] = [
+const BUSY: [(&str, &str); 34] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -83,6 +86,9 @@ const BUSY: [(&str, &str); 31] = [
     (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
     (LIST_TERMINALS, "Looking at your terminals\u{2026}"),
     (READ_TERMINAL, "Reading terminal output\u{2026}"),
+    (LIST_REX, "Checking Rex servers\u{2026}"),
+    (MESSAGE_REX, "Messaging Rex\u{2026}"),
+    (READ_REX, "Reading Rex terminal\u{2026}"),
     (START_DEV_SERVER, "Starting dev server\u{2026}"),
     (STOP_DEV_SERVER, "Stopping dev server\u{2026}"),
     (LIST_ROLES, "Checking right-side roles\u{2026}"),
@@ -107,6 +113,8 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
     matches!(
         tool,
         LIST | LIST_AGENTS
+            | LIST_REX
+            | READ_REX
             | CI_LOGS
             | LIST_ROLES
             | READ_ROLE_RESULT

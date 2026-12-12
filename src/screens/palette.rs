@@ -6,7 +6,7 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::ActionId,
-    screens::{github, settings},
+    screens::{github, panels::rex, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
@@ -71,6 +71,7 @@ pub(crate) struct Actions {
     pub field: LineField,
     pub settings: settings::Open,
     pub gh: github::Open,
+    pub rex: rex::Open,
     pub composing: Signal<bool>,
     pub terminal_host: Signal<Option<Host>>,
 }
@@ -84,6 +85,7 @@ enum CommandId {
     ZoomTerminalPane,
     ToggleGlance,
     OpenGitHub,
+    OpenRex,
     OpenSettings,
     OpenShortcuts,
     OpenDiagnostics,
@@ -338,6 +340,7 @@ fn command_action(cmd: CommandId) -> Option<ActionId> {
         CommandId::TogglePin => Some(ActionId::SessionPin),
         CommandId::ToggleMute => Some(ActionId::SessionMute),
         CommandId::OpenDevPreview
+        | CommandId::OpenRex
         | CommandId::OpenShortcuts
         | CommandId::OpenDiagnostics
         | CommandId::OpenBackground
@@ -352,6 +355,7 @@ fn build_commands(
     open_pinned: Option<bool>,
     is_muted: bool,
     github_shown: bool,
+    rex_shown: bool,
     results: &SessionResults,
 ) -> Vec<Entry> {
     let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
@@ -405,6 +409,16 @@ fn build_commands(
             "",
             Icon::PullRequest,
             CommandId::OpenGitHub,
+        ));
+    }
+    if rex_shown {
+        items.push(cmd(
+            "rex",
+            "Open Rex",
+            "Inspect Rex panes and reply to blocked prompts",
+            "",
+            Icon::Terminal,
+            CommandId::OpenRex,
         ));
     }
     items.extend([
@@ -518,16 +532,18 @@ fn build_entries(
     open_pinned: Option<bool>,
     open_muted: bool,
     github_shown: bool,
+    rex_shown: bool,
     results: &SessionResults,
 ) -> PaletteView {
     let trimmed = query.trim();
 
     // Commands mode (⇧⌘P): all matching commands, with title matches before subtitle-only matches.
     if mode == Mode::Commands {
-        let mut commands: Vec<Entry> = build_commands(has_open, open_pinned, open_muted, github_shown, results)
-            .into_iter()
-            .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
-            .collect();
+        let mut commands: Vec<Entry> =
+            build_commands(has_open, open_pinned, open_muted, github_shown, rex_shown, results)
+                .into_iter()
+                .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
+                .collect();
         if !trimmed.is_empty() {
             commands.sort_by_key(|command| !matches_query(trimmed, &[&command.title]));
         }
@@ -619,7 +635,7 @@ fn fresh_line(desk: Desk, composing: Signal<bool>, field: LineField, there: Opti
 }
 
 fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
-    let Actions { desk, field, settings: settings_open, gh, composing, terminal_host } = actions;
+    let Actions { desk, field, settings: settings_open, gh, rex: rex_open, composing, terminal_host } = actions;
     match &entry.kind {
         EntryKind::Project { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx).copied() {
@@ -677,6 +693,11 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             }
             CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
             CommandId::OpenGitHub => github::open_default(desk.current(), gh),
+            CommandId::OpenRex => {
+                let host = desk.current();
+                let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                rex::open_default(host, rex_open, has_blocked);
+            }
             CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
             CommandId::OpenShortcuts => settings_open.set(Some(settings::SHORTCUTS)),
             CommandId::OpenDiagnostics => settings_open.set(Some(settings::ABOUT)),
@@ -896,6 +917,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
                 let github_enabled = current.github_enabled();
                 let github_shown = current.github_shown();
+                let rex_shown = current.rex_shown();
                 let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
                 if !github_enabled {
                     results.pull_request = None;
@@ -909,6 +931,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     open_pinned,
                     open_muted,
                     github_shown,
+                    rex_shown,
                     &results,
                 );
                 return (view, Vec::new());
@@ -962,6 +985,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 &rows,
                 false,
                 None,
+                false,
                 false,
                 false,
                 &SessionResults::default(),
@@ -1330,14 +1354,14 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_in_all_mode() {
         let none = SessionResults::default();
-        let view = build_entries(Mode::Commands, "diagnostics", &[], &[], false, None, false, true, &none);
+        let view = build_entries(Mode::Commands, "diagnostics", &[], &[], false, None, false, true, false, &none);
         assert!(view.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(!view.entries.iter().any(|e| matches!(e.kind, EntryKind::CreateSession(_))));
 
-        let no_match = build_entries(Mode::Commands, "settngs", &[], &[], false, None, false, true, &none);
+        let no_match = build_entries(Mode::Commands, "settngs", &[], &[], false, None, false, true, false, &none);
         assert!(no_match.entries.is_empty());
 
-        let session_only = build_entries(Mode::All, "fix build", &[], &[], false, None, false, true, &none);
+        let session_only = build_entries(Mode::All, "fix build", &[], &[], false, None, false, true, false, &none);
         assert_eq!(session_only.entries.len(), 1);
         assert!(matches!(&session_only.entries[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
     }
@@ -1370,7 +1394,7 @@ mod tests {
             .collect();
 
         // Empty All view caps to top 4 sessions + top 4 repos so both sit above the fold.
-        let view = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, &none);
+        let view = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, false, &none);
         assert_eq!(view.total_sessions, 8);
         assert_eq!(view.total_repos, 7);
         assert_eq!(view.entries.len(), EMPTY_SESSIONS_CAP + EMPTY_REPOS_CAP);
@@ -1382,7 +1406,7 @@ mod tests {
         assert!(view.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
 
         // Repos mode shows every repo uncapped, with ⌘1–⌘4 on the top 4.
-        let repos = build_entries(Mode::Repos, "", &projects, &sessions, false, None, false, true, &none);
+        let repos = build_entries(Mode::Repos, "", &projects, &sessions, false, None, false, true, false, &none);
         assert_eq!(repos.entries.len(), 7);
         assert_eq!(repos.total_repos, 7);
         for (i, entry) in repos.entries.iter().enumerate().take(QUICK_KEYS) {
@@ -1438,7 +1462,7 @@ mod tests {
         }];
 
         // With 1 session, quick shortcuts continue seamlessly into the first repos.
-        let empty = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, &none);
+        let empty = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, false, &none);
         assert!(matches!(&empty.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
         assert_eq!(empty.entries[0].shortcut, quick_shortcut(0));
         assert!(matches!(&empty.entries[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
@@ -1447,23 +1471,23 @@ mod tests {
         assert_eq!(empty.entries[1].shortcut, quick_shortcut(1));
 
         // Matches repo name and appears first with computer + path subtitle.
-        let by_name = build_entries(Mode::All, "alton", &projects, &[], false, None, false, true, &none);
+        let by_name = build_entries(Mode::All, "alton", &projects, &[], false, None, false, true, false, &none);
         assert_eq!(by_name.entries[0].title, "Alton");
         assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Alton");
         assert_eq!(by_name.entries[1].title, "Alton");
         assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Alton");
 
         // Path tokens work as a fallback match in Repos and All modes.
-        let by_path = build_entries(Mode::Repos, "otter", &projects, &[], false, None, false, true, &none);
+        let by_path = build_entries(Mode::Repos, "otter", &projects, &[], false, None, false, true, false, &none);
         assert_eq!(by_path.entries.len(), 1);
         assert!(matches!(&by_path.entries[0].kind, EntryKind::Project { id, .. } if id.0 == "p4"));
 
         // Matches repo + computer in All mode too.
-        let by_host = build_entries(Mode::All, "alton rockypc", &projects, &[], false, None, false, true, &none);
+        let by_host = build_entries(Mode::All, "alton rockypc", &projects, &[], false, None, false, true, false, &none);
         assert!(matches!(&by_host.entries[0].kind, EntryKind::Project { host_idx: 1, id, .. } if id.0 == "p2"));
 
         // Empty path falls back to computer name only.
-        let no_path = build_entries(Mode::All, "scratch", &projects, &[], false, None, false, true, &none);
+        let no_path = build_entries(Mode::All, "scratch", &projects, &[], false, None, false, true, false, &none);
         assert_eq!(no_path.entries[0].subtitle, "This Mac");
     }
 
@@ -1493,17 +1517,19 @@ mod tests {
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
         // Typing a repo name keeps the matching repo first even if an existing session title contains it.
-        let by_repo_name = build_entries(Mode::All, "alton", &projects, &sessions, false, None, false, true, &none);
+        let by_repo_name =
+            build_entries(Mode::All, "alton", &projects, &sessions, false, None, false, true, false, &none);
         assert!(is_repo(&by_repo_name.entries[0]));
         assert!(matches!(&by_repo_name.entries[1].kind, EntryKind::Session { .. }));
 
         // Narrowing to a session title token puts the session first.
         let by_session_title =
-            build_entries(Mode::All, "alton icon", &projects, &sessions, false, None, false, true, &none);
+            build_entries(Mode::All, "alton icon", &projects, &sessions, false, None, false, true, false, &none);
         assert!(matches!(&by_session_title.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w2"));
 
         // Searching only by computer name puts sessions first and repos after.
-        let by_computer = build_entries(Mode::All, "this mac", &projects, &sessions, false, None, false, true, &none);
+        let by_computer =
+            build_entries(Mode::All, "this mac", &projects, &sessions, false, None, false, true, false, &none);
         assert!(matches!(&by_computer.entries[0].kind, EntryKind::Session { .. }));
         assert!(by_computer.entries.iter().any(is_repo));
     }
@@ -1511,11 +1537,12 @@ mod tests {
     #[test]
     fn open_session_commands_reflect_pin_mute_and_results() {
         let none = SessionResults::default();
-        let cmds = build_commands(true, Some(false), false, false, &none);
+        let cmds = build_commands(true, Some(false), false, false, false, &none);
         assert!(cmds.iter().any(|e| e.title == "Pin session"));
         assert!(cmds.iter().any(|e| e.title == "Mute session"));
         assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
         assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
 
         let with_results = SessionResults {
             changes: Some("41 changed files".into()),
@@ -1523,8 +1550,9 @@ mod tests {
             files: Some("2 files to save".into()),
             background: Some("1 background task".into()),
         };
-        let toggled = build_commands(true, Some(true), true, true, &with_results);
+        let toggled = build_commands(true, Some(true), true, true, true, &with_results);
         assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
+        assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
         assert!(toggled.iter().any(|e| e.title == "Unpin session"));
         assert!(toggled.iter().any(|e| e.title == "Unmute session"));
         assert!(toggled.iter().any(|e| e.title == "Open Changes"));
@@ -1554,7 +1582,7 @@ mod tests {
             row("w3", SessionState::Done, true, 80),
             row("w4", SessionState::Waiting, false, 10),
         ];
-        let view = build_entries(Mode::All, "", &[], &sessions, false, None, false, true, &none);
+        let view = build_entries(Mode::All, "", &[], &sessions, false, None, false, true, false, &none);
         let ids: Vec<&str> = view
             .entries
             .iter()
@@ -1604,25 +1632,26 @@ mod tests {
         ];
 
         // Empty query in Commands mode lists every command uncapped, and omits sessions and repos
-        let empty = build_entries(Mode::Commands, "", &projects, &sessions, false, None, false, true, &none);
-        let expected_commands = build_commands(false, None, false, true, &none).len();
+        let empty = build_entries(Mode::Commands, "", &projects, &sessions, false, None, false, true, false, &none);
+        let expected_commands = build_commands(false, None, false, true, false, &none).len();
         assert_eq!(empty.entries.len(), expected_commands);
         assert!(empty.entries.iter().all(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(empty.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
 
         // Queried Commands mode returns only matching commands (no sessions, repos, or CreateSession)
         let queried =
-            build_entries(Mode::Commands, "New session", &projects, &sessions, false, None, false, true, &none);
+            build_entries(Mode::Commands, "New session", &projects, &sessions, false, None, false, true, false, &none);
         assert_eq!(queried.entries.len(), 1);
         assert!(matches!(queried.entries[0].kind, EntryKind::Command(CommandId::NewSession)));
 
         // Title matches rank ahead of subtitle-only command matches
-        let dark = build_entries(Mode::Commands, "dark", &projects, &sessions, false, None, false, true, &none);
+        let dark = build_entries(Mode::Commands, "dark", &projects, &sessions, false, None, false, true, false, &none);
         assert!(matches!(dark.entries[0].kind, EntryKind::Command(CommandId::ThemeDark)));
         assert!(matches!(dark.entries[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
         // All mode still omits commands
-        let all_only = build_entries(Mode::All, "New session", &projects, &sessions, false, None, false, true, &none);
+        let all_only =
+            build_entries(Mode::All, "New session", &projects, &sessions, false, None, false, true, false, &none);
         assert!(!all_only.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&all_only.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }
@@ -1642,7 +1671,7 @@ mod tests {
             updated_ms: 1,
             muted: false,
         }];
-        let found = build_entries(Mode::All, "chat", &[], &sessions, false, None, false, true, &none);
+        let found = build_entries(Mode::All, "chat", &[], &sessions, false, None, false, true, false, &none);
         assert_eq!(found.entries[0].subtitle, "Chat · w12 · This Mac");
     }
 }

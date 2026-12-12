@@ -71,6 +71,13 @@ impl Host {
                 self.source_items.set(Some((prefix, query, items)));
             }
             Update::RoleInvoked { parent, child, role } => self.hear_role_invoked(parent, child, role),
+            Update::RexTailnetPeers(peers) => {
+                self.rex_peers.set(peers);
+                self.rex_peers_loading.set(false);
+            }
+            Update::RexList(list) => self.hear_rex_list(*list),
+            Update::RexRead(pane) => self.hear_rex_read(*pane),
+            Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -130,6 +137,9 @@ impl Host {
                 || g.pull_files_loading.is_some()
         }) {
             self.github.update(GitHubCache::reset_on_disconnect);
+        }
+        if self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.sending) {
+            self.rex.update(RexCache::reset_on_disconnect);
         }
     }
 
@@ -582,10 +592,71 @@ impl Host {
         });
     }
 
+    fn hear_rex_list(&self, list: alton_proto::RexListSnapshot) {
+        self.rex.update(|r| {
+            r.list = Some(list);
+            r.list_loading = false;
+            r.list_error = None;
+        });
+    }
+
+    fn hear_rex_read(&self, pane: alton_proto::RexPaneSnapshot) {
+        self.rex.update(|r| {
+            let matches = r.pane_target.as_ref().is_none_or(|(host, sess, blk)| {
+                (*host == pane.host_id || host.eq_ignore_ascii_case(&pane.host))
+                    && *sess == pane.session_id
+                    && *blk == pane.block_id
+            });
+            if matches {
+                r.pane = Some(pane);
+                r.pane_loading = false;
+                r.pane_error = None;
+            }
+        });
+    }
+
+    fn hear_rex_sent(&self, sent: alton_proto::RexSendOutcome) {
+        let host_key = if sent.host_id.is_empty() { sent.host.clone() } else { sent.host_id.clone() };
+        let session_id = sent.session_id.clone();
+        let block_id = sent.block_id.clone();
+        self.rex.update(|r| {
+            r.sending = false;
+            r.last_sent = Some(sent);
+        });
+        // Refresh the terminal output and pane list shortly after sending so the user sees the
+        // command take effect and any OSC 7501 status transition immediately.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(350)).await;
+            if !host.ended.get_untracked() {
+                host.rex_read_pane(host_key, session_id, block_id, Some(120));
+            }
+            timer(Duration::from_millis(400)).await;
+            if !host.ended.get_untracked() {
+                host.rex_refresh_list(None);
+            }
+        });
+    }
+
+    fn fail_rex_loading(&self, why: &str) {
+        self.rex.update(|r| {
+            if r.list_loading {
+                r.list_error = Some(why.to_owned());
+            }
+            if r.pane_loading {
+                r.pane_error = Some(why.to_owned());
+            }
+            r.list_loading = false;
+            r.pane_loading = false;
+            r.sending = false;
+        });
+    }
+
     fn hear_refused(&self, why: String) {
         self.trying.set(false);
         self.adding.set(false);
         self.fail_github_loading(&why);
+        self.fail_rex_loading(&why);
         self.drafts.hold_for_fork(None);
         self.simulators.refused(&why);
         self.clear_unloaded_views(&why);

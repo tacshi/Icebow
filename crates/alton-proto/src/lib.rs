@@ -64,9 +64,11 @@ pub use session::{
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
-    EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder,
-    MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow,
-    ResetTicket, ResetTickets, SignIn, TailscaleLoginRequest, TailscaleStatus, active_option_name, match_option_choice,
+    DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake,
+    KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits,
+    QuotaWindow, ResetTicket, ResetTickets, RexBlockInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus,
+    RexListSnapshot, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, SignIn, TailscaleLoginRequest, TailscalePeer,
+    TailscaleStatus, active_option_name, match_option_choice,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{

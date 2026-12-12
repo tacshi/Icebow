@@ -70,6 +70,9 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             READ_ROLE_RESULT,
             LIST_ROLE_CONFIGS,
             CONFIGURE_ROLE,
+            LIST_REX,
+            MESSAGE_REX,
+            READ_REX,
             PROPOSE_PLUGIN,
         ]
     );

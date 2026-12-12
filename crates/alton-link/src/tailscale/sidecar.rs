@@ -41,9 +41,9 @@ const MAX_FORWARD_INFLIGHT: usize = 64;
 const MAX_UNIX_SOCK_LEN: usize = 96;
 
 /// Trait-object async byte stream returned by sidecar or test dialers.
-pub(crate) trait AsyncByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait AsyncByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncByteStream for T {}
-pub(crate) type BoxStream = Box<dyn AsyncByteStream>;
+pub type BoxStream = Box<dyn AsyncByteStream>;
 
 /// Callback invoked whenever an authenticated inbound tailnet TCP connection arrives on the
 /// embedded `tsnet` listener.
@@ -124,6 +124,32 @@ impl RawStatus {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawPeer {
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    dns_name: String,
+    #[serde(default)]
+    ips: Vec<String>,
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    online: bool,
+}
+
+impl RawPeer {
+    fn into_proto(self) -> alton_proto::TailscalePeer {
+        alton_proto::TailscalePeer {
+            hostname: self.hostname,
+            dns_name: (!self.dns_name.is_empty()).then_some(self.dns_name),
+            ips: self.ips,
+            os: (!self.os.is_empty()).then_some(self.os),
+            online: self.online,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct ControlResp {
     #[serde(default)]
     id: u64,
@@ -137,6 +163,8 @@ struct ControlResp {
     dial_addr: String,
     #[serde(default)]
     status: Option<RawStatus>,
+    #[serde(default)]
+    peers: Vec<RawPeer>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -582,6 +610,7 @@ impl TsnetSupervisor {
                     error: "alton-tsnet exited".to_owned(),
                     dial_addr: String::new(),
                     status: None,
+                    peers: Vec::new(),
                 });
             }
             if !stopping_reader.load(Ordering::Acquire) {
@@ -798,6 +827,39 @@ impl TsnetSupervisor {
                 })
                 .await;
         }
+    }
+
+    /// Queries all peers currently visible on the embedded Tailscale tailnet.
+    pub async fn peers(&self) -> Result<Vec<alton_proto::TailscalePeer>> {
+        let slot = self.running.lock().await;
+        let Some(running) = slot.as_ref() else {
+            bail!("built-in Tailscale is not running");
+        };
+        let resp = running
+            .request(ControlReq {
+                id: 0,
+                op: "peers",
+                state_dir: None,
+                hostname: None,
+                control_url: None,
+                auth_key: None,
+                dial_listen: None,
+                dial_token: None,
+                alton_port: None,
+                port: None,
+                forward_addr: None,
+                forward_token: None,
+                allowed_targets: None,
+                denied_pids: None,
+            })
+            .await?;
+        Ok(resp.peers.into_iter().map(RawPeer::into_proto).collect())
+    }
+
+    /// Opens a raw TCP stream through the built-in `alton-tsnet` node to an allowlisted
+    /// `host:port` peer on the tailnet (e.g. a Rex server's `:443` HTTPS/WebSocket endpoint).
+    pub async fn dial_raw(&self, host: &str, port: u16) -> Result<BoxStream> {
+        dial_via_sidecar(&self.root_home, host, port).await
     }
 
     /// Pushes plugin PIDs that must be rejected on `dial.sock`.

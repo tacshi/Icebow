@@ -45,7 +45,7 @@ const PROJECTS: &str = "projects";
 const PLUGINS: &str = "plugins";
 const SESSIONS: &str = "sessions";
 pub(crate) const PAIRED: &str = "paired";
-const NETWORK: &str = "network";
+pub(crate) const NETWORK: &str = "network";
 pub(crate) const ABOUT: &str = "about";
 
 /// The sheet's first page, the parts of Settings listed.

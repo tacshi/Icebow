@@ -1,6 +1,6 @@
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings,
-    Permissions, ProxyMode, ProxySettings, TailscaleStatus,
+    Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus, TailscalePeer, TailscaleStatus,
 };
 use nsh_core::{platform::Os, prelude::*};
 
@@ -12,7 +12,8 @@ use super::{
     archived::read_log_tail,
     host_sidebar_detail,
     network::{
-        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_ways, tailscale_says,
+        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_ways,
+        rex_host_status_line, rex_peer_suggestions, tailscale_says,
     },
     own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
@@ -118,6 +119,60 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     let embedded_off =
         EmbeddedTailscaleStatus { available: true, enabled: false, ..EmbeddedTailscaleStatus::default() };
     assert!(embedded_tailscale_status_line(&embedded_off, true).1.contains("system Tailscale"));
+
+    let rex_connected = RexHostStatus {
+        id: "studio".into(),
+        label: "Studio".into(),
+        host: "rex.tail1234.ts.net".into(),
+        port: 443,
+        enabled: true,
+        state: RexHostState::Connected,
+        client_label: Some("alton".into()),
+        session_count: 2,
+        ..RexHostStatus::default()
+    };
+    assert_eq!(
+        rex_host_status_line(&rex_connected, true),
+        (true, "Connected \u{00b7} 2 sessions \u{00b7} rex -C alton".to_owned())
+    );
+    assert_eq!(rex_host_status_line(&rex_connected, false), (false, "Waiting for built-in Tailscale".to_owned()));
+    let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
+    assert_eq!(rex_host_status_line(&rex_paused, true), (false, "Paused".to_owned()));
+
+    let peers = vec![
+        TailscalePeer {
+            hostname: "alton-rockymac".into(),
+            dns_name: Some("alton-rockymac.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.5".into()],
+            os: Some("macos".into()),
+            online: true,
+        },
+        TailscalePeer {
+            hostname: "rex".into(),
+            dns_name: Some("rex.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.6".into()],
+            os: Some("linux".into()),
+            online: true,
+        },
+        TailscalePeer {
+            hostname: "dev-box".into(),
+            dns_name: Some("dev-box.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.7".into()],
+            os: Some("linux".into()),
+            online: true,
+        },
+        TailscalePeer {
+            hostname: "linux-rex".into(),
+            dns_name: Some("linux-rex.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.8".into()],
+            os: Some("linux".into()),
+            online: true,
+        },
+    ];
+    let suggested =
+        rex_peer_suggestions(&peers, &[rex_connected], Some("alton-rockymac.tail1234.ts.net"), Some("alton-rockymac"));
+    let names: Vec<&str> = suggested.iter().map(|p| p.hostname.as_str()).collect();
+    assert_eq!(names, vec!["linux-rex", "dev-box"]);
     assert!(embedded_tailscale_status_line(&embedded_off, false).1.contains("Not signed in"));
 
     assert_eq!(

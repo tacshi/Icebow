@@ -336,9 +336,37 @@ impl Pushes {
         seen
     }
 
+    /// Pushes a phone notification for a blocked Rex pane. When `linked_session` is present,
+    /// tapping opens that Alton session; otherwise it uses `Opens::Screen` so existing iOS
+    /// notification extensions decrypt the sealed alert without needing a schema upgrade.
+    pub(in crate::host) fn push_rex_blocked(
+        self: &Arc<Self>,
+        notice: Notice,
+        linked_session: Option<SessionId>,
+        collapse_key: Option<&str>,
+    ) {
+        self.tell_with_collapse(
+            notice,
+            move |host| match linked_session {
+                Some(session) => Opens::Session { host, session, answers: None },
+                None => Opens::Screen { host },
+            },
+            collapse_key,
+        );
+    }
+
     /// Pushes `notice`, which opens what `opens` names of this host, to every phone that gave a
     /// token, sealed for each with its key.
     fn tell(self: &Arc<Self>, notice: Notice, opens: impl FnOnce(HostId) -> Opens) {
+        self.tell_with_collapse(notice, opens, None);
+    }
+
+    fn tell_with_collapse(
+        self: &Arc<Self>,
+        notice: Notice,
+        opens: impl FnOnce(HostId) -> Opens,
+        custom_collapse: Option<&str>,
+    ) {
         let (Some(url), Some(client), Some(host)) =
             (self.service.clone(), self.http_client(), alton_link::own_host(self.shared.home()))
         else {
@@ -355,7 +383,13 @@ impl Pushes {
             return;
         }
         let opens = opens(host);
-        let collapse = collapse(&opens);
+        let collapse = custom_collapse
+            .map(|k| {
+                let (h, _) = of(&opens);
+                let h_short: String = h.0.chars().take(16).collect();
+                format!("{k}@{h_short}").chars().take(64).collect::<String>()
+            })
+            .unwrap_or_else(|| collapse(&opens));
         let (pushes, bearer) = (self.clone(), self.token.clone());
         tokio::spawn(async move {
             for Phone { token, sandbox, key } in phones {
@@ -999,10 +1033,7 @@ mod tests {
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let _ = heard.send(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
                 let body = br#"{"status":200,"gone":false}"#;
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = stream.write_all(head.as_bytes()).await;
                 let _ = stream.write_all(body).await;
             }
@@ -1090,6 +1121,82 @@ mod tests {
 
         drop(pushes);
         drop(shared);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn rex_blocked_pane_pushes_sealed_notice_for_standalone_and_linked_sessions() {
+        let home = std::env::temp_dir().join(format!("alton-rex-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let phone = DeviceId("phone-rex".into());
+        shared
+            .store()
+            .write(|tx| {
+                tx.execute("INSERT INTO devices (id, name, added_ms) VALUES (?1, 'iPhone', 1)", [&phone.0])?;
+                Ok(())
+            })
+            .unwrap();
+
+        let (url, mut hears) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+        assert!(pushes.keep(&phone, &"cd".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+
+        // Standalone blocked Rex pane -> Opens::Screen + custom per-block collapse key.
+        let standalone = notice::rex_blocked(
+            "Linux Box",
+            Some("backend"),
+            Some("claude"),
+            Some("permission"),
+            Some("Allow running cargo test?"),
+            None,
+        );
+        pushes.push_rex_blocked(standalone, None, Some("rex-blk-1"));
+        let msg = tokio::time::timeout(Duration::from_secs(3), hears.recv())
+            .await
+            .expect("timed out waiting for standalone rex push")
+            .unwrap();
+        assert!(msg["collapse"].as_str().unwrap().starts_with("rex-blk-1@"));
+        assert_eq!(Opens::read(&msg["payload"]), Some(Opens::Screen { host: alton_link::own_host(&home).unwrap() }));
+        assert_eq!(
+            opened(&KEY, &msg["payload"]),
+            json!({
+                "title": "Rex \u{00b7} Linux Box / backend",
+                "body": "Permission needed \u{00b7} claude: Allow running cargo test?",
+            })
+        );
+
+        // Linked to an Alton session -> Opens::Session so tapping opens that session directly.
+        let linked = notice::rex_blocked(
+            "Linux Box",
+            Some("backend"),
+            Some("codex"),
+            Some("question"),
+            None,
+            Some("Pick 1 or 2"),
+        );
+        pushes.push_rex_blocked(linked, Some(SessionId("w42".into())), Some("rex-blk-2"));
+        let msg2 = tokio::time::timeout(Duration::from_secs(3), hears.recv())
+            .await
+            .expect("timed out waiting for linked rex push")
+            .unwrap();
+        assert_eq!(
+            Opens::read(&msg2["payload"]),
+            Some(Opens::Session {
+                host: alton_link::own_host(&home).unwrap(),
+                session: SessionId("w42".into()),
+                answers: None,
+            })
+        );
+        assert_eq!(
+            opened(&KEY, &msg2["payload"]),
+            json!({
+                "title": "Rex \u{00b7} Linux Box / backend",
+                "body": "Question waiting \u{00b7} codex: Pick 1 or 2",
+            })
+        );
+
         let _ = std::fs::remove_dir_all(&home);
     }
 }

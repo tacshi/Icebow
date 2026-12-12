@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use alton_proto::{
-    EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings, TailscaleLoginRequest,
-    TailscaleStatus,
+    DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings,
+    RexHostState, RexHostStatus, TailscaleLoginRequest, TailscalePeer, TailscaleStatus,
 };
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -1060,7 +1060,414 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     group_of("Outbound proxy", view().child(mode_row).child(custom_editor))
 }
 
+pub(super) fn rex_host_status_line(rex: &RexHostStatus, tsnet_running: bool) -> (bool, String) {
+    if !rex.enabled {
+        return (false, "Paused".to_owned());
+    }
+    if !tsnet_running {
+        return (false, "Waiting for built-in Tailscale".to_owned());
+    }
+    match rex.state {
+        RexHostState::Connected => {
+            let sessions = match rex.session_count {
+                0 => "no sessions".to_owned(),
+                1 => "1 session".to_owned(),
+                n => format!("{n} sessions"),
+            };
+            let client = rex.client_label.as_deref().unwrap_or("alton");
+            (true, format!("Connected \u{00b7} {sessions} \u{00b7} rex -C {client}"))
+        }
+        RexHostState::Connecting => (false, "Connecting\u{2026}".to_owned()),
+        RexHostState::Error => (false, rex.error.clone().unwrap_or_else(|| "Could not connect to Rex.".to_owned())),
+        RexHostState::Disconnected => (false, "Disconnected".to_owned()),
+    }
+}
+
+pub(super) fn rex_peer_suggestions(
+    peers: &[TailscalePeer],
+    configured: &[RexHostStatus],
+    self_dns: Option<&str>,
+    self_hostname: Option<&str>,
+) -> Vec<TailscalePeer> {
+    let self_dns = self_dns.map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase());
+    let self_host = self_hostname.map(|s| s.trim().to_ascii_lowercase());
+    let mut out: Vec<TailscalePeer> = peers
+        .iter()
+        .filter(|peer| {
+            let dns = peer.dns_name.as_deref().map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase());
+            let host = peer.hostname.trim().to_ascii_lowercase();
+            if self_dns.as_ref().is_some_and(|sd| dns.as_ref() == Some(sd))
+                || self_host.as_ref().is_some_and(|sh| !host.is_empty() && &host == sh)
+            {
+                return false;
+            }
+            let already = configured.iter().any(|c| {
+                let ch = c.host.trim().trim_end_matches('.').to_ascii_lowercase();
+                dns.as_deref() == Some(ch.as_str())
+                    || (!host.is_empty() && (ch == host || ch.split('.').next() == Some(host.as_str())))
+            });
+            !already
+        })
+        .cloned()
+        .collect();
+    // Surface Rex-named nodes first, then online peers, then alphabetically.
+    out.sort_by(|a, b| {
+        let a_rex = a.hostname.to_ascii_lowercase().contains("rex")
+            || a.dns_name.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains("rex"));
+        let b_rex = b.hostname.to_ascii_lowercase().contains("rex")
+            || b.dns_name.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains("rex"));
+        b_rex
+            .cmp(&a_rex)
+            .then_with(|| b.online.cmp(&a.online))
+            .then_with(|| a.hostname.to_ascii_lowercase().cmp(&b.hostname.to_ascii_lowercase()))
+    });
+    out
+}
+
+fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
+    let show_add = signal(false);
+    let draft_host = signal(String::new());
+    let draft_label = signal(String::new());
+    let draft_port = signal(String::new());
+    let form_error = signal(Option::<String>::None);
+
+    let tsnet_running = move || {
+        own.settings()
+            .and_then(|s| s.tailscale.embedded)
+            .is_some_and(|e| e.enabled && e.state == EmbeddedTailscaleState::Running)
+    };
+    let rex_hosts = move || own.settings().map(|s| s.rex_hosts).unwrap_or_default();
+
+    let reset_form = move || {
+        draft_host.set(String::new());
+        draft_label.set(String::new());
+        draft_port.set(String::new());
+        form_error.set(None);
+    };
+
+    let submit_add = move || {
+        let raw_host = draft_host.get_untracked().trim().to_owned();
+        if raw_host.is_empty() {
+            form_error.set(Some("Enter a Rex Tailscale hostname, such as rex or rex.your-tailnet.ts.net.".to_owned()));
+            return;
+        }
+        if raw_host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            form_error.set(Some("Rex hostname must not contain spaces or control characters.".to_owned()));
+            return;
+        }
+        let raw_port = draft_port.get_untracked();
+        let port = if raw_port.trim().is_empty() {
+            None
+        } else {
+            match raw_port.trim().parse::<u16>() {
+                Ok(p) if p > 0 => Some(p),
+                _ => {
+                    form_error.set(Some("Port must be a number between 1 and 65535 (default 443).".to_owned()));
+                    return;
+                }
+            }
+        };
+        let label_val = draft_label.get_untracked();
+        let label_opt = (!label_val.trim().is_empty()).then(|| label_val.trim().to_owned());
+        form_error.set(None);
+        show_add.set(false);
+        reset_form();
+        own.rex_add_host(label_opt, raw_host, port);
+    };
+
+    let header_status = move || {
+        let hosts = rex_hosts();
+        let ts_on = tsnet_running();
+        let connected = hosts.iter().filter(|h| h.enabled && h.state == RexHostState::Connected).count();
+        if !ts_on {
+            if hosts.is_empty() {
+                (false, "Sign in to built-in Tailscale above to connect to Rex.".to_owned())
+            } else {
+                (false, format!("{} configured \u{00b7} Waiting for built-in Tailscale", hosts.len()))
+            }
+        } else if hosts.is_empty() {
+            (false, "No Rex servers added yet.".to_owned())
+        } else if connected > 0 {
+            (true, format!("{connected} of {} connected", hosts.len()))
+        } else {
+            (false, format!("{} configured \u{00b7} Not connected", hosts.len()))
+        }
+    };
+
+    let header_row = dynamic(move || {
+        let stacked = crate::ui::compact();
+        let add_btn =
+            row_button(move || SharedString::from(if show_add.get() { "Close" } else { "Add server" }), false)
+                .accessibility_label(|| Some("Add a Rex server over built-in Tailscale".into()))
+                .on_press(move || {
+                    if show_add.get_untracked() {
+                        show_add.set(false);
+                        reset_form();
+                    } else {
+                        form_error.set(None);
+                        show_add.set(true);
+                        if untracked(tsnet_running) {
+                            own.refresh_rex_tailnet_peers();
+                        }
+                    }
+                });
+        let open_rex_btn = when(
+            move || !rex_hosts().is_empty(),
+            move || {
+                row_button("Open Rex", false)
+                    .accessibility_label(|| Some("Open Rex pane inspector".into()))
+                    .on_press(move || desk.request_rex())
+            },
+        );
+        let controls = view().flex_row().flex_wrap().items_center().gap_2().child(open_rex_btn).child(add_btn);
+        setting_with_status(
+            "Rex two-way messaging",
+            "Connect to Rex servers on your tailnet so Alton sessions and Rex panes can message each other.",
+            move || header_status().0,
+            move || SharedString::from(header_status().1),
+            controls,
+            stacked,
+        )
+    });
+
+    let add_editor = when(
+        move || show_add.get(),
+        move || {
+            let make_input = |val: Signal<String>, placeholder: String, field_label: &'static str| {
+                let height = if crate::ui::fingers() { 44.0 } else { 36.0 };
+                let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
+                input()
+                    .value(move || val.get())
+                    .on_change(move |text: &str| {
+                        form_error.set(None);
+                        val.set(text.to_owned());
+                    })
+                    .on_submit(move |_: &str| submit_add())
+                    .placeholder(placeholder)
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .auto_capitalize(AutoCapitalize::None)
+                    .auto_correct(false)
+                    .label(field_label)
+                    .w_full()
+                    .h(px(height))
+                    .px_3()
+                    .text_size(px(text_px))
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
+            };
+            let host_input =
+                make_input(draft_host, "rex.your-tailnet.ts.net or rex".to_owned(), "Rex Tailscale hostname");
+            let label_input =
+                make_input(draft_label, "Display label (optional, e.g. Linux Box)".to_owned(), "Rex display label");
+            let port_input = make_input(draft_port, format!("{DEFAULT_REX_PORT} (default)"), "Rex HTTPS port");
+            let err_line = dynamic(move || {
+                form_error.get().map(|msg| {
+                    label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().destructive)
+                })
+            });
+
+            let tailnet_picker = when(tsnet_running, move || {
+                let peers_view = dynamic(move || {
+                    let emb = own.settings().and_then(|s| s.tailscale.embedded).unwrap_or_default();
+                    let peers = own.rex_tailnet_peers();
+                    let configured = rex_hosts();
+                    let suggestions =
+                        rex_peer_suggestions(&peers, &configured, emb.dns_name.as_deref(), emb.hostname.as_deref());
+                    let loading = own.rex_peers_loading();
+                    if loading && suggestions.is_empty() {
+                        return view().child(
+                            label("Looking for devices on your tailnet\u{2026}", Type::Micro)
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    }
+                    if suggestions.is_empty() {
+                        return view().child(
+                            label("No other tailnet devices found yet. Enter a hostname below.", Type::Micro)
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    }
+                    let mut chips = view().flex_row().flex_wrap().items_center().gap_1p5();
+                    for peer in suggestions.into_iter().take(12) {
+                        let target_host =
+                            peer.dns_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| peer.hostname.clone());
+                        let peer_label = peer.hostname.clone();
+                        let chip_text =
+                            if peer.online { peer.hostname.clone() } else { format!("{} (offline)", peer.hostname) };
+                        let a11y = format!("Connect Rex server {peer_label}");
+                        chips = chips.child(
+                            row_button(chip_text, false)
+                                .accessibility_label(move || Some(a11y.clone().into()))
+                                .on_press(move || {
+                                    form_error.set(None);
+                                    show_add.set(false);
+                                    reset_form();
+                                    own.rex_add_host(Some(peer_label.clone()), target_host.clone(), None);
+                                }),
+                        );
+                    }
+                    chips
+                });
+
+                view()
+                    .gap_1p5()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(label("On your tailnet (tap to connect)", Type::Micro).font_weight(STRONG))
+                            .child(
+                                row_button(
+                                    move || {
+                                        SharedString::from(if own.rex_peers_loading() {
+                                            "Refreshing\u{2026}"
+                                        } else {
+                                            "Refresh"
+                                        })
+                                    },
+                                    false,
+                                )
+                                .disabled(move || own.rex_peers_loading())
+                                .accessibility_label(|| Some("Refresh Tailscale peers".into()))
+                                .on_press(move || own.refresh_rex_tailnet_peers()),
+                            ),
+                    )
+                    .child(peers_view)
+            });
+
+            view().child(rule()).child(
+                view()
+                    .py_3()
+                    .gap_2p5()
+                    .child(tailnet_picker)
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("Rex Tailscale hostname", Type::Micro).font_weight(STRONG))
+                            .child(host_input),
+                    )
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("Label (optional)", Type::Micro).font_weight(STRONG))
+                            .child(label_input),
+                    )
+                    .child(
+                        view()
+                            .gap_1()
+                            .child(label("Port (optional)", Type::Micro).font_weight(STRONG))
+                            .child(port_input),
+                    )
+                    .child(err_line)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(row_button("Cancel", false).on_press(move || {
+                                show_add.set(false);
+                                reset_form();
+                            }))
+                            .child(
+                                button(Variant::Primary, Size::Sm, "Connect")
+                                    .accessibility_label(|| Some("Add and connect Rex server".into()))
+                                    .on_press(submit_add),
+                            ),
+                    ),
+            )
+        },
+    );
+
+    let host_list = dynamic(move || {
+        let hosts = rex_hosts();
+        if hosts.is_empty() {
+            return view();
+        }
+        let ts_on = tsnet_running();
+        let stacked = crate::ui::compact();
+        let mut col = view();
+        for host_item in hosts {
+            let id_toggle = stored(host_item.id.clone());
+            let id_notify = host_item.id.clone();
+            let id_remove = host_item.id.clone();
+            let enabled = host_item.enabled;
+            let notify_blocked = host_item.notify_blocked;
+            let (ok, status_text) = rex_host_status_line(&host_item, ts_on);
+            let endpoint = if host_item.port == DEFAULT_REX_PORT {
+                host_item.host.clone()
+            } else {
+                format!("{}:{}", host_item.host, host_item.port)
+            };
+            let title = host_item.label.clone();
+            let toggle_label = format!("Enable Rex host {title}");
+            let notify_btn_text = if notify_blocked { "Push alerts on" } else { "Push alerts off" };
+            let notify_a11y = format!(
+                "{} phone push notifications for blocked panes on {title}",
+                if notify_blocked { "Mute" } else { "Enable" }
+            );
+            let remove_label = format!("Remove Rex host {title}");
+            let controls = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    row_button(notify_btn_text, false)
+                        .accessibility_label(move || Some(notify_a11y.clone().into()))
+                        .on_press(move || own.rex_set_notify_blocked(&id_notify, !notify_blocked)),
+                )
+                .child(toggle(
+                    toggle_label,
+                    move || enabled,
+                    move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
+                ))
+                .child(
+                    row_button("Remove", true)
+                        .accessibility_label(move || Some(remove_label.clone().into()))
+                        .on_press(move || own.rex_remove_host(&id_remove)),
+                );
+            col = col.child(rule()).child(setting_with_status(
+                title,
+                endpoint,
+                move || ok,
+                move || SharedString::from(status_text.clone()),
+                controls,
+                stacked,
+            ));
+        }
+        col
+    });
+
+    let usage_note = when(
+        move || rex_hosts().iter().any(|h| h.enabled && h.state == RexHostState::Connected),
+        move || {
+            let note_text = move || {
+                let label = rex_hosts()
+                    .into_iter()
+                    .find(|h| h.enabled && h.state == RexHostState::Connected)
+                    .and_then(|h| h.client_label)
+                    .unwrap_or_else(|| "alton".to_owned());
+                SharedString::from(format!(
+                    "In Rex, run `rex -C {label} actions` or `rex -C {label} do alton.message_session session=<id> message=\"...\" --json` to message Alton back."
+                ))
+            };
+            view().child(rule()).child(view().py_2().child(note(note_text)))
+        },
+    );
+
+    group_of("Rex", view().child(header_row).child(add_editor).child(host_list).child(usage_note))
+}
+
 pub(super) fn network(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let client_ts = own.is_none().then(|| client_tailscale_group(desk));
-    view().child(own.map(reachability_group)).child(client_ts).child(previews_group(desk, own)).child(proxy_group(desk))
+    view()
+        .child(own.map(reachability_group))
+        .child(own.map(|own| rex_group(desk, own)))
+        .child(client_ts)
+        .child(previews_group(desk, own))
+        .child(proxy_group(desk))
 }
