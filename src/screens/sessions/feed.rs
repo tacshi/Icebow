@@ -19,9 +19,9 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
-        LineField, Mentions, Named, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size, Unfolded, Variant,
-        Waiting, action_button, bindable, button, following, following_in_stage, history, note, offer_card, panes, row,
-        unfolded, waiting_list,
+        Icon, LineField, Mentions, Named, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size, Unfolded,
+        Variant, Waiting, action_button, bindable, button, following, following_in_stage, history, icon_action_button,
+        note, offer_card, panes, row, stopped_strip, unfolded, waiting_list,
     },
 };
 
@@ -84,6 +84,26 @@ pub(super) fn fallback_agents(
     ranked.into_iter().map(|(_, agent)| agent).collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StoppedResumeKind {
+    /// Unexpected interruption or failure — prominent primary Resume action.
+    Primary,
+    /// Deliberately stopped by the user (`"Stopped by you."`) — quieter default Resume action.
+    Quiet,
+}
+
+pub(super) fn stopped_resume_kind(session: &SessionSummary) -> Option<StoppedResumeKind> {
+    if session.state != SessionState::Stopped
+        || session.paused.is_some()
+        || session.settled
+        || session.archived
+        || !session.held.is_empty()
+    {
+        return None;
+    }
+    if session.says == "Stopped by you." { Some(StoppedResumeKind::Quiet) } else { Some(StoppedResumeKind::Primary) }
+}
+
 pub(super) fn paused_failover_note(
     paused: &alton_proto::Paused,
     now_ms: f64,
@@ -133,8 +153,7 @@ impl Known {
             Some((_, current)) => Some(current()),
             None => own.open_session().map(|session| session.id),
         };
-        let (host, session) =
-            self.desk.resolve_session(&SessionId(id.to_owned()), on, own, self_session.as_ref())?;
+        let (host, session) = self.desk.resolve_session(&SessionId(id.to_owned()), on, own, self_session.as_ref())?;
         let elsewhere = host.place().home() != own.place().home();
         Some((host, session, elsewhere))
     }
@@ -147,8 +166,8 @@ impl Mentions for Known {
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
         let (host, session, elsewhere) = self.resolve(id, on)?;
-        let resolved_on = (on.is_none() && elsewhere && (!host.elsewhere() || host.host_name().is_some()))
-            .then(|| host.called());
+        let resolved_on =
+            (on.is_none() && elsewhere && (!host.elsewhere() || host.host_name().is_some())).then(|| host.called());
         Some(Named {
             title: session.title.clone().into(),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
@@ -340,9 +359,93 @@ fn opened_feed_live(
     );
     let pr_watch_offer = github::offer_banner(host, gh, of);
     let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
+    let resume_kind = computed(move || stopped_resume_kind(&of()));
     let stopped = when(
         move || why().is_some_and(|why| !why.is_empty()),
-        move || note(move || SharedString::from(why().unwrap_or_default())).test_id("stopped"),
+        move || {
+            let resume_action = when(
+                move || resume_kind.with(Option::is_some),
+                move || {
+                    dynamic(move || {
+                        let Some(kind) = resume_kind.get() else {
+                            return view().into_element();
+                        };
+                        let variant = match kind {
+                            StoppedResumeKind::Primary => Variant::Primary,
+                            StoppedResumeKind::Quiet => Variant::Default,
+                        };
+                        let resuming = signal(false);
+                        let active_sig = signal(false);
+                        let active = move || active_sig.get();
+                        let session_key = computed(move || {
+                            let session = of();
+                            (session.id, session.updated_ms)
+                        });
+                        effect(move || {
+                            let _ = session_key.get();
+                            resuming.set(false);
+                        });
+                        let do_resume = Rc::new(move || {
+                            if resuming.get_untracked() {
+                                return false;
+                            }
+                            if !host.ask(Call::Resume { session: id() }) {
+                                host.say("The host did not hear that.");
+                                return false;
+                            }
+                            resuming.set(true);
+                            spawn(async move {
+                                timer(std::time::Duration::from_secs(4)).await;
+                                let _ = resuming.try_set(false);
+                            });
+                            true
+                        });
+                        if let Some(kb) = current_keybindings() {
+                            let card_id = kb.register_card(
+                                CardPriority::Offer,
+                                CardHandlers {
+                                    primary: Some(do_resume.clone()),
+                                    choices: vec![do_resume.clone()],
+                                    ..CardHandlers::default()
+                                },
+                            );
+                            effect(move || active_sig.set(kb.is_active_card(card_id)));
+                        }
+                        let button_text = move || {
+                            if resuming.get() {
+                                SharedString::from("Resuming\u{2026}")
+                            } else {
+                                SharedString::from("Resume")
+                            }
+                        };
+                        bindable(
+                            ActionId::CardPrimary,
+                            icon_action_button(
+                                variant,
+                                Size::Sm,
+                                Icon::Run,
+                                button_text,
+                                ActionId::CardPrimary,
+                                active,
+                            )
+                            .test_id("resume-session")
+                            .accessibility_label(move || {
+                                Some(SharedString::from(if resuming.get() {
+                                    "Resuming session"
+                                } else {
+                                    "Resume session"
+                                }))
+                            })
+                            .disabled(move || resuming.get())
+                            .on_press(move || {
+                                let _ = do_resume();
+                            }),
+                        )
+                    })
+                },
+            );
+            stopped_strip(move || SharedString::from(why().unwrap_or_default()), resume_action)
+        },
     );
     let dismissed_pause: Signal<Option<(SessionId, u64)>> = signal(None);
     let paused_failover = computed(move || {

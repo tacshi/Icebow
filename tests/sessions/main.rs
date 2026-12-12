@@ -461,6 +461,25 @@ fn stop_ends_a_running_session() -> Result<(), String> {
 }
 
 #[test]
+fn resume_restarts_a_stopped_session_in_one_click() -> Result<(), String> {
+    let bench = Bench::new("resume-stopped");
+    let _host = bench.host(600);
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Something interrupted")?;
+    app.wait_for(LIVE)?;
+    app.wait_for("text:Working…")?;
+    app.press(STOP)?;
+    app.wait_for("Stopped by you.")?;
+    app.wait_for("id:resume-session")?;
+    app.press("id:resume-session")?;
+    app.wait_for_gone("id:resume-session", GONE)?;
+    app.wait_for(FOLDED)?;
+    app.wait_for("text:/^Nothing was done/")?;
+    Ok(())
+}
+
+#[test]
 fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), String> {
     let bench = Bench::new("earlier");
     let _host = bench.host(5);
