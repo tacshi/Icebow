@@ -578,7 +578,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                         .text_color(|| theme().foreground)
                     })
                     .on_press(on_press)
-                    .child(icon(Icon::Refresh, 16.0))
+                    .child(icon(Icon::UpdateCheck, 16.0))
             },
         );
     let install = when(
@@ -600,7 +600,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(SharedString::from("Install updates")))
                 .on_press(on_press)
-                .child(icon(Icon::Refresh, 14.0))
+                .child(icon(Icon::Update, 14.0))
                 .child(label("Update", Type::Meta).font_weight(STRONG))
         },
     );

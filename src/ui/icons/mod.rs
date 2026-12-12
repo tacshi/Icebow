@@ -42,6 +42,8 @@ pub enum Icon {
     Scan,
     Settings,
     Refresh,
+    UpdateCheck,
+    Update,
     Computer,
     Screen,
     Canvas,
@@ -207,6 +209,10 @@ impl Icon {
             Icon::Refresh => {
                 r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
             }
+            Icon::UpdateCheck => {
+                r#"<path d="M12 2a10 10 0 0 1 7.38 16.75"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/><path d="M2.5 8.875a10 10 0 0 0-.5 3"/><path d="M2.83 16a10 10 0 0 0 2.43 3.4"/><path d="M4.636 5.235a10 10 0 0 1 .891-.857"/><path d="M8.644 21.42a10 10 0 0 0 7.631-.38"/>"#
+            }
+            Icon::Update => r#"<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>"#,
             Icon::Computer => {
                 r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
             }
@@ -520,6 +526,17 @@ mod tests {
     fn share_icon_draws_cleanly() {
         let drawing = nsh_core::svg::drawing(&Icon::Share.bar_symbol()).expect("valid share icon SVG");
         assert!(!drawing.ops.is_empty());
+    }
+
+    #[test]
+    fn update_icons_are_distinct_from_refresh_and_draw_cleanly() {
+        assert_ne!(Icon::UpdateCheck.body(), Icon::Refresh.body());
+        assert_ne!(Icon::Update.body(), Icon::Refresh.body());
+        assert_ne!(Icon::UpdateCheck.body(), Icon::Update.body());
+        for glyph in [Icon::UpdateCheck, Icon::Update] {
+            let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid update icon SVG");
+            assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
+        }
     }
 
     #[test]
