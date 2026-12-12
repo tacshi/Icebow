@@ -904,6 +904,64 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
     },
+    /// Lists configured Rex servers and their live sessions/blocks over built-in Tailscale.
+    #[serde(rename = "rex.list")]
+    RexList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+    },
+    /// Adds (or updates) a Rex server reachable over built-in Tailscale.
+    #[serde(rename = "rex.add_host")]
+    RexAddHost {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
+    /// Removes a configured Rex server.
+    #[serde(rename = "rex.remove_host")]
+    RexRemoveHost { id: String },
+    /// Enables or disables automatic connection to a configured Rex server.
+    #[serde(rename = "rex.set_enabled")]
+    RexSetEnabled { id: String, enabled: bool },
+    /// Enables or disables phone push notifications when panes on a Rex server become blocked.
+    #[serde(rename = "rex.set_notify_blocked")]
+    RexSetNotifyBlocked { id: String, notify_blocked: bool },
+    /// Sends a message/input to a Rex terminal block over built-in Tailscale.
+    #[serde(rename = "rex.send")]
+    RexSend {
+        host: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
+        message: String,
+        #[serde(default = "default_rex_submit")]
+        submit: bool,
+        #[serde(default = "default_rex_submit")]
+        notify_on_done: bool,
+        #[serde(default)]
+        include_reply_hint: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_session: Option<SessionId>,
+    },
+    /// Reads screen/scrollback text and OSC 7501 status from a Rex terminal block.
+    #[serde(rename = "rex.read")]
+    RexRead {
+        host: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<usize>,
+    },
+    /// Lists peers currently visible on Alton's built-in Tailscale tailnet.
+    #[serde(rename = "rex.tailnet_peers")]
+    RexTailnetPeers {},
+}
+
+fn default_rex_submit() -> bool {
+    true
 }
 
 /// Words the person quoted from a session, and what they said about them

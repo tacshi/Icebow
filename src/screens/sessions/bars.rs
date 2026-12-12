@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 
 use super::super::{
     github, looking,
+    panels::rex,
     settings::{self, Open},
     simulator, terminal, tray,
 };
@@ -28,6 +29,7 @@ pub(super) struct Bars {
     field: LineField,
     open: Open,
     gh: github::Open,
+    rex: rex::Open,
     composing: Signal<bool>,
     quota: Signal<bool>,
     terminal_host: Signal<Option<Host>>,
@@ -49,11 +51,12 @@ impl Bars {
         field: LineField,
         open: Open,
         gh: github::Open,
+        rex: rex::Open,
         composing: Signal<bool>,
         quota: Signal<bool>,
         terminal_host: Signal<Option<Host>>,
     ) -> Self {
-        Self { desk, field, open, gh, composing, quota, terminal_host }
+        Self { desk, field, open, gh, rex, composing, quota, terminal_host }
     }
 
     fn new_session(self) -> BarButton {
@@ -191,6 +194,25 @@ impl Bars {
         .shown_when(move || desk.current().github_shown())
     }
 
+    fn rex(self) -> BarButton {
+        let Self { desk, rex: rex_open, .. } = self;
+        let name = move || {
+            let blocked = desk.current().rex_blocked_count();
+            if blocked > 0 {
+                SharedString::from(format!("Rex: {blocked} needs attention"))
+            } else {
+                SharedString::from("Rex")
+            }
+        };
+        BarButton::new("open-rex", Icon::Terminal, "apple.terminal", name, move || {
+            let host = desk.current();
+            let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+            rex::open_default(host, rex_open, has_blocked);
+        })
+        .shown_when(move || desk.current().rex_shown())
+        .waiting(move || desk.current().rex_blocked_count() > 0, "terminal.fill")
+    }
+
     fn quota(self) -> BarButton {
         let Self { desk, quota, .. } = self;
         BarButton::new(
@@ -237,7 +259,7 @@ impl Bars {
                     .justify_between()
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
+                    .child(capsule([self.settings(), self.github(), self.rex(), self.computer(), self.quota()]))
                     .child(capsule_button(self.new_session()))
             },
         )
@@ -269,7 +291,7 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.github()]))
+            .child(capsule([self.settings(), self.github(), self.rex()]))
             .child(capsule_button(self.new_session()))
     }
 
@@ -298,6 +320,7 @@ impl Bars {
         let trail = [
             self.settings().shown_when(hidden),
             self.github().shown_when(hidden),
+            self.rex().shown_when(hidden),
             results,
             self.screen(),
             simulator,

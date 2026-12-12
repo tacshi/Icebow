@@ -20,9 +20,9 @@ use tokio::{
 
 use crate::tailscale::TsnetConfig;
 
-pub(crate) trait AsyncByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait AsyncByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncByteStream for T {}
-pub(crate) type BoxStream = Box<dyn AsyncByteStream>;
+pub type BoxStream = Box<dyn AsyncByteStream>;
 
 pub(crate) type InboundHandler = Arc<dyn Fn(BoxStream, String) + Send + Sync>;
 pub(crate) type ProxyEnvProvider = Arc<dyn Fn() -> (Vec<(&'static str, String)>, Vec<&'static str>) + Send + Sync>;
@@ -251,6 +251,14 @@ impl TsnetSupervisor {
     pub(crate) fn detach_inbound(&self) {}
 
     pub async fn set_allowed_targets(&self, _targets: Vec<String>) {}
+
+    pub async fn peers(&self) -> Result<Vec<alton_proto::TailscalePeer>> {
+        bail!("tailnet peer listing is not supported on mobile builds")
+    }
+
+    pub async fn dial_raw(&self, host: &str, port: u16) -> Result<BoxStream> {
+        dial_via_sidecar(&self.root_home, host, port).await
+    }
 
     pub async fn start(&self, cfg: TsnetConfig, auth_key: Option<String>, _listen: bool) -> Result<()> {
         let _guard = self.op_lock.lock().await;

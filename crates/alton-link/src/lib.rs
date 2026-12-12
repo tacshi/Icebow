@@ -31,11 +31,11 @@ pub use proxy::{
 };
 pub use relays::Relays;
 pub use tailscale::{
-    ALTON_TSNET_PORT, TsnetConfig, TsnetSupervisor, apply_login_config as apply_tsnet_login_config,
-    clear_config_on_logout as clear_tsnet_config_on_logout, default_tsnet_hostname, detect as detect_tailscale,
-    find_tsnet_binary, is_tsnet_available, load_config as load_tsnet_config, merge_endpoint_ips as merge_tailscale_ips,
-    save_config as save_tsnet_config, validate_control_url as validate_tsnet_control_url,
-    validate_hostname as validate_tsnet_hostname,
+    ALTON_TSNET_PORT, AsyncByteStream, BoxStream as TsnetStream, TsnetConfig, TsnetSupervisor,
+    apply_login_config as apply_tsnet_login_config, clear_config_on_logout as clear_tsnet_config_on_logout,
+    default_tsnet_hostname, detect as detect_tailscale, find_tsnet_binary, is_tsnet_available,
+    load_config as load_tsnet_config, merge_endpoint_ips as merge_tailscale_ips, save_config as save_tsnet_config,
+    validate_control_url as validate_tsnet_control_url, validate_hostname as validate_tsnet_hostname,
 };
 
 /// Creates a [`TsnetSupervisor`] wired to Alton's live outbound proxy settings and long-lived link

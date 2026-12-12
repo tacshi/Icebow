@@ -70,6 +70,7 @@ pub(in crate::host) struct Pairing {
     trusted: Devices,
     linked: RwLock<Option<alton_link::Linked>>,
     tsnet: Arc<alton_link::TsnetSupervisor>,
+    extra_tsnet_targets: Mutex<Option<Arc<dyn Fn() -> Vec<String> + Send + Sync>>>,
     tsnet_ops: tokio::sync::Mutex<()>,
     relays_changed: Arc<tokio::sync::Notify>,
     tailscale: Mutex<TailscaleCache>,
@@ -239,6 +240,7 @@ impl Pairing {
             shared,
             linked: RwLock::new(None),
             tsnet,
+            extra_tsnet_targets: Mutex::new(None),
             tsnet_ops: tokio::sync::Mutex::new(()),
             relays_changed: Arc::new(tokio::sync::Notify::new()),
             tailscale: Mutex::new(TailscaleCache::default()),
@@ -392,6 +394,19 @@ impl Pairing {
         }
     }
 
+    pub(in crate::host) fn tsnet_supervisor(&self) -> Arc<alton_link::TsnetSupervisor> {
+        self.tsnet.clone()
+    }
+
+    pub(in crate::host) fn set_extra_tsnet_targets(&self, provider: Arc<dyn Fn() -> Vec<String> + Send + Sync>) {
+        *self.extra_tsnet_targets.lock().unwrap_or_else(|e| e.into_inner()) = Some(provider);
+        self.spawn_push_allowed_targets();
+    }
+
+    pub(in crate::host) fn sync_allowed_tsnet_targets(&self) {
+        self.spawn_push_allowed_targets();
+    }
+
     fn spawn_push_allowed_targets(&self) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
         let targets = self.collect_peer_tsnet_targets();
@@ -409,6 +424,14 @@ impl Pairing {
                     && !targets.iter().any(|t| t == rest)
                 {
                     targets.push(rest.to_owned());
+                }
+            }
+        }
+        let extra_provider = self.extra_tsnet_targets.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(provider) = extra_provider {
+            for target in provider() {
+                if !targets.iter().any(|t| t == &target) {
+                    targets.push(target);
                 }
             }
         }

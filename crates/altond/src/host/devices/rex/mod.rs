@@ -1,0 +1,1762 @@
+//! First-class two-way Rex messaging bridge over Alton's built-in Tailscale (`tsnet`).
+//!
+//! - **Alton → Rex:** dials each enabled Rex server's `wss://<rex-host>:<port>/api/control`
+//!   endpoint directly through Alton's built-in `tsnet` sidecar (`alton-link`), negotiates
+//!   `rex.control.v1`, and exposes `list`, `send`, and `read` for Alton agents and UI.
+//! - **Rex → Alton:** registers Alton as a named Rex client (`label: "alton"`) advertising
+//!   `alton.list_sessions`, `alton.message_session`, `alton.start_session`, and
+//!   `alton.read_session` via `client.keymap`. Any shell, Lua script, or coding agent inside
+//!   Rex can talk back to Alton with `rex -C alton do <action>` even when neither machine has
+//!   the system Tailscale app installed.
+
+mod client;
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant},
+};
+
+use alton_link::TsnetSupervisor;
+use alton_proto::{
+    DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, RexBlockInfo, RexHostConfig, RexHostState, RexHostStatus,
+    RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
+};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use self::client::{
+    BlockEventCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient, RexPerformReply, RexPerformRequest,
+};
+use super::{Pairing, Pushes};
+use crate::host::shared::{Change, Shared};
+
+const REX_CONFIG_FILE: &str = "rex.json";
+const REX_CLIENT_LABEL: &str = "alton";
+const REX_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_REX_WAIT_SECONDS: u64 = 25;
+const MAX_REX_READ_LINES: usize = 1000;
+const DEFAULT_REX_READ_LINES: usize = 120;
+const REX_WAKE_WINDOW: Duration = Duration::from_secs(60);
+const REX_WAKE_LIMIT_PER_MIN: usize = 12;
+const REX_SUBMIT_PAUSE: Duration = Duration::from_millis(40);
+const REX_WATCH_TTL: Duration = Duration::from_secs(15 * 60);
+const REX_WATCH_TAIL_LINES: usize = 80;
+const REX_BLOCKED_PUSH_COOLDOWN: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
+struct BlockWatch {
+    alton_session: SessionId,
+    host_label: String,
+    session_label: String,
+    block_label: String,
+    created_at: Instant,
+    saw_working: bool,
+}
+
+#[derive(Default)]
+struct HostRuntime {
+    state: RexHostState,
+    client: Option<RexClient>,
+    client_id: Option<String>,
+    client_label: Option<String>,
+    reconnect_token: Option<String>,
+    session_count: usize,
+    blocked_blocks: HashSet<(String, String)>,
+    error: Option<String>,
+    wake_times: VecDeque<Instant>,
+}
+
+/// Result returned when an inbound Rex action delivers a message or starts an Alton session.
+pub(in crate::host) struct RexSessionDelivery {
+    pub session: SessionId,
+    pub turn: Option<u64>,
+    pub held: Option<String>,
+}
+
+pub(in crate::host) type SessionSender = Arc<dyn Fn(&Saying, &str) -> Result<RexSessionDelivery> + Send + Sync>;
+
+/// Manages persisted Rex server targets, their built-in `tsnet` control connections, outbound
+/// Alton → Rex calls, and inbound Rex → Alton action requests.
+pub(in crate::host) struct RexBridge {
+    shared: Arc<Shared>,
+    pairing: Arc<Pairing>,
+    tsnet: Arc<TsnetSupervisor>,
+    session_sender: std::sync::OnceLock<SessionSender>,
+    pushes: std::sync::OnceLock<Weak<Pushes>>,
+    configs: Mutex<Vec<RexHostConfig>>,
+    runtimes: Mutex<HashMap<String, HostRuntime>>,
+    tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    watches: Mutex<HashMap<(String, String, String), BlockWatch>>,
+    blocked_pushed: Mutex<HashMap<(String, String, String), (Instant, String)>>,
+    config_notify: Arc<Notify>,
+    allow_anonymous_requesters: bool,
+}
+
+impl RexBridge {
+    pub(in crate::host) fn new(shared: Arc<Shared>, pairing: Arc<Pairing>, tsnet: Arc<TsnetSupervisor>) -> Arc<Self> {
+        let configs = load_configs(shared.home());
+        let mut runtimes = HashMap::new();
+        for cfg in &configs {
+            runtimes.insert(cfg.id.clone(), HostRuntime::default());
+        }
+        Arc::new(Self {
+            shared,
+            pairing,
+            tsnet,
+            session_sender: std::sync::OnceLock::new(),
+            pushes: std::sync::OnceLock::new(),
+            configs: Mutex::new(configs),
+            runtimes: Mutex::new(runtimes),
+            tasks: Mutex::new(HashMap::new()),
+            watches: Mutex::new(HashMap::new()),
+            blocked_pushed: Mutex::new(HashMap::new()),
+            config_notify: Arc::new(Notify::new()),
+            allow_anonymous_requesters: false,
+        })
+    }
+
+    pub(in crate::host) fn attach_session_sender(&self, sender: SessionSender) {
+        let _ = self.session_sender.set(sender);
+    }
+
+    pub(in crate::host) fn attach_pushes(&self, pushes: &Arc<Pushes>) {
+        let _ = self.pushes.set(Arc::downgrade(pushes));
+    }
+
+    /// Starts the background supervisor that reconciles configured Rex hosts whenever built-in
+    /// Tailscale connects/disconnects or the Rex host list changes.
+    pub(in crate::host) fn begin(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let this = self.clone();
+        handle.spawn(async move {
+            let mut ts_rx = this.tsnet.watch_status();
+            let mut last_running = false;
+            loop {
+                let status = ts_rx.borrow().clone();
+                let running = status.enabled && status.state == EmbeddedTailscaleState::Running;
+                if running != last_running {
+                    last_running = running;
+                    this.pairing.sync_allowed_tsnet_targets();
+                }
+                this.reconcile(running);
+                tokio::select! {
+                    changed = ts_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    _ = this.config_notify.notified() => {}
+                }
+            }
+        });
+    }
+
+    /// Returns canonical `<host>:<port>` targets for every enabled Rex host so `Pairing` can push
+    /// them into `alton-tsnet`'s SSRF dial allowlist alongside paired Alton peers.
+    pub(in crate::host) fn allowed_tsnet_targets(&self) -> Vec<String> {
+        let suffix = active_magic_dns_suffix(&self.tsnet.status());
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for cfg in configs.iter().filter(|c| c.enabled) {
+            if let Ok(resolved) = resolve_rex_host(&cfg.host, suffix.as_deref()) {
+                let target = format!("{resolved}:{}", cfg.port);
+                if !out.iter().any(|existing| existing == &target) {
+                    out.push(target);
+                }
+            }
+        }
+        out
+    }
+
+    /// Snapshot of all configured Rex hosts and their live bridge states (included in `HostSettings`).
+    pub(in crate::host) fn statuses(&self) -> Vec<RexHostStatus> {
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        configs
+            .into_iter()
+            .map(|cfg| {
+                let rt = runtimes.get(&cfg.id);
+                RexHostStatus {
+                    id: cfg.id,
+                    label: cfg.label,
+                    host: cfg.host,
+                    port: cfg.port,
+                    enabled: cfg.enabled,
+                    notify_blocked: cfg.notify_blocked,
+                    state: rt.map_or(RexHostState::Disconnected, |r| r.state),
+                    client_label: rt.and_then(|r| {
+                        (r.state == RexHostState::Connected)
+                            .then(|| r.client_label.clone().unwrap_or_else(|| REX_CLIENT_LABEL.to_owned()))
+                    }),
+                    client_id: rt.and_then(|r| r.client_id.clone()),
+                    session_count: rt.map_or(0, |r| r.session_count),
+                    blocked_count: rt.map_or(0, |r| r.blocked_blocks.len()),
+                    error: rt.and_then(|r| r.error.clone()),
+                }
+            })
+            .collect()
+    }
+
+    /// Adds or updates a Rex host configuration, persists `<ALTON_HOME>/rex.json`, updates the
+    /// `tsnet` dial allowlist, and triggers immediate connection when built-in Tailscale is running.
+    pub(in crate::host) fn add_host(
+        self: &Arc<Self>,
+        label: Option<String>,
+        raw_host: String,
+        port: Option<u16>,
+    ) -> Result<RexHostStatus> {
+        let port = port.unwrap_or(DEFAULT_REX_PORT);
+        if port == 0 {
+            bail!("Rex port must be between 1 and 65535.");
+        }
+        let host = normalize_rex_host(&raw_host)?;
+        let default_label = host.split('.').next().unwrap_or(&host).to_owned();
+        let label =
+            label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).unwrap_or(default_label);
+
+        let id = {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = configs.iter_mut().find(|c| c.host.eq_ignore_ascii_case(&host) && c.port == port) {
+                existing.label = label;
+                existing.enabled = true;
+                let id = existing.id.clone();
+                save_configs(self.shared.home(), &configs)?;
+                id
+            } else {
+                let id = make_rex_id(&host, &configs);
+                configs.push(RexHostConfig { id: id.clone(), label, host, port, enabled: true, notify_blocked: true });
+                save_configs(self.shared.home(), &configs)?;
+                id
+            }
+        };
+
+        self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).entry(id.clone()).or_default();
+        self.pairing.sync_allowed_tsnet_targets();
+        self.restart_host_task(&id);
+        self.config_notify.notify_one();
+        self.shared.tell(Change::Settings);
+
+        self.statuses()
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Rex host `{id}` not found after saving"))
+    }
+
+    pub(in crate::host) fn remove_host(self: &Arc<Self>, id: &str) -> Result<()> {
+        let id = id.trim();
+        let removed = {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            let before = configs.len();
+            configs.retain(|c| c.id != id && !c.label.eq_ignore_ascii_case(id) && !c.host.eq_ignore_ascii_case(id));
+            let changed = configs.len() != before;
+            if changed {
+                save_configs(self.shared.home(), &configs)?;
+            }
+            changed
+        };
+        if !removed {
+            bail!("Rex host `{id}` not found.");
+        }
+        self.stop_host_task(id);
+        self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.pairing.sync_allowed_tsnet_targets();
+        self.config_notify.notify_one();
+        self.shared.tell(Change::Settings);
+        Ok(())
+    }
+
+    pub(in crate::host) fn set_enabled(self: &Arc<Self>, id: &str, enabled: bool) -> Result<RexHostStatus> {
+        let resolved_id = {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(cfg) = configs
+                .iter_mut()
+                .find(|c| c.id == id || c.label.eq_ignore_ascii_case(id) || c.host.eq_ignore_ascii_case(id))
+            else {
+                bail!("Rex host `{id}` not found.");
+            };
+            cfg.enabled = enabled;
+            let resolved_id = cfg.id.clone();
+            save_configs(self.shared.home(), &configs)?;
+            resolved_id
+        };
+
+        if !enabled {
+            self.stop_host_task(&resolved_id);
+        }
+        self.pairing.sync_allowed_tsnet_targets();
+        self.config_notify.notify_one();
+        self.shared.tell(Change::Settings);
+
+        self.statuses()
+            .into_iter()
+            .find(|s| s.id == resolved_id)
+            .ok_or_else(|| anyhow::anyhow!("Rex host `{resolved_id}` not found"))
+    }
+
+    pub(in crate::host) fn set_notify_blocked(
+        self: &Arc<Self>,
+        id: &str,
+        notify_blocked: bool,
+    ) -> Result<RexHostStatus> {
+        let resolved_id = {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(cfg) = configs
+                .iter_mut()
+                .find(|c| c.id == id || c.label.eq_ignore_ascii_case(id) || c.host.eq_ignore_ascii_case(id))
+            else {
+                bail!("Rex host `{id}` not found.");
+            };
+            cfg.notify_blocked = notify_blocked;
+            let resolved_id = cfg.id.clone();
+            save_configs(self.shared.home(), &configs)?;
+            resolved_id
+        };
+        self.shared.tell(Change::Settings);
+
+        self.statuses()
+            .into_iter()
+            .find(|s| s.id == resolved_id)
+            .ok_or_else(|| anyhow::anyhow!("Rex host `{resolved_id}` not found"))
+    }
+
+    /// Queries peers currently visible on Alton's built-in Tailscale tailnet.
+    pub(in crate::host) async fn tailnet_peers(&self) -> Result<Vec<TailscalePeer>> {
+        let mut peers = self.tsnet.peers().await?;
+        peers.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname)));
+        Ok(peers)
+    }
+
+    /// Lists configured Rex hosts and, for every connected host, its live sessions and terminal
+    /// blocks (including title, pwd, and OSC 7501 program status).
+    pub(in crate::host) async fn list(self: &Arc<Self>, host_filter: Option<&str>) -> Result<Value> {
+        let filter = host_filter.map(str::trim).filter(|s| !s.is_empty());
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let matched: Vec<RexHostConfig> =
+            configs.into_iter().filter(|cfg| filter.is_none_or(|f| matches_host(cfg, f))).collect();
+
+        if let Some(f) = filter
+            && matched.is_empty()
+        {
+            bail!("No configured Rex host matches `{f}`. Add it in Settings -> Network -> Rex.");
+        }
+
+        let mut hosts_out = Vec::with_capacity(matched.len());
+        for cfg in matched {
+            let (status, client_opt) = {
+                let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+                let rt = runtimes.get(&cfg.id);
+                let status = RexHostStatus {
+                    id: cfg.id.clone(),
+                    label: cfg.label.clone(),
+                    host: cfg.host.clone(),
+                    port: cfg.port,
+                    enabled: cfg.enabled,
+                    notify_blocked: cfg.notify_blocked,
+                    state: rt.map_or(RexHostState::Disconnected, |r| r.state),
+                    client_label: rt.and_then(|r| {
+                        (r.state == RexHostState::Connected)
+                            .then(|| r.client_label.clone().unwrap_or_else(|| REX_CLIENT_LABEL.to_owned()))
+                    }),
+                    client_id: rt.and_then(|r| r.client_id.clone()),
+                    session_count: rt.map_or(0, |r| r.session_count),
+                    blocked_count: rt.map_or(0, |r| r.blocked_blocks.len()),
+                    error: rt.and_then(|r| r.error.clone()),
+                };
+                let client = rt.and_then(|r| r.client.clone());
+                (status, client)
+            };
+
+            let mut sessions = Vec::new();
+            let mut query_error = None;
+            if let Some(client) = client_opt {
+                match fetch_rex_sessions(&client).await {
+                    Ok(list) => {
+                        self.sync_blocked_from_sessions(&cfg.id, &list);
+                        sessions = list;
+                    }
+                    Err(err) => query_error = Some(err.to_string()),
+                }
+            }
+            hosts_out.push(json!({
+                "id": status.id,
+                "label": status.label,
+                "host": status.host,
+                "port": status.port,
+                "enabled": status.enabled,
+                "notify_blocked": status.notify_blocked,
+                "state": status.state,
+                "client_label": status.client_label,
+                "error": query_error.or(status.error),
+                "sessions": sessions,
+            }));
+        }
+
+        let sample_label = hosts_out.iter().find_map(|h| h["client_label"].as_str()).unwrap_or(REX_CLIENT_LABEL);
+        Ok(json!({
+            "hosts": hosts_out,
+            "rex_reply_hint": format!("From any Rex pane, call `rex -C {sample_label} actions` or `rex -C {sample_label} do alton.message_session session=<id> message=... --json`."),
+        }))
+    }
+
+    /// Sends text/instructions to a Rex terminal block, optionally pressing Enter (`\r`) to submit,
+    /// appending a reply hint for coding agents, and arming an OSC 7501 auto-wake watch so the
+    /// calling Alton session is woken automatically when the Rex pane transitions to done/blocked/error.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::host) async fn send(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        message: &str,
+        submit: bool,
+        notify_on_done: bool,
+        include_reply_hint: bool,
+        from_session: Option<&SessionId>,
+    ) -> Result<Value> {
+        if message.is_empty() {
+            bail!("message_rex needs a non-empty `message`.");
+        }
+        let (cfg, client) = self.connected_client(host)?;
+        let active_label = client.welcome().client_label.clone();
+        let target = resolve_rex_block(&client, session, block).await?;
+
+        let wire_text = if include_reply_hint && let Some(sid) = from_session {
+            format!(
+                "{message}\n(To reply back to Alton session {0}, run: rex -C {active_label} do alton.message_session session={0} message=\"...\")",
+                sid.0
+            )
+        } else {
+            message.to_owned()
+        };
+
+        let write_resp = client
+            .call(
+                "com.superlogical.terminal.write",
+                json!({
+                    "session_id": target.session_id,
+                    "block_id": target.block_id,
+                    "args": { "data": wire_text },
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("write message to Rex terminal")?;
+        let mut bytes_written = write_resp["bytes_written"].as_u64().unwrap_or(wire_text.len() as u64);
+
+        let mut submitted = false;
+        if submit && !wire_text.ends_with('\r') && !wire_text.ends_with('\n') {
+            tokio::time::sleep(REX_SUBMIT_PAUSE).await;
+            let enter_resp = client
+                .call(
+                    "com.superlogical.terminal.write",
+                    json!({
+                        "session_id": target.session_id,
+                        "block_id": target.block_id,
+                        "args": { "data": "\r" },
+                    }),
+                    REX_RPC_TIMEOUT,
+                )
+                .await
+                .context("send Enter to Rex terminal")?;
+            bytes_written += enter_resp["bytes_written"].as_u64().unwrap_or(1);
+            submitted = true;
+        }
+
+        let mut watching_status = false;
+        if notify_on_done
+            && submit
+            && let Some(alton_sid) = from_session
+        {
+            self.arm_block_watch(
+                cfg.id.clone(),
+                cfg.label.clone(),
+                target.session_id.clone(),
+                target.session_label.clone(),
+                target.block_id.clone(),
+                target.block_label.clone(),
+                alton_sid.clone(),
+            );
+            watching_status = true;
+        }
+
+        Ok(json!({
+            "host_id": cfg.id,
+            "host": cfg.label,
+            "session_id": target.session_id,
+            "session_label": target.session_label,
+            "block_id": target.block_id,
+            "block_label": target.block_label,
+            "bytes_written": bytes_written,
+            "submitted": submitted,
+            "watching_status": watching_status,
+            "client_label": active_label,
+        }))
+    }
+
+    /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
+    /// terminal block.
+    pub(in crate::host) async fn read(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        lines: Option<usize>,
+    ) -> Result<Value> {
+        let (cfg, client) = self.connected_client(host)?;
+        let target = resolve_rex_block(&client, session, block).await?;
+        let max_lines = lines.unwrap_or(DEFAULT_REX_READ_LINES).clamp(1, MAX_REX_READ_LINES);
+
+        let fmt_resp = client
+            .call(
+                "com.superlogical.terminal.format",
+                json!({
+                    "session_id": target.session_id,
+                    "block_id": target.block_id,
+                    "args": {
+                        "format": "text",
+                        "trim": true,
+                        "unwrap": true,
+                    },
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("read Rex terminal output")?;
+
+        let raw_text = fmt_resp["content"].as_str().unwrap_or_default();
+        let tail = tail_lines(raw_text, max_lines);
+
+        let (title, pwd, program_state, program_kind, program_detail) =
+            fetch_terminal_meta(&client, &target.session_id, &target.block_id).await;
+
+        Ok(json!({
+            "host_id": cfg.id,
+            "host": cfg.label,
+            "session_id": target.session_id,
+            "session_label": target.session_label,
+            "block_id": target.block_id,
+            "block_label": target.block_label,
+            "title": title,
+            "pwd": pwd,
+            "program_state": program_state,
+            "program_kind": program_kind,
+            "program_detail": program_detail,
+            "output": tail,
+        }))
+    }
+
+    fn connected_client(&self, host_query: &str) -> Result<(RexHostConfig, RexClient)> {
+        let query = host_query.trim();
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let cfg = if query.is_empty() {
+            let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            let connected: Vec<RexHostConfig> =
+                configs.iter().filter(|c| runtimes.get(&c.id).is_some_and(|r| r.client.is_some())).cloned().collect();
+            match connected.len() {
+                1 => connected.into_iter().next().unwrap(),
+                0 => bail!("No Rex server is currently connected. Configure one in Settings -> Network -> Rex."),
+                _ => bail!("Multiple Rex servers are connected; specify `host` (from list_rex)."),
+            }
+        } else {
+            configs.into_iter().find(|c| matches_host(c, query)).ok_or_else(|| {
+                anyhow::anyhow!("Unknown Rex host `{query}`. Call list_rex to see connected Rex hosts.")
+            })?
+        };
+
+        let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = runtimes.get(&cfg.id);
+        let Some(client) = rt.and_then(|r| r.client.clone()) else {
+            let why = rt.and_then(|r| r.error.as_deref()).unwrap_or("waiting for built-in Tailscale connection");
+            bail!("Rex host `{}` ({}) is not connected: {why}", cfg.label, cfg.host);
+        };
+        Ok((cfg, client))
+    }
+
+    fn reconcile(self: &Arc<Self>, tsnet_running: bool) {
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let desired_ids: std::collections::HashSet<String> =
+            configs.iter().filter(|c| tsnet_running && c.enabled).map(|c| c.id.clone()).collect();
+
+        // Stop tasks that are no longer desired.
+        let to_stop: Vec<String> = {
+            let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.keys().filter(|id| !desired_ids.contains(*id)).cloned().collect()
+        };
+        for id in to_stop {
+            self.stop_host_task(&id);
+        }
+
+        // Start supervisor tasks for newly desired hosts.
+        for cfg in configs {
+            if !desired_ids.contains(&cfg.id) {
+                continue;
+            }
+            let already_running = {
+                let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+                tasks.get(&cfg.id).is_some_and(|h| !h.is_finished())
+            };
+            if !already_running {
+                self.spawn_host_task(cfg);
+            }
+        }
+    }
+
+    fn restart_host_task(self: &Arc<Self>, id: &str) {
+        self.stop_host_task(id);
+        let ts_running = {
+            let st = self.tsnet.status();
+            st.enabled && st.state == EmbeddedTailscaleState::Running
+        };
+        if !ts_running {
+            return;
+        }
+        let cfg = self.configs.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id == id).cloned();
+        if let Some(cfg) = cfg.filter(|c| c.enabled) {
+            self.spawn_host_task(cfg);
+        }
+    }
+
+    fn stop_host_task(&self, id: &str) {
+        if let Some(handle) = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
+            handle.abort();
+        }
+        let mut changed = false;
+        if let Some(rt) = self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
+            if let Some(client) = rt.client.take() {
+                client.close();
+            }
+            if rt.state != RexHostState::Disconnected
+                || rt.error.is_some()
+                || rt.session_count != 0
+                || !rt.blocked_blocks.is_empty()
+            {
+                rt.state = RexHostState::Disconnected;
+                rt.client_id = None;
+                rt.session_count = 0;
+                rt.blocked_blocks.clear();
+                rt.error = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.shared.tell(Change::Settings);
+        }
+    }
+
+    fn spawn_host_task(self: &Arc<Self>, cfg: RexHostConfig) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let this = self.clone();
+        let host_id = cfg.id.clone();
+        let task = handle.spawn(async move {
+            let mut backoff = Duration::from_secs(2);
+            loop {
+                // Ensure the current host target is pushed to alton-tsnet's dial allowlist before dialing.
+                let suffix = active_magic_dns_suffix(&this.tsnet.status());
+                let dial_host = match resolve_rex_host(&cfg.host, suffix.as_deref()) {
+                    Ok(h) => h,
+                    Err(err) => {
+                        this.set_host_state(&cfg.id, RexHostState::Error, None, None, Some(err.to_string()));
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        continue;
+                    }
+                };
+
+                this.set_host_state(&cfg.id, RexHostState::Connecting, None, None, None);
+
+                let stream = match this.tsnet.dial_raw(&dial_host, cfg.port).await {
+                    Ok(s) => s,
+                    Err(err) => {
+                        this.set_host_state(
+                            &cfg.id,
+                            RexHostState::Error,
+                            None,
+                            None,
+                            Some(format!("dial {dial_host}:{} failed: {err:#}", cfg.port)),
+                        );
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                        continue;
+                    }
+                };
+
+                let prev_token = this
+                    .runtimes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&cfg.id)
+                    .and_then(|r| r.reconnect_token.clone());
+
+                let on_perform = this.make_perform_handler(cfg.id.clone(), cfg.label.clone());
+                let on_block_event = this.make_block_event_handler(cfg.id.clone());
+                let fallback_label = machine_client_label();
+                let on_sessions = {
+                    let bridge = this.clone();
+                    let id = cfg.id.clone();
+                    Arc::new(move |count: usize| {
+                        let mut changed = false;
+                        if let Some(rt) = bridge.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id)
+                            && rt.session_count != count
+                        {
+                            rt.session_count = count;
+                            changed = true;
+                        }
+                        if changed {
+                            bridge.shared.tell(Change::Settings);
+                        }
+                    })
+                };
+
+                match RexClient::connect_tls(
+                    stream,
+                    &dial_host,
+                    cfg.port,
+                    REX_CLIENT_LABEL,
+                    &fallback_label,
+                    prev_token.as_deref(),
+                    on_perform,
+                    Some(on_sessions),
+                    Some(on_block_event),
+                )
+                .await
+                {
+                    Ok((client, io_task)) => {
+                        backoff = Duration::from_secs(2);
+                        let welcome = client.welcome().clone();
+                        let initial_client = client.clone();
+                        this.set_host_state(&cfg.id, RexHostState::Connected, Some(client), Some(welcome), None);
+                        {
+                            let bridge = this.clone();
+                            let sync_id = cfg.id.clone();
+                            tokio::spawn(async move {
+                                if let Ok(sessions) = fetch_rex_sessions(&initial_client).await {
+                                    bridge.sync_blocked_from_sessions(&sync_id, &sessions);
+                                }
+                            });
+                        }
+                        let _ = io_task.await;
+                        this.set_host_state(
+                            &cfg.id,
+                            RexHostState::Disconnected,
+                            None,
+                            None,
+                            Some("Connection closed; reconnecting\u{2026}".to_owned()),
+                        );
+                    }
+                    Err(err) => {
+                        this.set_host_state(&cfg.id, RexHostState::Error, None, None, Some(format!("{err:#}")));
+                    }
+                }
+
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
+        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(host_id, task);
+    }
+
+    fn set_host_state(
+        &self,
+        id: &str,
+        state: RexHostState,
+        client: Option<RexClient>,
+        welcome: Option<client::RexWelcome>,
+        error: Option<String>,
+    ) {
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = runtimes.entry(id.to_owned()).or_default();
+        rt.state = state;
+        rt.client = client;
+        if let Some(w) = welcome {
+            rt.client_id = w.client_id;
+            rt.client_label = Some(w.client_label);
+            if w.reconnect_token.is_some() {
+                rt.reconnect_token = w.reconnect_token;
+            }
+        } else if state != RexHostState::Connected {
+            rt.session_count = 0;
+            rt.blocked_blocks.clear();
+            rt.client_label = None;
+        }
+        rt.error = error;
+        drop(runtimes);
+        self.shared.tell(Change::Settings);
+    }
+
+    fn make_perform_handler(self: &Arc<Self>, host_id: String, host_label: String) -> PerformHandler {
+        let this = self.clone();
+        Arc::new(move |req: RexPerformRequest| {
+            let bridge = this.clone();
+            let host_id = host_id.clone();
+            let host_label = host_label.clone();
+            Box::pin(async move { bridge.handle_perform(&host_id, &host_label, req).await })
+        })
+    }
+
+    async fn handle_perform(&self, host_id: &str, host_label: &str, req: RexPerformRequest) -> RexPerformReply {
+        if !self.allow_anonymous_requesters && req.requester_principal_kind == "anonymous" {
+            return RexPerformReply::Err {
+                code: "refused".to_owned(),
+                message: "Refusing anonymous Rex requester; connect over Tailscale or local socket.".to_owned(),
+            };
+        }
+
+        match req.action.as_str() {
+            "alton.list_sessions" => self.action_list_sessions(&req.args),
+            "alton.read_session" => self.action_read_session(&req.args),
+            "alton.message_session" => self.action_message_session(host_id, host_label, &req).await,
+            "alton.start_session" => self.action_start_session(host_id, host_label, &req),
+            other => RexPerformReply::Err {
+                code: "not_supported".to_owned(),
+                message: format!("Unknown Alton action `{other}`."),
+            },
+        }
+    }
+
+    fn check_wake_budget(&self, host_id: &str) -> Result<(), String> {
+        let now = Instant::now();
+        let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = runtimes.entry(host_id.to_owned()).or_default();
+        while rt.wake_times.front().is_some_and(|t| now.duration_since(*t) > REX_WAKE_WINDOW) {
+            rt.wake_times.pop_front();
+        }
+        if rt.wake_times.len() >= REX_WAKE_LIMIT_PER_MIN {
+            return Err(format!(
+                "Rate limit exceeded: at most {REX_WAKE_LIMIT_PER_MIN} Rex -> Alton session wakes per minute."
+            ));
+        }
+        rt.wake_times.push_back(now);
+        Ok(())
+    }
+
+    fn action_list_sessions(&self, args: &Value) -> RexPerformReply {
+        let running_only = args["running_only"].as_bool().unwrap_or(false);
+        let store = self.shared.store();
+        let sessions: Vec<SessionSummary> = match store.snapshot() {
+            Ok(Event::Snapshot { sessions, .. }) => sessions,
+            Ok(_) => Vec::new(),
+            Err(err) => {
+                return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() };
+            }
+        };
+        let projects = store.projects().unwrap_or_default();
+        drop(store);
+
+        let items: Vec<Value> = sessions
+            .into_iter()
+            .filter(|s| !s.archived && (!running_only || s.state == SessionState::Running))
+            .map(|s| {
+                json!({
+                    "session": s.id.0,
+                    "title": s.title,
+                    "state": format!("{:?}", s.state).to_ascii_lowercase(),
+                    "says": s.says,
+                    "projects": s.projects,
+                    "agent": s.agent,
+                    "updated_ms": s.updated_ms,
+                })
+            })
+            .collect();
+        let proj_items: Vec<Value> = projects.into_iter().map(|p| json!({ "name": p.name, "path": p.path })).collect();
+
+        RexPerformReply::Ok(json!({
+            "computer": alton_link::machine_name(),
+            "sessions": items,
+            "projects": proj_items,
+        }))
+    }
+
+    fn action_read_session(&self, args: &Value) -> RexPerformReply {
+        let Some(raw_id) = args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`session` is required (e.g. session=w1275).".to_owned(),
+            };
+        };
+        let session = SessionId(raw_id.to_owned());
+        let store = self.shared.store();
+        let summary = match store.summary(&session) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                return RexPerformReply::Err {
+                    code: "not_found".to_owned(),
+                    message: format!("Session `{raw_id}` does not exist on this Alton host."),
+                };
+            }
+            Err(err) => {
+                return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() };
+            }
+        };
+        let last_reply = store.conversation(&session).ok().and_then(|items| {
+            items.into_iter().rev().find_map(|timed| match timed.item {
+                Item::Message { text, .. } => Some(text),
+                _ => None,
+            })
+        });
+        drop(store);
+
+        RexPerformReply::Ok(json!({
+            "session": summary.id.0,
+            "title": summary.title,
+            "state": format!("{:?}", summary.state).to_ascii_lowercase(),
+            "says": summary.says,
+            "last_reply": last_reply,
+        }))
+    }
+
+    async fn action_message_session(
+        &self,
+        host_id: &str,
+        host_label: &str,
+        req: &RexPerformRequest,
+    ) -> RexPerformReply {
+        let Some(raw_id) = req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`session` is required.".to_owned(),
+            };
+        };
+        let Some(message) = req.args["message"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`message` is required.".to_owned(),
+            };
+        };
+        if let Err(reason) = self.check_wake_budget(host_id) {
+            return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+        }
+        let Some(send_session) = self.session_sender.get() else {
+            return RexPerformReply::Err {
+                code: "internal".to_owned(),
+                message: "Alton host sessions are not ready.".to_owned(),
+            };
+        };
+
+        let session = SessionId(raw_id.to_owned());
+        let exists = self.shared.store().summary(&session).ok().flatten().is_some();
+        if !exists {
+            return RexPerformReply::Err {
+                code: "not_found".to_owned(),
+                message: format!("Session `{raw_id}` does not exist on this Alton host."),
+            };
+        }
+
+        let wait_secs = req.args["wait_seconds"].as_u64().unwrap_or(0).min(MAX_REX_WAIT_SECONDS);
+        let mut changes = (wait_secs > 0).then(|| self.shared.listen());
+
+        let origin = format!("rex:{host_id}");
+        let formatted = format_inbound_rex_message(host_label, req, message);
+        let said = Saying { session: Some(session.clone()), text: formatted, ..Saying::default() };
+
+        let sent = match send_session(&said, &origin) {
+            Ok(sent) => sent,
+            Err(err) => {
+                return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() };
+            }
+        };
+
+        if let Some(ref mut rx) = changes {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+            let mut reply_text: Option<String> = None;
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(remaining, rx.recv()).await {
+                    Ok(Ok(Change::Item { session: sid, timed })) if sid == session => {
+                        if let Item::Message { text, .. } = timed.item {
+                            reply_text = Some(text);
+                        }
+                    }
+                    Ok(Ok(Change::Shell(Event::Session { session: summary, .. })))
+                        if summary.id == session && summary.state != SessionState::Running =>
+                    {
+                        if reply_text.is_none() {
+                            reply_text = self.shared.store().conversation(&session).ok().and_then(|items| {
+                                items.into_iter().rev().find_map(|t| match t.item {
+                                    Item::Message { text, .. } => Some(text),
+                                    _ => None,
+                                })
+                            });
+                        }
+                        return RexPerformReply::Ok(json!({
+                            "delivered": true,
+                            "session": session.0,
+                            "state": format!("{:?}", summary.state).to_ascii_lowercase(),
+                            "reply": reply_text,
+                        }));
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        if let Ok(Some(summary)) = self.shared.store().summary(&session)
+                            && summary.state != SessionState::Running
+                        {
+                            return RexPerformReply::Ok(json!({
+                                "delivered": true,
+                                "session": session.0,
+                                "state": format!("{:?}", summary.state).to_ascii_lowercase(),
+                                "reply": reply_text,
+                            }));
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => break,
+                }
+            }
+        }
+
+        let active_label = self.active_client_label(host_id);
+        RexPerformReply::Ok(json!({
+            "delivered": true,
+            "session": sent.session.0,
+            "turn": sent.turn,
+            "held": sent.held,
+            "state": "running",
+            "hint": format!("Call `rex -C {active_label} do alton.read_session session={} --json` to read the reply.", sent.session.0),
+        }))
+    }
+
+    fn action_start_session(&self, host_id: &str, host_label: &str, req: &RexPerformRequest) -> RexPerformReply {
+        let Some(prompt) = req.args["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`prompt` is required.".to_owned(),
+            };
+        };
+        if let Err(reason) = self.check_wake_budget(host_id) {
+            return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+        }
+        let Some(send_session) = self.session_sender.get() else {
+            return RexPerformReply::Err {
+                code: "internal".to_owned(),
+                message: "Alton host sessions are not ready.".to_owned(),
+            };
+        };
+
+        let mut folders = Vec::new();
+        if let Some(raw_folder) = req.args["folder"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let projects = self.shared.store().projects().unwrap_or_default();
+            let candidate = std::fs::canonicalize(raw_folder).unwrap_or_else(|_| PathBuf::from(raw_folder));
+            let matched = projects.into_iter().find(|proj| {
+                let p = PathBuf::from(&proj.path);
+                let canon = std::fs::canonicalize(&p).unwrap_or(p);
+                canon == candidate || proj.name.eq_ignore_ascii_case(raw_folder)
+            });
+            let Some(proj) = matched else {
+                return RexPerformReply::Err {
+                    code: "refused".to_owned(),
+                    message: format!(
+                        "Folder `{raw_folder}` is not a registered project in Alton. Call alton.list_sessions to see available projects."
+                    ),
+                };
+            };
+            folders.push(proj.path);
+        }
+
+        let agent = req.args["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let formatted = format_inbound_rex_message(host_label, req, prompt);
+        let said = Saying { session: None, text: formatted, folders, agent, ..Saying::default() };
+        let origin = format!("rex:{host_id}");
+
+        let active_label = self.active_client_label(host_id);
+        match send_session(&said, &origin) {
+            Ok(sent) => RexPerformReply::Ok(json!({
+                "session": sent.session.0,
+                "state": "running",
+                "hint": format!("Call `rex -C {active_label} do alton.read_session session={} --json` to read the reply.", sent.session.0),
+            })),
+            Err(err) => RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() },
+        }
+    }
+
+    fn active_client_label(&self, host_id: &str) -> String {
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host_id)
+            .and_then(|r| r.client_label.clone())
+            .unwrap_or_else(|| REX_CLIENT_LABEL.to_owned())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn arm_block_watch(
+        &self,
+        host_id: String,
+        host_label: String,
+        session_id: String,
+        session_label: String,
+        block_id: String,
+        block_label: String,
+        alton_session: SessionId,
+    ) {
+        let now = Instant::now();
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
+        watches.insert(
+            (host_id, session_id, block_id),
+            BlockWatch { alton_session, host_label, session_label, block_label, created_at: now, saw_working: false },
+        );
+    }
+
+    fn make_block_event_handler(self: &Arc<Self>, host_id: String) -> BlockEventCallback {
+        let this = self.clone();
+        Arc::new(move |ev: RexBlockEvent| {
+            this.handle_block_event(&host_id, ev);
+        })
+    }
+
+    fn handle_block_event(self: &Arc<Self>, host_id: &str, ev: RexBlockEvent) {
+        let now = Instant::now();
+        let key = (host_id.to_owned(), ev.session_id.clone(), ev.block_id.clone());
+
+        // Check for a watched Alton session before consuming the watch so blocked-pane phone
+        // pushes can deep-link into the originating Alton session when one exists.
+        let watch_snapshot = {
+            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
+            watches.get(&key).cloned()
+        };
+
+        self.update_blocked_tracking(host_id, &ev);
+        self.maybe_push_blocked(host_id, &ev, watch_snapshot.as_ref(), now);
+
+        let triggered: Option<(BlockWatch, String)> = {
+            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
+            let Some(watch) = watches.get_mut(&key) else {
+                return;
+            };
+            match &ev.kind {
+                RexBlockEventKind::ProgramStatus { state, kind, detail } => {
+                    if state == "working" {
+                        watch.saw_working = true;
+                        None
+                    } else if matches!(state.as_str(), "done" | "blocked" | "error")
+                        || (state == "idle" && watch.saw_working)
+                    {
+                        let mut desc = state.clone();
+                        if let Some(k) = kind {
+                            desc.push_str(&format!(" ({k})"));
+                        }
+                        if let Some(d) = detail {
+                            desc.push_str(&format!(": {d}"));
+                        }
+                        watches.remove(&key).map(|w| (w, desc))
+                    } else {
+                        None
+                    }
+                }
+                RexBlockEventKind::ChildExited { exit_code } => {
+                    let desc = match exit_code {
+                        Some(code) => format!("exited (code {code})"),
+                        None => "exited".to_owned(),
+                    };
+                    watches.remove(&key).map(|w| (w, desc))
+                }
+            }
+        };
+
+        let Some((watch, status_desc)) = triggered else {
+            return;
+        };
+        if self.check_wake_budget(host_id).is_err() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let bridge = self.clone();
+        let host_id = host_id.to_owned();
+        handle.spawn(async move {
+            let client = bridge
+                .runtimes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&host_id)
+                .and_then(|r| r.client.clone());
+            let tail = if let Some(client) = client {
+                client
+                    .call(
+                        "com.superlogical.terminal.format",
+                        json!({
+                            "session_id": ev.session_id,
+                            "block_id": ev.block_id,
+                            "args": { "format": "text", "trim": true, "unwrap": true },
+                        }),
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v["content"].as_str().map(|s| tail_lines(s, REX_WATCH_TAIL_LINES)))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            let Some(send_session) = bridge.session_sender.get() else {
+                return;
+            };
+            let sess_name = if watch.session_label.is_empty() { &ev.session_id } else { &watch.session_label };
+            let blk_name = if watch.block_label.is_empty() { &ev.block_id } else { &watch.block_label };
+            let body = if tail.is_empty() {
+                format!(
+                    "[Rex update · {} · session {} · block {} is now {status_desc}]\n\n(To inspect or reply, call `read_rex` or `message_rex` with host=\"{}\", session=\"{}\", block=\"{}\".)",
+                    watch.host_label, sess_name, blk_name, watch.host_label, ev.session_id, ev.block_id
+                )
+            } else {
+                format!(
+                    "[Rex update · {} · session {} · block {} is now {status_desc}]\n\nRecent terminal output:\n```\n{tail}\n```\n\n(To reply or continue, call `message_rex` with host=\"{}\", session=\"{}\", block=\"{}\".)",
+                    watch.host_label, sess_name, blk_name, watch.host_label, ev.session_id, ev.block_id
+                )
+            };
+            let said = Saying { session: Some(watch.alton_session), text: body, ..Saying::default() };
+            let _ = send_session(&said, &format!("rex:{host_id}"));
+        });
+    }
+
+    /// Tracks currently blocked Rex blocks per host so `HostSettings.rex_hosts[*].blocked_count`
+    /// updates live for Alton's sidebar/top-bar attention badge without polling.
+    fn update_blocked_tracking(&self, host_id: &str, ev: &RexBlockEvent) {
+        let block_key = (ev.session_id.clone(), ev.block_id.clone());
+        let is_blocked = matches!(&ev.kind, RexBlockEventKind::ProgramStatus { state, .. } if state == "blocked");
+        let changed = {
+            let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rt) = runtimes.get_mut(host_id) {
+                if is_blocked { rt.blocked_blocks.insert(block_key) } else { rt.blocked_blocks.remove(&block_key) }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.shared.tell(Change::Settings);
+        }
+    }
+
+    fn sync_blocked_from_sessions(&self, host_id: &str, sessions: &[RexSessionInfo]) {
+        let mut live_blocked = HashSet::new();
+        for sess in sessions {
+            for blk in &sess.blocks {
+                if blk.program_state.as_deref() == Some("blocked") {
+                    live_blocked.insert((sess.session_id.clone(), blk.block_id.clone()));
+                }
+            }
+        }
+        let changed = {
+            let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rt) = runtimes.get_mut(host_id) {
+                let mut diff = false;
+                if rt.blocked_blocks != live_blocked {
+                    rt.blocked_blocks = live_blocked;
+                    diff = true;
+                }
+                if rt.session_count != sessions.len() {
+                    rt.session_count = sessions.len();
+                    diff = true;
+                }
+                diff
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.shared.tell(Change::Settings);
+        }
+    }
+
+    /// Sends an end-to-end encrypted phone push notification when any Rex pane transitions into
+    /// OSC 7501 `blocked` state (`permission`, `question`, `auth`, etc.), deduplicated per block
+    /// so heartbeats never spam the phone.
+    fn maybe_push_blocked(
+        self: &Arc<Self>,
+        host_id: &str,
+        ev: &RexBlockEvent,
+        watch: Option<&BlockWatch>,
+        now: Instant,
+    ) {
+        let key = (host_id.to_owned(), ev.session_id.clone(), ev.block_id.clone());
+        let (kind, detail) = match &ev.kind {
+            RexBlockEventKind::ProgramStatus { state, kind, detail } if state == "blocked" => {
+                (kind.clone(), detail.clone())
+            }
+            _ => {
+                self.blocked_pushed.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                return;
+            }
+        };
+
+        let host_cfg = {
+            let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            configs.iter().find(|c| c.id == host_id).cloned()
+        };
+        let Some(cfg) = host_cfg.filter(|c| c.enabled && c.notify_blocked) else {
+            return;
+        };
+        let Some(pushes) = self.pushes.get().and_then(Weak::upgrade) else {
+            return;
+        };
+
+        let sig = format!("{}|{}", kind.as_deref().unwrap_or(""), detail.as_deref().unwrap_or(""));
+        {
+            let mut pushed = self.blocked_pushed.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((last_at, last_sig)) = pushed.get(&key)
+                && (*last_sig == sig || now.duration_since(*last_at) < REX_BLOCKED_PUSH_COOLDOWN)
+            {
+                return;
+            }
+            pushed.insert(key, (now, sig));
+        }
+
+        let linked_session = watch.map(|w| w.alton_session.clone());
+        let known_sess_label = watch.map(|w| w.session_label.clone()).filter(|s| !s.is_empty());
+        let known_blk_label = watch.map(|w| w.block_label.clone()).filter(|s| !s.is_empty());
+        let session_id = ev.session_id.clone();
+        let block_id = ev.block_id.clone();
+        let host_label = cfg.label.clone();
+        let host_id = host_id.to_owned();
+        let bridge = self.clone();
+
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let client =
+                bridge.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get(&host_id).and_then(|r| r.client.clone());
+
+            let mut session_label = known_sess_label;
+            let mut block_label = known_blk_label;
+            let mut snippet: Option<String> = None;
+
+            if let Some(client) = client {
+                let quick = Duration::from_secs(2);
+                if session_label.is_none()
+                    && let Ok(list) = client.call("session.list", json!({}), quick).await
+                {
+                    session_label = list["sessions"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|s| s["session_id"].as_str() == Some(&session_id)))
+                        .and_then(|s| s["label"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                }
+                if block_label.is_none()
+                    && let Ok(blocks) =
+                        client.call("session.list_blocks", json!({ "session_id": session_id }), quick).await
+                {
+                    block_label = blocks["blocks"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|b| b["block_id"].as_str() == Some(&block_id)))
+                        .and_then(|b| b["label"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                }
+                if detail.as_deref().is_none_or(|d| d.trim().is_empty())
+                    && let Ok(fmt) = client
+                        .call(
+                            "com.superlogical.terminal.format",
+                            json!({
+                                "session_id": session_id,
+                                "block_id": block_id,
+                                "args": { "format": "text", "trim": true, "unwrap": true },
+                            }),
+                            quick,
+                        )
+                        .await
+                    && let Some(content) = fmt["content"].as_str()
+                {
+                    snippet = last_meaningful_line(content);
+                }
+            }
+
+            let notice = alton_proto::notice::rex_blocked(
+                &host_label,
+                session_label.as_deref(),
+                block_label.as_deref(),
+                kind.as_deref(),
+                detail.as_deref(),
+                snippet.as_deref(),
+            );
+            let short_block: String = block_id
+                .strip_prefix("block:")
+                .unwrap_or(&block_id)
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .take(24)
+                .collect();
+            let collapse_key = format!("rex-{short_block}");
+            pushes.push_rex_blocked(notice, linked_session, Some(&collapse_key));
+        });
+    }
+}
+
+fn last_meaningful_line(content: &str) -> Option<String> {
+    content
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && line.chars().any(|c| c.is_alphanumeric()))
+        .map(ToOwned::to_owned)
+}
+
+fn machine_client_label() -> String {
+    sanitize_client_label(alton_link::machine_name().as_deref().unwrap_or_default())
+}
+
+fn sanitize_client_label(machine: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in machine.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() { REX_CLIENT_LABEL.to_owned() } else { format!("{REX_CLIENT_LABEL}-{slug}") }
+}
+
+struct ResolvedBlock {
+    session_id: String,
+    session_label: String,
+    block_id: String,
+    block_label: String,
+}
+
+async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSessionInfo>> {
+    let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
+    let raw_sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
+    let mut out = Vec::with_capacity(raw_sessions.len());
+
+    for raw in raw_sessions {
+        let Some(session_id) = raw["session_id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let label = raw["label"].as_str().unwrap_or_default().to_owned();
+        let blocks_val = client
+            .call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT)
+            .await
+            .unwrap_or_else(|_| json!({ "blocks": [] }));
+
+        let mut blocks = Vec::new();
+        for blk in blocks_val["blocks"].as_array().into_iter().flatten() {
+            let Some(block_id) = blk["block_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let block_label = blk["label"].as_str().unwrap_or_default().to_owned();
+            let creator_name = blk["creator_name"].as_str().unwrap_or_default().to_owned();
+            let (title, pwd, program_state, program_kind, program_detail) =
+                if creator_name == "com.superlogical.terminal" {
+                    fetch_terminal_meta(client, &session_id, &block_id).await
+                } else {
+                    (None, None, None, None, None)
+                };
+            blocks.push(RexBlockInfo {
+                block_id,
+                label: block_label,
+                creator_name,
+                title,
+                pwd,
+                program_state,
+                program_kind,
+                program_detail,
+            });
+        }
+
+        out.push(RexSessionInfo { session_id, label, blocks });
+    }
+    Ok(out)
+}
+
+async fn fetch_terminal_meta(
+    client: &RexClient,
+    session_id: &str,
+    block_id: &str,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) {
+    let meta_timeout = Duration::from_secs(5);
+    let base_req = || json!({ "session_id": session_id, "block_id": block_id, "args": {} });
+
+    let (title_res, pwd_res, status_res) = tokio::join!(
+        client.call("com.superlogical.terminal.title", base_req(), meta_timeout),
+        client.call("com.superlogical.terminal.pwd", base_req(), meta_timeout),
+        client.call("com.superlogical.terminal.program_status", base_req(), meta_timeout),
+    );
+
+    let title = title_res
+        .ok()
+        .and_then(|v| v["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
+    let pwd =
+        pwd_res.ok().and_then(|v| v["pwd"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
+
+    let (program_state, program_kind, program_detail) = status_res
+        .ok()
+        .and_then(|v| {
+            let records = v["records"].as_array()?;
+            let chosen = records
+                .iter()
+                .find(|r| r["state"].as_str() == Some("blocked"))
+                .or_else(|| records.iter().find(|r| r["state"].as_str() == Some("working")))
+                .or_else(|| records.iter().find(|r| r.get("id").is_none()))
+                .or_else(|| records.first())?;
+            let state = chosen["state"].as_str().map(str::to_owned);
+            let kind = chosen["kind"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            let detail = chosen["detail"]
+                .as_str()
+                .or_else(|| chosen["message"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Some((state, kind, detail))
+        })
+        .unwrap_or((None, None, None));
+
+    (title, pwd, program_state, program_kind, program_detail)
+}
+
+async fn resolve_rex_block(
+    client: &RexClient,
+    session_query: &str,
+    block_query: Option<&str>,
+) -> Result<ResolvedBlock> {
+    let sq = session_query.trim();
+    let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
+    let sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
+
+    let matched_session = if sq.is_empty() && sessions.len() == 1 {
+        sessions.first()
+    } else {
+        sessions.iter().find(|s| {
+            s["session_id"].as_str() == Some(sq)
+                || s["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(sq))
+                || s["session_id"].as_str().is_some_and(|id| id.starts_with(sq))
+        })
+    };
+    let Some(sess) = matched_session else {
+        bail!("Rex session `{sq}` not found. Call list_rex to see available sessions.");
+    };
+    let session_id = sess["session_id"].as_str().unwrap_or_default().to_owned();
+    let session_label = sess["label"].as_str().unwrap_or_default().to_owned();
+
+    let blocks_val = client.call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT).await?;
+    let blocks = blocks_val["blocks"].as_array().cloned().unwrap_or_default();
+    let terminals: Vec<&Value> =
+        blocks.iter().filter(|b| b["creator_name"].as_str() == Some("com.superlogical.terminal")).collect();
+    if terminals.is_empty() {
+        bail!(
+            "Rex session `{}` has no terminal blocks.",
+            if session_label.is_empty() { &session_id } else { &session_label }
+        );
+    }
+
+    let bq = block_query.map(str::trim).filter(|s| !s.is_empty());
+    let chosen = if let Some(bq) = bq {
+        terminals
+            .iter()
+            .copied()
+            .find(|b| {
+                b["block_id"].as_str() == Some(bq)
+                    || b["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(bq))
+                    || b["block_id"].as_str().is_some_and(|id| id.starts_with(bq))
+            })
+            .ok_or_else(|| anyhow::anyhow!("Rex terminal block `{bq}` not found in session `{sq}`."))?
+    } else {
+        // Default to the active window's focused block from `session.view`, falling back to the first terminal.
+        let focused_id =
+            client.call("session.view", json!({ "session_id": session_id }), REX_RPC_TIMEOUT).await.ok().and_then(
+                |view| {
+                    let active_win = view["active_window_id"].as_str();
+                    let windows = view["windows"].as_array()?;
+                    let win = active_win
+                        .and_then(|aid| windows.iter().find(|w| w["window_id"].as_str() == Some(aid)))
+                        .or_else(|| windows.first())?;
+                    win["focused_block_id"].as_str().map(str::to_owned)
+                },
+            );
+        focused_id
+            .as_deref()
+            .and_then(|fid| terminals.iter().copied().find(|b| b["block_id"].as_str() == Some(fid)))
+            .unwrap_or(terminals[0])
+    };
+
+    Ok(ResolvedBlock {
+        session_id,
+        session_label,
+        block_id: chosen["block_id"].as_str().unwrap_or_default().to_owned(),
+        block_label: chosen["label"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+fn format_inbound_rex_message(host_label: &str, req: &RexPerformRequest, body: &str) -> String {
+    let mut from_parts = vec![format!("host: {host_label}")];
+    if let Some(sid) = &req.session_id {
+        from_parts.push(format!("session: {sid}"));
+    }
+    if let Some(bid) = &req.block_id {
+        from_parts.push(format!("block: {bid}"));
+    }
+    if let Some(label) = req.requester_label.as_deref().or(req.requester_name.as_deref()) {
+        from_parts.push(format!("client: {label}"));
+    }
+    let header = format!("[From Rex ({})]", from_parts.join(" · "));
+
+    let reply_hint = match (&req.session_id, &req.block_id) {
+        (Some(sid), Some(bid)) => format!(
+            "\n\n(To reply to that Rex pane, call `message_rex` with host=\"{host_label}\", session=\"{sid}\", block=\"{bid}\".)"
+        ),
+        (Some(sid), None) => format!(
+            "\n\n(To reply to that Rex session, call `message_rex` with host=\"{host_label}\", session=\"{sid}\".)"
+        ),
+        _ => format!("\n\n(To inspect or reply to Rex, call `list_rex` / `message_rex` for host=\"{host_label}\".)"),
+    };
+    format!("{header}\n\n{body}{reply_hint}")
+}
+
+fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max_lines {
+        text.trim_end().to_owned()
+    } else {
+        lines[lines.len() - max_lines..].join("\n").trim_end().to_owned()
+    }
+}
+
+fn matches_host(cfg: &RexHostConfig, query: &str) -> bool {
+    cfg.id.eq_ignore_ascii_case(query)
+        || cfg.label.eq_ignore_ascii_case(query)
+        || cfg.host.eq_ignore_ascii_case(query)
+        || cfg.host.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(query))
+}
+
+fn active_magic_dns_suffix(status: &alton_proto::EmbeddedTailscaleStatus) -> Option<String> {
+    if let Some(dns) = status.dns_name.as_deref() {
+        let trimmed = dns.trim().trim_end_matches('.');
+        if let Some((_, suffix)) = trimmed.split_once('.')
+            && !suffix.is_empty()
+        {
+            return Some(suffix.to_ascii_lowercase());
+        }
+    }
+    status.tailnet_name.as_deref().map(|s| s.trim().trim_matches('.').to_ascii_lowercase()).filter(|s| s.contains('.'))
+}
+
+/// Validates and normalizes a user-supplied Rex Tailscale hostname (stripping scheme/path/trailing
+/// dot and rejecting invalid characters or raw IP addresses, since Rex's Tailscale TLS cert is
+/// issued for its MagicDNS name).
+pub(super) fn normalize_rex_host(raw: &str) -> Result<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        bail!("Enter a Rex Tailscale hostname, such as rex.your-tailnet.ts.net or rex.");
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("Rex hostname must not contain spaces or control characters.");
+    }
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        if let Some(rest) = s.strip_prefix(scheme) {
+            s = rest;
+            break;
+        }
+    }
+    if s.contains('@') {
+        bail!("Rex hostname must not include credentials.");
+    }
+    // Drop optional path/query and optional :port suffix.
+    s = s.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some((h, _port)) = s.rsplit_once(':') {
+        s = h;
+    }
+    let s = s.trim_end_matches('.').to_ascii_lowercase();
+    if s.is_empty() || s.len() > 253 {
+        bail!("Rex hostname must be a valid DNS name.");
+    }
+    if s.parse::<std::net::IpAddr>().is_ok() {
+        bail!("Use Rex's Tailscale MagicDNS name (e.g. rex.your-tailnet.ts.net) rather than a raw IP address.");
+    }
+    if s.starts_with('.') || s.starts_with('-') || s.ends_with('-') || s.contains("..") {
+        bail!("Rex hostname `{s}` is not a valid DNS name.");
+    }
+    if !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.') {
+        bail!("Rex hostname `{s}` contains invalid characters.");
+    }
+    Ok(s)
+}
+
+/// Resolves a normalized Rex host against the active tailnet's MagicDNS suffix when a short
+/// single-label hostname (like `rex`) was entered.
+pub(super) fn resolve_rex_host(host: &str, magic_dns_suffix: Option<&str>) -> Result<String> {
+    if host.contains('.') {
+        return Ok(host.to_owned());
+    }
+    let Some(suffix) = magic_dns_suffix.filter(|s| !s.is_empty()) else {
+        bail!(
+            "Built-in Tailscale MagicDNS suffix is not known yet; sign in to built-in Tailscale or enter the full `.ts.net` name."
+        );
+    };
+    Ok(format!("{host}.{suffix}"))
+}
+
+fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
+    let base: String = host
+        .split('.')
+        .next()
+        .unwrap_or("rex")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() { "rex" } else { base };
+    if !existing.iter().any(|c| c.id == base) {
+        return base.to_owned();
+    }
+    for i in 2..=999 {
+        let candidate = format!("{base}-{i}");
+        if !existing.iter().any(|c| c.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", existing.len() + 1)
+}
+
+fn config_path(home: &Path) -> PathBuf {
+    home.join(REX_CONFIG_FILE)
+}
+
+fn load_configs(home: &Path) -> Vec<RexHostConfig> {
+    std::fs::read(config_path(home)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
+    let path = config_path(home);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(configs)?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::{
+            io::Write,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        f.write_all(&bytes)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

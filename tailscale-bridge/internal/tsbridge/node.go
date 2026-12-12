@@ -42,6 +42,15 @@ type StatusSnapshot struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// PeerInfo summarizes another node visible on the embedded tailnet.
+type PeerInfo struct {
+	Hostname string   `json:"hostname"`
+	DNSName  string   `json:"dns_name,omitempty"`
+	IPs      []string `json:"ips,omitempty"`
+	OS       string   `json:"os,omitempty"`
+	Online   bool     `json:"online"`
+}
+
 // Dialer is the minimal interface used by the IPC layer so unit tests can substitute an
 // in-memory loopback dialer/listener without needing a live tailnet.
 type Dialer interface {
@@ -241,6 +250,54 @@ func (n *Node) Status() StatusSnapshot {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.status
+}
+
+// Peers returns the other nodes currently visible in this tailnet's netmap.
+func (n *Node) Peers(ctx context.Context) ([]PeerInfo, error) {
+	n.mu.Lock()
+	lc := n.lc
+	n.mu.Unlock()
+	if lc == nil {
+		return nil, errors.New("tsnet node is not started")
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st, err := lc.Status(queryCtx)
+	if err != nil || st == nil {
+		if err == nil {
+			err = errors.New("empty tailnet status")
+		}
+		return nil, fmt.Errorf("query tailnet peers: %w", err)
+	}
+	peers := make([]PeerInfo, 0, len(st.Peer))
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		dns := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(peer.DNSName), "."))
+		host := strings.TrimSpace(peer.HostName)
+		if host == "" && dns != "" {
+			host = strings.SplitN(dns, ".", 2)[0]
+		}
+		if host == "" && dns == "" {
+			continue
+		}
+		var ips []string
+		for _, ip := range peer.TailscaleIPs {
+			u := ip.Unmap()
+			if u.IsValid() && isTailnetIP(u) {
+				ips = append(ips, u.String())
+			}
+		}
+		peers = append(peers, PeerInfo{
+			Hostname: host,
+			DNSName:  dns,
+			IPs:      ips,
+			OS:       strings.TrimSpace(peer.OS),
+			Online:   peer.Online,
+		})
+	}
+	return peers, nil
 }
 
 // Listen opens a TCP listener on the embedded tailnet node on the specified port.

@@ -30,7 +30,7 @@ use super::{
     panels::{
         background, file,
         history::{Go, History},
-        review,
+        review, rex,
     },
     preview,
     settings::{self, Open},
@@ -45,7 +45,7 @@ use crate::{
         BarTitle, HostGlowInput, Icon, LineField, OpenLink, PaneSwipes, QuoteCover, Top, action_tooltip, away_mark,
         bar, bindable, border_glow, for_form, frame, frame_with_swipes, leave_room_underneath, list_head, panes,
         quick_bind_overlay, resolve_glow, side_bar, side_list, side_search, sidebar_icon_button, small_icon_button,
-        stack, stacked, steps_aside, toast, way_button,
+        stack, stacked, steps_aside, toast, waiting_icon_button, way_button,
     },
 };
 
@@ -54,6 +54,7 @@ struct Ways {
     desk: Desk,
     open: Open,
     gh: github::Open,
+    rex: rex::Open,
     history: History,
     composing: Signal<bool>,
     quota: Signal<bool>,
@@ -78,6 +79,7 @@ impl Ways {
         let over = over
             || host.tray().is_some()
             || self.gh.is_open()
+            || self.rex.is_open()
             || self.quota.get()
             || self.palette.with(Option::is_some);
         self.open.with(Option::is_some)
@@ -86,9 +88,9 @@ impl Ways {
             || looking::active_host(self.desk).is_some()
     }
 
-    /// Whether a full-width result screen (GitHub or Screen Look) covers everything below the top bar.
+    /// Whether a full-width result screen (GitHub, Rex, or Screen Look) covers everything below the top bar.
     fn full_result(&self) -> bool {
-        self.gh.is_open() || looking::active_host(self.desk).is_some()
+        self.gh.is_open() || self.rex.is_open() || looking::active_host(self.desk).is_some()
     }
 
     /// Whether a higher overlay (Settings, Quota, Palette, Background, pictures, or screen look)
@@ -111,6 +113,7 @@ impl Ways {
             self.open.with(Option::is_some),
             self.quota.get(),
             self.gh.is_open(),
+            self.rex.is_open(),
             self.desk.glancing(),
             host.background().is_some(),
             host.tray().is_some(),
@@ -162,6 +165,7 @@ impl Ways {
         batch(|| {
             host.close_tray();
             github::close(host, self.gh);
+            rex::close(self.rex);
             host.close_background();
             looking::stop_all(self.desk);
         });
@@ -318,6 +322,26 @@ fn top(
                             .test_id("open-github")
                             .on_press(move || github::open_default(desk.current(), ways.gh)),
                     )
+                },
+            ))
+            .child(when(
+                move || desk.current().rex_shown(),
+                move || {
+                    let tip = move || {
+                        let blocked = desk.current().rex_blocked_count();
+                        if blocked > 0 {
+                            SharedString::from(format!("Rex \u{00b7} {blocked} needs attention"))
+                        } else {
+                            SharedString::from("Rex")
+                        }
+                    };
+                    waiting_icon_button(Icon::Terminal, tip, move || desk.current().rex_blocked_count() > 0)
+                        .test_id("open-rex")
+                        .on_press(move || {
+                            let host = desk.current();
+                            let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                            rex::open_default(host, ways.rex, has_blocked);
+                        })
                 },
             ))
     });
@@ -481,7 +505,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =
-        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, composing, quota, terminal_host));
+        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
     if !phone {
         composing.set(false);
         quota.set(false);
@@ -511,7 +535,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
             move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
-            move || corner_foot(desk, open, ways.gh),
+            move || corner_foot(desk, open, ways.gh, ways.rex),
         ))
         .child(dynamic(move || {
             let host = speaks_to.get();
@@ -521,6 +545,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let host = speaks_to.get();
             provide_context(over_result);
             untracked(|| github::screen(host, ways.gh).into_element())
+        }))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            provide_context(over_result);
+            untracked(|| rex::screen(desk, host, ways.rex).into_element())
         }))
         .child(over(|host| background::background(host).into_element()))
         .child(dynamic(move || {
@@ -533,7 +562,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(settings::settings(desk, open))
         .child(palette::screen(
             ways.palette,
-            palette::Actions { desk, field, settings: open, gh: ways.gh, composing, terminal_host },
+            palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
         ))
         .child(quick_bind_overlay(desk.keybindings()))
         .child(when(
@@ -777,7 +806,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let right_bar = top(desk, field, open, ways, finder, terminal_host, side_shown);
         let pane = glance::over(desk, pane(desk, field, ways.gh, composing, open));
         let (groups, folds) = inbox(desk);
-        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
+        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh, ways.rex));
         let line = steps_aside(move || desk.glancing(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame(
@@ -823,6 +852,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let gh = github::Open::new(desk);
+    let rex_open = rex::Open::new();
     let kb = desk.keybindings();
     provide_context(kb);
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
@@ -834,6 +864,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         desk,
         open,
         gh,
+        rex: rex_open,
         history: History::start(desk),
         composing: signal(false),
         quota: signal(false),
@@ -844,6 +875,10 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
         }
         Some(DeskRequest::Quota) => ways.quota.set(true),
+        Some(DeskRequest::Rex) => {
+            open.set(None);
+            rex::open_default(desk.current(), ways.rex, true);
+        }
         None => {}
     });
     if is_desktop() {

@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 
 use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONFIGURE_ROLE, DRAW, GH_APPROVAL, LINK_GITHUB,
-    LIST, LIST_AGENTS, LIST_ROLE_CONFIGS, LIST_ROLES, LIST_TERMINALS, MESSAGE, PREVIEW_ACT, PREVIEW_CONSOLE,
-    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_ROLE_RESULT, READ_TERMINAL, RELEASE, REMOTE_JOB,
-    RUN_ON_COMPUTER, START, START_DEV_SERVER, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
+    LIST, LIST_AGENTS, LIST_REX, LIST_ROLE_CONFIGS, LIST_ROLES, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
+    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_REX, READ_ROLE_RESULT, READ_TERMINAL, RELEASE,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -562,6 +562,35 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             let call = Call::StopDevServer { session: session.clone(), target: maybe("target") };
             let answer = alton_client::ask_once(home, call)?;
             Ok((told_dev_server_stopped(&answer), None))
+        }
+        LIST_REX => {
+            let call = Call::RexList { host: maybe("host") };
+            let answer = alton_client::ask_once(home, call)?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        MESSAGE_REX => {
+            let call = Call::RexSend {
+                host: maybe("host").unwrap_or_default(),
+                session: text("session")?,
+                block: maybe("block"),
+                message: text("message")?,
+                submit: given["submit"].as_bool().unwrap_or(true),
+                notify_on_done: given["notify_on_done"].as_bool().unwrap_or(true),
+                include_reply_hint: given["include_reply_hint"].as_bool().unwrap_or(false),
+                from_session: Some(session.clone()),
+            };
+            let answer = alton_client::ask_once(home, call)?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        READ_REX => {
+            let call = Call::RexRead {
+                host: maybe("host").unwrap_or_default(),
+                session: text("session")?,
+                block: maybe("block"),
+                lines: given["lines"].as_u64().map(|n| n as usize),
+            };
+            let answer = alton_client::ask_once(home, call)?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         other => plugin_mcp::invoke(home, session, other, given),
     }

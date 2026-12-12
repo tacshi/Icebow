@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 
 use super::super::{
     github,
+    panels::rex,
     settings::{self, Open},
 };
 use crate::{
@@ -14,8 +15,8 @@ use crate::{
     host::Host,
     keybindings::ActionId,
     ui::{
-        BarTitle, Icon, LineField, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
-        foot_icon_button, panes, quota_sheet, quota_strip, tunnels_card, update_button,
+        BarTitle, Icon, Ink, LineField, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
+        foot_icon_button, ink, panes, quota_sheet, quota_strip, tunnels_card, update_button,
     },
 };
 
@@ -186,6 +187,41 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
     )
 }
 
+fn rex_button(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    when(
+        move || desk.current().rex_shown(),
+        move || {
+            let tip = move || {
+                let blocked = desk.current().rex_blocked_count();
+                if blocked > 0 {
+                    SharedString::from(format!("Rex \u{00b7} {blocked} needs attention"))
+                } else {
+                    SharedString::from("Rex")
+                }
+            };
+            let dot = || {
+                view()
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .size(px(8.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(|| nsh_base::theme().background)
+                    .bg(|| ink(Ink::Attention))
+            };
+            foot_icon_button(Icon::Terminal, tip)
+                .test_id("open-rex")
+                .child(when(move || desk.current().rex_blocked_count() > 0, dot))
+                .on_press(move || {
+                    let host = desk.current();
+                    let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                    rex::open_default(host, rex_open, has_blocked);
+                })
+        },
+    )
+}
+
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
     desk.own().map(|own| {
         let stands = move || own.settings().as_ref().map_or(Updates::Unheard, updates_of);
@@ -304,9 +340,14 @@ fn active_tunnels(desk: Desk) -> impl IntoElement {
     tunnels_card(rows, on_open, on_stop, on_stop_all)
 }
 
-pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
-    let lead =
-        view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
+pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open, rex_open: rex::Open) -> impl IntoElement {
+    let lead = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(settings_button(desk, open))
+        .child(github_button(desk, gh))
+        .child(rex_button(desk, rex_open));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
     view().flex_1().gap_2().child(active_tunnels(desk)).child(agents_quota(desk, true)).child(bar)
 }
@@ -315,7 +356,7 @@ pub(super) fn tablet_foot(desk: Desk, dock: impl IntoElement) -> impl IntoElemen
     view().flex_1().gap_2().child(agents_quota(desk, true)).child(agents_update(desk)).child(dock)
 }
 
-pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
+pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open, rex_open: rex::Open) -> impl IntoElement {
     view()
         .absolute()
         .left(px(8.0))
@@ -325,5 +366,6 @@ pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl Into
         .gap_1()
         .child(settings_button(desk, open))
         .child(github_button(desk, gh))
+        .child(rex_button(desk, rex_open))
         .child(agents_update(desk))
 }

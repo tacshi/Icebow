@@ -287,6 +287,10 @@ pub enum Update {
         child: SessionId,
         role: String,
     },
+    RexTailnetPeers(Vec<alton_proto::TailscalePeer>),
+    RexList(Box<alton_proto::RexListSnapshot>),
+    RexRead(Box<alton_proto::RexPaneSnapshot>),
+    RexSent(Box<alton_proto::RexSendOutcome>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

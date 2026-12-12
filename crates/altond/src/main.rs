@@ -319,6 +319,133 @@ fn tailscale_cmd(args: &[String]) -> Result<String, String> {
     }
 }
 
+enum RexCliAction {
+    List { host: Option<String> },
+    Add { host: String, label: Option<String>, port: Option<u16> },
+    Remove { id: String },
+    Enable { id: String, enabled: bool },
+    NotifyBlocked { id: String, notify_blocked: bool },
+    Peers,
+    Skill { label: String },
+}
+
+fn parse_rex_args(args: &[String]) -> Result<RexCliAction, String> {
+    let usage = "usage: altond rex [list [host] | add <host> [--label <name>] [--port <port>] | remove <id> | on <id> | off <id> | notify <id> <on|off> | peers | skill [--label <client-label>]]";
+    if args.is_empty() {
+        return Ok(RexCliAction::List { host: None });
+    }
+    match args[0].as_str() {
+        "list" | "ls" => Ok(RexCliAction::List { host: args.get(1).cloned() }),
+        "peers" => Ok(RexCliAction::Peers),
+        "skill" => {
+            let mut label = "alton".to_owned();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--label" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--label needs a value\n{usage}"));
+                        };
+                        label = v.clone();
+                        i += 2;
+                    }
+                    other => return Err(format!("unknown argument `{other}`\n{usage}")),
+                }
+            }
+            Ok(RexCliAction::Skill { label })
+        }
+        "add" => {
+            let Some(host) = args.get(1).cloned() else {
+                return Err(format!("add needs a Rex Tailscale hostname\n{usage}"));
+            };
+            let mut label = None;
+            let mut port = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--label" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--label needs a value\n{usage}"));
+                        };
+                        label = Some(v.clone());
+                        i += 2;
+                    }
+                    "--port" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--port needs a value\n{usage}"));
+                        };
+                        port = Some(v.parse::<u16>().map_err(|_| format!("invalid port `{v}`\n{usage}"))?);
+                        i += 2;
+                    }
+                    other => return Err(format!("unknown argument `{other}`\n{usage}")),
+                }
+            }
+            Ok(RexCliAction::Add { host, label, port })
+        }
+        "remove" | "rm" => {
+            let Some(id) = args.get(1).cloned() else {
+                return Err(format!("remove needs a Rex host id or label\n{usage}"));
+            };
+            Ok(RexCliAction::Remove { id })
+        }
+        "on" | "off" => {
+            let Some(id) = args.get(1).cloned() else {
+                return Err(format!("{} needs a Rex host id or label\n{usage}", args[0]));
+            };
+            Ok(RexCliAction::Enable { id, enabled: args[0] == "on" })
+        }
+        "notify" => {
+            let Some(id) = args.get(1).cloned() else {
+                return Err(format!("notify needs a Rex host id and on|off\n{usage}"));
+            };
+            let on = match args.get(2).map(String::as_str) {
+                Some("on" | "true" | "1") => true,
+                Some("off" | "false" | "0") => false,
+                _ => return Err(format!("notify needs on or off\n{usage}")),
+            };
+            Ok(RexCliAction::NotifyBlocked { id, notify_blocked: on })
+        }
+        other => Err(format!("unknown rex subcommand `{other}`\n{usage}")),
+    }
+}
+
+fn rex_skill_markdown(client_label: &str) -> String {
+    format!(
+        "---\n\
+name: alton-rex\n\
+description: Talk to connected Alton computers and sessions from inside Rex using `rex -C {client_label} do alton.*`.\n\
+---\n\n\
+# Talking to Alton from Rex\n\n\
+Alton connects to this Rex server as client `{client_label}` over built-in Tailscale. Any shell or coding agent inside Rex can discover and invoke Alton's actions without installing Tailscale on this host:\n\n\
+```sh\n\
+# Discover available Alton actions and their schemas\n\
+rex -C {client_label} actions\n\n\
+# List Alton sessions and registered projects\n\
+rex -C {client_label} do alton.list_sessions --json\n\n\
+# Send a message to an Alton session (wait up to 25s for an inline reply)\n\
+rex -C {client_label} do alton.message_session session=<id> message=\"...\" wait_seconds=20 --json\n\n\
+# Start a new Alton session in a registered project\n\
+rex -C {client_label} do alton.start_session prompt=\"...\" folder=\"<project>\" --json\n\n\
+# Read the latest state and reply of an Alton session\n\
+rex -C {client_label} do alton.read_session session=<id> --json\n\
+```\n"
+    )
+}
+
+fn rex_cmd(args: &[String]) -> Result<String, String> {
+    let call = match parse_rex_args(args)? {
+        RexCliAction::Skill { label } => return Ok(rex_skill_markdown(&label)),
+        RexCliAction::List { host } => Call::RexList { host },
+        RexCliAction::Add { host, label, port } => Call::RexAddHost { label, host, port },
+        RexCliAction::Remove { id } => Call::RexRemoveHost { id },
+        RexCliAction::Enable { id, enabled } => Call::RexSetEnabled { id, enabled },
+        RexCliAction::NotifyBlocked { id, notify_blocked } => Call::RexSetNotifyBlocked { id, notify_blocked },
+        RexCliAction::Peers => Call::RexTailnetPeers {},
+    };
+    let answer = alton_client::ask_once(&alton_link::home(), call)?;
+    Ok(serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()))
+}
+
 enum ProxyCliAction {
     Show,
     Update { mode: Option<ProxyMode>, url: Option<String>, no_proxy: Option<String> },
@@ -1307,6 +1434,7 @@ async fn main() -> std::process::ExitCode {
         [command, folder] if command == "add" => Some(add(folder)),
         [command, relays] if command == "relay" => Some(relay(relays)),
         [command, rest @ ..] if command == "tailscale" => Some(tailscale_cmd(rest)),
+        [command, rest @ ..] if command == "rex" => Some(rex_cmd(rest)),
         [command, rest @ ..] if command == "proxy" => Some(proxy_cmd(rest)),
         [command, code @ ..] if command == "pair" && !code.is_empty() => {
             let code = code.join(" ");

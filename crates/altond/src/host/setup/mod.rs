@@ -974,6 +974,7 @@ impl Setup {
             system: system.to_owned(),
             machine,
             proxy: self.proxy(),
+            rex_hosts: Vec::new(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
             instructions: theirs.listed(self.shared.home(), &machine_line),
@@ -1197,7 +1198,8 @@ impl Setup {
 
     pub(super) fn probe_agents(self: &Arc<Self>) {
         let choice = self.choice();
-        let taking = self.taking_by(&choice).map(|(name, command)| (name, command, self.effective_agent_env_by(&choice)));
+        let taking =
+            self.taking_by(&choice).map(|(name, command)| (name, command, self.effective_agent_env_by(&choice)));
         let installed = self.agents.offers().into_iter().filter(|offer| offer.found);
         let others: Vec<_> = installed
             .filter_map(|offer| {
@@ -1907,10 +1909,7 @@ mod tests {
         assert_eq!(degraded[2].current, "default");
 
         // A full payload that includes `model` replaces the list so model-specific options stay exact.
-        let full = merge_kept_options(
-            existing,
-            &[opt("model", "model", "orchestrator"), opt("mode", "mode", "auto")],
-        );
+        let full = merge_kept_options(existing, &[opt("model", "model", "orchestrator"), opt("mode", "mode", "auto")]);
         let ids: Vec<&str> = full.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(ids, vec!["model", "mode"]);
     }
