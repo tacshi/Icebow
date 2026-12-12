@@ -6,8 +6,8 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONFIGURE_ROLE, DISABLED_TOOLS_ENV, DRAW,
     GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_ROLE_CONFIGS, LIST_ROLES, LIST_TERMINALS, MESSAGE,
     MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_REX, READ_ROLE_RESULT,
-    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, STOP_DEV_SERVER, WAIT, WATCH_PR,
-    plugin_mcp,
+    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT,
+    WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -578,7 +578,7 @@ pub(super) fn tools() -> Value {
     Value::Array(list)
 }
 
-fn role_config_tools() -> [Value; 6] {
+fn role_config_tools() -> [Value; 7] {
     [
         json!({
             "name": LIST_ROLE_CONFIGS,
@@ -760,6 +760,42 @@ fn role_config_tools() -> [Value; 6] {
                     }
                 },
                 "required": ["session"]
+            }
+        }),
+        json!({
+            "name": START_REX,
+            "description": "Starts a new Rex session with a terminal pane on a connected Rex server over built-in \
+                            Tailscale. Optionally sets a session label, working directory, and initial command, \
+                            and watches OSC 7501 status (`notify_on_done: true`) to wake this session when the \
+                            Rex pane finishes, blocks, or exits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Rex host label, id, or Tailscale hostname from list_rex (optional if only one Rex server is connected)."
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional label for the new Rex session (up to 128 characters)."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional starting working directory on the Rex host."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Optional initial command to run in the new Rex terminal."
+                    },
+                    "notify_on_done": {
+                        "type": "boolean",
+                        "description": "Automatically wake this Alton session with the Rex pane's output when it reports OSC 7501 done/blocked/error or exits (default true)."
+                    },
+                    "include_reply_hint": {
+                        "type": "boolean",
+                        "description": "Expose ALTON_REPLY_HINT in the new Rex terminal's environment and return the `rex -C <label> do alton.message_session ...` hint (default false)."
+                    }
+                }
             }
         }),
         plugin_mcp::propose_plugin_schema(),

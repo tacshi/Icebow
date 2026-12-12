@@ -76,8 +76,9 @@ impl Host {
                 self.rex_peers_loading.set(false);
             }
             Update::RexList(list) => self.hear_rex_list(*list),
-            Update::RexRead(pane) => self.hear_rex_read(*pane),
+            Update::RexRead(pane) | Update::RexPane(pane) => self.hear_rex_read(*pane),
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
+            Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -138,7 +139,7 @@ impl Host {
         }) {
             self.github.update(GitHubCache::reset_on_disconnect);
         }
-        if self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.sending) {
+        if self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.pane_live || r.sending || r.starting) {
             self.rex.update(RexCache::reset_on_disconnect);
         }
     }
@@ -444,7 +445,22 @@ impl Host {
     fn hear_settings(&self, settings: HostSettings) {
         self.checking_agents.set(false);
         self.heard_updating(&settings);
+        let prev_rex: Option<Vec<(String, alton_proto::RexHostState, usize, usize)>> =
+            self.settings.with_untracked(|cur| {
+                cur.as_ref().map(|st| {
+                    st.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect()
+                })
+            });
+        let next_rex: Vec<(String, alton_proto::RexHostState, usize, usize)> =
+            settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
+        let has_connected_rex =
+            settings.rex_hosts.iter().any(|h| h.enabled && h.state == alton_proto::RexHostState::Connected);
         self.settings.set(Some(settings));
+        let needs_rex_list = has_connected_rex
+            && (prev_rex.as_ref() != Some(&next_rex) || self.rex.with_untracked(|r| r.list.is_none()));
+        if needs_rex_list && !self.rex.with_untracked(|r| r.list_loading) {
+            self.rex_refresh_list(None);
+        }
     }
 
     fn hear_permissions(&self, stand: Permissions) {
@@ -602,6 +618,20 @@ impl Host {
 
     fn hear_rex_read(&self, pane: alton_proto::RexPaneSnapshot) {
         self.rex.update(|r| {
+            // Keep the cached list's block metadata in sync with live pane updates so badges in
+            // the Rex panel, Glance, and Command Palette reflect status recovery immediately.
+            if let Some(list) = r.list.as_mut()
+                && let Some(host) =
+                    list.hosts.iter_mut().find(|h| h.id == pane.host_id || h.label.eq_ignore_ascii_case(&pane.host))
+                && let Some(sess) = host.sessions.iter_mut().find(|s| s.session_id == pane.session_id)
+                && let Some(blk) = sess.blocks.iter_mut().find(|b| b.block_id == pane.block_id)
+            {
+                blk.title = pane.title.clone();
+                blk.pwd = pane.pwd.clone();
+                blk.program_state = pane.program_state.clone();
+                blk.program_kind = pane.program_kind.clone();
+                blk.program_detail = pane.program_detail.clone();
+            }
             let matches = r.pane_target.as_ref().is_none_or(|(host, sess, blk)| {
                 (*host == pane.host_id || host.eq_ignore_ascii_case(&pane.host))
                     && *sess == pane.session_id
@@ -615,23 +645,36 @@ impl Host {
         });
     }
 
+    fn hear_rex_started(&self, started: alton_proto::RexStartOutcome) {
+        self.rex.update(|r| {
+            r.starting = false;
+            r.start_error = None;
+            r.start_seq = r.start_seq.saturating_add(1);
+            r.last_started = Some(started);
+        });
+        self.rex_refresh_list(None);
+    }
+
     fn hear_rex_sent(&self, sent: alton_proto::RexSendOutcome) {
         let host_key = if sent.host_id.is_empty() { sent.host.clone() } else { sent.host_id.clone() };
         let session_id = sent.session_id.clone();
         let block_id = sent.block_id.clone();
+        let live = self.rex.with_untracked(|r| r.pane_live);
         self.rex.update(|r| {
             r.sending = false;
             r.last_sent = Some(sent);
         });
-        // Refresh the terminal output and pane list shortly after sending so the user sees the
-        // command take effect and any OSC 7501 status transition immediately.
+        // When live watch is already active, the host pushes updates immediately on write/events;
+        // otherwise trigger a short follow-up read + list refresh so the UI stays current.
         let host = *self;
         self.task(async move {
-            timer(Duration::from_millis(350)).await;
-            if !host.ended.get_untracked() {
-                host.rex_read_pane(host_key, session_id, block_id, Some(120));
+            if !live {
+                timer(Duration::from_millis(350)).await;
+                if !host.ended.get_untracked() {
+                    host.rex_read_pane(host_key, session_id, block_id, Some(120));
+                }
             }
-            timer(Duration::from_millis(400)).await;
+            timer(Duration::from_millis(500)).await;
             if !host.ended.get_untracked() {
                 host.rex_refresh_list(None);
             }
@@ -646,9 +689,13 @@ impl Host {
             if r.pane_loading {
                 r.pane_error = Some(why.to_owned());
             }
+            if r.starting {
+                r.start_error = Some(why.to_owned());
+            }
             r.list_loading = false;
             r.pane_loading = false;
             r.sending = false;
+            r.starting = false;
         });
     }
 

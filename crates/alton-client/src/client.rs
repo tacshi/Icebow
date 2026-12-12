@@ -125,6 +125,7 @@ enum Asking {
     RexList,
     RexRead,
     RexSend,
+    RexStart,
     PluginCall {
         scope: CanvasScope,
         plugin: String,
@@ -178,6 +179,7 @@ impl Shared {
             Call::RexList { .. } => Asking::RexList,
             Call::RexRead { .. } => Asking::RexRead,
             Call::RexSend { .. } => Asking::RexSend,
+            Call::RexStart { .. } => Asking::RexStart,
             Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
                 Asking::PluginCall {
                     scope: match session {
@@ -954,6 +956,7 @@ impl Keeper {
                 Frame::PreviewCommand { request_id, session, command } => {
                     emit(&self.hear, Update::PreviewCommand { request_id, session, command })
                 }
+                Frame::RexPane(pane) => emit(&self.hear, Update::RexPane(pane)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -1115,6 +1118,11 @@ impl Keeper {
                     && let Ok(sent) = serde_json::from_value(value.clone())
                 {
                     emit(&self.hear, Update::RexSent(Box::new(sent)));
+                }
+                if matches!(asked.asking, Asking::RexStart)
+                    && let Ok(started) = serde_json::from_value(value.clone())
+                {
+                    emit(&self.hear, Update::RexStarted(Box::new(started)));
                 }
                 if let Some(peers) = value.get("peers")
                     && let Ok(peers) = serde_json::from_value(peers.clone())

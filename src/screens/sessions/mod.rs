@@ -804,7 +804,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let side_shown = move || beside(desk) && !stage_full() && !ways.full_result();
         let lead = sidebar_controls(desk, field, ways.composing, side_shown).into_element();
         let right_bar = top(desk, field, open, ways, finder, terminal_host, true);
-        let pane = glance::over(desk, pane(desk, field, ways.gh, composing, open));
+        let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, composing, open));
         let (groups, folds) = inbox(desk);
         let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh, ways.rex));
         let line = steps_aside(move || desk.glancing(), line);

@@ -17,8 +17,10 @@ use crate::{
 
 const EMPTY_SESSIONS_CAP: usize = 4;
 const EMPTY_REPOS_CAP: usize = 4;
+const EMPTY_REX_CAP: usize = 4;
 const SEARCH_SESSIONS_CAP: usize = 12;
 const SEARCH_REPOS_CAP: usize = 6;
+const SEARCH_REX_CAP: usize = 6;
 const QUICK_KEYS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,8 +106,16 @@ enum CommandId {
 enum EntryKind {
     Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
+    RexPane { host_idx: usize, target: rex::RexTarget, blocked: bool, working: bool },
     CreateSession(String),
     Command(CommandId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RexPaletteRow {
+    host_idx: usize,
+    computer: String,
+    row: rex::RexPaneRow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +145,7 @@ struct SessionRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Commands,
+    Rex,
     Repos,
     Sessions,
 }
@@ -143,6 +154,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Commands => "Commands",
+            Self::Rex => "Rex panes",
             Self::Repos => "New session in",
             Self::Sessions => "Sessions",
         }
@@ -153,6 +165,7 @@ impl EntryKind {
     fn section(&self) -> Option<Section> {
         match self {
             Self::Command(_) => Some(Section::Commands),
+            Self::RexPane { .. } => Some(Section::Rex),
             Self::Project { .. } => Some(Section::Repos),
             Self::Session { .. } => Some(Section::Sessions),
             Self::CreateSession(_) => None,
@@ -274,6 +287,54 @@ fn session_entry(row: &SessionRow) -> Entry {
             pinned: row.pinned,
         },
     }
+}
+
+fn rex_entry(item: &RexPaletteRow) -> Entry {
+    let title = rex::pane_title(&item.row);
+    let (_, _, badge) = rex::status_badge(&item.row.program_state, &item.row.program_kind);
+    let detail = rex::pane_subtitle(&item.row, true);
+    let subtitle = if detail.is_empty() { badge } else { format!("{badge} \u{00b7} {detail}") };
+    let blocked = item.row.needs_attention();
+    let working = item.row.program_state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("working"));
+    Entry {
+        key: format!(
+            "rex:{}:{}:{}:{}",
+            item.host_idx, item.row.target.host_id, item.row.target.session_id, item.row.target.block_id
+        ),
+        title,
+        subtitle,
+        shortcut: "",
+        glyph: Icon::Terminal,
+        kind: EntryKind::RexPane { host_idx: item.host_idx, target: item.row.target.clone(), blocked, working },
+    }
+}
+
+fn rex_matches_query(query: &str, item: &RexPaletteRow) -> bool {
+    let title = rex::pane_title(&item.row);
+    let state = item.row.program_state.as_deref().unwrap_or("idle");
+    let kind = item.row.program_kind.as_deref().unwrap_or("");
+    let detail = item.row.program_detail.as_deref().unwrap_or("");
+    let pwd = item.row.pwd.as_deref().unwrap_or("");
+    let pane_title = item.row.title.as_deref().unwrap_or("");
+    matches_query(
+        query,
+        &[
+            "rex",
+            &title,
+            &item.row.target.host_label,
+            &item.row.target.host_id,
+            &item.row.target.session_label,
+            &item.row.target.session_id,
+            &item.row.target.block_label,
+            &item.row.target.block_id,
+            state,
+            kind,
+            detail,
+            pwd,
+            pane_title,
+            &item.computer,
+        ],
+    )
 }
 
 fn session_rank(state: SessionState, archived: bool, pinned: bool) -> u8 {
@@ -528,6 +589,7 @@ fn build_entries(
     query: &str,
     projects: &[ProjectEntry],
     sessions: &[SessionRow],
+    rex_panes: &[RexPaletteRow],
     has_open: bool,
     open_pinned: Option<bool>,
     open_muted: bool,
@@ -589,14 +651,38 @@ fn build_entries(
 
     let mut repos: Vec<Entry> = matched_repos.into_iter().take(repo_cap).map(|(_, p)| project_entry(p)).collect();
     let mut session_entries: Vec<Entry> = ranked.into_iter().take(session_cap).map(session_entry).collect();
+    let mut rex_entries: Vec<Entry> = if trimmed.is_empty() {
+        rex_panes.iter().filter(|item| item.row.needs_attention()).take(EMPTY_REX_CAP).map(rex_entry).collect()
+    } else {
+        rex_panes.iter().filter(|item| rex_matches_query(trimmed, item)).take(SEARCH_REX_CAP).map(rex_entry).collect()
+    };
 
-    let mut entries = Vec::with_capacity(session_entries.len() + repos.len() + 1);
+    let rex_prioritized = if trimmed.is_empty() {
+        !rex_entries.is_empty()
+    } else {
+        let lower = trimmed.to_lowercase();
+        lower.split_whitespace().any(|t| t == "rex")
+            || rex_entries.iter().any(|e| matches!(e.kind, EntryKind::RexPane { blocked: true, .. }))
+    };
+
+    let mut entries = Vec::with_capacity(rex_entries.len() + session_entries.len() + repos.len() + 1);
     if repo_name_matched {
         entries.append(&mut repos);
+        if rex_prioritized {
+            entries.append(&mut rex_entries);
+            entries.append(&mut session_entries);
+        } else {
+            entries.append(&mut session_entries);
+            entries.append(&mut rex_entries);
+        }
+    } else if rex_prioritized {
+        entries.append(&mut rex_entries);
         entries.append(&mut session_entries);
+        entries.append(&mut repos);
     } else {
         entries.append(&mut session_entries);
         entries.append(&mut repos);
+        entries.append(&mut rex_entries);
     }
 
     if trimmed.is_empty() {
@@ -645,6 +731,11 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         EntryKind::Session { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx) {
                 desk.open_on(host, id);
+            }
+        }
+        EntryKind::RexPane { host_idx, target, .. } => {
+            if let Some(host) = hosts.get(*host_idx).copied() {
+                rex::open_target(desk, host, rex_open, target.clone());
             }
         }
         EntryKind::CreateSession(prompt) => {
@@ -835,8 +926,12 @@ fn render_row(
     }
 
     let dot = match entry.kind {
-        EntryKind::Session { state: SessionState::Waiting, .. } => Some(ink(Ink::Attention)),
-        EntryKind::Session { state: SessionState::Running, .. } => Some(ink(Ink::Live)),
+        EntryKind::Session { state: SessionState::Waiting, .. } | EntryKind::RexPane { blocked: true, .. } => {
+            Some(ink(Ink::Attention))
+        }
+        EntryKind::Session { state: SessionState::Running, .. } | EntryKind::RexPane { working: true, .. } => {
+            Some(ink(Ink::Live))
+        }
         _ => None,
     };
     let leading = match dot {
@@ -882,6 +977,11 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             untracked(|| {
                 let options = KeyOptions { when: When::Always, ..KeyOptions::default() };
                 on_key_with("escape", options, move |_| open.set(None));
+                for host in actions.desk.hosts() {
+                    if host.rex_shown() && !host.rex_cache().with_untracked(|r| r.list_loading) {
+                        host.rex_refresh_list(None);
+                    }
+                }
             });
         }
     });
@@ -925,6 +1025,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let view = build_entries(
                     current_mode,
                     &q,
+                    &[],
                     &[],
                     &[],
                     has_open,
@@ -978,11 +1079,30 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     })
                     .collect()
             };
+            let rex_panes: Vec<RexPaletteRow> = if current_mode == Mode::Repos {
+                Vec::new()
+            } else {
+                let mut collected = Vec::new();
+                for host in actions.desk.hosts() {
+                    let panes = host.rex_cache().with(|r| r.list.as_ref().map(rex::flatten_panes).unwrap_or_default());
+                    if panes.is_empty() {
+                        continue;
+                    }
+                    let host_idx = host_index(host);
+                    let computer = host.computer_name().to_string();
+                    for row in panes {
+                        collected.push(RexPaletteRow { host_idx, computer: computer.clone(), row });
+                    }
+                }
+                collected.sort_by_key(|item| (!item.row.is_blocked(), !item.row.needs_attention()));
+                collected
+            };
             let view = build_entries(
                 current_mode,
                 &q,
                 &projects,
                 &rows,
+                &rex_panes,
                 false,
                 None,
                 false,
@@ -1078,7 +1198,14 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
         let placeholder = move || -> String {
             match mode() {
-                Mode::All => "Search sessions or repos\u{2026}".to_owned(),
+                Mode::All => {
+                    let has_rex = actions.desk.hosts().into_iter().any(|h| h.rex_shown());
+                    if has_rex {
+                        "Search sessions, repos, or Rex\u{2026}".to_owned()
+                    } else {
+                        "Search sessions or repos\u{2026}".to_owned()
+                    }
+                }
                 Mode::Repos => "Search repos\u{2026}".to_owned(),
                 Mode::Commands => "Search commands\u{2026}".to_owned(),
             }
@@ -1354,14 +1481,14 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_in_all_mode() {
         let none = SessionResults::default();
-        let view = build_entries(Mode::Commands, "diagnostics", &[], &[], false, None, false, true, false, &none);
+        let view = build_entries(Mode::Commands, "diagnostics", &[], &[], &[], false, None, false, true, false, &none);
         assert!(view.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(!view.entries.iter().any(|e| matches!(e.kind, EntryKind::CreateSession(_))));
 
-        let no_match = build_entries(Mode::Commands, "settngs", &[], &[], false, None, false, true, false, &none);
+        let no_match = build_entries(Mode::Commands, "settngs", &[], &[], &[], false, None, false, true, false, &none);
         assert!(no_match.entries.is_empty());
 
-        let session_only = build_entries(Mode::All, "fix build", &[], &[], false, None, false, true, false, &none);
+        let session_only = build_entries(Mode::All, "fix build", &[], &[], &[], false, None, false, true, false, &none);
         assert_eq!(session_only.entries.len(), 1);
         assert!(matches!(&session_only.entries[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
     }
@@ -1394,7 +1521,7 @@ mod tests {
             .collect();
 
         // Empty All view caps to top 4 sessions + top 4 repos so both sit above the fold.
-        let view = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, false, &none);
+        let view = build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert_eq!(view.total_sessions, 8);
         assert_eq!(view.total_repos, 7);
         assert_eq!(view.entries.len(), EMPTY_SESSIONS_CAP + EMPTY_REPOS_CAP);
@@ -1406,7 +1533,7 @@ mod tests {
         assert!(view.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
 
         // Repos mode shows every repo uncapped, with ⌘1–⌘4 on the top 4.
-        let repos = build_entries(Mode::Repos, "", &projects, &sessions, false, None, false, true, false, &none);
+        let repos = build_entries(Mode::Repos, "", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert_eq!(repos.entries.len(), 7);
         assert_eq!(repos.total_repos, 7);
         for (i, entry) in repos.entries.iter().enumerate().take(QUICK_KEYS) {
@@ -1462,7 +1589,7 @@ mod tests {
         }];
 
         // With 1 session, quick shortcuts continue seamlessly into the first repos.
-        let empty = build_entries(Mode::All, "", &projects, &sessions, false, None, false, true, false, &none);
+        let empty = build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert!(matches!(&empty.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
         assert_eq!(empty.entries[0].shortcut, quick_shortcut(0));
         assert!(matches!(&empty.entries[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
@@ -1471,23 +1598,24 @@ mod tests {
         assert_eq!(empty.entries[1].shortcut, quick_shortcut(1));
 
         // Matches repo name and appears first with computer + path subtitle.
-        let by_name = build_entries(Mode::All, "alton", &projects, &[], false, None, false, true, false, &none);
+        let by_name = build_entries(Mode::All, "alton", &projects, &[], &[], false, None, false, true, false, &none);
         assert_eq!(by_name.entries[0].title, "Alton");
         assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Alton");
         assert_eq!(by_name.entries[1].title, "Alton");
         assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Alton");
 
         // Path tokens work as a fallback match in Repos and All modes.
-        let by_path = build_entries(Mode::Repos, "otter", &projects, &[], false, None, false, true, false, &none);
+        let by_path = build_entries(Mode::Repos, "otter", &projects, &[], &[], false, None, false, true, false, &none);
         assert_eq!(by_path.entries.len(), 1);
         assert!(matches!(&by_path.entries[0].kind, EntryKind::Project { id, .. } if id.0 == "p4"));
 
         // Matches repo + computer in All mode too.
-        let by_host = build_entries(Mode::All, "alton rockypc", &projects, &[], false, None, false, true, false, &none);
+        let by_host =
+            build_entries(Mode::All, "alton rockypc", &projects, &[], &[], false, None, false, true, false, &none);
         assert!(matches!(&by_host.entries[0].kind, EntryKind::Project { host_idx: 1, id, .. } if id.0 == "p2"));
 
         // Empty path falls back to computer name only.
-        let no_path = build_entries(Mode::All, "scratch", &projects, &[], false, None, false, true, false, &none);
+        let no_path = build_entries(Mode::All, "scratch", &projects, &[], &[], false, None, false, true, false, &none);
         assert_eq!(no_path.entries[0].subtitle, "This Mac");
     }
 
@@ -1518,18 +1646,18 @@ mod tests {
 
         // Typing a repo name keeps the matching repo first even if an existing session title contains it.
         let by_repo_name =
-            build_entries(Mode::All, "alton", &projects, &sessions, false, None, false, true, false, &none);
+            build_entries(Mode::All, "alton", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert!(is_repo(&by_repo_name.entries[0]));
         assert!(matches!(&by_repo_name.entries[1].kind, EntryKind::Session { .. }));
 
         // Narrowing to a session title token puts the session first.
         let by_session_title =
-            build_entries(Mode::All, "alton icon", &projects, &sessions, false, None, false, true, false, &none);
+            build_entries(Mode::All, "alton icon", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert!(matches!(&by_session_title.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w2"));
 
         // Searching only by computer name puts sessions first and repos after.
         let by_computer =
-            build_entries(Mode::All, "this mac", &projects, &sessions, false, None, false, true, false, &none);
+            build_entries(Mode::All, "this mac", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert!(matches!(&by_computer.entries[0].kind, EntryKind::Session { .. }));
         assert!(by_computer.entries.iter().any(is_repo));
     }
@@ -1582,7 +1710,7 @@ mod tests {
             row("w3", SessionState::Done, true, 80),
             row("w4", SessionState::Waiting, false, 10),
         ];
-        let view = build_entries(Mode::All, "", &[], &sessions, false, None, false, true, false, &none);
+        let view = build_entries(Mode::All, "", &[], &sessions, &[], false, None, false, true, false, &none);
         let ids: Vec<&str> = view
             .entries
             .iter()
@@ -1632,26 +1760,39 @@ mod tests {
         ];
 
         // Empty query in Commands mode lists every command uncapped, and omits sessions and repos
-        let empty = build_entries(Mode::Commands, "", &projects, &sessions, false, None, false, true, false, &none);
+        let empty =
+            build_entries(Mode::Commands, "", &projects, &sessions, &[], false, None, false, true, false, &none);
         let expected_commands = build_commands(false, None, false, true, false, &none).len();
         assert_eq!(empty.entries.len(), expected_commands);
         assert!(empty.entries.iter().all(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(empty.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
 
         // Queried Commands mode returns only matching commands (no sessions, repos, or CreateSession)
-        let queried =
-            build_entries(Mode::Commands, "New session", &projects, &sessions, false, None, false, true, false, &none);
+        let queried = build_entries(
+            Mode::Commands,
+            "New session",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+        );
         assert_eq!(queried.entries.len(), 1);
         assert!(matches!(queried.entries[0].kind, EntryKind::Command(CommandId::NewSession)));
 
         // Title matches rank ahead of subtitle-only command matches
-        let dark = build_entries(Mode::Commands, "dark", &projects, &sessions, false, None, false, true, false, &none);
+        let dark =
+            build_entries(Mode::Commands, "dark", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert!(matches!(dark.entries[0].kind, EntryKind::Command(CommandId::ThemeDark)));
         assert!(matches!(dark.entries[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
         // All mode still omits commands
         let all_only =
-            build_entries(Mode::All, "New session", &projects, &sessions, false, None, false, true, false, &none);
+            build_entries(Mode::All, "New session", &projects, &sessions, &[], false, None, false, true, false, &none);
         assert!(!all_only.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&all_only.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }
@@ -1671,7 +1812,66 @@ mod tests {
             updated_ms: 1,
             muted: false,
         }];
-        let found = build_entries(Mode::All, "chat", &[], &sessions, false, None, false, true, false, &none);
+        let found = build_entries(Mode::All, "chat", &[], &sessions, &[], false, None, false, true, false, &none);
         assert_eq!(found.entries[0].subtitle, "Chat · w12 · This Mac");
+    }
+
+    #[test]
+    fn palette_surfaces_blocked_rex_panes_on_empty_query_and_searches_all_live_panes() {
+        let none = SessionResults::default();
+        let make_rex = |block_id: &str, label: &str, state: &str, detail: Option<&str>| RexPaletteRow {
+            host_idx: 0,
+            computer: "This Mac".into(),
+            row: rex::RexPaneRow {
+                target: rex::RexTarget {
+                    host_id: "studio".into(),
+                    host_label: "Studio".into(),
+                    session_id: "sess:1".into(),
+                    session_label: "main".into(),
+                    block_id: block_id.into(),
+                    block_label: label.into(),
+                },
+                title: Some(label.into()),
+                pwd: Some("~/code/alton".into()),
+                program_state: Some(state.into()),
+                program_kind: (state == "blocked").then(|| "permission".into()),
+                program_detail: detail.map(str::to_owned),
+            },
+        };
+        let rex_panes = vec![
+            make_rex("block:blocked", "claude", "blocked", Some("Run cargo test?")),
+            make_rex("block:idle", "shell", "idle", None),
+        ];
+        let sessions = vec![SessionRow {
+            host_idx: 0,
+            id: SessionId("w1".into()),
+            title: "Other work".into(),
+            folder: Some("Alton".into()),
+            computer: "This Mac".into(),
+            state: SessionState::Done,
+            archived: false,
+            pinned: false,
+            updated_ms: 1,
+            muted: false,
+        }];
+
+        // Empty query surfaces blocked Rex panes right at the top without cluttering with idle panes.
+        let empty = build_entries(Mode::All, "", &[], &sessions, &rex_panes, false, None, false, true, false, &none);
+        assert!(
+            matches!(&empty.entries[0].kind, EntryKind::RexPane { target, blocked: true, .. } if target.block_id == "block:blocked")
+        );
+        assert!(
+            !empty
+                .entries
+                .iter()
+                .any(|e| matches!(&e.kind, EntryKind::RexPane { target, .. } if target.block_id == "block:idle"))
+        );
+
+        // Searching by keyword finds idle Rex panes too (e.g. "rex shell" or "studio").
+        let searched =
+            build_entries(Mode::All, "rex shell", &[], &sessions, &rex_panes, false, None, false, true, false, &none);
+        assert!(
+            matches!(&searched.entries[0].kind, EntryKind::RexPane { target, blocked: false, .. } if target.block_id == "block:idle")
+        );
     }
 }

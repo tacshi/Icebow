@@ -1,0 +1,171 @@
+//! Rex host configuration persistence, hostname normalization, and message formatting helpers.
+
+use std::path::{Path, PathBuf};
+
+use alton_proto::{EmbeddedTailscaleStatus, RexHostConfig};
+use anyhow::{Context, Result, bail};
+
+use super::client::RexPerformRequest;
+
+const REX_CONFIG_FILE: &str = "rex.json";
+
+pub(super) fn format_inbound_rex_message(host_label: &str, req: &RexPerformRequest, body: &str) -> String {
+    let mut from_parts = vec![format!("host: {host_label}")];
+    if let Some(sid) = &req.session_id {
+        from_parts.push(format!("session: {sid}"));
+    }
+    if let Some(bid) = &req.block_id {
+        from_parts.push(format!("block: {bid}"));
+    }
+    if let Some(label) = req.requester_label.as_deref().or(req.requester_name.as_deref()) {
+        from_parts.push(format!("client: {label}"));
+    }
+    let header = format!("[From Rex ({})]", from_parts.join(" · "));
+
+    let reply_hint = match (&req.session_id, &req.block_id) {
+        (Some(sid), Some(bid)) => format!(
+            "\n\n(To reply to that Rex pane, call `message_rex` with host=\"{host_label}\", session=\"{sid}\", block=\"{bid}\".)"
+        ),
+        (Some(sid), None) => format!(
+            "\n\n(To reply to that Rex session, call `message_rex` with host=\"{host_label}\", session=\"{sid}\".)"
+        ),
+        _ => format!("\n\n(To inspect or reply to Rex, call `list_rex` / `message_rex` for host=\"{host_label}\".)"),
+    };
+    format!("{header}\n\n{body}{reply_hint}")
+}
+
+pub(super) fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max_lines {
+        text.trim_end().to_owned()
+    } else {
+        lines[lines.len() - max_lines..].join("\n").trim_end().to_owned()
+    }
+}
+
+pub(super) fn matches_host(cfg: &RexHostConfig, query: &str) -> bool {
+    cfg.id.eq_ignore_ascii_case(query)
+        || cfg.label.eq_ignore_ascii_case(query)
+        || cfg.host.eq_ignore_ascii_case(query)
+        || cfg.host.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(query))
+}
+
+pub(super) fn active_magic_dns_suffix(status: &EmbeddedTailscaleStatus) -> Option<String> {
+    if let Some(dns) = status.dns_name.as_deref() {
+        let trimmed = dns.trim().trim_end_matches('.');
+        if let Some((_, suffix)) = trimmed.split_once('.')
+            && !suffix.is_empty()
+        {
+            return Some(suffix.to_ascii_lowercase());
+        }
+    }
+    status.tailnet_name.as_deref().map(|s| s.trim().trim_matches('.').to_ascii_lowercase()).filter(|s| s.contains('.'))
+}
+
+/// Validates and normalizes a user-supplied Rex Tailscale hostname (stripping scheme/path/trailing
+/// dot and rejecting invalid characters or raw IP addresses, since Rex's Tailscale TLS cert is
+/// issued for its MagicDNS name).
+pub(in crate::host::devices) fn normalize_rex_host(raw: &str) -> Result<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        bail!("Enter a Rex Tailscale hostname, such as rex.your-tailnet.ts.net or rex.");
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("Rex hostname must not contain spaces or control characters.");
+    }
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        if let Some(rest) = s.strip_prefix(scheme) {
+            s = rest;
+            break;
+        }
+    }
+    if s.contains('@') {
+        bail!("Rex hostname must not include credentials.");
+    }
+    // Drop optional path/query and optional :port suffix.
+    s = s.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some((h, _port)) = s.rsplit_once(':') {
+        s = h;
+    }
+    let s = s.trim_end_matches('.').to_ascii_lowercase();
+    if s.is_empty() || s.len() > 253 {
+        bail!("Rex hostname must be a valid DNS name.");
+    }
+    if s.parse::<std::net::IpAddr>().is_ok() {
+        bail!("Use Rex's Tailscale MagicDNS name (e.g. rex.your-tailnet.ts.net) rather than a raw IP address.");
+    }
+    if s.starts_with('.') || s.starts_with('-') || s.ends_with('-') || s.contains("..") {
+        bail!("Rex hostname `{s}` is not a valid DNS name.");
+    }
+    if !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.') {
+        bail!("Rex hostname `{s}` contains invalid characters.");
+    }
+    Ok(s)
+}
+
+/// Resolves a normalized Rex host against the active tailnet's MagicDNS suffix when a short
+/// single-label hostname (like `rex`) was entered.
+pub(in crate::host::devices) fn resolve_rex_host(host: &str, magic_dns_suffix: Option<&str>) -> Result<String> {
+    if host.contains('.') {
+        return Ok(host.to_owned());
+    }
+    let Some(suffix) = magic_dns_suffix.filter(|s| !s.is_empty()) else {
+        bail!(
+            "Built-in Tailscale MagicDNS suffix is not known yet; sign in to built-in Tailscale or enter the full `.ts.net` name."
+        );
+    };
+    Ok(format!("{host}.{suffix}"))
+}
+
+pub(super) fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
+    let base: String = host
+        .split('.')
+        .next()
+        .unwrap_or("rex")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() { "rex" } else { base };
+    if !existing.iter().any(|c| c.id == base) {
+        return base.to_owned();
+    }
+    for i in 2..=999 {
+        let candidate = format!("{base}-{i}");
+        if !existing.iter().any(|c| c.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", existing.len() + 1)
+}
+
+fn config_path(home: &Path) -> PathBuf {
+    home.join(REX_CONFIG_FILE)
+}
+
+pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
+    std::fs::read(config_path(home)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
+    let path = config_path(home);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(configs)?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::{
+            io::Write,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        f.write_all(&bytes)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
+    Ok(())
+}

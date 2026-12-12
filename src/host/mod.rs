@@ -363,15 +363,22 @@ pub(crate) struct RexCache {
     pub pane_loading: bool,
     pub pane_error: Option<String>,
     pub pane_target: Option<(String, String, String)>,
+    pub pane_live: bool,
     pub sending: bool,
     pub last_sent: Option<alton_proto::RexSendOutcome>,
+    pub starting: bool,
+    pub start_error: Option<String>,
+    pub last_started: Option<alton_proto::RexStartOutcome>,
+    pub start_seq: u64,
 }
 
 impl RexCache {
     fn reset_on_disconnect(&mut self) {
         self.list_loading = false;
         self.pane_loading = false;
+        self.pane_live = false;
         self.sending = false;
+        self.starting = false;
     }
 }
 
@@ -1506,6 +1513,66 @@ impl Host {
             self.rex.update(|r| {
                 r.pane_loading = false;
                 r.pane_error = Some("The host did not hear that.".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn rex_watch(&self, target: Option<(String, String, String, Option<usize>)>) {
+        let Some((host, session, block, lines)) = target else {
+            let was_live = self.rex.with_untracked(|r| r.pane_live);
+            if !was_live {
+                return;
+            }
+            self.rex.update(|r| {
+                r.pane_live = false;
+            });
+            let _ = self.ask(Call::RexWatch { host: None, session: None, block: None, lines: None });
+            return;
+        };
+        let key = (host.clone(), session.clone(), block.clone());
+        self.rex.update(|r| {
+            let switched = r.pane_target.as_ref() != Some(&key);
+            if switched {
+                r.pane = None;
+            }
+            r.pane_target = Some(key);
+            r.pane_loading = switched || r.pane.is_none();
+            r.pane_error = None;
+            r.pane_live = true;
+        });
+        if !self.ask(Call::RexWatch { host: Some(host), session: Some(session), block: Some(block), lines }) {
+            self.rex.update(|r| {
+                r.pane_live = false;
+                r.pane_loading = false;
+                r.pane_error = Some("The host did not hear that.".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn rex_start_pane(
+        &self,
+        host: String,
+        label: Option<String>,
+        cwd: Option<String>,
+        command: Option<String>,
+    ) {
+        self.rex.update(|r| {
+            r.starting = true;
+            r.start_error = None;
+        });
+        let sent = self.ask(Call::RexStart {
+            host,
+            label,
+            cwd,
+            command,
+            notify_on_done: false,
+            include_reply_hint: false,
+            from_session: None,
+        });
+        if !sent {
+            self.rex.update(|r| {
+                r.starting = false;
+                r.start_error = Some("The host did not hear that.".to_owned());
             });
         }
     }

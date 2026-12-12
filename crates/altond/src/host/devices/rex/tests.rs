@@ -145,6 +145,20 @@ async fn blocked_rex_pane_dedupes_resets_on_unblock_and_respects_mute_toggle() {
     assert_eq!(rex.statuses()[0].blocked_count, 1);
     assert!(tokio::time::timeout(Duration::from_millis(250), rx.recv()).await.is_err());
 
+    // 5. Activity events (title/pwd/process) notify live pane watchers without clearing blocked_count.
+    let mut pane_rx = rex.subscribe_pane_events();
+    rex.handle_block_event(
+        &status.id,
+        RexBlockEvent {
+            session_id: "session:1".into(),
+            block_id: "block:abc".into(),
+            kind: RexBlockEventKind::Activity,
+        },
+    );
+    assert_eq!(rex.statuses()[0].blocked_count, 1);
+    let notified = tokio::time::timeout(Duration::from_secs(1), pane_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(notified, (status.id.clone(), "session:1".to_owned(), "block:abc".to_owned()));
+
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -386,6 +400,64 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         }
     }
     assert!(saw_done, "expected OSC 7501 done event, got {:?}", block_events.lock().unwrap());
+
+    // Verify `RexBridge::start` creates a new Rex session with label, cwd, initial command,
+    // ALTON_* env vars, reply hint, and auto-wake watch against the real Rex server.
+    let bridge_home = tmp.join("alton-home");
+    let work_dir = tmp.join("workdir");
+    std::fs::create_dir_all(&bridge_home).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let shared = Shared::open(&bridge_home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let bridge = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+    let host_status = bridge.add_host(Some("LocalRex".into()), "localrex.tail1234.ts.net".into(), None).unwrap();
+    bridge.set_host_state(
+        &host_status.id,
+        RexHostState::Connected,
+        Some(client.clone()),
+        Some(client.welcome().clone()),
+        None,
+    );
+
+    let started = bridge
+        .start(
+            &host_status.id,
+            Some("phase2-spawn"),
+            work_dir.to_str(),
+            Some("pwd && echo ENV=$ALTON_SESSION:$ALTON_REX_CLIENT && echo HINT=$ALTON_REPLY_HINT"),
+            true,
+            true,
+            Some(&SessionId("w42".into())),
+        )
+        .await
+        .expect("RexBridge::start against real Rex server");
+    let started_sid = started["session_id"].as_str().expect("session_id").to_owned();
+    let started_bid = started["block_id"].as_str().expect("block_id").to_owned();
+    assert_eq!(started["session_label"], json!("phase2-spawn"));
+    assert_eq!(started["watching_status"], json!(true));
+    assert!(
+        started["reply_hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("alton.message_session") && h.contains("session=w42"))
+    );
+
+    let canonical_workdir = std::fs::canonicalize(&work_dir).unwrap_or(work_dir.clone());
+    let mut saw_spawn_output = false;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let snap = bridge
+            .read_snapshot(&host_status.id, &started_sid, Some(&started_bid), Some(80))
+            .await
+            .expect("read_snapshot on started Rex pane");
+        if snap.output.contains("ENV=w42:alton")
+            && snap.output.contains("HINT=rex -C alton")
+            && snap.output.contains(canonical_workdir.file_name().unwrap().to_str().unwrap())
+        {
+            saw_spawn_output = true;
+            break;
+        }
+    }
+    assert!(saw_spawn_output, "expected started Rex pane to run initial command in cwd with ALTON_* env vars");
 
     client.close();
     io_task.abort();
