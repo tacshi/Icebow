@@ -431,6 +431,10 @@ impl Host {
                 let sessions = sessions.clone();
                 Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
             }
+            Call::Consult(_) => bail!("sessions.consult is not wired yet"),
+            Call::ResetSidecar { .. } => bail!("sessions.resetSidecar is not wired yet"),
+            Call::ListSidecars { .. } => bail!("sessions.listSidecars is not wired yet"),
+            Call::ReadSidecar { .. } => bail!("sessions.readSidecar is not wired yet"),
             Call::InvokeRole(req) => {
                 let sessions = sessions.clone();
                 tokio::task::spawn_blocking(move || sessions.invoke_role(&req, screen)).await?

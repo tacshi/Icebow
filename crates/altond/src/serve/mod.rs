@@ -562,6 +562,7 @@ impl Connection {
                 | Call::Send(_)
                 | Call::Branches { .. }
                 | Call::OpenPr { .. }
+                | Call::Consult(_)
                 | Call::InvokeRole(_)
                 | Call::ProbeAgents {}
                 | Call::Kept { .. }

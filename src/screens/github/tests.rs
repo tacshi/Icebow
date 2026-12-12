@@ -334,10 +334,12 @@ fn offered_ci_roles_filters_offer_mode_respects_mute_and_builds_prompts() {
 
     let sidecar = SessionSummary {
         role: Some(SessionRole {
+            agent_id: String::new(),
             handle: "debugger".into(),
             label: "Debugger".into(),
             parent: SessionId("w1".into()),
             access: RoleAccess::ReadOnly,
+            model: None,
         }),
         ..base_session()
     };

@@ -4,34 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Permission level enforced for a role sidecar session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoleAccess {
-    /// Deterministic read-only mode: file reads, search, and read-only git commands are allowed;
-    /// edits, file writes, and mutating commands are denied.
-    #[default]
-    ReadOnly,
-    /// Full workspace permissions matching a normal session.
-    Workspace,
-}
-
-impl RoleAccess {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read_only",
-            Self::Workspace => "workspace",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "read_only" | "read-only" | "readonly" | "ro" => Some(Self::ReadOnly),
-            "workspace" | "rw" | "write" => Some(Self::Workspace),
-            _ => None,
-        }
-    }
-}
+pub use crate::sidecar::SidecarAccess as RoleAccess;
 
 /// Curated context packed for a role sidecar when invoked from a parent session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

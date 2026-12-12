@@ -10,6 +10,7 @@ mod preview;
 mod roles;
 mod session;
 mod settings;
+mod sidecar;
 mod terminal;
 mod wire;
 
@@ -19,8 +20,8 @@ pub use canvas::{
     prepare_canvas_html, valid_canvas_slug,
 };
 pub use control::{
-    Answer, Brought, Call, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
-    StepKind, StepStatus, StepSubagent, Todo, TodoState,
+    Answer, Brought, Call, ConsultSidecar, Delivery, Frame, InvokeRole, Item, Mention, Point, Quote, Saying,
+    StepDetail, StepFile, StepKind, StepStatus, StepSubagent, Todo, TodoState,
 };
 pub use device::{
     Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,
@@ -60,13 +61,17 @@ pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
     ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, Numeric, Opener, Patched, PatchedFile,
     PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request, RequestDetail,
-    SessionRole, SessionState, SessionSummary, Task, TaskState,
+    SessionRole, SessionSidecar, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
     EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder,
     MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow,
     ResetTicket, ResetTickets, SignIn, TailscaleLoginRequest, TailscaleStatus, active_option_name, match_option_choice,
+};
+pub use sidecar::{
+    ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
+    valid_sidecar_handle,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{

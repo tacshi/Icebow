@@ -1158,6 +1158,24 @@ impl Keeper {
                         },
                     );
                 }
+                if let Some(invoked) = value.get("sidecar_invoked")
+                    && let (Some(parent), Some(child), Some(agent), Some(handle)) = (
+                        invoked["parent"].as_str(),
+                        invoked["child"].as_str(),
+                        invoked["agent"].as_str(),
+                        invoked["handle"].as_str(),
+                    )
+                {
+                    emit(
+                        &self.hear,
+                        Update::SidecarInvoked {
+                            parent: SessionId(parent.to_owned()),
+                            child: SessionId(child.to_owned()),
+                            agent: agent.to_owned(),
+                            handle: handle.to_owned(),
+                        },
+                    );
+                }
                 if let Some(invoked) = value.get("role_invoked")
                     && let (Some(parent), Some(child), Some(role)) =
                         (invoked["parent"].as_str(), invoked["child"].as_str(), invoked["role"].as_str())

@@ -127,6 +127,24 @@ pub enum Call {
     Watch { session: SessionId, cursor: Option<Seq> },
     #[serde(rename = "sessions.send")]
     Send(Saying),
+    /// Invokes a `@provider` sidecar bound to an existing session, or starts a new draft session
+    /// with the sidecar active when `session` is `None`.
+    #[serde(rename = "sessions.consult")]
+    Consult(ConsultSidecar),
+    /// Unbinds and archives the active sidecar for `(session, agent)` so the next invocation starts fresh.
+    #[serde(rename = "sessions.resetSidecar")]
+    ResetSidecar { session: SessionId, agent: String },
+    /// Lists bound provider sidecars and their current status for `session`.
+    #[serde(rename = "sessions.listSidecars")]
+    ListSidecars { session: SessionId },
+    /// Reads the latest output (and optional history) of a bound provider sidecar for `session`.
+    #[serde(rename = "sessions.readSidecar")]
+    ReadSidecar {
+        session: SessionId,
+        agent: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_history: bool,
+    },
     /// Invokes a configured `@role` sidecar bound to an existing session, or starts a new draft
     /// session with the role sidecar active when `session` is `None`.
     #[serde(rename = "sessions.invokeRole")]
@@ -929,20 +947,30 @@ impl Quote {
         Self::from(format!("![{}](<{address}>)", name.trim()).as_str())
     }
 
-    /// A quote of a `@role` sidecar's reply, attributed to `handle` so Main's composer and sent
-    /// bubble show where it came from without changing the wire format.
-    pub fn role(handle: &str, body: &str) -> Self {
+    /// A quote of a `@provider` (or legacy `@role`) sidecar's reply, attributed to `handle` so
+    /// Main's composer and sent bubble show where it came from without changing the wire format.
+    pub fn sidecar(handle: &str, body: &str) -> Self {
         let handle = handle.trim().trim_start_matches('@');
         Self::from(format!("From @{handle}:\n{}", body.trim()).as_str())
     }
 
-    /// The role handle and quoted body when this quote came from [`Self::role`].
-    pub fn quoted_role(&self) -> Option<(&str, &str)> {
+    /// The sidecar handle and quoted body when this quote came from [`Self::sidecar`].
+    pub fn quoted_sidecar(&self) -> Option<(&str, &str)> {
         let rest = self.words.strip_prefix("From @")?;
         let (handle, body) = rest.split_once(":\n")?;
         let valid = !handle.is_empty() && handle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
         let body = body.trim();
         (valid && !body.is_empty()).then_some((handle, body))
+    }
+
+    /// Legacy alias for [`Self::sidecar`].
+    pub fn role(handle: &str, body: &str) -> Self {
+        Self::sidecar(handle, body)
+    }
+
+    /// Legacy alias for [`Self::quoted_sidecar`].
+    pub fn quoted_role(&self) -> Option<(&str, &str)> {
+        self.quoted_sidecar()
     }
 
     /// The name and address of the picture this quotes, when it quotes one.
@@ -1042,6 +1070,10 @@ pub struct Saying {
     /// Bound `@role` handles referenced inline in this message (their latest outputs are injected).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
+    /// `@provider` agent IDs/handles referenced mid-sentence in this message (injects latest
+    /// sidecar reply when present, or hints Main to call `consult`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<Brought>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1060,6 +1092,48 @@ pub struct Saying {
     /// GitHub PRs or issues linked to a new session on creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<GitHubLink>,
+}
+
+/// Request payload for `sessions.consult`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultSidecar {
+    /// Existing parent session, or `None` when invoked from a blank New Session composer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Provider handle, agent ID, or display name (e.g. `"codex"`, `"codex-acp"`, `"Codex"`).
+    pub agent: String,
+    /// Optional model override (option choice `value` or display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning/effort override (option choice `value` or display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Permission boundary enforced by Alton's ACP guard (defaults to `ReadOnly`).
+    #[serde(default)]
+    pub access: crate::SidecarAccess,
+    /// Context automatically packed from the parent session (defaults to `Auto`).
+    #[serde(default)]
+    pub context_mode: crate::SidecarContextMode,
+    /// Prompt text to send to the sidecar.
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// When true, resets any existing sidecar thread for `(session, agent)` before asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    /// Target projects when `session` is `None` (blank New Session).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ProjectId>,
+    /// Explicit folders when `session` is `None`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// Worktree/branching choice when `session` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branching: Option<Branching>,
+    /// Chosen main agent for the newly created draft session when `session` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_agent: Option<String>,
 }
 
 /// Request payload for `sessions.invokeRole`.

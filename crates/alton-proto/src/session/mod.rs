@@ -542,15 +542,24 @@ impl Event {
     }
 }
 
-/// Metadata attached to a bound role sidecar session on `SessionSummary`.
+/// Metadata attached to a bound provider sidecar session on `SessionSummary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionRole {
+pub struct SessionSidecar {
+    /// Provider/agent ID backing this sidecar (e.g. `"codex-acp"`). Empty for legacy role rows.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_id: String,
     pub handle: String,
     pub label: String,
     pub parent: SessionId,
     #[serde(default)]
-    pub access: crate::roles::RoleAccess,
+    pub access: crate::sidecar::SidecarAccess,
+    /// Active model override name/ID when set on this sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
+
+/// Legacy alias retained while migrating from `@role` to `@provider` sidecars.
+pub type SessionRole = SessionSidecar;
 
 #[cfg(test)]
 mod tests {

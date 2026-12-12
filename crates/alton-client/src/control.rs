@@ -222,20 +222,11 @@ pub fn start_session(host: &Host, options: RunOptions) -> Result<RunResult, Stri
             Update::Link(Link::Connected) if !sent => {
                 let saying = Saying {
                     text: options.prompt.clone(),
-                    projects: Vec::new(),
-                    session: None,
-                    about: Vec::new(),
-                    files: Vec::new(),
-                    mentions: Vec::new(),
-                    roles: Vec::new(),
-                    brought: Vec::new(),
                     chosen: chosen.clone(),
                     agent: options.agent.clone(),
                     folders: options.folders.clone(),
-                    from: None,
-                    ran: None,
                     branching: options.branching.clone(),
-                    links: Vec::new(),
+                    ..Saying::default()
                 };
                 if !client.ask(Call::Send(saying)) {
                     return Err("The host did not take the request.".to_owned());
@@ -280,20 +271,8 @@ pub fn send_to_session(
             Update::Link(Link::Connected) if !asked => {
                 let saying = Saying {
                     text: prompt.to_owned(),
-                    projects: Vec::new(),
                     session: Some(session.clone()),
-                    about: Vec::new(),
-                    files: Vec::new(),
-                    mentions: Vec::new(),
-                    roles: Vec::new(),
-                    brought: Vec::new(),
-                    chosen: Vec::new(),
-                    agent: None,
-                    folders: Vec::new(),
-                    from: None,
-                    ran: None,
-                    branching: None,
-                    links: Vec::new(),
+                    ..Saying::default()
                 };
                 if !client.ask(Call::Send(saying)) {
                     return Err("The host did not take the message.".to_owned());

@@ -71,6 +71,7 @@ impl Host {
                 self.source_items.set(Some((prefix, query, items)));
             }
             Update::RoleInvoked { parent, child, role } => self.hear_role_invoked(parent, child, role),
+            Update::SidecarInvoked { parent, child, handle, .. } => self.hear_role_invoked(parent, child, handle),
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)

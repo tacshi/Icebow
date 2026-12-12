@@ -574,10 +574,12 @@ mod tests {
         assert_eq!(acts(&paused, false, false).last().map(|act| act.key), Some(RESUME_HOOKS));
         let sidecar = SessionSummary {
             role: Some(alton_proto::SessionRole {
+                agent_id: String::new(),
                 handle: "reviewer".into(),
                 label: "Reviewer".into(),
                 parent: SessionId("w0".into()),
                 access: alton_proto::RoleAccess::ReadOnly,
+                model: None,
             }),
             ..done.clone()
         };

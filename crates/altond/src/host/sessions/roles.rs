@@ -348,10 +348,12 @@ impl Sessions {
         } else {
             let places = self.store().places(&parent)?;
             let role_meta = SessionRole {
+                agent_id: choice.clone(),
                 handle: handle.clone(),
                 label: spec.label.clone(),
                 parent: parent.clone(),
                 access: spec.access,
+                model: None,
             };
             let started = self.store().begin_role(
                 &prompt,

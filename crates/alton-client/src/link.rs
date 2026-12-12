@@ -287,6 +287,12 @@ pub enum Update {
         child: SessionId,
         role: String,
     },
+    SidecarInvoked {
+        parent: SessionId,
+        child: SessionId,
+        agent: String,
+        handle: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
