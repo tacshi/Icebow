@@ -107,6 +107,7 @@ pub enum Icon {
     Share,
     Lightbulb,
     Plug,
+    MessageForward,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -372,6 +373,9 @@ impl Icon {
             Icon::Plug => {
                 r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#
             }
+            Icon::MessageForward => {
+                r#"<path d="M21 12v3a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7"/><path d="M15 3h6v6"/><path d="m13 11 8-8"/>"#
+            }
         }
     }
 
@@ -537,6 +541,7 @@ mod tests {
             Icon::Canvas,
             Icon::Fork,
             Icon::Plan,
+            Icon::MessageForward,
         ] {
             let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid step icon SVG");
             assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");

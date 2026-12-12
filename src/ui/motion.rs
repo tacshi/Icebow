@@ -406,6 +406,21 @@ pub fn step_plan_row(second: bool) -> MotionSpec {
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities).values(MotionChannel::TranslateX, shifts)
 }
 
+/// Calm anchor breath for the speech bubble of a running inter-session Relay glyph.
+pub fn step_relay_bubble() -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0])
+}
+
+/// Diagonal outward handoff stream for the outgoing arrow of a running inter-session Relay glyph.
+pub fn step_relay_arrow() -> MotionSpec {
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateX, [-1.3, 0.0, 0.9, 1.6])
+        .values(MotionChannel::TranslateY, [1.3, 0.0, -0.9, -1.6])
+        .values(MotionChannel::Opacity, [0.0, 1.0, 1.0, 0.0])
+}
+
 /// A breath of light with no change of size: a bar's while how far it has come is not known.
 pub fn glows() -> MotionSpec {
     let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
@@ -740,6 +755,14 @@ mod tests {
                 assert_eq!(frames.first().unwrap().value, frames.last().unwrap().value, "plan row {ch:?} wraps");
             }
         }
+
+        let relay_arrow = step_relay_arrow();
+        let relay_op = track_values(&relay_arrow, MotionChannel::Opacity);
+        assert_eq!(relay_op.first(), relay_op.last(), "relay arrow opacity fades cleanly at loop ends");
+        assert!(track_values(&relay_arrow, MotionChannel::TranslateX).into_iter().all(|v| v.abs() <= 2.0));
+        assert!(track_values(&relay_arrow, MotionChannel::TranslateY).into_iter().all(|v| v.abs() <= 2.0));
+        let relay_bubble = step_relay_bubble();
+        assert_eq!(relay_bubble.timing.direction, PlaybackDirection::Alternate);
     }
 
     #[test]

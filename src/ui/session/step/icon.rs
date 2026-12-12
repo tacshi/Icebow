@@ -51,6 +51,10 @@ const PLAN_FRAME_SVG: &str = r#"<rect width="8" height="4" x="8" y="2" rx="1" ry
 const PLAN_ROW_1_SVG: &str = r#"<path d="M12 11h4"/><path d="M8 11h.01"/>"#;
 const PLAN_ROW_2_SVG: &str = r#"<path d="M12 16h4"/><path d="M8 16h.01"/>"#;
 
+// Inter-session relay / handoff split layers (split Icon::MessageForward)
+const RELAY_BUBBLE_SVG: &str = r#"<path d="M21 12v3a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7"/>"#;
+const RELAY_ARROW_SVG: &str = r#"<path d="M15 3h6v6"/><path d="m13 11 8-8"/>"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::ui::session) enum StepGlyphKind {
     Think,
@@ -68,6 +72,7 @@ pub(in crate::ui::session) enum StepGlyphKind {
     Lock,
     GitHub,
     Canvas,
+    Relay,
     Moment,
     Other,
 }
@@ -108,6 +113,7 @@ impl StepGlyphKind {
             Self::Lock => Some(Icon::Lock),
             Self::GitHub => Some(Icon::PullRequest),
             Self::Canvas => Some(Icon::Canvas),
+            Self::Relay => Some(Icon::MessageForward),
             Self::Moment => Some(Icon::Comment),
             Self::Other => None,
         }
@@ -132,6 +138,20 @@ fn starts_with_parallel_running(text: &str) -> bool {
     let bytes = text.as_bytes();
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     digits > 0 && text[digits..].starts_with(" running")
+}
+
+fn is_session_relay_text(text: &str) -> bool {
+    text.starts_with("Passed to ")
+        || text.starts_with("Started a session:")
+        || text.starts_with("Talking to another session")
+        || text.starts_with("Working in another session")
+        || text.starts_with("Waiting for another session")
+        || text.starts_with("The new session finished:")
+        || (text.starts_with("Asked ") && !text.starts_with("Asked by ") && text.contains(": "))
+        || (text.starts_with('\u{201c}') && text.contains(" finished: "))
+        || text
+            .split_once(" finished: ")
+            .is_some_and(|(who, _)| !who.is_empty() && !who.contains(':') && who.split_whitespace().count() <= 6)
 }
 
 fn classify_file_verb(text: &str) -> Option<StepGlyphKind> {
@@ -220,6 +240,11 @@ fn classify_text(text: &str) -> StepGlyphKind {
         return StepGlyphKind::Canvas;
     }
 
+    // Inter-session relay / handoff (message_session / start_session / wait_for_session)
+    if is_session_relay_text(text) {
+        return StepGlyphKind::Relay;
+    }
+
     // Think
     if text == "Thinking\u{2026}"
         || text == "Thinking"
@@ -255,9 +280,6 @@ fn classify_text(text: &str) -> StepGlyphKind {
         || text.starts_with("Start worker ")
         || text.starts_with("Stopped worker ")
         || text.starts_with("Checked on the swarm")
-        || text.starts_with("Working in another session")
-        || text.starts_with("Talking to another session")
-        || text.starts_with("Waiting for another session")
         || text.starts_with("Checking right-side roles")
         || text.starts_with("Reading role ")
         || text.starts_with("Asking to configure a role")
@@ -857,6 +879,38 @@ fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 )
                 .into_element()
         }
+        // Inter-session relay — quiet bubble breath + diagonal outgoing handoff arrow
+        StepGlyphKind::Relay => {
+            let bubble = motion();
+            let arrow = motion();
+            let _ = bubble.play(motion::step_relay_bubble());
+            let _ = arrow.play(motion::step_relay_arrow());
+            view()
+                .relative()
+                .size(px(STEP_ICON_SLOT))
+                .items_center()
+                .justify_center()
+                .text_color(|| tokens::ink(Ink::Live))
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&bubble)
+                        .child(svg_layer(RELAY_BUBBLE_SVG, STEP_ICON_SIZE)),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .bind_motion(&arrow)
+                        .child(svg_layer(RELAY_ARROW_SVG, STEP_ICON_SIZE)),
+                )
+                .into_element()
+        }
         StepGlyphKind::Moment => static_glyph(kind, || tokens::ink(Ink::Live)),
         StepGlyphKind::Other => working_dots(Ink::Live),
     }
@@ -977,6 +1031,28 @@ mod tests {
         assert_eq!(classify_step("Opening canvas\u{2026}", None, false), StepGlyphKind::Canvas);
         assert_eq!(classify_step("Updating canvas\u{2026}", None, false), StepGlyphKind::Canvas);
         assert_eq!(classify_step("Reading canvas\u{2026}", None, false), StepGlyphKind::Canvas);
+        // Inter-session relay / handoff
+        assert_eq!(
+            classify_step(
+                "Passed to \u{201c}Connecting Alton And Rex Via Tailscale\u{201d}: Heads up from w1277",
+                None,
+                false
+            ),
+            StepGlyphKind::Relay
+        );
+        assert_eq!(classify_step("Started a session: Look around", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Asked The studio PC: Build it", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("The new session finished: Looked.", None, false), StepGlyphKind::Relay);
+        assert_eq!(
+            classify_step("\u{201c}Connecting Alton And Rex Via Tailscale\u{201d} finished: Done.", None, false),
+            StepGlyphKind::Relay
+        );
+        assert_eq!(classify_step("The studio PC finished: Done.", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Talking to another session\u{2026}", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Working in another session\u{2026}", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Waiting for another session\u{2026}", None, false), StepGlyphKind::Relay);
+        assert_eq!(StepGlyphKind::Relay.resting_icon(), Some(Icon::MessageForward));
+        assert_eq!(StepGlyphKind::Relay.failed_icon(), Some(Icon::MessageForward));
     }
 
     #[test]
@@ -1000,6 +1076,8 @@ mod tests {
             PLAN_FRAME_SVG,
             PLAN_ROW_1_SVG,
             PLAN_ROW_2_SVG,
+            RELAY_BUBBLE_SVG,
+            RELAY_ARROW_SVG,
         ] {
             let markup = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
