@@ -9,6 +9,7 @@ mod motion;
 mod session;
 mod settings;
 mod status;
+mod terminal;
 mod text;
 mod tokens;
 mod widgets;
@@ -67,6 +68,9 @@ pub(crate) use settings::{
     settings_list, spaced, status_note, swatches, toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
+pub(crate) use terminal::{
+    MinimapPulse, TerminalDockTab, TerminalMiniPane, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock,
+};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, grouped, grouped_here,

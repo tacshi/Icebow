@@ -1132,7 +1132,7 @@ fn bar_menu_trigger(
     .into_element()
 }
 
-fn frosted(pill: View) -> View {
+pub(super) fn frosted(pill: View) -> View {
     if os() == nsh_core::platform::Os::Ios {
         pill.glass_effect(nsh_core::GlassEffect::Regular)
     } else {

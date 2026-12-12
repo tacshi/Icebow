@@ -79,6 +79,20 @@ pub fn palette_closes() -> MotionSpec {
         .values(MotionChannel::TranslateY, [0.0, -6.0])
 }
 
+/// The transient top-right terminal minimap HUD arriving during tab switching or swiping.
+pub fn minimap_enters() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(INSTANT).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.94, 1.0])
+}
+
+/// The transient top-right terminal minimap HUD melting away after settling.
+pub fn minimap_leaves() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.96])
+}
+
 /// Applies enter and exit transitions to a [`nsh_base::PopoverElement`], anchored to the
 /// side of its trigger so it grows and settles smoothly instead of snapping in a single frame.
 pub fn animate_popover(pop: nsh_base::PopoverElement, placement: Placement, align: Align) -> nsh_base::PopoverElement {

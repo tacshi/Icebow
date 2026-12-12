@@ -706,3 +706,80 @@ fn switching_terminal_computers_keeps_each_hosts_terminal_mounted_without_unmoun
     let _ = std::fs::remove_dir_all(&home_b);
     Ok(())
 }
+
+#[test]
+fn on_a_phone_the_terminal_uses_the_floating_tab_dock_minimap_and_horizontal_swipe_paging() -> Result<(), String> {
+    let bench = Bench::new("phone-tab-dock");
+    let _host = bench.host(5);
+
+    // Desktop keeps its top tab strip without the mobile floating dock or minimap HUD.
+    let mut desktop = bench.mac(PANES);
+    desktop.wait_for("Nothing here yet")?;
+    desktop.press("id:terminal-button")?;
+    desktop.wait_until("desktop shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert_eq!(desktop.screen().count("id:terminal-tab-dock")?, 0, "desktop does not show the mobile tab dock");
+    assert_eq!(desktop.screen().count("id:terminal-minimap-hud")?, 0, "desktop does not show the mobile minimap");
+    drop(desktop);
+
+    // Phone (390pt): clean header + floating bottom `+` on single tab, expanding into the Rex-style
+    // frosted pill dock `[ >_ >_ ] [+]` + transient top-right spatial minimap HUD + horizontal swipe paging.
+    let mut phone = bench.app(PHONE);
+    phone.wait_for("Nothing here yet")?;
+    compose(&mut phone)?;
+    phone.press("id:computer-tools")?;
+    phone.wait_for("id:terminal-button")?;
+    phone.press("id:terminal-button")?;
+    phone.wait_until("first shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+
+    phone.wait_for("id:terminal-active-tab")?;
+    phone.wait_for("id:terminal-more-actions")?;
+    phone.wait_for("id:terminal-tab-dock")?;
+    phone.wait_for("id:terminal-tab-add")?;
+    assert_eq!(phone.screen().count("id:terminal-tab-pill")?, 0, "single tab hides the pill capsule");
+    assert_eq!(phone.screen().count("id:terminal-minimap-hud")?, 0, "single tab hides the minimap HUD");
+
+    type_keys(&mut phone, "echo docktabone\n")?;
+    phone.wait_for_within("text:/^docktabone$/", GONE * 10)?;
+
+    // Tapping `+` opens tab 2, reveals the frosted pill dock, and flashes the top-right minimap HUD.
+    phone.press("id:terminal-tab-add")?;
+    phone.wait_until("second shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    phone.wait_for("id:terminal-tab-pill")?;
+    phone.wait_for("id:terminal-dock-tab-0")?;
+    phone.wait_for("id:terminal-dock-tab-1")?;
+    phone.wait_for("id:terminal-minimap-hud")?;
+
+    let pill = phone.screen().layout("id:terminal-tab-pill")?.ok_or("missing tab pill")?.bounds;
+    let add = phone.screen().layout("id:terminal-tab-add")?.ok_or("missing tab add")?.bounds;
+    let dock = phone.screen().layout("id:terminal-tab-dock")?.ok_or("missing tab dock")?.bounds;
+    let key_bar = phone.screen().layout("id:terminal-key-bar")?.ok_or("missing key bar")?.bounds;
+    let hud = phone.screen().layout("id:terminal-minimap-hud")?.ok_or("missing minimap HUD")?.bounds;
+    assert!(pill.origin.x.0 >= 0.0 && add.origin.x.0 + add.size.width.0 <= PHONE + 0.5, "dock fits inside 390pt");
+    assert!(pill.origin.x.0 + pill.size.width.0 < add.origin.x.0, "pill and + stay cleanly separated");
+    assert!(dock.origin.y.0 + dock.size.height.0 <= key_bar.origin.y.0 + 0.5, "dock sits cleanly above key bar");
+    assert!(hud.origin.x.0 > PHONE * 0.5, "minimap HUD floats in top-right quadrant: {hud:?}");
+
+    type_keys(&mut phone, "echo docktabtwo\n")?;
+    phone.wait_for_within("text:/^docktabtwo$/", GONE * 10)?;
+
+    // Tap tab 0 in the bottom dock to jump back to tab 1.
+    phone.press("id:terminal-dock-tab-0")?;
+    phone.wait_for_within("text:/^docktabone$/", GONE * 5)?;
+
+    // Horizontal swipe left across the terminal switches back to tab 2.
+    phone.drag(
+        "id:terminal-pager",
+        nsh_engine::Point::new(Points(-180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for_within("text:/^docktabtwo$/", GONE * 5)?;
+
+    // Horizontal swipe right switches back to tab 1.
+    phone.drag(
+        "id:terminal-pager",
+        nsh_engine::Point::new(Points(180.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for_within("text:/^docktabone$/", GONE * 5)?;
+    Ok(())
+}
