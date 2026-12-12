@@ -11,7 +11,7 @@ use crate::ui::{
     settings::Pick,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
-    widgets::quota::{QuotaTone, quota_glance},
+    widgets::quota::quota_glance,
 };
 
 const RAIL_W: f32 = 48.0;
@@ -323,24 +323,6 @@ fn tip(says: impl IntoReactive<SharedString>, placement: Placement) -> impl Into
     nsh_base::tooltip().placement(placement).offset(px(6.0)).child(box_view)
 }
 
-fn quota_dot(quota: &AgentQuota) -> Option<View> {
-    let tone = QuotaTone::of_quota(quota);
-    if !matches!(tone, QuotaTone::Low | QuotaTone::Spent) {
-        return None;
-    }
-    Some(
-        view()
-            .absolute()
-            .bottom(px(3.0))
-            .right(px(3.0))
-            .size(px(7.0))
-            .rounded_full()
-            .border_1()
-            .border_color(|| theme().card)
-            .bg(move || if tone == QuotaTone::Spent { theme().destructive } else { tokens::ink(Ink::Attention) }),
-    )
-}
-
 fn rail_tile(
     selected: impl Fn() -> bool + Copy + 'static,
     spoken: impl Fn() -> SharedString + Copy + 'static,
@@ -514,10 +496,6 @@ where
                         let (name, note) = taker.with(|t| (t.name.clone(), t.quota_note.clone()));
                         if note.is_empty() { name } else { format!("{name} \u{00b7} {note}").into() }
                     };
-                    let dot = dynamic(move || {
-                        let quota = taker.with(|t| t.quota.clone());
-                        untracked(move || view().child(quota.as_ref().and_then(quota_dot)))
-                    });
                     rail_tile(is_selected, spoken, tip_label, move || {
                         starred.set(false);
                         query.set(String::new());
@@ -525,7 +503,6 @@ where
                         on_take(&key);
                     })
                     .child(icon(logo, 18.0))
-                    .child(dot)
                 };
 
                 view()

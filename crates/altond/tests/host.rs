@@ -52,6 +52,78 @@ fn a_person_can_stop_a_session_and_a_stopped_session_stays_stopped() {
 }
 
 #[test]
+fn a_person_can_resume_an_interrupted_or_stopped_session_without_a_fake_user_message() {
+    let home = home("resume");
+    let first_host = host(&home, 400);
+    let (device, updates) = device(&home);
+    connected(&updates);
+
+    // 1. User-stopped session resumes cleanly in one command with a moment step, not a user bubble.
+    assert!(device.send("Finish the refactor", &[], None, None));
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    assert!(device.stop(&session));
+    let stopped = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Stopped);
+    assert_eq!(stopped[0].says, "Stopped by you.");
+
+    assert!(device.does(Call::Resume { session: session.clone() }));
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.state == SessionState::Done && s.turns >= 2)
+    });
+    assert!(done.iter().any(|s| s.id == session && s.state == SessionState::Done));
+
+    // Resuming an already-done session is refused cleanly.
+    assert!(device.does(Call::Resume { session: session.clone() }));
+    let why = until(&updates, |update| match update {
+        Update::Refused(why) => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.contains("cannot be resumed"), "{why}");
+
+    // 2. Host restart interrupts a running session; Call::Resume picks it back up cleanly.
+    assert!(device.send("Long interrupted job", &[], None, None));
+    let interrupted_id = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title == "Long interrupted job" && s.state == SessionState::Running)
+    })
+    .into_iter()
+    .find(|s| s.title == "Long interrupted job")
+    .unwrap()
+    .id;
+    drop(device);
+    drop(first_host);
+
+    let _second_host = host(&home, 20);
+    let (device, updates) = common::device(&home);
+    connected(&updates);
+    let interrupted = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == interrupted_id && s.state == SessionState::Stopped)
+    })
+    .into_iter()
+    .find(|s| s.id == interrupted_id)
+    .unwrap();
+    assert_eq!(interrupted.says, "Interrupted: the host stopped while this was running.");
+
+    assert!(device.watch(&interrupted_id));
+    assert!(device.does(Call::Resume { session: interrupted_id.clone() }));
+    let resumed_steps = until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == interrupted_id && steps.iter().any(|step| step.text == "Resumed where it stopped") =>
+        {
+            Some(steps.clone())
+        }
+        _ => None,
+    });
+    let moment = resumed_steps.iter().find(|step| step.text == "Resumed where it stopped").unwrap();
+    assert_ne!(moment.by, By::Person);
+    assert!(
+        resumed_steps.iter().all(|step| !(step.by == By::Person && step.text.eq_ignore_ascii_case("continue"))),
+        "resume must not inject a fake user continue bubble: {resumed_steps:?}"
+    );
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == interrupted_id && s.state == SessionState::Done)
+    });
+}
+
+#[test]
 fn what_is_said_while_a_session_runs_waits_and_is_sent_when_its_turn_ends() {
     let home = home("held");
     let _host = host(&home, 300);

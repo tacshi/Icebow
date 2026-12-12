@@ -4,7 +4,7 @@ use alton_proto::HostSettings;
 use super::{
     chrome::{list_away_for, show_in_quota_strip, updates_of},
     composer::{self, ways_on},
-    feed::{fallback_agents, paused_failover_note, projects_line},
+    feed::{StoppedResumeKind, fallback_agents, paused_failover_note, projects_line, stopped_resume_kind},
     pages::keep_order,
 };
 use crate::ui::{Adding, Updates, Updating};
@@ -173,4 +173,49 @@ fn session_mention_offer_subtitle_shows_computer_title_and_time() {
     assert_eq!(composer::session_offer_under("Fix CI Failure on PR", None, "4m"), "Fix CI Failure on PR \u{00b7} 4m");
     assert_eq!(composer::session_offer_under("", Some("ROCKYPC"), "11m"), "ROCKYPC \u{00b7} 11m");
     assert_eq!(composer::session_offer_under("Debug Screen Recording Issue", None, ""), "Debug Screen Recording Issue");
+}
+
+#[test]
+fn stopped_resume_kind_distinguishes_interrupted_user_stopped_and_suppressed_states() {
+    let base = alton_proto::SessionSummary {
+        title: "Work".into(),
+        state: alton_proto::SessionState::Stopped,
+        says: "Interrupted: the host stopped while this was running.".into(),
+        settled: false,
+        ..super::inbox::gone(&alton_proto::SessionId("w1".into()))
+    };
+    assert_eq!(stopped_resume_kind(&base), Some(StoppedResumeKind::Primary));
+
+    let agent_failed = alton_proto::SessionSummary { says: "The agent stopped unexpectedly.".into(), ..base.clone() };
+    assert_eq!(stopped_resume_kind(&agent_failed), Some(StoppedResumeKind::Primary));
+
+    let user_stopped = alton_proto::SessionSummary { says: "Stopped by you.".into(), ..base.clone() };
+    assert_eq!(stopped_resume_kind(&user_stopped), Some(StoppedResumeKind::Quiet));
+
+    let paused = alton_proto::SessionSummary {
+        paused: Some(alton_proto::Paused {
+            agent: "claude".into(),
+            name: "Claude Code".into(),
+            why: String::new(),
+            since_ms: 1,
+            until_ms: 0,
+        }),
+        ..base.clone()
+    };
+    assert_eq!(stopped_resume_kind(&paused), None);
+
+    let queued = alton_proto::SessionSummary {
+        held: vec![alton_proto::Held { id: "h1".into(), text: "Next".into(), error: None }],
+        ..base.clone()
+    };
+    assert_eq!(stopped_resume_kind(&queued), None);
+
+    let settled = alton_proto::SessionSummary { settled: true, ..base.clone() };
+    assert_eq!(stopped_resume_kind(&settled), None);
+
+    let archived = alton_proto::SessionSummary { archived: true, ..base.clone() };
+    assert_eq!(stopped_resume_kind(&archived), None);
+
+    let done = alton_proto::SessionSummary { state: alton_proto::SessionState::Done, ..base };
+    assert_eq!(stopped_resume_kind(&done), None);
 }
