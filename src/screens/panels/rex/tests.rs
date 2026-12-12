@@ -4,11 +4,11 @@ use alton_proto::{
 use nsh_core::prelude::*;
 
 use super::{
-    RexTarget, build_handoff_prompt, choose_initial_target, flatten_panes, match_project_for_pwd, matches_query,
-    pane_subtitle,
-    sidebar::sidebar_pane_title,
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
+    flatten_panes, group_sessions, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
+    sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
-    view::{QuickReplyMode, new_pane_form, quick_reply_controls},
+    view::{blocked_attention_banner, new_pane_form, pane_tabs_bar},
 };
 use crate::ui::GitHubTone;
 
@@ -121,34 +121,31 @@ fn status_badge_formats_blocked_kind_and_tones() {
 }
 
 #[test]
-fn quick_reply_bar_renders_cleanly_on_phone_width_and_dispatches_actions() -> Result<(), Box<dyn std::error::Error>> {
+fn blocked_attention_banner_renders_cleanly_on_phone_width_without_input_box() -> Result<(), Box<dyn std::error::Error>>
+{
     use std::sync::{Arc, Mutex, OnceLock};
 
     use nsh_core::geometry::Points;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    static SENT: OnceLock<Arc<Mutex<Vec<(String, bool)>>>> = OnceLock::new();
-    let sent = SENT.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-    sent.lock().unwrap().clear();
+    static WRITTEN: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let written = WRITTEN.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    written.lock().unwrap().clear();
 
     #[component]
-    fn QuickReplyBench() -> impl IntoElement {
-        let log = SENT.get().unwrap().clone();
-        let draft = signal(String::new());
-        view().w(px(390.0)).child(quick_reply_controls(
-            draft,
-            || QuickReplyMode::Blocked,
-            || Some("Permission \u{00b7} Run cargo test?".to_owned()),
-            || false,
-            move |msg, submit| {
-                log.lock().unwrap().push((msg.to_owned(), submit));
+    fn BlockedBannerBench() -> impl IntoElement {
+        let log = WRITTEN.get().unwrap().clone();
+        view().w(px(390.0)).child(blocked_attention_banner(
+            Some("Permission \u{00b7} Run cargo test?".to_owned()),
+            move |bytes| {
+                log.lock().unwrap().push(bytes.to_owned());
             },
         ))
     }
 
-    let mut config = EngineConfig::new(Root::of::<QuickReplyBench>());
-    config.viewport = nsh_core::Size::new(Points(390.0), Points(240.0));
+    let mut config = EngineConfig::new(Root::of::<BlockedBannerBench>());
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:rex-quick-yes")?;
 
@@ -156,7 +153,6 @@ fn quick_reply_bar_renders_cleanly_on_phone_width_and_dispatches_actions() -> Re
     let no = app.screen().layout("id:rex-quick-no")?.ok_or("missing no")?.bounds;
     let enter = app.screen().layout("id:rex-quick-enter")?.ok_or("missing enter")?.bounds;
     let ctrl_c = app.screen().layout("id:rex-quick-ctrl-c")?.ok_or("missing ctrl-c")?.bounds;
-    let send = app.screen().layout("id:rex-quick-send")?.ok_or("missing send")?.bounds;
 
     assert!(yes.origin.x.0 + yes.size.width.0 <= no.origin.x.0 + 0.5, "Yes and No overlap: {yes:?}, {no:?}");
     assert!(no.origin.x.0 + no.size.width.0 <= enter.origin.x.0 + 0.5, "No and Enter overlap");
@@ -165,69 +161,15 @@ fn quick_reply_bar_renders_cleanly_on_phone_width_and_dispatches_actions() -> Re
             || enter.origin.y.0 + enter.size.height.0 <= ctrl_c.origin.y.0 + 0.5,
         "Enter and Ctrl+C overlap: {enter:?}, {ctrl_c:?}"
     );
-    assert!(
-        ctrl_c.origin.y.0 + ctrl_c.size.height.0 <= send.origin.y.0 + 0.5,
-        "Quick buttons must sit above Send row: {ctrl_c:?}, {send:?}"
-    );
+    // Input box has been removed; input happens directly in the interactive terminal.
+    assert!(app.screen().layout("id:rex-quick-input")?.is_none());
+    assert!(app.screen().layout("id:rex-quick-send")?.is_none());
 
     app.press("id:rex-quick-yes")?;
     app.press("id:rex-quick-ctrl-c")?;
 
-    let recorded = sent.lock().unwrap().clone();
-    assert_eq!(recorded, vec![("y".to_owned(), true), ("\u{0003}".to_owned(), false)]);
-    Ok(())
-}
-
-#[test]
-fn quick_reply_bar_hides_prompt_buttons_when_idle_and_shows_only_ctrl_c_when_working()
--> Result<(), Box<dyn std::error::Error>> {
-    use nsh_core::geometry::Points;
-    use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
-
-    #[component]
-    fn IdleBench() -> impl IntoElement {
-        let draft = signal(String::new());
-        view().w(px(390.0)).child(quick_reply_controls(
-            draft,
-            || QuickReplyMode::Idle,
-            || None,
-            || false,
-            |_, _| {},
-        ))
-    }
-
-    let mut cfg = EngineConfig::new(Root::of::<IdleBench>());
-    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
-    let mut idle_app = Headless::start(cfg).map_err(|e| e.to_string())?;
-    idle_app.wait_for("id:rex-quick-send")?;
-    assert!(idle_app.screen().layout("id:rex-quick-yes")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-no")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-enter")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-ctrl-c")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-return")?.is_some());
-
-    #[component]
-    fn WorkingBench() -> impl IntoElement {
-        let draft = signal(String::new());
-        view().w(px(390.0)).child(quick_reply_controls(
-            draft,
-            || QuickReplyMode::Working,
-            || None,
-            || false,
-            |_, _| {},
-        ))
-    }
-
-    let mut cfg = EngineConfig::new(Root::of::<WorkingBench>());
-    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
-    let mut working_app = Headless::start(cfg).map_err(|e| e.to_string())?;
-    working_app.wait_for("id:rex-quick-ctrl-c")?;
-    assert!(working_app.screen().layout("id:rex-quick-yes")?.is_none());
-    assert!(working_app.screen().layout("id:rex-quick-no")?.is_none());
-    assert!(working_app.screen().layout("id:rex-quick-enter")?.is_none());
-    assert!(working_app.screen().layout("id:rex-quick-ctrl-c")?.is_some());
-    assert!(working_app.screen().layout("id:rex-quick-esc")?.is_some());
+    let recorded = written.lock().unwrap().clone();
+    assert_eq!(recorded, vec!["y\r".to_owned(), "\u{0003}".to_owned()]);
     Ok(())
 }
 
@@ -324,5 +266,120 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     app.press("id:rex-new-submit")?;
     let recorded = started.lock().unwrap().clone();
     assert_eq!(recorded, vec![("studio".to_owned(), None, None, None)]);
+    Ok(())
+}
+
+#[test]
+fn group_sessions_aggregates_panes_preserves_order_and_picks_blocked_primary() {
+    let sessions = group_sessions(&sample_snapshot());
+    assert_eq!(sessions.len(), 1);
+    let sess = &sessions[0];
+    assert_eq!(sess.session_id, "sess:1");
+    assert_eq!(sidebar_session_title(sess), "main");
+    assert!(sess.is_blocked());
+    assert_eq!(sess.aggregate_state(), RexRowState::Blocked);
+    assert_eq!(sess.primary_pane().map(|p| p.target.block_id.as_str()), Some("block:blocked"));
+    // Server block order is preserved inside the session for stable pane tabs (non-terminal skipped).
+    let tab_ids: Vec<&str> = sess.panes.iter().map(|p| p.target.block_id.as_str()).collect();
+    assert_eq!(tab_ids, vec!["block:idle", "block:blocked", "block:working"]);
+    assert!(matches_session_query(sess, "studio claude"));
+    assert!(matches_session_query(sess, "main cargo"));
+    assert!(!matches_session_query(sess, "nonexistent"));
+}
+
+#[test]
+fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
+    let make = |id: &str, block_label: &str, title: Option<&str>| RexPaneRow {
+        target: RexTarget {
+            host_id: "rockymac-rex".into(),
+            host_label: "rockymac-rex".into(),
+            session_id: "sess:1".into(),
+            session_label: "drifting-savanna".into(),
+            block_id: id.into(),
+            block_label: block_label.into(),
+        },
+        title: title.map(str::to_owned),
+        pwd: Some("~".into()),
+        program_state: None,
+        program_kind: None,
+        program_detail: None,
+    };
+    let same = vec![
+        make("b1", "shell", Some("zsh ~")),
+        make("b2", "shell", Some("zsh ~")),
+        make("b3", "shell", Some("zsh ~")),
+    ];
+    assert_eq!(disambiguate_pane_titles(&same), vec!["shell 1", "shell 2", "shell 3"]);
+
+    let mixed =
+        vec![make("b1", "", Some("zsh ~")), make("b2", "", Some("zsh ~")), make("b3", "claude", Some("claude"))];
+    assert_eq!(disambiguate_pane_titles(&mixed), vec!["zsh ~ 1", "zsh ~ 2", "claude"]);
+}
+
+#[test]
+fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_adds_and_closes_panes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static CLOSED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let picked = PICKED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let closed = CLOSED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    picked.lock().unwrap().clear();
+    closed.lock().unwrap().clear();
+    added.store(0, Ordering::Relaxed);
+
+    #[component]
+    fn TabsBench() -> impl IntoElement {
+        let pick_log = PICKED.get().unwrap().clone();
+        let close_log = CLOSED.get().unwrap().clone();
+        let add_count = ADDED.get().unwrap().clone();
+        let sessions = group_sessions(&sample_snapshot());
+        let panes = sessions[0].panes.clone();
+        view().w(px(390.0)).child(pane_tabs_bar(
+            panes,
+            "block:idle".into(),
+            || false,
+            move |target| {
+                pick_log.lock().unwrap().push(target.block_id);
+            },
+            move || {
+                add_count.fetch_add(1, Ordering::Relaxed);
+            },
+            move |target| {
+                close_log.lock().unwrap().push(target.block_id);
+            },
+        ))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TabsBench>());
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(80.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-tab-block:idle")?;
+
+    let t1 = app.screen().layout("id:rex-pane-tab-block:idle")?.ok_or("missing tab 1")?.bounds;
+    let t2 = app.screen().layout("id:rex-pane-tab-block:blocked")?.ok_or("missing tab 2")?.bounds;
+    let t3 = app.screen().layout("id:rex-pane-tab-block:working")?.ok_or("missing tab 3")?.bounds;
+    let add = app.screen().layout("id:rex-pane-add")?.ok_or("missing add")?.bounds;
+    assert!(t1.origin.x.0 + t1.size.width.0 <= t2.origin.x.0 + 0.5, "Tab 1 and 2 overlap: {t1:?}, {t2:?}");
+    assert!(t2.origin.x.0 + t2.size.width.0 <= t3.origin.x.0 + 0.5, "Tab 2 and 3 overlap: {t2:?}, {t3:?}");
+    assert!(t3.origin.x.0 + t3.size.width.0 <= add.origin.x.0 + 0.5, "Tab 3 and + overlap: {t3:?}, {add:?}");
+
+    app.press("id:rex-pane-tab-block:blocked")?;
+    app.press("id:rex-pane-add")?;
+    app.press("id:rex-pane-close-block:working")?;
+
+    assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned()]);
+    assert_eq!(added.load(Ordering::Relaxed), 1);
+    assert_eq!(closed.lock().unwrap().clone(), vec!["block:working".to_owned()]);
     Ok(())
 }

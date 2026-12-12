@@ -77,8 +77,13 @@ impl Host {
             }
             Update::RexList(list) => self.hear_rex_list(*list),
             Update::RexRead(pane) | Update::RexPane(pane) => self.hear_rex_read(*pane),
+            Update::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
+                self.hear_rex_output(host_id, session_id, block_id, data, fresh, nonce);
+            }
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
+            Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
+            Update::RexPaneClosed { .. } => self.rex_refresh_list(None),
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -645,12 +650,43 @@ impl Host {
         });
     }
 
+    fn hear_rex_output(
+        &self,
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        data: Vec<u8>,
+        fresh: bool,
+        nonce: Option<u64>,
+    ) {
+        let ready = self.rex_stream_ready;
+        let unsupported = self.rex_stream_unsupported;
+        self.rex_feed.with(|feed| {
+            feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, ready, unsupported);
+        });
+        if self.rex.with_untracked(|r| r.pane_loading) {
+            self.rex.update(|r| {
+                r.pane_loading = false;
+                r.pane_error = None;
+            });
+        }
+    }
+
     fn hear_rex_started(&self, started: alton_proto::RexStartOutcome) {
         self.rex.update(|r| {
             r.starting = false;
             r.start_error = None;
             r.start_seq = r.start_seq.saturating_add(1);
             r.last_started = Some(started);
+        });
+        self.rex_refresh_list(None);
+    }
+
+    fn hear_rex_pane_added(&self, added: alton_proto::RexStartOutcome) {
+        self.rex.update(|r| {
+            r.adding_pane = false;
+            r.added_seq = r.added_seq.saturating_add(1);
+            r.last_added = Some(added);
         });
         self.rex_refresh_list(None);
     }
@@ -696,6 +732,7 @@ impl Host {
             r.pane_loading = false;
             r.sending = false;
             r.starting = false;
+            r.adding_pane = false;
         });
     }
 

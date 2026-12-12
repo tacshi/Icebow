@@ -1,27 +1,26 @@
-//! Borderless, theme-consistent Rex main view: slim context strip, sticky-bottom terminal
-//! viewport, floating Alton-matched quick-reply composer, and centered **New Rex pane** form.
+//! Borderless, theme-consistent Rex main view: slim context strip, live interactive Ghostty
+//! terminal viewport (with mobile accessory key bar and blocked-state quick actions), and centered
+//! **New Rex pane** form.
 
 use std::{cell::Cell, rc::Rc};
 
 use alton_proto::{RexHostState, RexPaneSnapshot, clean_rex_pwd};
-use nsh_base::{input, theme};
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_base::{TerminalApi, TerminalEvent, input, theme};
+use nsh_core::prelude::*;
 
 use super::{
-    ActiveRex, DEFAULT_READ_LINES, Open, RexRowState, RexTarget, continue_in_alton, status_badge, title_case_token,
+    ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, continue_in_alton,
+    disambiguate_pane_titles, session_panes, status_badge, title_case_token,
 };
 use crate::{
     desk::Desk,
     host::Host,
-    screens::settings,
+    screens::{settings, terminal::keys},
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, commit_icon_button, corner, gh_meta_pill, icon,
-        ink, label, mono, note, path_line, pressable, small_icon_button, small_icon_button_of,
+        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, gh_meta_pill, icon, ink, label, note,
+        path_line, pressable, small_icon_button, small_icon_button_of,
     },
 };
-
-const FOLLOWS_THRESHOLD: f32 = 48.0;
-const MOVED_BY_PERSON_MS: f64 = 400.0;
 
 /// Renders the active Rex pane or **New Rex pane** form inside Alton's main view.
 pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement {
@@ -199,7 +198,13 @@ pub(super) fn new_pane_form(
                         ),
                 )
                 .child(host_picker)
-                .child(field_box("Session label", "rex-new-label", "Optional (e.g. build, claude, review)", label_draft, None))
+                .child(field_box(
+                    "Session label",
+                    "rex-new-label",
+                    "Optional (e.g. build, claude, review)",
+                    label_draft,
+                    None,
+                ))
                 .child(field_box("Working folder", "rex-new-cwd", "Optional (e.g. ~/code/app)", cwd_draft, None))
                 .child(field_box(
                     "Initial command",
@@ -223,10 +228,14 @@ pub(super) fn new_pane_form(
                                 .on_press(on_cancel),
                         )
                         .child(
-                            button(Variant::Primary, btn_size, if starting { "Starting\u{2026}" } else { "Start pane" })
-                                .test_id("rex-new-submit")
-                                .disabled(move || starting || chosen_host.with(|h| h.is_empty()))
-                                .on_press(submit_action),
+                            button(
+                                Variant::Primary,
+                                btn_size,
+                                if starting { "Starting\u{2026}" } else { "Start pane" },
+                            )
+                            .test_id("rex-new-submit")
+                            .disabled(move || starting || chosen_host.with(|h| h.is_empty()))
+                            .on_press(submit_action),
                         ),
                 ),
         ),
@@ -235,8 +244,16 @@ pub(super) fn new_pane_form(
 
 fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl IntoElement {
     let cache = computed(move || host.rex_cache().get());
-    let draft = signal(String::new());
     let copied = signal(false);
+    let modifiers = signal(keys::Modifiers::default());
+    let term_ref = component_ref::<nsh_base::Terminal>();
+    let target_key = target.key();
+
+    host.rex_mount_terminal(target_key.clone(), term_ref);
+    let unmount_key = target_key.clone();
+    cleanup(move || {
+        host.rex_unmount_terminal(&unmount_key);
+    });
 
     let snap_target = target.clone();
     let snapshot_memo = computed(move || {
@@ -249,6 +266,80 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         })
     });
 
+    let tabs_host_id = target.host_id.clone();
+    let tabs_host_label = target.host_label.clone();
+    let tabs_session_id = target.session_id.clone();
+    let tabs_fallback_target = target.clone();
+    let session_tabs_memo = computed(move || {
+        let listed = cache.with(|c| {
+            c.list
+                .as_ref()
+                .map(|list| session_panes(list, &tabs_host_id, &tabs_host_label, &tabs_session_id))
+                .unwrap_or_default()
+        });
+        if !listed.is_empty() {
+            return listed;
+        }
+        let snap = snapshot_memo.get();
+        vec![RexPaneRow {
+            target: tabs_fallback_target.clone(),
+            title: snap.as_ref().and_then(|s| s.title.clone()),
+            pwd: snap.as_ref().and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty())),
+            program_state: snap.as_ref().and_then(|s| s.program_state.clone()),
+            program_kind: snap.as_ref().and_then(|s| s.program_kind.clone()),
+            program_detail: snap.as_ref().and_then(|s| s.program_detail.clone()),
+        }]
+    });
+    let adding_pane = computed(move || cache.with(|c| c.adding_pane));
+    let tabs_active_block = target.block_id.clone();
+    let add_target = target.clone();
+    let pane_tabs = dynamic(move || {
+        let panes = session_tabs_memo.get();
+        let active_block = tabs_active_block.clone();
+        let close_panes = panes.clone();
+        let close_active = active_block.clone();
+        let add_t = add_target.clone();
+        untracked(move || {
+            pane_tabs_bar(
+                panes,
+                active_block,
+                move || adding_pane.get(),
+                move |picked| {
+                    open.pick(desk, host, picked);
+                },
+                move || {
+                    let cwd = snapshot_memo.with_untracked(|s| {
+                        s.as_ref().and_then(|snap| snap.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
+                    });
+                    host.rex_add_pane(
+                        add_t.host_id.clone(),
+                        add_t.session_id.clone(),
+                        Some(add_t.block_id.clone()),
+                        cwd,
+                    );
+                },
+                move |closed| {
+                    if closed.block_id == close_active {
+                        if let Some(pos) = close_panes.iter().position(|p| p.target.block_id == closed.block_id) {
+                            let next = pos
+                                .checked_sub(1)
+                                .and_then(|i| close_panes.get(i))
+                                .or_else(|| close_panes.get(pos + 1));
+                            if let Some(sibling) = next {
+                                open.pick(desk, host, sibling.target.clone());
+                            } else {
+                                open.close();
+                            }
+                        } else {
+                            open.close();
+                        }
+                    }
+                    host.rex_close_pane(closed.host_id, closed.session_id, closed.block_id);
+                },
+            )
+        })
+    });
+
     let strip_target = target.clone();
     let context_strip = dynamic(move || {
         let snapshot = snapshot_memo.get();
@@ -257,119 +348,31 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         untracked(|| detail_context_strip(desk, host, open, strip_target.clone(), snapshot, loading, live, copied))
     });
 
-    let list_ref = element_ref();
-    let pinned = signal(true);
-    let seen_y = Rc::new(Cell::new(0.0_f32));
-    let touched_at = Rc::new(Cell::new(f64::MIN));
-    let (wheeled, dragged) = (touched_at.clone(), touched_at.clone());
-    let seen_scroll = seen_y.clone();
-    let touched_scroll = touched_at.clone();
+    let focus_terminal = move || {
+        if let Some(api) = term_ref.api::<TerminalApi>() {
+            api.focus();
+        }
+    };
 
-    let output_view = dynamic(move || {
-        let snapshot = snapshot_memo.get();
-        let loading = cache.with(|c| c.pane_loading);
-        let pane_error = cache.with(|c| c.pane_error.clone());
-
-        if loading && snapshot.is_none() {
-            return quiet("Reading Rex terminal\u{2026}");
+    let write_target = target.clone();
+    let send_bytes: Rc<dyn Fn(&str)> = Rc::new(move |bytes: &str| {
+        if bytes.is_empty() {
+            return;
         }
-        if let Some(err) = pane_error.filter(|e| !e.trim().is_empty()) {
-            return empty_message(err);
-        }
-        let output_text = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
-        if output_text.is_empty() {
-            return quiet("No terminal output yet.");
-        }
-        let text_shared = SharedString::from(output_text);
-        let pad_x = if is_desktop() { 22.0 } else { 14.0 };
-        let pad_top = if is_desktop() { 16.0 } else { 12.0 };
-        view()
-            .w_full()
-            .px(px(pad_x))
-            .pt(px(pad_top))
-            .pb_6()
-            .on_layout(move |_: &Bounds<Points>| {
-                if pinned.get_untracked() {
-                    list_ref.scroll_to_end(false);
-                }
-            })
-            .child(
-                mono(move || text_shared.clone(), Type::Step)
-                    .selectable(true)
-                    .line_height(px(20.0))
-                    .text_color(|| theme().foreground),
-            )
-            .into_element()
+        host.rex_write(
+            write_target.host_id.clone(),
+            write_target.session_id.clone(),
+            write_target.block_id.clone(),
+            bytes.as_bytes().to_vec(),
+        );
     });
 
-    let terminal_scroll = scroll()
-        .flex_1()
-        .min_h(px(0.0))
-        .test_id("rex-terminal-output")
-        .element_ref(&list_ref)
-        .event_throttle(50.0)
-        .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
-        .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
-        .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
-        .on_scroll(move |moved: &ScrollEvent| {
-            let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
-            let at = moved.offset.y.0;
-            let went_up = at < seen_scroll.get() - 1.0;
-            seen_scroll.set(at);
-            let by_person = unix_ms() - touched_scroll.get() < MOVED_BY_PERSON_MS;
-            if end - at <= FOLLOWS_THRESHOLD {
-                if !pinned.get_untracked() {
-                    pinned.set(true);
-                }
-            } else if went_up && by_person && pinned.get_untracked() {
-                pinned.set(false);
-            }
+    let is_blocked = computed(move || {
+        snapshot_memo.with(|s| {
+            s.as_ref()
+                .and_then(|snap| snap.program_state.as_deref())
+                .is_some_and(|st| st.trim().eq_ignore_ascii_case("blocked"))
         })
-        .child(output_view);
-
-    let jump_latest = when(
-        move || !pinned.get(),
-        move || {
-            view().absolute().right_4().bottom_3().child(
-                nsh_base::button()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .h(px(28.0))
-                    .px_2p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .text_color(|| theme().foreground)
-                    .hover(|s| s.bg(|| theme().muted))
-                    .transition_all()
-                    .duration(INSTANT)
-                    .ease_out()
-                    .test_id("rex-jump-latest")
-                    .accessibility_label(|| Some("Jump to latest terminal output".into()))
-                    .on_press(move || {
-                        pinned.set(true);
-                        list_ref.scroll_to_end(!reduce_motion());
-                    })
-                    .child(icon(Icon::ChevronDown, 13.0))
-                    .child(label("Latest", Type::Micro).font_weight(STRONG)),
-            )
-        },
-    );
-
-    let terminal_surface = view()
-        .relative()
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .bg(|| theme().background)
-        .child(terminal_scroll)
-        .child(jump_latest);
-
-    let reply_mode = computed(move || {
-        let state = snapshot_memo.with(|s| s.as_ref().and_then(|snap| snap.program_state.clone()));
-        QuickReplyMode::from_state(state.as_deref())
     });
     let prompt_detail = computed(move || {
         snapshot_memo.with(|s| {
@@ -385,21 +388,251 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
             })
         })
     });
-    let sending = computed(move || cache.with(|c| c.sending));
-    let on_sent_scroll = move || {
-        pinned.set(true);
-        list_ref.scroll_to_end(!reduce_motion());
-    };
-    let reply_bar = quick_reply_bar(host, target, draft, reply_mode, prompt_detail, sending, on_sent_scroll);
+    let blocked_send = send_bytes.clone();
+    let attention_strip = dynamic(move || {
+        if !is_blocked.get() {
+            return None;
+        }
+        let detail = prompt_detail.get();
+        let on_write = blocked_send.clone();
+        Some(blocked_attention_banner(detail, move |bytes| {
+            on_write(bytes);
+            if is_desktop() {
+                focus_terminal();
+            }
+        }))
+    });
+
+    // When running on a platform without Ghostty snapshot decoding (e.g. Linux VtEmulator),
+    // keep the interactive terminal fed with plain snapshot text as a fallback.
+    effect(move || {
+        if !host.rex_stream_unsupported() {
+            return;
+        }
+        let Some(snap) = snapshot_memo.get() else { return };
+        if let Some(api) = term_ref.api::<TerminalApi>() {
+            api.reset();
+            let normalized = snap.output.replace('\n', "\r\n");
+            api.write_bytes(normalized.as_bytes());
+        }
+    });
+
+    let data_send = send_bytes.clone();
+    let resize_key = target_key;
+    let first_size = Cell::new(true);
+    let pad_x = if is_desktop() { 14.0 } else { 8.0 };
+    let pad_y = if is_desktop() { 8.0 } else { 6.0 };
+
+    let terminal_el = nsh_base::terminal()
+        .component_ref(&term_ref)
+        .answers(false)
+        .scrollback(5000)
+        .font_size(px(13.0))
+        .line_height(px(17.0))
+        .cursor_class("bg-foreground/60")
+        .accessibility_label("Rex terminal")
+        .test_id("rex-terminal")
+        .flex_1()
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .on_data(move |data: &SharedString| {
+            let armed = modifiers.get_untracked();
+            if !armed.is_empty() {
+                let encoded = keys::apply_modifiers(data, armed);
+                modifiers.set(keys::Modifiers::default());
+                data_send(&encoded);
+                if let Some(api) = term_ref.api::<TerminalApi>() {
+                    api.clear_input();
+                }
+            } else {
+                data_send(data);
+            }
+        })
+        .on_resize(move |event: &TerminalEvent| {
+            let TerminalEvent::Resize(cols, rows) = event else { return };
+            let cols = (*cols).min(u16::MAX as u32) as u16;
+            let rows = (*rows).min(u16::MAX as u32) as u16;
+            if cols > 0 && rows > 0 {
+                host.rex_terminal_sized(&resize_key, cols, rows);
+                if first_size.replace(false) && is_desktop() {
+                    focus_terminal();
+                }
+            }
+        });
+
+    let status_overlay = dynamic(move || {
+        if host.rex_stream_ready() {
+            return None;
+        }
+        let pane_error = cache.with(|c| c.pane_error.clone());
+        let snapshot = snapshot_memo.get();
+        if let Some(err) = pane_error.filter(|e| !e.trim().is_empty())
+            && snapshot.is_none()
+        {
+            return Some(
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(|| theme().background)
+                    .child(empty_message(err)),
+            );
+        }
+        if cache.with(|c| c.pane_loading) && snapshot.is_none() {
+            return Some(
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        label("Connecting to Rex terminal\u{2026}", Type::Meta).text_color(|| theme().muted_foreground),
+                    ),
+            );
+        }
+        None
+    });
+
+    let terminal_surface = view()
+        .relative()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .selectable(true)
+        .bg(|| theme().background)
+        .on_mouse_up(move |_: &MouseEvent| {
+            if is_desktop() {
+                focus_terminal();
+            }
+        })
+        .child(terminal_el)
+        .child(status_overlay);
+
+    let mobile_keys = (!is_desktop()).then(move || {
+        let send = send_bytes.clone();
+        keys::bar_for(
+            move |bytes| send(bytes),
+            move || term_ref.api::<TerminalApi>().is_some_and(|api| api.application_cursor()),
+            focus_terminal,
+            modifiers,
+        )
+    });
 
     view()
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .bg(|| theme().background)
+        .child(pane_tabs)
         .child(context_strip)
+        .child(attention_strip)
         .child(terminal_surface)
-        .child(reply_bar)
+        .child(mobile_keys)
+}
+
+/// Horizontal Alton-style tab strip for switching, creating (`+`), and closing (`×`) panes
+/// within a Rex session.
+pub(super) fn pane_tabs_bar(
+    panes: Vec<RexPaneRow>,
+    active_block_id: String,
+    adding: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn(RexTarget) + Clone + 'static,
+    on_add: impl Fn() + 'static,
+    on_close: impl Fn(RexTarget) + Clone + 'static,
+) -> View {
+    let titles = disambiguate_pane_titles(&panes);
+    let desktop = is_desktop();
+    let bar_h = if desktop { 34.0 } else { 42.0 };
+    let tab_h = if desktop { 26.0 } else { 32.0 };
+    let close_sz = if desktop { 20.0 } else { 24.0 };
+    let pad_x = if desktop { 14.0 } else { 10.0 };
+
+    let tabs = panes.into_iter().zip(titles).map(move |(pane, title)| {
+        let is_selected = pane.target.block_id == active_block_id;
+        let state = RexRowState::from_raw(pane.program_state.as_deref());
+        let title_shared = SharedString::from(title.clone());
+        let spoken = SharedString::from(format!("{title}, {}", state.label()));
+        let test_key = format!("rex-pane-tab-{}", pane.target.block_id);
+        let close_key = format!("rex-pane-close-{}", pane.target.block_id);
+        let pick_target = pane.target.clone();
+        let close_target = pane.target;
+        let on_select = on_select.clone();
+        let on_close = on_close.clone();
+
+        let lead = match state {
+            RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
+                view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state.dot_color()).into_element()
+            }
+            RexRowState::Done | RexRowState::Idle => {
+                view().flex_shrink_0().child(icon(Icon::Terminal, 12.0)).into_element()
+            }
+        };
+
+        let close_btn = small_icon_button(Icon::Close, || "Close this pane".into())
+            .size(px(close_sz))
+            .test_id(&close_key)
+            .on_press(move || on_close(close_target.clone()));
+
+        pressable()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(tab_h))
+            .pl_2p5()
+            .pr_1()
+            .max_w(px(210.0))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(|| corner(Corner::Small))
+            .transition_all()
+            .duration(INSTANT)
+            .ease_out()
+            .text_color(move || if is_selected { theme().foreground } else { theme().muted_foreground })
+            .style_when(move || is_selected, |s| s.bg(|| theme().muted))
+            .hover(move |s| {
+                if is_selected {
+                    s.bg(|| theme().muted)
+                } else {
+                    s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.6))
+                }
+            })
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+            .test_id(&test_key)
+            .accessibility_label(move || Some(spoken.clone()))
+            .on_press(move || on_select(pick_target.clone()))
+            .child(lead)
+            .child(
+                label(move || title_shared.clone(), Type::Meta)
+                    .style_when(move || is_selected, |s| s.font_weight(STRONG))
+                    .number_of_lines(1_u32)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0)),
+            )
+            .child(close_btn)
+    });
+
+    let add_btn =
+        small_icon_button(Icon::Plus, || "New pane".into()).test_id("rex-pane-add").disabled(adding).on_press(on_add);
+
+    view()
+        .flex_shrink_0()
+        .h(px(bar_h))
+        .px(px(pad_x))
+        .justify_center()
+        .border_b_1()
+        .border_color(|| theme().border.opacity(0.65))
+        .bg(|| theme().background)
+        .test_id("rex-pane-tabs")
+        .child(
+            scroll()
+                .horizontal()
+                .flex_1()
+                .min_w(px(0.0))
+                .label("Session panes")
+                .child(view().flex_row().items_center().gap_1().children(tabs).child(add_btn)),
+        )
 }
 
 fn detail_context_strip(
@@ -412,17 +645,15 @@ fn detail_context_strip(
     live: bool,
     copied: Signal<bool>,
 ) -> View {
-    let pwd_shared = snapshot
-        .as_ref()
-        .and_then(|s| {
-            s.pwd
-                .as_deref()
-                .map(clean_rex_pwd)
-                .filter(|p| !p.is_empty())
-                .map(|p| host.written(&p))
-                .or_else(|| s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.to_owned().into()))
-        })
-        .unwrap_or_default();
+    let pwd_shared =
+        snapshot
+            .as_ref()
+            .and_then(|s| {
+                s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()).map(|p| host.written(&p)).or_else(|| {
+                    s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.to_owned().into())
+                })
+            })
+            .unwrap_or_default();
 
     let state_raw = snapshot.as_ref().and_then(|s| s.program_state.clone());
     let kind_raw = snapshot.as_ref().and_then(|s| s.program_kind.clone());
@@ -458,18 +689,20 @@ fn detail_context_strip(
 
     let pwd_el = (!pwd_shared.is_empty()).then(|| path_line(move || pwd_shared.clone()).flex_1().min_w(px(0.0)));
 
-    let copy_output = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
-    let has_output = !copy_output.is_empty();
+    let copy_fallback = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
+    let has_fallback = !copy_fallback.is_empty();
+    let has_output = move || has_fallback || host.rex_stream_ready();
     let copy_btn = small_icon_button_of(
         move || if copied.get() { Icon::Check } else { Icon::Copy },
         move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
     )
     .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
     .test_id("rex-copy-output")
-    .disabled(move || !has_output)
+    .disabled(move || !has_output())
     .on_press(move || {
-        if !copy_output.is_empty() {
-            drop(set_clipboard_text(copy_output.clone()));
+        let text = host.rex_terminal_text().unwrap_or_else(|| copy_fallback.clone());
+        if !text.is_empty() {
+            drop(set_clipboard_text(text));
             copied.set(true);
             set_timeout(std::time::Duration::from_millis(1500), move || {
                 let _ = copied.try_set(false);
@@ -484,11 +717,11 @@ fn detail_context_strip(
         .on_press(move || continue_in_alton(desk, host, open, &continue_target, continue_snap.as_ref()));
 
     let refresh_target = target;
-    let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh terminal output".into())
+    let refresh_btn = small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
         .test_id("rex-refresh-pane")
         .disabled(move || loading)
         .on_press(move || {
-            host.rex_read_pane(
+            host.rex_refresh_stream(
                 refresh_target.host_id.clone(),
                 refresh_target.session_id.clone(),
                 refresh_target.block_id.clone(),
@@ -531,286 +764,73 @@ fn detail_context_strip(
         )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum QuickReplyMode {
-    Blocked,
-    Working,
-    Idle,
-}
-
-impl QuickReplyMode {
-    fn from_state(state: Option<&str>) -> Self {
-        match state.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("blocked") => Self::Blocked,
-            Some("working") => Self::Working,
-            _ => Self::Idle,
-        }
-    }
-
-    fn placeholder(self) -> &'static str {
-        match self {
-            Self::Blocked => "Reply to this prompt\u{2026}",
-            Self::Working => "Send input to running process\u{2026}",
-            Self::Idle => "Run a command\u{2026}",
-        }
-    }
-}
-
-fn quick_reply_bar(
-    host: Host,
-    target: RexTarget,
-    draft: Signal<String>,
-    mode: Memo<QuickReplyMode>,
-    prompt_detail: Memo<Option<String>>,
-    sending: Memo<bool>,
-    on_sent: impl Fn() + Copy + 'static,
-) -> View {
-    let send_raw = move |msg: &str, submit: bool| {
-        on_sent();
-        host.rex_send_reply(
-            target.host_id.clone(),
-            target.session_id.clone(),
-            target.block_id.clone(),
-            msg.to_owned(),
-            submit,
-        );
-    };
-    quick_reply_controls(
-        draft,
-        move || mode.get(),
-        move || prompt_detail.get(),
-        move || sending.get(),
-        send_raw,
-    )
-}
-
-pub(super) fn quick_reply_controls(
-    draft: Signal<String>,
-    mode: impl Fn() -> QuickReplyMode + Copy + 'static,
-    prompt_detail: impl Fn() -> Option<String> + Copy + 'static,
-    sending: impl Fn() -> bool + Copy + 'static,
-    on_send: impl Fn(&str, bool) + Clone + 'static,
+/// Compact attention banner shown immediately under the context strip ONLY when OSC 7501
+/// reports that the Rex terminal is `blocked` waiting on user approval/input.
+pub(super) fn blocked_attention_banner(
+    prompt_detail: Option<String>,
+    on_write: impl Fn(&str) + Clone + 'static,
 ) -> View {
     let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
+    let pad_x = if is_desktop() { 18.0 } else { 12.0 };
+    let caption = SharedString::from(prompt_detail.unwrap_or_else(|| "Waiting for input".to_owned()));
+    let yes_write = on_write.clone();
+    let no_write = on_write.clone();
+    let enter_write = on_write.clone();
+    let ctrl_c_write = on_write;
 
-    let actions_send = on_send.clone();
-    let chips_send = on_send.clone();
-    let custom_send = on_send;
-
-    let submit_custom = move || {
-        let text = draft.get_untracked();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        draft.set(String::new());
-        custom_send(trimmed, true);
-    };
-    let submit_for_input = submit_custom.clone();
-
-    let attention_dock = dynamic(move || {
-        if mode() != QuickReplyMode::Blocked {
-            return None;
-        }
-        let yes_send = actions_send.clone();
-        let no_send = actions_send.clone();
-        let enter_send = actions_send.clone();
-        let ctrl_c_send = actions_send.clone();
-
-        let caption = SharedString::from(prompt_detail().unwrap_or_else(|| "Waiting for input".to_owned()));
-        Some(
+    view()
+        .flex_shrink_0()
+        .px(px(pad_x))
+        .py_2()
+        .border_b_1()
+        .border_color(|| ink(Ink::Attention).opacity(0.35))
+        .bg(|| ink(Ink::AttentionWash))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .test_id("rex-attention-banner")
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w(px(140.0))
+                .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| ink(Ink::Attention)))
+                .child(
+                    label(move || caption.clone(), Type::Meta)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(2_u32)
+                        .text_color(|| ink(Ink::AttentionText)),
+                ),
+        )
+        .child(
             view()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(|| corner(Corner::Large))
-                .border_1()
-                .border_color(|| ink(Ink::Attention).opacity(0.45))
-                .bg(|| ink(Ink::AttentionWash))
+                .gap_1p5()
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .flex_1()
-                        .min_w(px(140.0))
-                        .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| ink(Ink::Attention)))
-                        .child(
-                            label(move || caption.clone(), Type::Meta)
-                                .font_weight(FontWeight::MEDIUM)
-                                .number_of_lines(2_u32)
-                                .text_color(|| ink(Ink::AttentionText)),
-                        ),
+                    button(Variant::Primary, btn_size, "Yes")
+                        .test_id("rex-quick-yes")
+                        .on_press(move || yes_write("y\r")),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            button(Variant::Primary, btn_size, "Yes")
-                                .test_id("rex-quick-yes")
-                                .disabled(sending)
-                                .on_press(move || yes_send("y", true)),
-                        )
-                        .child(
-                            button(Variant::Default, btn_size, "No")
-                                .test_id("rex-quick-no")
-                                .disabled(sending)
-                                .on_press(move || no_send("n", true)),
-                        )
-                        .child(
-                            button(Variant::Default, btn_size, "Enter")
-                                .test_id("rex-quick-enter")
-                                .disabled(sending)
-                                .on_press(move || enter_send("\r", false)),
-                        )
-                        .child(
-                            button(Variant::Danger, btn_size, "Ctrl+C")
-                                .test_id("rex-quick-ctrl-c")
-                                .disabled(sending)
-                                .on_press(move || ctrl_c_send("\u{0003}", false)),
-                        ),
+                    button(Variant::Default, btn_size, "No").test_id("rex-quick-no").on_press(move || no_write("n\r")),
+                )
+                .child(
+                    button(Variant::Default, btn_size, "Enter")
+                        .test_id("rex-quick-enter")
+                        .on_press(move || enter_write("\r")),
+                )
+                .child(
+                    button(Variant::Danger, btn_size, "Ctrl+C")
+                        .test_id("rex-quick-ctrl-c")
+                        .on_press(move || ctrl_c_write("\u{0003}")),
                 ),
         )
-    });
-
-    let inline_chips = dynamic(move || {
-        let chip_h = if is_desktop() { 24.0 } else { 32.0 };
-        match mode() {
-            QuickReplyMode::Blocked => None,
-            QuickReplyMode::Working => {
-                let esc_send = chips_send.clone();
-                let ctrl_c_send = chips_send.clone();
-                let esc_btn = nsh_base::button()
-                    .h(px(chip_h))
-                    .px_2()
-                    .items_center()
-                    .justify_center()
-                    .rounded(|| corner(Corner::Small))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().muted)
-                    .text_color(|| theme().muted_foreground)
-                    .hover(|s| s.text_color(|| theme().foreground))
-                    .transition_all()
-                    .duration(INSTANT)
-                    .ease_out()
-                    .test_id("rex-quick-esc")
-                    .accessibility_label(|| Some("Send Escape".into()))
-                    .disabled(sending)
-                    .on_press(move || esc_send("\u{001b}", false))
-                    .child(mono("Esc", Type::Micro));
-                let ctrl_c_btn = nsh_base::button()
-                    .h(px(chip_h))
-                    .px_2()
-                    .items_center()
-                    .justify_center()
-                    .rounded(|| corner(Corner::Small))
-                    .bg(|| ink(Ink::DangerWash))
-                    .text_color(|| theme().destructive)
-                    .hover(|s| s.bg(|| theme().destructive.opacity(0.2)))
-                    .transition_all()
-                    .duration(INSTANT)
-                    .ease_out()
-                    .test_id("rex-quick-ctrl-c")
-                    .accessibility_label(|| Some("Send Ctrl+C".into()))
-                    .disabled(sending)
-                    .on_press(move || ctrl_c_send("\u{0003}", false))
-                    .child(mono("^C", Type::Micro));
-                Some(view().flex_row().items_center().gap_1().flex_shrink_0().child(esc_btn).child(ctrl_c_btn))
-            }
-            QuickReplyMode::Idle => {
-                let ret_send = chips_send.clone();
-                let ret_btn = nsh_base::button()
-                    .h(px(chip_h))
-                    .px_2()
-                    .items_center()
-                    .justify_center()
-                    .rounded(|| corner(Corner::Small))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().muted)
-                    .text_color(|| theme().muted_foreground)
-                    .hover(|s| s.text_color(|| theme().foreground))
-                    .transition_all()
-                    .duration(INSTANT)
-                    .ease_out()
-                    .test_id("rex-quick-return")
-                    .accessibility_label(|| Some("Send Return".into()))
-                    .disabled(sending)
-                    .on_press(move || ret_send("\r", false))
-                    .child(mono("\u{21b5}", Type::Micro));
-                Some(view().flex_row().items_center().flex_shrink_0().child(ret_btn))
-            }
-        }
-    });
-
-    let send_btn = commit_icon_button(
-        move || if sending() { Icon::Arc } else { Icon::Send },
-        move || if sending() { "Sending" } else { "Send" },
-    )
-    .test_id("rex-quick-send")
-    .disabled(move || sending() || draft.with(|d| d.trim().is_empty()))
-    .on_press(submit_custom);
-
-    let input_min_h = if is_desktop() { 44.0 } else { 48.0 };
-    let input_card = view()
-        .w_full()
-        .min_h(px(input_min_h))
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .pl_3p5()
-        .pr_2()
-        .py_1p5()
-        .rounded(|| corner(Corner::Largest))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .child(mono("\u{203a}", Type::Step).font_weight(STRONG).text_color(|| theme().muted_foreground))
-        .child(
-            input()
-                .flex_1()
-                .min_w(px(0.0))
-                .test_id("rex-quick-input")
-                .value(move || draft.get())
-                .placeholder(move || mode().placeholder().to_owned())
-                .on_change(move |text: &str| draft.set(text.to_owned()))
-                .on_submit(move |_: &str| submit_for_input())
-                .text_size(px(13.5))
-                .text_color(|| theme().foreground),
-        )
-        .child(inline_chips)
-        .child(send_btn);
-
-    let pad_x = if is_desktop() { 18.0 } else { 12.0 };
-    let pad_b = if is_desktop() { 16.0 } else { 12.0 };
-    view()
-        .flex_shrink_0()
-        .px(px(pad_x))
-        .pt_1()
-        .pb(px(pad_b))
-        .gap_2()
-        .bg(|| theme().background)
-        .child(attention_dock)
-        .child(input_card)
-}
-
-fn quiet(says: &'static str) -> AnyElement {
-    view()
-        .flex_1()
-        .py_8()
-        .px_6()
-        .items_center()
-        .justify_center()
-        .child(label(says, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
-        .into_element()
 }
 
 fn empty_message(says: impl Into<SharedString>) -> AnyElement {

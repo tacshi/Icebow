@@ -459,6 +459,91 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     }
     assert!(saw_spawn_output, "expected started Rex pane to run initial command in cwd with ALTON_* env vars");
 
+    // Verify interactive `rex.data.terminal.v1` live streaming (`session.attach` + `data.connect` +
+    // HELLO/WELCOME + `GHOSTSNP` snapshot + live PTY output from `write_raw` + `resize`).
+    client
+        .call("session.attach", json!({ "session_id": started_sid }), REX_RPC_TIMEOUT)
+        .await
+        .expect("session.attach before data.connect");
+    let ticket_resp = client
+        .call(
+            "data.connect",
+            json!({
+                "session_id": started_sid,
+                "block_id": started_bid,
+                "data_ref_id": "terminal",
+                "subprotocol": REX_TERMINAL_SUBPROTOCOL,
+            }),
+            REX_RPC_TIMEOUT,
+        )
+        .await
+        .expect("data.connect for terminal stream");
+    let ticket = decode_ticket(ticket_resp["ticket"].as_str().expect("ticket string")).expect("decode ticket");
+    let data_tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("connect to /api/data");
+    let mut data_stream =
+        stream::connect_plain(data_tcp, "127.0.0.1", port, ticket).await.expect("open rex.data.terminal.v1 stream");
+    assert_ne!(data_stream.channel_nonce(), 0);
+
+    // First chunk(s) must start with the `GHOSTSNP` binary snapshot header.
+    let first_chunk = tokio::time::timeout(Duration::from_secs(5), data_stream.next_chunk())
+        .await
+        .expect("timed out waiting for initial GHOSTSNP chunk")
+        .expect("read initial chunk")
+        .expect("stream stayed open");
+    assert!(
+        first_chunk.starts_with(b"GHOSTSNP"),
+        "expected rex.data.terminal.v1 stream to start with GHOSTSNP, got {:?}",
+        &first_chunk[..first_chunk.len().min(16)]
+    );
+
+    // Resize + send interactive raw input and verify live PTY output streams right back.
+    bridge.resize(&host_status.id, &started_sid, &started_bid, 110, 32).expect("bridge.resize");
+    bridge
+        .write_raw(&host_status.id, &started_sid, &started_bid, b"echo INTERACTIVE_STREAM_OK\r")
+        .expect("bridge.write_raw");
+
+    let mut collected = first_chunk;
+    let mut saw_live_echo = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, data_stream.next_chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                collected.extend_from_slice(&chunk);
+                if collected.windows(b"INTERACTIVE_STREAM_OK".len()).any(|w| w == b"INTERACTIVE_STREAM_OK") {
+                    saw_live_echo = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(saw_live_echo, "expected live PTY echo over rex.data.terminal.v1 stream");
+
+    // Verify `add_pane` creates a second terminal block in the same session and `close_pane` removes it.
+    let added = bridge
+        .add_pane(&host_status.id, &started_sid, Some(&started_bid), work_dir.to_str())
+        .await
+        .expect("RexBridge::add_pane against real Rex server");
+    let added_bid = added["block_id"].as_str().expect("added block_id").to_owned();
+    assert_ne!(added_bid, started_bid);
+
+    let after_add = fetch_rex_sessions(&client).await.expect("list sessions after add_pane");
+    let sess_after_add = after_add.iter().find(|s| s.session_id == started_sid).expect("session after add");
+    assert!(
+        sess_after_add.blocks.iter().any(|b| b.block_id == added_bid),
+        "expected added pane in session blocks: {:?}",
+        sess_after_add.blocks
+    );
+
+    bridge.close_pane(&host_status.id, &started_sid, &added_bid).await.expect("RexBridge::close_pane");
+    let after_close = fetch_rex_sessions(&client).await.expect("list sessions after close_pane");
+    let sess_after_close = after_close.iter().find(|s| s.session_id == started_sid).expect("session after close");
+    assert!(
+        !sess_after_close.blocks.iter().any(|b| b.block_id == added_bid),
+        "expected closed pane to be removed from session blocks"
+    );
+
     client.close();
     io_task.abort();
     let _ = child.kill().await;

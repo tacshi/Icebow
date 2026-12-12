@@ -3,11 +3,11 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
-    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
-    Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
-    HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
-    ShownFile, SidecarAccess, SidecarContextMode,
+    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Bytes, Call, Canvas, CanvasFocus,
+    CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail,
+    GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions,
+    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
+    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -370,6 +370,9 @@ pub(crate) struct RexCache {
     pub start_error: Option<String>,
     pub last_started: Option<alton_proto::RexStartOutcome>,
     pub start_seq: u64,
+    pub adding_pane: bool,
+    pub last_added: Option<alton_proto::RexStartOutcome>,
+    pub added_seq: u64,
 }
 
 impl RexCache {
@@ -379,6 +382,7 @@ impl RexCache {
         self.pane_live = false;
         self.sending = false;
         self.starting = false;
+        self.adding_pane = false;
     }
 }
 
@@ -622,6 +626,9 @@ pub(crate) struct Host {
     rex_peers: Signal<Vec<alton_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex: Signal<RexCache>,
+    rex_feed: Stored<rex_feed::RexTerminalFeed>,
+    rex_stream_ready: Signal<bool>,
+    rex_stream_unsupported: Signal<bool>,
     /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
     kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
@@ -749,6 +756,9 @@ impl Host {
                 rex_peers: signal(Vec::new()),
                 rex_peers_loading: signal(false),
                 rex: signal(RexCache::default()),
+                rex_feed: stored(rex_feed::RexTerminalFeed::default()),
+                rex_stream_ready: signal(false),
+                rex_stream_unsupported: signal(false),
                 kept: signal(None),
                 found: signal(None),
                 patched: signal(None),
@@ -1529,6 +1539,11 @@ impl Host {
     pub(crate) fn rex_watch(&self, target: Option<(String, String, String, Option<usize>)>) {
         let Some((host, session, block, lines)) = target else {
             let was_live = self.rex.with_untracked(|r| r.pane_live);
+            self.rex_feed.with(|feed| {
+                feed.set_target(None);
+            });
+            self.rex_stream_ready.set(false);
+            self.rex_stream_unsupported.set(false);
             if !was_live {
                 return;
             }
@@ -1539,6 +1554,27 @@ impl Host {
             return;
         };
         let key = (host.clone(), session.clone(), block.clone());
+        let already_live = self.rex.with_untracked(|r| r.pane_live && r.pane_target.as_ref() == Some(&key));
+        if already_live {
+            return;
+        }
+        self.start_rex_watch(host, session, block, lines);
+    }
+
+    /// Forces a fresh `rex.watch` stream + metadata read for the active Rex pane (e.g. Refresh button).
+    pub(crate) fn rex_refresh_stream(&self, host: String, session: String, block: String, lines: Option<usize>) {
+        self.rex_stream_ready.set(false);
+        self.rex_stream_unsupported.set(false);
+        self.start_rex_watch(host, session, block, lines);
+    }
+
+    fn start_rex_watch(&self, host: String, session: String, block: String, lines: Option<usize>) {
+        let key = (host.clone(), session.clone(), block.clone());
+        let switched_feed = self.rex_feed.with(|feed| feed.set_target(Some(key.clone())));
+        if switched_feed {
+            self.rex_stream_ready.set(false);
+            self.rex_stream_unsupported.set(false);
+        }
         self.rex.update(|r| {
             let switched = r.pane_target.as_ref() != Some(&key);
             if switched {
@@ -1555,6 +1591,82 @@ impl Host {
                 r.pane_loading = false;
                 r.pane_error = Some("The host did not hear that.".to_owned());
             });
+        }
+    }
+
+    pub(crate) fn rex_mount_terminal(&self, key: (String, String, String), view: ComponentRef<nsh_base::Terminal>) {
+        self.rex_feed.with(|feed| feed.mount(key, view));
+    }
+
+    pub(crate) fn rex_unmount_terminal(&self, key: &(String, String, String)) {
+        self.rex_feed.with(|feed| feed.unmount(key));
+    }
+
+    pub(crate) fn rex_terminal_sized(&self, key: &(String, String, String), cols: u16, rows: u16) {
+        let ready = self.rex_stream_ready;
+        let unsupported = self.rex_stream_unsupported;
+        let resized = self.rex_feed.with(|feed| feed.sized(key, cols, rows, ready, unsupported));
+        if resized {
+            self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
+        }
+    }
+
+    pub(crate) fn rex_stream_ready(&self) -> bool {
+        self.rex_stream_ready.get()
+    }
+
+    pub(crate) fn rex_stream_unsupported(&self) -> bool {
+        self.rex_stream_unsupported.get()
+    }
+
+    pub(crate) fn rex_terminal_text(&self) -> Option<String> {
+        self.rex_feed.with(|feed| feed.terminal_text())
+    }
+
+    pub(crate) fn rex_write(&self, host: String, session: String, block: String, data: Vec<u8>) {
+        if data.is_empty() {
+            return;
+        }
+        let _ = self.ask(Call::RexWrite { host, session, block, data: Bytes(data) });
+    }
+
+    pub(crate) fn rex_resize(&self, host: String, session: String, block: String, cols: u16, rows: u16) {
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        let _ = self.ask(Call::RexResize { host, session, block, cols, rows });
+    }
+
+    pub(crate) fn rex_add_pane(
+        &self,
+        host: String,
+        session: String,
+        anchor_block: Option<String>,
+        cwd: Option<String>,
+    ) {
+        self.rex.update(|r| r.adding_pane = true);
+        if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd }) {
+            self.rex.update(|r| r.adding_pane = false);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_close_pane(&self, host: String, session: String, block: String) {
+        // Optimistically remove the block from cached list so the tab closes immediately.
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                s.blocks.retain(|b| b.block_id != block);
+                if s.blocks.is_empty() {
+                    h.sessions.retain(|s| s.session_id != session);
+                }
+            }
+        });
+        if !self.ask(Call::RexClosePane { host, session, block }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
         }
     }
 
@@ -1583,30 +1695,6 @@ impl Host {
                 r.starting = false;
                 r.start_error = Some("The host did not hear that.".to_owned());
             });
-        }
-    }
-
-    pub(crate) fn rex_send_reply(&self, host: String, session: String, block: String, message: String, submit: bool) {
-        if message.is_empty() {
-            return;
-        }
-        self.rex.update(|r| {
-            r.sending = true;
-            r.pane_error = None;
-        });
-        let sent = self.ask(Call::RexSend {
-            host,
-            session,
-            block: Some(block),
-            message,
-            submit,
-            notify_on_done: false,
-            include_reply_hint: false,
-            from_session: None,
-        });
-        if !sent {
-            self.rex.update(|r| r.sending = false);
-            self.say("The host did not hear that.");
         }
     }
 
@@ -1864,6 +1952,7 @@ pub(crate) struct IncomingPreviewCommand {
 
 mod hear;
 mod pictures;
+mod rex_feed;
 mod send;
 use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
 #[cfg(test)]

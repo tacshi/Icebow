@@ -168,6 +168,14 @@ pub trait TerminalEmulator {
     fn modes(&self) -> TerminalModes {
         TerminalModes::default()
     }
+    /// Restores emulator state from a serialized terminal snapshot (for example
+    /// Ghostty's `GHOSTSNP` binary stream), returning `Ok(Some(consumed))` once
+    /// the snapshot is complete so any bytes at `consumed..` can be fed as live
+    /// output, `Ok(None)` when more bytes are needed before the snapshot ends,
+    /// or `Err(())` when snapshots are unsupported or the payload is invalid.
+    fn restore_snapshot(&mut self, _bytes: &[u8]) -> Result<Option<usize>, ()> {
+        Err(())
+    }
 }
 
 type MakeFn = dyn Fn(TerminalSize, usize) -> Box<dyn TerminalEmulator>;

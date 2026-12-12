@@ -12,14 +12,14 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(75);
 
 /// Sticky one-shot modifiers armed from the mobile terminal key bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Modifiers {
+pub(crate) struct Modifiers {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
 }
 
 impl Modifiers {
-    pub(super) fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         !self.ctrl && !self.shift && !self.alt
     }
 
@@ -111,7 +111,7 @@ fn ctrl_byte(ch: char) -> Option<u8> {
 }
 
 /// Applies armed [`Modifiers`] to bytes arriving from the software (or hardware) keyboard.
-pub(super) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
+pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
     if mods.is_empty() || data.is_empty() {
         return data.to_owned();
     }
@@ -190,18 +190,24 @@ fn schedule_repeat(
     });
 }
 
-fn send_tool_key(shells: Shells, modifiers: Signal<Modifiers>, key: ToolKey) {
+#[derive(Clone)]
+struct KeySink {
+    send: Rc<dyn Fn(&str)>,
+    app_cursor: Rc<dyn Fn() -> bool>,
+    refocus: Rc<dyn Fn()>,
+}
+
+fn send_tool_key(sink: &KeySink, modifiers: Signal<Modifiers>, key: ToolKey) {
     let mods = modifiers.get_untracked();
     if !mods.is_empty() {
         modifiers.set(Modifiers::default());
     }
-    let app_cursor = shells.focused_application_cursor();
-    let encoded = encode_key(key, mods, app_cursor);
-    shells.send_to_focused(&encoded);
+    let encoded = encode_key(key, mods, (sink.app_cursor)());
+    (sink.send)(&encoded);
 }
 
 fn arrow_key(
-    shells: Shells,
+    sink: KeySink,
     modifiers: Signal<Modifiers>,
     key: ToolKey,
     glyph: Icon,
@@ -210,7 +216,7 @@ fn arrow_key(
     let alive = Rc::new(Cell::new(true));
     let hold = Rc::new(Cell::new(0_u64));
     let repeated = Rc::new(Cell::new(false));
-    let fire: Rc<dyn Fn()> = Rc::new(move || send_tool_key(shells, modifiers, key));
+    let fire: Rc<dyn Fn()> = Rc::new(move || send_tool_key(&sink, modifiers, key));
 
     let end_alive = alive.clone();
     let end_hold = hold.clone();
@@ -251,21 +257,38 @@ fn arrow_key(
 }
 
 fn action_key(
-    shells: Shells,
+    sink: KeySink,
     modifiers: Signal<Modifiers>,
     caption: &'static str,
     name: &'static str,
     key: ToolKey,
     monospace: bool,
 ) -> impl IntoElement {
-    key_button(caption, name, monospace).on_press(move || send_tool_key(shells, modifiers, key))
+    key_button(caption, name, monospace).on_press(move || send_tool_key(&sink, modifiers, key))
 }
 
 /// Mobile terminal accessory bar sitting above the software keyboard with keys mobile keyboards
 /// omit: Esc, Tab, sticky Ctrl/Shift/Alt modifiers, four-way arrows (with hold-to-repeat),
 /// navigation keys, common shell symbols, and a keyboard hide/show toggle.
 pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElement {
+    bar_for(
+        move |bytes| shells.send_to_focused(bytes),
+        move || shells.focused_application_cursor(),
+        move || shells.refocus(),
+        modifiers,
+    )
+}
+
+/// Generic mobile terminal accessory bar reusable by any interactive terminal surface.
+pub(crate) fn bar_for(
+    send: impl Fn(&str) + 'static,
+    app_cursor: impl Fn() -> bool + 'static,
+    refocus: impl Fn() + 'static,
+    modifiers: Signal<Modifiers>,
+) -> impl IntoElement {
+    let sink = KeySink { send: Rc::new(send), app_cursor: Rc::new(app_cursor), refocus: Rc::new(refocus) };
     let keyboard_up = move || keyboard_height().0 > 0.0;
+    let refocus_kb = sink.refocus.clone();
     let toggle_keyboard = key_icon_button(
         move || if keyboard_up() { Icon::ChevronDown } else { Icon::Keyboard },
         move || if keyboard_up() { "Hide keyboard".into() } else { "Show keyboard".into() },
@@ -274,7 +297,7 @@ pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElem
         if untracked(keyboard_up) {
             dismiss_keyboard();
         } else {
-            shells.refocus();
+            refocus_kb();
         }
     });
 
@@ -290,27 +313,27 @@ pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElem
         .items_center()
         .gap_1()
         // Core keys sized to stay visible without scrolling on narrow phones.
-        .child(action_key(shells, modifiers, "Esc", "Escape", ToolKey::Escape, false))
-        .child(action_key(shells, modifiers, "Tab", "Tab", ToolKey::Tab, false))
+        .child(action_key(sink.clone(), modifiers, "Esc", "Escape", ToolKey::Escape, false))
+        .child(action_key(sink.clone(), modifiers, "Tab", "Tab", ToolKey::Tab, false))
         .child(ctrl)
         .child(shift)
-        .child(arrow_key(shells, modifiers, ToolKey::Left, Icon::ArrowLeft, "Left arrow"))
-        .child(arrow_key(shells, modifiers, ToolKey::Up, Icon::ArrowUp, "Up arrow"))
-        .child(arrow_key(shells, modifiers, ToolKey::Down, Icon::ArrowDown, "Down arrow"))
-        .child(arrow_key(shells, modifiers, ToolKey::Right, Icon::ArrowRight, "Right arrow"))
+        .child(arrow_key(sink.clone(), modifiers, ToolKey::Left, Icon::ArrowLeft, "Left arrow"))
+        .child(arrow_key(sink.clone(), modifiers, ToolKey::Up, Icon::ArrowUp, "Up arrow"))
+        .child(arrow_key(sink.clone(), modifiers, ToolKey::Down, Icon::ArrowDown, "Down arrow"))
+        .child(arrow_key(sink.clone(), modifiers, ToolKey::Right, Icon::ArrowRight, "Right arrow"))
         // Secondary modifiers and navigation keys reachable with a short horizontal swipe.
         .child(key_bar_divider())
         .child(alt)
-        .child(action_key(shells, modifiers, "Home", "Home", ToolKey::Home, false))
-        .child(action_key(shells, modifiers, "End", "End", ToolKey::End, false))
-        .child(action_key(shells, modifiers, "PgUp", "Page Up", ToolKey::PageUp, false))
-        .child(action_key(shells, modifiers, "PgDn", "Page Down", ToolKey::PageDown, false))
+        .child(action_key(sink.clone(), modifiers, "Home", "Home", ToolKey::Home, false))
+        .child(action_key(sink.clone(), modifiers, "End", "End", ToolKey::End, false))
+        .child(action_key(sink.clone(), modifiers, "PgUp", "Page Up", ToolKey::PageUp, false))
+        .child(action_key(sink.clone(), modifiers, "PgDn", "Page Down", ToolKey::PageDown, false))
         // High-frequency shell punctuation buried behind symbol pages on mobile keyboards.
         .child(key_bar_divider())
-        .child(action_key(shells, modifiers, "/", "Slash", ToolKey::Char('/'), true))
-        .child(action_key(shells, modifiers, "-", "Hyphen", ToolKey::Char('-'), true))
-        .child(action_key(shells, modifiers, "|", "Pipe", ToolKey::Char('|'), true))
-        .child(action_key(shells, modifiers, "~", "Tilde", ToolKey::Char('~'), true));
+        .child(action_key(sink.clone(), modifiers, "/", "Slash", ToolKey::Char('/'), true))
+        .child(action_key(sink.clone(), modifiers, "-", "Hyphen", ToolKey::Char('-'), true))
+        .child(action_key(sink.clone(), modifiers, "|", "Pipe", ToolKey::Char('|'), true))
+        .child(action_key(sink, modifiers, "~", "Tilde", ToolKey::Char('~'), true));
 
     key_bar_frame(keys, toggle_keyboard)
 }
