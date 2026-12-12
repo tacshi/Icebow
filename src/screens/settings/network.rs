@@ -7,7 +7,7 @@ use alton_proto::{
     DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings,
     RexHostState, RexHostStatus, TailscaleLoginRequest, TailscalePeer, TailscaleStatus,
 };
-use nsh_base::{input, theme};
+use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -15,8 +15,9 @@ use crate::{
     host::Host,
     screens::settings::own_relay::own_relay_panel,
     ui::{
-        Corner, STRONG, SegmentedStyle, Size, Type, Variant, Way, button, corner, group_of, is_safe_http_url, label,
-        note, row_button, rule, segmented, setting, setting_with_status, spaced, toggle, ways,
+        Corner, Icon, Ink, STRONG, SegmentedStyle, Size, Type, Variant, Way, animate_popover, button, corner, group_of,
+        icon, ink, is_safe_http_url, label, mono, note, pressable, row_button, rule, segmented, setting,
+        setting_with_status, small_icon_button, spaced, system_menu, toggle, ways,
     },
 };
 
@@ -1124,12 +1125,91 @@ pub(super) fn rex_peer_suggestions(
     out
 }
 
+fn rex_server_menu(title: String, on_remove: impl Fn() + Copy + 'static) -> AnyElement {
+    let menu_a11y = format!("More actions for Rex server {title}");
+    if !is_desktop() {
+        let trigger = view()
+            .size(px(32.0))
+            .items_center()
+            .justify_center()
+            .rounded(|| corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().background)
+            .text_color(|| theme().muted_foreground)
+            .child(icon(Icon::More, 15.0));
+        return system_menu(
+            move || SharedString::from(menu_a11y.clone()),
+            || vec![MenuButtonItem::new("remove", "Remove server").destructive(true)],
+            move |picked| {
+                if picked == "remove" {
+                    on_remove();
+                }
+            },
+            trigger,
+        )
+        .into_element();
+    }
+
+    let open = signal(false);
+    let menu_a11y = stored(SharedString::from(menu_a11y));
+    let trigger =
+        small_icon_button(Icon::More, move || menu_a11y.get()).test_id("rex-host-menu").selected(move || open.get());
+    let menu_body = view()
+        .w(px(164.0))
+        .p_1()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_lg()
+        .child(
+            pressable()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .rounded(|| corner(Corner::Small))
+                .text_color(|| theme().destructive)
+                .hover(|s| s.bg(|| theme().muted))
+                .test_id("rex-host-remove")
+                .on_press(move || {
+                    open.set(false);
+                    on_remove();
+                })
+                .child(icon(Icon::Close, 14.0))
+                .child(label("Remove server", Type::Step).font_weight(STRONG)),
+        );
+
+    animate_popover(
+        popover()
+            .open(move || Some(open.get()))
+            .on_open_change(move |ev: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(next, _) = ev {
+                    open.set(*next);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::End)
+            .offset(px(6.0))
+            .trigger(trigger)
+            .child(menu_body),
+        Placement::Bottom,
+        Align::End,
+    )
+    .into_element()
+}
+
 fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let show_add = signal(false);
+    let show_advanced = signal(false);
     let draft_host = signal(String::new());
     let draft_label = signal(String::new());
     let draft_port = signal(String::new());
     let form_error = signal(Option::<String>::None);
+    let copied_cli = signal(false);
 
     let tsnet_running = move || {
         own.settings()
@@ -1142,6 +1222,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         draft_host.set(String::new());
         draft_label.set(String::new());
         draft_port.set(String::new());
+        show_advanced.set(false);
         form_error.set(None);
     };
 
@@ -1196,33 +1277,34 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
 
     let header_row = dynamic(move || {
         let stacked = crate::ui::compact();
-        let add_btn =
-            row_button(move || SharedString::from(if show_add.get() { "Close" } else { "Add server" }), false)
-                .accessibility_label(|| Some("Add a Rex server over built-in Tailscale".into()))
-                .on_press(move || {
-                    if show_add.get_untracked() {
-                        show_add.set(false);
-                        reset_form();
-                    } else {
-                        form_error.set(None);
-                        show_add.set(true);
-                        if untracked(tsnet_running) {
-                            own.refresh_rex_tailnet_peers();
-                        }
+        let add_btn = row_button(move || SharedString::from(if show_add.get() { "Close" } else { "+ Add" }), false)
+            .test_id("rex-add-server")
+            .accessibility_label(|| Some("Add a Rex server over built-in Tailscale".into()))
+            .on_press(move || {
+                if show_add.get_untracked() {
+                    show_add.set(false);
+                    reset_form();
+                } else {
+                    form_error.set(None);
+                    show_add.set(true);
+                    if untracked(tsnet_running) {
+                        own.refresh_rex_tailnet_peers();
                     }
-                });
+                }
+            });
         let open_rex_btn = when(
             move || !rex_hosts().is_empty(),
             move || {
                 row_button("Open Rex", false)
+                    .test_id("rex-settings-open")
                     .accessibility_label(|| Some("Open Rex pane inspector".into()))
                     .on_press(move || desk.request_rex())
             },
         );
         let controls = view().flex_row().flex_wrap().items_center().gap_2().child(open_rex_btn).child(add_btn);
         setting_with_status(
-            "Rex two-way messaging",
-            "Connect to Rex servers on your tailnet so Alton sessions and Rex panes can message each other.",
+            "Rex servers",
+            "Connect over built-in Tailscale for two-way Alton \u{2194} Rex messaging.",
             move || header_status().0,
             move || SharedString::from(header_status().1),
             controls,
@@ -1233,7 +1315,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let add_editor = when(
         move || show_add.get(),
         move || {
-            let make_input = |val: Signal<String>, placeholder: String, field_label: &'static str| {
+            let make_input = move |val: Signal<String>, placeholder: String, field_label: &'static str| {
                 let height = if crate::ui::fingers() { 44.0 } else { 36.0 };
                 let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
                 input()
@@ -1260,9 +1342,6 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             };
             let host_input =
                 make_input(draft_host, "rex.your-tailnet.ts.net or rex".to_owned(), "Rex Tailscale hostname");
-            let label_input =
-                make_input(draft_label, "Display label (optional, e.g. Linux Box)".to_owned(), "Rex display label");
-            let port_input = make_input(draft_port, format!("{DEFAULT_REX_PORT} (default)"), "Rex HTTPS port");
             let err_line = dynamic(move || {
                 form_error.get().map(|msg| {
                     label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().destructive)
@@ -1294,19 +1373,44 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         let target_host =
                             peer.dns_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| peer.hostname.clone());
                         let peer_label = peer.hostname.clone();
-                        let chip_text =
-                            if peer.online { peer.hostname.clone() } else { format!("{} (offline)", peer.hostname) };
+                        let online = peer.online;
+                        let chip_text = SharedString::from(if online {
+                            peer.hostname.clone()
+                        } else {
+                            format!("{} (offline)", peer.hostname)
+                        });
                         let a11y = format!("Connect Rex server {peer_label}");
-                        chips = chips.child(
-                            row_button(chip_text, false)
-                                .accessibility_label(move || Some(a11y.clone().into()))
-                                .on_press(move || {
-                                    form_error.set(None);
-                                    show_add.set(false);
-                                    reset_form();
-                                    own.rex_add_host(Some(peer_label.clone()), target_host.clone(), None);
-                                }),
-                        );
+                        chips =
+                            chips.child(
+                                pressable()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .h(px(if crate::ui::fingers() { 38.0 } else { 30.0 }))
+                                    .px_2p5()
+                                    .rounded(|| corner(Corner::Medium))
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .bg(|| theme().background)
+                                    .hover(|s| s.bg(|| theme().muted))
+                                    .accessibility_label(move || Some(a11y.clone().into()))
+                                    .on_press(move || {
+                                        form_error.set(None);
+                                        show_add.set(false);
+                                        reset_form();
+                                        own.rex_add_host(Some(peer_label.clone()), target_host.clone(), None);
+                                    })
+                                    .child(view().size(px(6.0)).rounded_full().bg(move || {
+                                        if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
+                                    }))
+                                    .child(
+                                        label(move || chip_text.clone(), Type::Micro)
+                                            .font_weight(if online { STRONG } else { FontWeight::NORMAL })
+                                            .text_color(move || {
+                                                if online { theme().foreground } else { theme().muted_foreground }
+                                            }),
+                                    ),
+                            );
                     }
                     chips
                 });
@@ -1338,6 +1442,64 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .child(peers_view)
             });
 
+            let connect_btn = button(Variant::Primary, Size::Sm, "Connect")
+                .test_id("rex-connect-submit")
+                .accessibility_label(|| Some("Add and connect Rex server".into()))
+                .on_press(submit_add);
+
+            let host_row = if crate::ui::compact() {
+                view().gap_2().child(host_input).child(view().flex_row().justify_end().child(connect_btn))
+            } else {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(view().flex_1().min_w(px(0.0)).child(host_input))
+                    .child(connect_btn)
+            };
+
+            let advanced_toggle = pressable()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .py_1()
+                .text_color(|| theme().muted_foreground)
+                .hover(|s| s.text_color(|| theme().foreground))
+                .test_id("rex-advanced-toggle")
+                .accessibility_label(|| Some("Toggle optional label and port fields".into()))
+                .on_press(move || show_advanced.set(!show_advanced.get_untracked()))
+                .child(dynamic(move || {
+                    icon(if show_advanced.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)
+                }))
+                .child(label("Custom label & port (default 443)", Type::Micro).font_weight(FontWeight::MEDIUM));
+
+            let advanced_fields = when(
+                move || show_advanced.get(),
+                move || {
+                    let label_input = make_input(
+                        draft_label,
+                        "Display label (optional, e.g. Linux Box)".to_owned(),
+                        "Rex display label",
+                    );
+                    let port_input = make_input(draft_port, format!("{DEFAULT_REX_PORT} (default)"), "Rex HTTPS port");
+                    view()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label("Label (optional)", Type::Micro).font_weight(STRONG))
+                                .child(label_input),
+                        )
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label("Port (optional)", Type::Micro).font_weight(STRONG))
+                                .child(port_input),
+                        )
+                },
+            );
+
             view().child(rule()).child(
                 view()
                     .py_3()
@@ -1346,38 +1508,12 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .child(
                         view()
                             .gap_1()
-                            .child(label("Rex Tailscale hostname", Type::Micro).font_weight(STRONG))
-                            .child(host_input),
+                            .child(label("Or enter Tailscale hostname", Type::Micro).font_weight(STRONG))
+                            .child(host_row),
                     )
-                    .child(
-                        view()
-                            .gap_1()
-                            .child(label("Label (optional)", Type::Micro).font_weight(STRONG))
-                            .child(label_input),
-                    )
-                    .child(
-                        view()
-                            .gap_1()
-                            .child(label("Port (optional)", Type::Micro).font_weight(STRONG))
-                            .child(port_input),
-                    )
-                    .child(err_line)
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(row_button("Cancel", false).on_press(move || {
-                                show_add.set(false);
-                                reset_form();
-                            }))
-                            .child(
-                                button(Variant::Primary, Size::Sm, "Connect")
-                                    .accessibility_label(|| Some("Add and connect Rex server".into()))
-                                    .on_press(submit_add),
-                            ),
-                    ),
+                    .child(advanced_toggle)
+                    .child(advanced_fields)
+                    .child(err_line),
             )
         },
     );
@@ -1392,8 +1528,8 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         let mut col = view();
         for host_item in hosts {
             let id_toggle = stored(host_item.id.clone());
-            let id_notify = host_item.id.clone();
-            let id_remove = host_item.id.clone();
+            let id_notify = stored(host_item.id.clone());
+            let id_remove = stored(host_item.id.clone());
             let enabled = host_item.enabled;
             let notify_blocked = host_item.notify_blocked;
             let (ok, status_text) = rex_host_status_line(&host_item, ts_on);
@@ -1404,62 +1540,125 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             };
             let title = host_item.label.clone();
             let toggle_label = format!("Enable Rex host {title}");
-            let notify_btn_text = if notify_blocked { "Push alerts on" } else { "Push alerts off" };
-            let notify_a11y = format!(
-                "{} phone push notifications for blocked panes on {title}",
-                if notify_blocked { "Mute" } else { "Enable" }
-            );
-            let remove_label = format!("Remove Rex host {title}");
+            let notify_toggle_label = format!("Blocked-pane phone alerts for {title}");
             let controls = view()
                 .flex_row()
-                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(
-                    row_button(notify_btn_text, false)
-                        .accessibility_label(move || Some(notify_a11y.clone().into()))
-                        .on_press(move || own.rex_set_notify_blocked(&id_notify, !notify_blocked)),
-                )
                 .child(toggle(
                     toggle_label,
                     move || enabled,
                     move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
                 ))
+                .child(rex_server_menu(title.clone(), move || {
+                    id_remove.with(|id| own.rex_remove_host(id));
+                }));
+            let alerts_row = view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .mb_2p5()
+                .rounded(|| corner(Corner::Medium))
+                .bg(|| theme().muted.opacity(0.45))
                 .child(
-                    row_button("Remove", true)
-                        .accessibility_label(move || Some(remove_label.clone().into()))
-                        .on_press(move || own.rex_remove_host(&id_remove)),
-                );
-            col = col.child(rule()).child(setting_with_status(
-                title,
-                endpoint,
-                move || ok,
-                move || SharedString::from(status_text.clone()),
-                controls,
-                stacked,
-            ));
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap_0p5()
+                        .child(
+                            label("Blocked-pane phone alerts", Type::Meta)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            label("Notify your phone when a Rex pane pauses for approval.", Type::Micro)
+                                .text_pretty()
+                                .text_color(|| theme().muted_foreground),
+                        ),
+                )
+                .child(toggle(
+                    notify_toggle_label,
+                    move || notify_blocked,
+                    move |on| id_notify.with(|id| own.rex_set_notify_blocked(id, on)),
+                ));
+            col = col
+                .child(rule())
+                .child(setting_with_status(
+                    title,
+                    endpoint,
+                    move || ok,
+                    move || SharedString::from(status_text.clone()),
+                    controls,
+                    stacked,
+                ))
+                .child(alerts_row);
         }
         col
     });
 
-    let usage_note = when(
+    let cli_hint_row = when(
         move || rex_hosts().iter().any(|h| h.enabled && h.state == RexHostState::Connected),
         move || {
-            let note_text = move || {
-                let label = rex_hosts()
+            let cli_cmd = move || {
+                let client_label = rex_hosts()
                     .into_iter()
                     .find(|h| h.enabled && h.state == RexHostState::Connected)
                     .and_then(|h| h.client_label)
                     .unwrap_or_else(|| "alton".to_owned());
-                SharedString::from(format!(
-                    "In Rex, run `rex -C {label} actions` or `rex -C {label} do alton.message_session session=<id> message=\"...\" --json` to message Alton back."
-                ))
+                format!("rex -C {client_label} actions")
             };
-            view().child(rule()).child(view().py_2().child(note(note_text)))
+            let copy_btn =
+                row_button(move || SharedString::from(if copied_cli.get() { "Copied" } else { "Copy" }), false)
+                    .test_id("rex-copy-cli")
+                    .accessibility_label(|| Some("Copy Rex CLI discovery command".into()))
+                    .on_press(move || {
+                        let cmd = untracked(cli_cmd);
+                        drop(set_clipboard_text(cmd));
+                        copied_cli.set(true);
+                        drop(spawn(async move {
+                            timer(Duration::from_millis(1600)).await;
+                            copied_cli.set(false);
+                        }));
+                    });
+            view().child(rule()).child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py_2p5()
+                    .child(
+                        label("Reply from Rex", Type::Meta)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .px_2p5()
+                            .py_1()
+                            .rounded(|| corner(Corner::Small))
+                            .bg(|| theme().muted.opacity(0.6))
+                            .child(
+                                mono(move || SharedString::from(cli_cmd()), Type::Micro)
+                                    .selectable(true)
+                                    .number_of_lines(1)
+                                    .text_color(|| theme().foreground),
+                            ),
+                    )
+                    .child(copy_btn),
+            )
         },
     );
 
-    group_of("Rex", view().child(header_row).child(add_editor).child(host_list).child(usage_note))
+    group_of("Rex", view().child(header_row).child(add_editor).child(host_list).child(cli_hint_row))
 }
 
 pub(super) fn network(desk: Desk, own: Option<Host>) -> impl IntoElement {

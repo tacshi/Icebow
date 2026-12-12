@@ -5,7 +5,9 @@
 //! displays recent terminal output, and offers one-tap quick replies (`Yes`, `No`, `Enter`,
 //! `Ctrl+C`, or custom text) on both desktop and phone.
 
-use alton_proto::{ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot};
+use alton_proto::{
+    ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
+};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -325,7 +327,7 @@ pub(in crate::screens) fn screen(desk: Desk, host: Host, open: Open) -> impl Int
                 if panes() { side_by_side(desk, host, open).into_element() } else { one_at_a_time(desk, host, open) }
             });
             result_frame_with(
-                Icon::Terminal,
+                Icon::Rex,
                 "Rex",
                 SharedString::default(),
                 None::<View>,
@@ -544,7 +546,8 @@ fn pane_row_view(host: Host, open: Open, row: RexPaneRow, multi_host: bool, chev
     let pick_target = target.clone();
     let is_selected = computed(move || open.is_picked(&target));
     let title = SharedString::from(pane_title(&row));
-    let subtitle = SharedString::from(pane_subtitle(&row, multi_host));
+    let display_row = RexPaneRow { pwd: row.pwd.as_deref().map(|p| host.written(p).to_string()), ..row.clone() };
+    let subtitle = SharedString::from(pane_subtitle(&display_row, multi_host));
     let (badge_icon, badge_tone, badge_text) = status_badge(&row.program_state, &row.program_kind);
     let blocked = row.is_blocked();
     let spoken = SharedString::from(format!("{title}, {badge_text}"));
@@ -819,79 +822,104 @@ fn new_pane_form(
 fn detail_pane(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let picked = computed(move || open.picked());
     let cache = computed(move || host.rex_cache().get());
+    let draft = signal(String::new());
+    let last_target_key: Stored<Option<(String, String, String)>> = stored(None);
+
+    effect(move || {
+        let next_key = picked.with(|t| t.as_ref().map(RexTarget::key));
+        untracked(|| {
+            if last_target_key.replace(next_key.clone()) != next_key {
+                draft.set(String::new());
+            }
+        });
+    });
+
+    let snapshot_for = move |target: &RexTarget| {
+        cache.with(|c| {
+            c.pane.clone().filter(|p| {
+                (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                    && p.session_id == target.session_id
+                    && p.block_id == target.block_id
+            })
+        })
+    };
 
     dynamic(move || {
         let Some(target) = picked.get() else {
             return quiet("Pick a Rex pane to inspect its output and reply.");
         };
 
-        let snapshot = cache.with(|c| {
-            c.pane.clone().filter(|p| {
-                (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
-                    && p.session_id == target.session_id
-                    && p.block_id == target.block_id
-            })
-        });
-        let loading = cache.with(|c| c.pane_loading);
-        let live = cache.with(|c| c.pane_live);
-        let pane_error = cache.with(|c| c.pane_error.clone());
-        let sending = cache.with(|c| c.sending);
+        let target_body = target.clone();
+        let body = dynamic(move || {
+            let snapshot = snapshot_for(&target_body);
+            let loading = cache.with(|c| c.pane_loading);
+            let live = cache.with(|c| c.pane_live);
+            let pane_error = cache.with(|c| c.pane_error.clone());
 
-        let header = detail_header(desk, host, open, target.clone(), snapshot.clone(), loading, live);
-        let attention = snapshot.as_ref().and_then(|snap| {
-            if !is_blocked_state(snap.program_state.as_deref()) {
-                return None;
-            }
-            let prompt_detail = snap.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-            let msg = SharedString::from(prompt_detail.to_owned());
-            Some(view().px_4().pt_2().child(note(move || msg.clone())))
-        });
+            let header = detail_header(desk, host, open, target_body.clone(), snapshot.clone(), loading, live);
+            let attention = snapshot.as_ref().and_then(|snap| {
+                if !is_blocked_state(snap.program_state.as_deref()) {
+                    return None;
+                }
+                let prompt_detail = snap.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+                let msg = SharedString::from(prompt_detail.to_owned());
+                Some(view().px_4().pt_2().child(note(move || msg.clone())))
+            });
 
-        let output_body: AnyElement = if loading && snapshot.is_none() {
-            quiet("Reading Rex terminal\u{2026}")
-        } else if let Some(err) = pane_error.filter(|e| !e.trim().is_empty()) {
-            empty_message(err)
-        } else {
-            let output_text = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
-            if output_text.is_empty() {
-                quiet("No terminal output yet.")
+            let output_body: AnyElement = if loading && snapshot.is_none() {
+                quiet("Reading Rex terminal\u{2026}")
+            } else if let Some(err) = pane_error.filter(|e| !e.trim().is_empty()) {
+                empty_message(err)
             } else {
-                let text_shared = SharedString::from(output_text);
-                scroll()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
-                    .child(
-                        view().w_full().p_3().child(
-                            view()
-                                .w_full()
-                                .p_3()
-                                .rounded(|| corner(Corner::Medium))
-                                .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().muted)
-                                .child(
-                                    mono(move || text_shared.clone(), Type::Micro)
-                                        .selectable(true)
-                                        .text_color(|| theme().foreground),
-                                ),
-                        ),
-                    )
-                    .into_element()
-            }
-        };
+                let output_text =
+                    snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
+                if output_text.is_empty() {
+                    quiet("No terminal output yet.")
+                } else {
+                    let text_shared = SharedString::from(output_text);
+                    scroll()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
+                        .child(
+                            view().w_full().p_3().child(
+                                view()
+                                    .w_full()
+                                    .p_3()
+                                    .rounded(|| corner(Corner::Medium))
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .bg(|| theme().muted)
+                                    .child(
+                                        mono(move || text_shared.clone(), Type::Micro)
+                                            .selectable(true)
+                                            .text_color(|| theme().foreground),
+                                    ),
+                            ),
+                        )
+                        .into_element()
+                }
+            };
 
-        let reply_bar = quick_reply_bar(host, target, sending);
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .child(header)
+                .child(attention)
+                .child(view().flex_1().min_h(px(0.0)).child(output_body))
+                .into_element()
+        });
 
-        view()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .child(header)
-            .child(attention)
-            .child(view().flex_1().min_h(px(0.0)).child(output_body))
-            .child(reply_bar)
-            .into_element()
+        let target_mode = target.clone();
+        let reply_mode = computed(move || {
+            let state = snapshot_for(&target_mode).and_then(|s| s.program_state);
+            QuickReplyMode::from_state(state.as_deref())
+        });
+        let sending = computed(move || cache.with(|c| c.sending));
+        let reply_bar = quick_reply_bar(host, target, draft, reply_mode, sending);
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(body).child(reply_bar).into_element()
     })
 }
 
@@ -933,8 +961,15 @@ fn detail_header(
 ) -> View {
     let heading = SharedString::from(target.display_name());
     let host_meta = SharedString::from(target.host_label.clone());
-    let pwd = snapshot.as_ref().and_then(|s| s.pwd.clone().or_else(|| s.title.clone())).unwrap_or_default();
-    let pwd_shared = SharedString::from(pwd);
+    let pwd_shared =
+        snapshot
+            .as_ref()
+            .and_then(|s| {
+                s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()).map(|p| host.written(&p)).or_else(|| {
+                    s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.to_owned().into())
+                })
+            })
+            .unwrap_or_default();
     let (badge_icon, badge_tone, badge_text) = status_badge(
         &snapshot.as_ref().and_then(|s| s.program_state.clone()),
         &snapshot.as_ref().and_then(|s| s.program_kind.clone()),
@@ -1032,7 +1067,38 @@ fn detail_header(
         )
 }
 
-fn quick_reply_bar(host: Host, target: RexTarget, sending: bool) -> View {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuickReplyMode {
+    Blocked,
+    Working,
+    Idle,
+}
+
+impl QuickReplyMode {
+    fn from_state(state: Option<&str>) -> Self {
+        match state.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("blocked") => Self::Blocked,
+            Some("working") => Self::Working,
+            _ => Self::Idle,
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Blocked => "Reply to this prompt\u{2026}",
+            Self::Working => "Send input to this Rex pane\u{2026}",
+            Self::Idle => "Run a command or send text\u{2026}",
+        }
+    }
+}
+
+fn quick_reply_bar(
+    host: Host,
+    target: RexTarget,
+    draft: Signal<String>,
+    mode: Memo<QuickReplyMode>,
+    sending: Memo<bool>,
+) -> View {
     let send_raw = move |msg: &str, submit: bool| {
         host.rex_send_reply(
             target.host_id.clone(),
@@ -1042,17 +1108,18 @@ fn quick_reply_bar(host: Host, target: RexTarget, sending: bool) -> View {
             submit,
         );
     };
-    quick_reply_controls(sending, send_raw)
+    quick_reply_controls(draft, move || mode.get(), move || sending.get(), send_raw)
 }
 
-fn quick_reply_controls(sending: bool, on_send: impl Fn(&str, bool) + Clone + 'static) -> View {
-    let draft = signal(String::new());
+fn quick_reply_controls(
+    draft: Signal<String>,
+    mode: impl Fn() -> QuickReplyMode + Copy + 'static,
+    sending: impl Fn() -> bool + Copy + 'static,
+    on_send: impl Fn(&str, bool) + Clone + 'static,
+) -> View {
     let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
 
-    let yes_send = on_send.clone();
-    let no_send = on_send.clone();
-    let enter_send = on_send.clone();
-    let ctrl_c_send = on_send.clone();
+    let actions_send = on_send.clone();
     let custom_send = on_send;
 
     let submit_custom = move || {
@@ -1066,35 +1133,46 @@ fn quick_reply_controls(sending: bool, on_send: impl Fn(&str, bool) + Clone + 's
     };
     let submit_for_input = submit_custom.clone();
 
-    let quick_actions = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(
-            button(Variant::Primary, btn_size, "Yes")
-                .test_id("rex-quick-yes")
-                .disabled(move || sending)
-                .on_press(move || yes_send("y", true)),
-        )
-        .child(
-            button(Variant::Default, btn_size, "No")
-                .test_id("rex-quick-no")
-                .disabled(move || sending)
-                .on_press(move || no_send("n", true)),
-        )
-        .child(
-            button(Variant::Soft, btn_size, "Enter")
-                .test_id("rex-quick-enter")
-                .disabled(move || sending)
-                .on_press(move || enter_send("\r", false)),
-        )
-        .child(
+    let quick_actions = dynamic(move || {
+        let current = mode();
+        if current == QuickReplyMode::Idle {
+            return None;
+        }
+        let yes_send = actions_send.clone();
+        let no_send = actions_send.clone();
+        let enter_send = actions_send.clone();
+        let ctrl_c_send = actions_send.clone();
+
+        let mut row = view().flex_row().flex_wrap().items_center().gap_2();
+        if current == QuickReplyMode::Blocked {
+            row = row
+                .child(
+                    button(Variant::Primary, btn_size, "Yes")
+                        .test_id("rex-quick-yes")
+                        .disabled(sending)
+                        .on_press(move || yes_send("y", true)),
+                )
+                .child(
+                    button(Variant::Default, btn_size, "No")
+                        .test_id("rex-quick-no")
+                        .disabled(sending)
+                        .on_press(move || no_send("n", true)),
+                )
+                .child(
+                    button(Variant::Soft, btn_size, "Enter")
+                        .test_id("rex-quick-enter")
+                        .disabled(sending)
+                        .on_press(move || enter_send("\r", false)),
+                );
+        }
+        row = row.child(
             button(Variant::Danger, btn_size, "Ctrl+C")
                 .test_id("rex-quick-ctrl-c")
-                .disabled(move || sending)
+                .disabled(sending)
                 .on_press(move || ctrl_c_send("\u{0003}", false)),
         );
+        Some(row)
+    });
 
     let input_height = if is_desktop() { 34.0 } else { 42.0 };
     let reply_field = view()
@@ -1110,17 +1188,18 @@ fn quick_reply_controls(sending: bool, on_send: impl Fn(&str, bool) + Clone + 's
         .child(
             input()
                 .w_full()
+                .test_id("rex-quick-input")
                 .value(move || draft.get())
-                .placeholder("Send text to this Rex pane\u{2026}")
+                .placeholder(move || mode().placeholder().to_owned())
                 .on_change(move |text: &str| draft.set(text.to_owned()))
                 .on_submit(move |_: &str| submit_for_input())
                 .text_size(px(14.0))
                 .text_color(|| theme().foreground),
         );
 
-    let send_btn = button(Variant::Primary, btn_size, if sending { "Sending\u{2026}" } else { "Send" })
+    let send_btn = button(Variant::Primary, btn_size, move || if sending() { "Sending\u{2026}" } else { "Send" })
         .test_id("rex-quick-send")
-        .disabled(move || sending || draft.with(|d| d.trim().is_empty()))
+        .disabled(move || sending() || draft.with(|d| d.trim().is_empty()))
         .on_press(submit_custom);
 
     view()
@@ -1245,7 +1324,7 @@ pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRo
                         block_label: blk.label.clone(),
                     },
                     title: blk.title.clone(),
-                    pwd: blk.pwd.clone(),
+                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
                     program_state: blk.program_state.clone(),
                     program_kind: blk.program_kind.clone(),
                     program_detail: blk.program_detail.clone(),
@@ -1319,7 +1398,7 @@ pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPane
         out.push_str(&format!("- Block: `{}` (`{}`)\n", target.block_label, target.block_id));
     }
     if let Some(snap) = snapshot {
-        if let Some(pwd) = snap.pwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pwd) = snap.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()) {
             out.push_str(&format!("- Working directory: `{pwd}`\n"));
         }
         if let Some(state) = snap.program_state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1354,7 +1433,11 @@ pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPane
 
 /// Finds the most specific registered Alton project whose path matches or contains a Rex pane's `pwd`.
 pub(super) fn match_project_for_pwd(projects: &[(ProjectId, String, String)], pwd: Option<&str>) -> Option<ProjectId> {
-    let raw_pwd = pwd.map(str::trim).filter(|s| !s.is_empty())?.trim_end_matches('/');
+    let cleaned = clean_rex_pwd(pwd?);
+    let raw_pwd = cleaned.trim().trim_end_matches('/');
+    if raw_pwd.is_empty() {
+        return None;
+    }
     let mut best: Option<(usize, ProjectId)> = None;
     for (id, abs, written) in projects {
         for candidate in [abs.trim_end_matches('/'), written.trim_end_matches('/')] {
@@ -1500,9 +1583,15 @@ mod tests {
         #[component]
         fn QuickReplyBench() -> impl IntoElement {
             let log = SENT.get().unwrap().clone();
-            view().w(px(390.0)).child(quick_reply_controls(false, move |msg, submit| {
-                log.lock().unwrap().push((msg.to_owned(), submit));
-            }))
+            let draft = signal(String::new());
+            view().w(px(390.0)).child(quick_reply_controls(
+                draft,
+                || QuickReplyMode::Blocked,
+                || false,
+                move |msg, submit| {
+                    log.lock().unwrap().push((msg.to_owned(), submit));
+                },
+            ))
         }
 
         let mut config = EngineConfig::new(Root::of::<QuickReplyBench>());
@@ -1533,6 +1622,45 @@ mod tests {
 
         let recorded = sent.lock().unwrap().clone();
         assert_eq!(recorded, vec![("y".to_owned(), true), ("\u{0003}".to_owned(), false)]);
+        Ok(())
+    }
+
+    #[test]
+    fn quick_reply_bar_hides_prompt_buttons_when_idle_and_shows_only_ctrl_c_when_working()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_core::geometry::Points;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn IdleBench() -> impl IntoElement {
+            let draft = signal(String::new());
+            view().w(px(390.0)).child(quick_reply_controls(draft, || QuickReplyMode::Idle, || false, |_, _| {}))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<IdleBench>());
+        cfg.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
+        let mut idle_app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        idle_app.wait_for("id:rex-quick-send")?;
+        assert!(idle_app.screen().layout("id:rex-quick-yes")?.is_none());
+        assert!(idle_app.screen().layout("id:rex-quick-no")?.is_none());
+        assert!(idle_app.screen().layout("id:rex-quick-enter")?.is_none());
+        assert!(idle_app.screen().layout("id:rex-quick-ctrl-c")?.is_none());
+
+        #[component]
+        fn WorkingBench() -> impl IntoElement {
+            let draft = signal(String::new());
+            view().w(px(390.0)).child(quick_reply_controls(draft, || QuickReplyMode::Working, || false, |_, _| {}))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<WorkingBench>());
+        cfg.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
+        let mut working_app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        working_app.wait_for("id:rex-quick-ctrl-c")?;
+        assert!(working_app.screen().layout("id:rex-quick-yes")?.is_none());
+        assert!(working_app.screen().layout("id:rex-quick-no")?.is_none());
+        assert!(working_app.screen().layout("id:rex-quick-enter")?.is_none());
+        assert!(working_app.screen().layout("id:rex-quick-ctrl-c")?.is_some());
         Ok(())
     }
 
@@ -1578,6 +1706,10 @@ mod tests {
             (ProjectId("p2".into()), "/Users/dev/code/alton".into(), "~/code/alton".into()),
         ];
         assert_eq!(match_project_for_pwd(&projects, Some("~/code/alton/crates/altond")), Some(ProjectId("p2".into())));
+        assert_eq!(
+            match_project_for_pwd(&projects, Some("file://RockyMac.local/Users/dev/code/alton/src")),
+            Some(ProjectId("p2".into()))
+        );
         assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/code")), Some(ProjectId("p1".into())));
         assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/other")), None);
         assert_eq!(match_project_for_pwd(&projects, Some("~/code/alton-extra")), Some(ProjectId("p1".into())));

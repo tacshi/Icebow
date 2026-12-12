@@ -1065,6 +1065,59 @@ pub struct RexStartOutcome {
     pub reply_hint: Option<String>,
 }
 
+/// Normalizes a Rex terminal working directory reported via OSC 7 (such as
+/// `file://RockyMac.local/Users/shibang` or `file:///C:/Users/dev`) into a clean filesystem path.
+pub fn clean_rex_pwd(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("file://").or_else(|| {
+        trimmed.len().checked_sub(7).filter(|_| trimmed[..7].eq_ignore_ascii_case("file://")).map(|_| &trimmed[7..])
+    }) else {
+        return trimmed.to_owned();
+    };
+    let path_part = if rest.starts_with('/') {
+        rest
+    } else if let Some(idx) = rest.find('/') {
+        &rest[idx..]
+    } else {
+        return trimmed.to_owned();
+    };
+    let decoded = percent_decode_path(path_part);
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        decoded[1..].to_owned()
+    } else {
+        decoded
+    }
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// System and built-in Tailscale status observed on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TailscaleStatus {
@@ -1672,5 +1725,15 @@ mod tests {
         let decoded: HostSettings = serde_json::from_value(legacy).unwrap();
         assert!(decoded.machine.is_empty());
         assert_eq!(decoded.machine.summary(&decoded.system), "macOS");
+    }
+
+    #[test]
+    fn clean_rex_pwd_strips_osc7_file_uri_and_decodes_percent_escapes() {
+        assert_eq!(clean_rex_pwd("file://RockyMac.local/Users/shibang"), "/Users/shibang");
+        assert_eq!(clean_rex_pwd("file:///Users/shibang/My%20Project"), "/Users/shibang/My Project");
+        assert_eq!(clean_rex_pwd("FILE://host/C:/Users/dev/Alton"), "C:/Users/dev/Alton");
+        assert_eq!(clean_rex_pwd("file:///C:/Users/dev"), "C:/Users/dev");
+        assert_eq!(clean_rex_pwd("~/code/alton"), "~/code/alton");
+        assert_eq!(clean_rex_pwd("/Users/shibang/code"), "/Users/shibang/code");
     }
 }
