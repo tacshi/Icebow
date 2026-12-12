@@ -419,19 +419,26 @@ impl PluginSlot {
         }
     }
 
-    async fn stop_process(&self) {
-        self.decommissioned.store(true, Ordering::SeqCst);
+    /// Stops any live process on this slot, waits for it to exit and release OS handles, and
+    /// returns the held backend lock so callers can safely swap files on disk without a race.
+    async fn stop_and_hold_backend(&self) -> tokio::sync::MutexGuard<'_, SlotBackend> {
         let mut guard = self.backend.lock().await;
         match std::mem::take(&mut *guard) {
             SlotBackend::None => {}
             SlotBackend::Subprocess { proc, .. } => {
                 let _ = proc.request("plugin.shutdown", json!({}), Duration::from_millis(500)).await;
-                proc.terminate();
+                proc.terminate_and_wait(Duration::from_secs(2)).await;
             }
             SlotBackend::Mcp { proc: mcp, .. } => {
-                mcp.terminate();
+                mcp.terminate_and_wait(Duration::from_secs(2)).await;
             }
         }
+        guard
+    }
+
+    async fn stop_process(&self) {
+        self.decommissioned.store(true, Ordering::SeqCst);
+        drop(self.stop_and_hold_backend().await);
     }
 
     async fn run_intercept(
@@ -861,6 +868,15 @@ impl PluginManager {
             }
         };
 
+        // Stop any running process on the existing slot before touching `dst`, holding its backend
+        // lock across the swap so Windows releases directory handles and no concurrent call respawns
+        // a child into `dst` mid-rename.
+        let existing_slot = self.slots.read().unwrap_or_else(|p| p.into_inner()).get(&plugin_id).cloned();
+        let existing_backend = match &existing_slot {
+            Some(old) => Some(old.stop_and_hold_backend().await),
+            None => None,
+        };
+
         let dst = self.plugins_root.join(&plugin_id);
         let had_existing = dst.exists();
         if had_existing {
@@ -898,6 +914,7 @@ impl PluginManager {
 
         let (slot, seeds) = prepared;
         let prev = self.commit_slot_swap(slot.clone(), seeds, false);
+        drop(existing_backend);
         if let Some(old) = prev {
             old.stop_process().await;
         }
@@ -1948,6 +1965,17 @@ impl PluginManager {
         for slot in slots {
             slot.stop_process().await;
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn allow_unsandboxed_plugins_on_unsupported_os() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| unsafe {
+            std::env::set_var(sandbox::SANDBOX_ENV, "off");
+        });
     }
 }
 

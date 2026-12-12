@@ -56,6 +56,7 @@ pub(super) struct McpBridgeProcess {
     tree: Arc<Option<Tree>>,
     sandboxed: bool,
     alive: Arc<AtomicBool>,
+    exited: tokio::sync::watch::Receiver<bool>,
     next_id: AtomicU64,
     stdin_tx: mpsc::UnboundedSender<String>,
     pending: Arc<PendingMap>,
@@ -113,6 +114,7 @@ impl McpBridgeProcess {
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let alive = Arc::new(AtomicBool::new(true));
+        let (exit_tx, exited) = tokio::sync::watch::channel(false);
         let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
 
         tokio::spawn(async move {
@@ -151,6 +153,7 @@ impl McpBridgeProcess {
             tree: tree.clone(),
             sandboxed: wrapped.sandboxed,
             alive: alive.clone(),
+            exited,
             next_id: AtomicU64::new(1),
             stdin_tx: stdin_tx.clone(),
             pending: pending.clone(),
@@ -213,6 +216,7 @@ impl McpBridgeProcess {
             let _ = child.kill().await;
             let _ = child.wait().await;
             unregister_pgid(&read_pgids, child_pid);
+            let _ = exit_tx.send(true);
             let drained: Vec<_> = pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
             for (_, tx) in drained {
                 let _ = tx.send(Err(RpcCallError::Transport("MCP server exited before replying.".into())));
@@ -365,6 +369,14 @@ impl McpBridgeProcess {
         if let Some(tree) = self.tree.as_ref() {
             tree.end();
         }
+    }
+
+    /// Terminates the MCP process tree and waits until the child has exited and released OS handles
+    /// (such as its working-directory lock on Windows).
+    pub(super) async fn terminate_and_wait(&self, timeout: Duration) {
+        self.terminate();
+        let mut exited = self.exited.clone();
+        let _ = tokio::time::timeout(timeout, exited.wait_for(|done| *done)).await;
     }
 }
 

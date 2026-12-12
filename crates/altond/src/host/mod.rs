@@ -1370,6 +1370,7 @@ mod tests {
 
     #[tokio::test]
     async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_installs_and_secrets_stay_own_screen() {
+        plugins::allow_unsandboxed_plugins_on_unsupported_os();
         let tmp = std::env::temp_dir().join(format!("alton-host-plugin-elsewhere-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();

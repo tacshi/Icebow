@@ -151,15 +151,7 @@ fn open_manager(tmp: &Path, bridge: Arc<FakeBridge>) -> (Arc<PluginManager>, Arc
     (PluginManager::open(&home, bridge, shared.clone()).unwrap(), shared)
 }
 
-fn allow_unsandboxed_plugins_on_unsupported_os() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| unsafe {
-            std::env::set_var(sandbox::SANDBOX_ENV, "off");
-        });
-    }
-}
+use super::allow_unsandboxed_plugins_on_unsupported_os;
 
 #[tokio::test]
 async fn subprocess_plugin_handles_reentrant_callbacks_interceptors_outbox_and_sandbox() {
