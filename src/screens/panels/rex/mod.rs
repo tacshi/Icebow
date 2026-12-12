@@ -556,6 +556,35 @@ pub(in crate::screens) fn sync(desk: Desk, open: Open) {
             }
         }
     });
+
+    // 6. Keep the active Rex pane's session/block labels in sync when renamed from this or another client.
+    effect(move || {
+        let Some((host, cur_target)) = open.picked() else { return };
+        let updated = host.rex_cache().with(|r| {
+            let list = r.list.as_ref()?;
+            let h = list
+                .hosts
+                .iter()
+                .find(|h| h.id == cur_target.host_id || h.label.eq_ignore_ascii_case(&cur_target.host_label))?;
+            let s = h.sessions.iter().find(|s| s.session_id == cur_target.session_id)?;
+            let b = s.blocks.iter().find(|b| b.block_id == cur_target.block_id);
+            let next_sess = s.label.clone();
+            let next_blk = b.map(|blk| blk.label.clone()).unwrap_or_else(|| cur_target.block_label.clone());
+            if next_sess != cur_target.session_label || next_blk != cur_target.block_label {
+                let mut next = cur_target.clone();
+                next.session_label = next_sess;
+                next.block_label = next_blk;
+                Some(next)
+            } else {
+                None
+            }
+        });
+        if let Some(next_target) = updated {
+            untracked(|| {
+                open.active.set(Some(ActiveRex::Pane { host, target: next_target }));
+            });
+        }
+    });
 }
 
 pub(super) fn continue_in_alton(

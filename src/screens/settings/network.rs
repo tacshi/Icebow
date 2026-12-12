@@ -16,8 +16,8 @@ use crate::{
     screens::settings::own_relay::own_relay_panel,
     ui::{
         Corner, Icon, Ink, STRONG, SegmentedStyle, Size, Type, Variant, Way, animate_popover, button, corner, group_of,
-        icon, ink, is_safe_http_url, label, mono, note, pressable, row_button, rule, segmented, setting,
-        setting_with_status, small_icon_button, spaced, system_menu, toggle, ways,
+        icon, ink, is_safe_http_url, label, note, pressable, row_button, rule, segmented, setting, setting_with_status,
+        small_icon_button, spaced, system_menu, toggle, ways,
     },
 };
 
@@ -1125,9 +1125,18 @@ pub(super) fn rex_peer_suggestions(
     out
 }
 
-fn rex_server_menu(title: String, on_remove: impl Fn() + Copy + 'static) -> AnyElement {
+fn rex_server_menu(
+    title: String,
+    enabled: bool,
+    cli_command: Option<String>,
+    on_toggle_enabled: impl Fn(bool) + Copy + 'static,
+    on_remove: impl Fn() + Copy + 'static,
+) -> AnyElement {
     let menu_a11y = format!("More actions for Rex server {title}");
+    let toggle_caption = if enabled { "Disconnect" } else { "Connect" };
     if !is_desktop() {
+        let cli_for_items = cli_command.clone();
+        let cli_for_select = cli_command;
         let trigger = view()
             .size(px(32.0))
             .items_center()
@@ -1140,11 +1149,23 @@ fn rex_server_menu(title: String, on_remove: impl Fn() + Copy + 'static) -> AnyE
             .child(icon(Icon::More, 15.0));
         return system_menu(
             move || SharedString::from(menu_a11y.clone()),
-            || vec![MenuButtonItem::new("remove", "Remove server").destructive(true)],
-            move |picked| {
-                if picked == "remove" {
-                    on_remove();
+            move || {
+                let mut items = vec![MenuButtonItem::new("toggle", toggle_caption)];
+                if cli_for_items.is_some() {
+                    items.push(MenuButtonItem::new("copy-cli", "Copy agent CLI command"));
                 }
+                items.push(MenuButtonItem::new("remove", "Remove server").destructive(true));
+                items
+            },
+            move |picked| match picked {
+                "toggle" => on_toggle_enabled(!enabled),
+                "copy-cli" => {
+                    if let Some(cmd) = &cli_for_select {
+                        drop(set_clipboard_text(cmd.clone()));
+                    }
+                }
+                "remove" => on_remove(),
+                _ => {}
             },
             trigger,
         )
@@ -1155,33 +1176,76 @@ fn rex_server_menu(title: String, on_remove: impl Fn() + Copy + 'static) -> AnyE
     let menu_a11y = stored(SharedString::from(menu_a11y));
     let trigger =
         small_icon_button(Icon::More, move || menu_a11y.get()).test_id("rex-host-menu").selected(move || open.get());
+
+    let toggle_item = pressable()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .rounded(|| corner(Corner::Small))
+        .text_color(|| theme().foreground)
+        .hover(|s| s.bg(|| theme().muted))
+        .test_id("rex-host-toggle")
+        .on_press(move || {
+            open.set(false);
+            on_toggle_enabled(!enabled);
+        })
+        .child(icon(Icon::Plug, 14.0))
+        .child(label(toggle_caption, Type::Step));
+
+    let copy_cli_item = cli_command.map(|cmd| {
+        pressable()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded(|| corner(Corner::Small))
+            .text_color(|| theme().foreground)
+            .hover(|s| s.bg(|| theme().muted))
+            .test_id("rex-host-copy-cli")
+            .on_press(move || {
+                open.set(false);
+                drop(set_clipboard_text(cmd.clone()));
+            })
+            .child(icon(Icon::Copy, 14.0))
+            .child(label("Copy agent CLI command", Type::Step))
+    });
+
+    let remove_item = pressable()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .rounded(|| corner(Corner::Small))
+        .text_color(|| theme().destructive)
+        .hover(|s| s.bg(|| theme().muted))
+        .test_id("rex-host-remove")
+        .on_press(move || {
+            open.set(false);
+            on_remove();
+        })
+        .child(icon(Icon::Close, 14.0))
+        .child(label("Remove server", Type::Step).font_weight(STRONG));
+
     let menu_body = view()
-        .w(px(164.0))
+        .w(px(210.0))
         .p_1()
+        .gap_0p5()
         .rounded(|| corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .shadow_lg()
-        .child(
-            pressable()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2p5()
-                .py_1p5()
-                .rounded(|| corner(Corner::Small))
-                .text_color(|| theme().destructive)
-                .hover(|s| s.bg(|| theme().muted))
-                .test_id("rex-host-remove")
-                .on_press(move || {
-                    open.set(false);
-                    on_remove();
-                })
-                .child(icon(Icon::Close, 14.0))
-                .child(label("Remove server", Type::Step).font_weight(STRONG)),
-        );
+        .child(toggle_item)
+        .child(copy_cli_item)
+        .child(view().my_0p5().child(rule()))
+        .child(remove_item);
 
     animate_popover(
         popover()
@@ -1209,7 +1273,6 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let draft_label = signal(String::new());
     let draft_port = signal(String::new());
     let form_error = signal(Option::<String>::None);
-    let copied_cli = signal(false);
 
     let tsnet_running = move || {
         own.settings()
@@ -1539,52 +1602,30 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 format!("{}:{}", host_item.host, host_item.port)
             };
             let title = host_item.label.clone();
-            let toggle_label = format!("Enable Rex host {title}");
             let notify_toggle_label = format!("Blocked-pane phone alerts for {title}");
-            let controls = view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(toggle(
-                    toggle_label,
-                    move || enabled,
-                    move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
+            let cli_command = (enabled && host_item.state == RexHostState::Connected).then(|| {
+                let client_label = host_item.client_label.clone().unwrap_or_else(|| "alton".to_owned());
+                format!("rex -C {client_label} actions")
+            });
+            let controls = rex_server_menu(
+                title.clone(),
+                enabled,
+                cli_command,
+                move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
+                move || id_remove.with(|id| own.rex_remove_host(id)),
+            );
+            let alerts_row = enabled.then(|| {
+                view().child(rule()).child(setting(
+                    "Blocked-pane phone alerts",
+                    "Notify your phone when a Rex pane pauses for approval.",
+                    toggle(
+                        notify_toggle_label,
+                        move || notify_blocked,
+                        move |on| id_notify.with(|id| own.rex_set_notify_blocked(id, on)),
+                    ),
+                    false,
                 ))
-                .child(rex_server_menu(title.clone(), move || {
-                    id_remove.with(|id| own.rex_remove_host(id));
-                }));
-            let alerts_row = view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .mb_2p5()
-                .rounded(|| corner(Corner::Medium))
-                .bg(|| theme().muted.opacity(0.45))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap_0p5()
-                        .child(
-                            label("Blocked-pane phone alerts", Type::Meta)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(|| theme().foreground),
-                        )
-                        .child(
-                            label("Notify your phone when a Rex pane pauses for approval.", Type::Micro)
-                                .text_pretty()
-                                .text_color(|| theme().muted_foreground),
-                        ),
-                )
-                .child(toggle(
-                    notify_toggle_label,
-                    move || notify_blocked,
-                    move |on| id_notify.with(|id| own.rex_set_notify_blocked(id, on)),
-                ));
+            });
             col = col
                 .child(rule())
                 .child(setting_with_status(
@@ -1600,65 +1641,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         col
     });
 
-    let cli_hint_row = when(
-        move || rex_hosts().iter().any(|h| h.enabled && h.state == RexHostState::Connected),
-        move || {
-            let cli_cmd = move || {
-                let client_label = rex_hosts()
-                    .into_iter()
-                    .find(|h| h.enabled && h.state == RexHostState::Connected)
-                    .and_then(|h| h.client_label)
-                    .unwrap_or_else(|| "alton".to_owned());
-                format!("rex -C {client_label} actions")
-            };
-            let copy_btn =
-                row_button(move || SharedString::from(if copied_cli.get() { "Copied" } else { "Copy" }), false)
-                    .test_id("rex-copy-cli")
-                    .accessibility_label(|| Some("Copy Rex CLI discovery command".into()))
-                    .on_press(move || {
-                        let cmd = untracked(cli_cmd);
-                        drop(set_clipboard_text(cmd));
-                        copied_cli.set(true);
-                        drop(spawn(async move {
-                            timer(Duration::from_millis(1600)).await;
-                            copied_cli.set(false);
-                        }));
-                    });
-            view().child(rule()).child(
-                view()
-                    .w_full()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .py_2p5()
-                    .child(
-                        label("Reply from Rex", Type::Meta)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(160.0))
-                            .px_2p5()
-                            .py_1()
-                            .rounded(|| corner(Corner::Small))
-                            .bg(|| theme().muted.opacity(0.6))
-                            .child(
-                                mono(move || SharedString::from(cli_cmd()), Type::Micro)
-                                    .selectable(true)
-                                    .number_of_lines(1)
-                                    .text_color(|| theme().foreground),
-                            ),
-                    )
-                    .child(copy_btn),
-            )
-        },
-    );
-
-    group_of("Rex", view().child(header_row).child(add_editor).child(host_list).child(cli_hint_row))
+    group_of("Rex", view().child(header_row).child(add_editor).child(host_list))
 }
 
 pub(super) fn network(desk: Desk, own: Option<Host>) -> impl IntoElement {

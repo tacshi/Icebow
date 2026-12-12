@@ -1196,7 +1196,7 @@ pub fn system_menu<M>(
 
 fn keycap_base(min_width: f32) -> ButtonElement {
     let target = tokens::touch_target();
-    let height = (target - 12.0).max(32.0);
+    let height = (target - 10.0).max(32.0);
     let reach_y = ((target - height) / 2.0).max(0.0);
     let scale = motion::press_scale(true);
     nsh_base::button()
@@ -1206,10 +1206,7 @@ fn keycap_base(min_width: f32) -> ButtonElement {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .border_1()
-        .border_color(|| theme().border.opacity(0.85))
-        .bg(|| theme().card)
+        .rounded_full()
         .text_color(|| theme().foreground)
         .hit_slop(EdgeInsets { top: px(reach_y), right: px(2.0), bottom: px(reach_y), left: px(2.0) })
         .transition_all()
@@ -1220,17 +1217,17 @@ fn keycap_base(min_width: f32) -> ButtonElement {
         .disabled_style(|s| s.opacity(0.45))
 }
 
-/// A compact tactile keycap for a mobile accessory key bar (e.g. `Esc`, `Tab`, `/`, `|`).
+/// A compact tactile keycap inside the floating mobile terminal pill (e.g. `Esc`, `Tab`, `/`, `|`).
 pub fn key_button(caption: &'static str, name: &'static str, monospace: bool) -> ButtonElement {
     let face = if monospace {
         mono(caption, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)
     } else {
         label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1)
     };
-    keycap_base(34.0).px_2().accessibility_label(name).child(face)
+    keycap_base(34.0).px_2p5().accessibility_label(name).child(face)
 }
 
-/// A sticky modifier keycap (`Ctrl`, `Shift`, `Alt`) whose filled surface and accessibility
+/// A sticky modifier keycap (`Ctrl`, `Shift`, `Alt`) whose filled primary pill and accessibility
 /// selection state show when it is armed for the next key.
 pub fn key_toggle_button(
     caption: &'static str,
@@ -1238,32 +1235,116 @@ pub fn key_toggle_button(
     armed: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     keycap_base(38.0)
-        .px_2()
+        .px_2p5()
         .accessibility_label(name)
         .selected(armed)
-        .style_when(armed, |s| {
-            s.bg(|| theme().primary).border_color(|| theme().primary).text_color(|| theme().primary_foreground)
-        })
+        .style_when(armed, |s| s.bg(|| theme().primary).text_color(|| theme().primary_foreground))
         .child(label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
-/// An icon-only keycap for directional arrows or keyboard visibility toggles.
-pub fn key_icon_button(
+/// A standalone floating circular glass/frosted action button beside the terminal key pill
+/// (e.g. hide/show software keyboard).
+pub fn key_circle_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> SharedString + Copy + 'static,
-) -> ButtonElement {
-    keycap_base(34.0).accessibility_label(move || Some(name())).child(icon_of(glyph, 15.0))
+    on_press: impl Fn() + 'static,
+) -> View {
+    let side = tokens::touch_target();
+    let scale = motion::press_scale(true);
+    let trigger = nsh_base::button()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .on_press(on_press)
+        .child(icon_of(glyph, 17.0));
+    frosted(view().size(px(side)).flex_shrink_0().rounded_full().child(trigger))
 }
 
-/// Subtle vertical separator between logical groups of keys inside a mobile key bar.
+/// Subtle vertical separator between logical groups of keys inside the floating mobile key pill.
 pub fn key_bar_divider() -> View {
-    view().w(px(1.0)).h(px(18.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.8))
+    view().w(px(1.0)).h(px(16.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.75))
 }
 
-/// Docked accessory strip sitting at the bottom of a mobile terminal above the software keyboard:
-/// a horizontally scrollable key rail that keeps keyboard focus intact on tap, with a pinned
-/// trailing slot (e.g. hide/show keyboard).
-pub fn key_bar_frame<K, T>(keys: impl IntoChild<K>, trailing: impl IntoChild<T>) -> View {
+/// Circular floating glass/frosted thumbstick well for the mobile terminal Direction Wheel.
+///
+/// Draws four subtle resting directional chevrons around the rim and a movable circular puck
+/// bound to `thumb_x`/`thumb_y` that highlights with the theme's primary accent while dragged.
+pub fn key_direction_wheel(
+    active_glyph: impl Fn() -> Option<Icon> + Copy + 'static,
+    engaged: impl Fn() -> bool + Copy + 'static,
+    thumb_x: &AnimatedValue,
+    thumb_y: &AnimatedValue,
+) -> View {
+    let side = tokens::touch_target();
+    let puck_size = 24.0;
+    let rim_chevron =
+        |glyph: Icon| {
+            view()
+                .pointer_events(PointerEvents::None)
+                .text_color(move || {
+                    if engaged() { theme().primary.opacity(0.65) } else { theme().muted_foreground.opacity(0.55) }
+                })
+                .child(icon(glyph, 9.0))
+        };
+
+    let puck_glyph = move || active_glyph().unwrap_or(Icon::Crosshair);
+    let puck = view()
+        .size(px(puck_size))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .bind_translate_x(thumb_x)
+        .bind_translate_y(thumb_y)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .bg(move || if engaged() { theme().primary } else { theme().muted.opacity(0.9) })
+        .text_color(move || if engaged() { theme().primary_foreground } else { theme().foreground })
+        .child(icon_of(puck_glyph, 13.0));
+
+    let inner = view()
+        .relative()
+        .size(px(side))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .style_when(engaged, |s| s.bg(|| theme().primary.opacity(0.14)))
+        .child(view().absolute().top(px(2.0)).child(rim_chevron(Icon::ChevronUp)))
+        .child(view().absolute().bottom(px(2.0)).child(rim_chevron(Icon::ChevronDown)))
+        .child(view().absolute().left(px(2.0)).child(rim_chevron(Icon::ChevronLeft)))
+        .child(view().absolute().right(px(2.0)).child(rim_chevron(Icon::ChevronRight)))
+        .child(puck);
+
+    frosted(
+        view()
+            .size(px(side))
+            .flex_shrink_0()
+            .rounded_full()
+            .accessible(true)
+            .label("Direction wheel, drag or tap to move cursor")
+            .test_id("terminal-direction-wheel")
+            .child(inner),
+    )
+}
+
+/// Floating Liquid Glass / frosted accessory bar sitting above the mobile software keyboard:
+/// a horizontally scrollable key pill on the left, the circular direction wheel beside it, and a
+/// circular keyboard toggle button on the trailing edge.
+pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>, trailing: impl IntoChild<T>) -> View {
+    let side = tokens::touch_target();
     let rail = scroll()
         .horizontal()
         .flex_1()
@@ -1271,27 +1352,30 @@ pub fn key_bar_frame<K, T>(keys: impl IntoChild<K>, trailing: impl IntoChild<T>)
         .h_full()
         .keyboard_taps(KeyboardTaps::Always)
         .label("Terminal keys")
-        .child(view().flex_row().items_center().gap_1().px_1p5().h_full().child(keys));
-    let trail = view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .h_full()
-        .px_1p5()
-        .border_l(px(1.0))
-        .border_color(|| theme().border.opacity(0.6))
-        .child(trailing);
+        .child(view().flex_row().items_center().gap_0p5().px_1p5().h_full().child(keys));
+    let pill = frosted(
+        view()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(side))
+            .items_center()
+            .rounded_full()
+            .overflow_hidden()
+            .child(rail),
+    );
     view()
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .h(px(tokens::touch_target()))
-        .bg(|| theme().muted.opacity(0.35))
-        .border_t(px(1.0))
-        .border_color(|| theme().border.opacity(0.7))
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .bg(|| theme().background)
         .test_id("terminal-key-bar")
-        .child(rail)
-        .child(trail)
+        .child(pill)
+        .child(wheel)
+        .child(trailing)
 }
 
 #[cfg(test)]

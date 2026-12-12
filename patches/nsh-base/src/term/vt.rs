@@ -193,6 +193,10 @@ impl TerminalEmulator for VtEmulator {
             .resize(size.cols.max(1) as usize, size.rows.max(1) as usize);
     }
 
+    fn size(&self) -> TerminalSize {
+        TerminalSize::new(self.state.cols as u16, self.state.rows as u16)
+    }
+
     fn line_count(&self) -> usize {
         self.state.scrollback.len() + self.state.rows
     }

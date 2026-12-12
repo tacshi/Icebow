@@ -190,6 +190,10 @@ impl TerminalEmulator for Ghostty {
         *self.kept.borrow_mut() = Kept::default();
     }
 
+    fn size(&self) -> TerminalSize {
+        self.size
+    }
+
     fn line_count(&self) -> usize {
         self.term.total_rows().unwrap_or(0)
     }
@@ -267,9 +271,11 @@ impl TerminalEmulator for Ghostty {
         let consumed = decoder.source_offset().ok().flatten().unwrap_or(bytes.len());
         let mut restored = decoder.into_terminal().ok_or(())?;
         let _ = restored.set_scrollback_max_lines(Some(self.max_scrollback));
-        if restored.cols().ok() != Some(self.size.cols) || restored.rows().ok() != Some(self.size.rows) {
-            let _ = restored.resize(self.size.cols, self.size.rows, CELL_WIDTH, CELL_HEIGHT);
-        }
+        // Keep the snapshot's authoritative (cols, rows) so trailing live PTY output parses
+        // against the exact server grid until an explicit resize arrives.
+        let cols = restored.cols().ok().unwrap_or(self.size.cols);
+        let rows = restored.rows().ok().unwrap_or(self.size.rows);
+        self.size = TerminalSize::new(cols, rows);
         self.term = restored;
         self.events.clear();
         *self.kept.borrow_mut() = Kept::default();
@@ -386,5 +392,24 @@ mod tests {
 
         dst.feed(&combined[consumed..]);
         assert_eq!(dst.line(2).text(), "prompt> ls");
+    }
+
+    #[test]
+    fn restore_snapshot_keeps_server_grid_dimensions_without_reflow() {
+        let mut server = Ghostty::new(TerminalSize::new(46, 18), 100).unwrap();
+        server
+            .feed(b"~ took 1m7s\r\n> pwd && echo ENV=$ALTON_SESSION:$ALTON_REX_CLIENT && echo HINT=$ALTON_REPLY_HINT");
+        let snap = ghostty_vt::snapshot::encode(&server.term).unwrap();
+
+        // Restoring a 46x18 server snapshot into a 150x46 desktop emulator must preserve 46x18
+        // so cursor-up after a 2-row wrapped prompt stays on the prompt instead of jumping up.
+        let mut desktop = Ghostty::new(TerminalSize::new(150, 46), 100).unwrap();
+        let consumed = desktop.restore_snapshot(snap.as_ref()).unwrap().unwrap();
+        assert_eq!(consumed, snap.len());
+        assert_eq!(desktop.size(), TerminalSize::new(46, 18));
+        // Move up 1 row (from wrapped continuation row back to prompt start row) and verify row 1.
+        desktop.feed(b"\x1b[1A\r> ok");
+        assert_eq!(desktop.line(0).text(), "~ took 1m7s");
+        assert!(desktop.line(1).text().starts_with("> ok"));
     }
 }

@@ -516,4 +516,31 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     let encoded = wire(&close_pane);
     assert_eq!(encoded["method"], "rex.close_pane");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), close_pane);
+
+    let rename_session = Frame::Req {
+        id: 56,
+        call: Call::RexRenameSession { host: "studio".into(), session: "session:1".into(), label: "backend".into() },
+    };
+    let encoded = wire(&rename_session);
+    assert_eq!(encoded["method"], "rex.rename_session");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), rename_session);
+
+    let list_frame = Frame::RexList(Box::new(crate::RexListSnapshot {
+        hosts: vec![crate::RexHostDetail {
+            id: "studio".into(),
+            label: "Studio".into(),
+            host: "studio.ts.net".into(),
+            port: 443,
+            enabled: true,
+            notify_blocked: true,
+            state: crate::RexHostState::Connected,
+            client_label: Some("alton".into()),
+            error: None,
+            sessions: Vec::new(),
+        }],
+        rex_reply_hint: String::new(),
+    }));
+    let encoded = wire(&list_frame);
+    assert_eq!(encoded["frame"], "rex_list");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), list_frame);
 }

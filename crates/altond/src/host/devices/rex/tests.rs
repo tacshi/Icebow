@@ -233,6 +233,12 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         }
     });
 
+    let list_changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let list_changes_cb = list_changes.clone();
+    let on_list_changed: ListChangedCallback = Arc::new(move || {
+        list_changes_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+
     let (client, io_task) = RexClient::connect_plain(
         stream,
         "127.0.0.1",
@@ -243,6 +249,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         on_perform.clone(),
         None,
         Some(on_block_event),
+        Some(on_list_changed),
     )
     .await
     .expect("connect RexClient to real rex server");
@@ -259,6 +266,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         "alton-studio",
         None,
         on_perform,
+        None,
         None,
         None,
     )
@@ -520,13 +528,25 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     }
     assert!(saw_live_echo, "expected live PTY echo over rex.data.terminal.v1 stream");
 
-    // Verify `add_pane` creates a second terminal block in the same session and `close_pane` removes it.
+    // Verify `add_pane` creates a second terminal block in the same session, fires live list-change
+    // events, `rename_session` updates the session label, and `close_pane` removes the added pane.
+    let changes_before_add = list_changes.load(std::sync::atomic::Ordering::SeqCst);
     let added = bridge
         .add_pane(&host_status.id, &started_sid, Some(&started_bid), work_dir.to_str())
         .await
         .expect("RexBridge::add_pane against real Rex server");
     let added_bid = added["block_id"].as_str().expect("added block_id").to_owned();
     assert_ne!(added_bid, started_bid);
+
+    let mut saw_list_change = false;
+    for _ in 0..20 {
+        if list_changes.load(std::sync::atomic::Ordering::SeqCst) > changes_before_add {
+            saw_list_change = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_list_change, "expected Rex server event to trigger on_list_changed after add_pane");
 
     let after_add = fetch_rex_sessions(&client).await.expect("list sessions after add_pane");
     let sess_after_add = after_add.iter().find(|s| s.session_id == started_sid).expect("session after add");
@@ -535,6 +555,15 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         "expected added pane in session blocks: {:?}",
         sess_after_add.blocks
     );
+
+    let renamed = bridge
+        .rename_session(&host_status.id, &started_sid, "renamed-e2e")
+        .await
+        .expect("RexBridge::rename_session against real Rex server");
+    assert_eq!(renamed["label"], json!("renamed-e2e"));
+    let after_rename = fetch_rex_sessions(&client).await.expect("list sessions after rename_session");
+    let sess_after_rename = after_rename.iter().find(|s| s.session_id == started_sid).expect("session after rename");
+    assert_eq!(sess_after_rename.label, "renamed-e2e");
 
     bridge.close_pane(&host_status.id, &started_sid, &added_bid).await.expect("RexBridge::close_pane");
     let after_close = fetch_rex_sessions(&client).await.expect("list sessions after close_pane");

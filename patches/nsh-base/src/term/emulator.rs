@@ -149,6 +149,10 @@ pub trait TerminalEmulator {
     fn feed(&mut self, bytes: &[u8]);
     /// Makes the screen `size`.
     fn resize(&mut self, size: TerminalSize);
+    /// The screen's current size in cells.
+    fn size(&self) -> TerminalSize {
+        TerminalSize::default()
+    }
     /// How many lines, scrollback and screen.
     fn line_count(&self) -> usize;
     /// Line `index`; past the last, an empty one.

@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 
 use alton_proto::{RexHostState, RexPaneSnapshot, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, input, theme};
-use nsh_core::prelude::*;
+use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
 use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, continue_in_alton,
@@ -17,23 +17,38 @@ use crate::{
     host::Host,
     screens::{settings, terminal::keys},
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, gh_meta_pill, icon, ink, label, note,
-        path_line, pressable, small_icon_button, small_icon_button_of,
+        Corner, FolderBrowser, INSTANT, Icon, Ink, Listing, STRONG, Size, Type, Variant, button, corner, gh_meta_pill,
+        hint_on, icon, ink, label, note, path_line, pressable, small_icon_button, small_icon_button_of,
     },
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FolderChoice {
+    pub name: String,
+    pub path: String,
+    pub display: String,
+}
 
 /// Renders the active Rex pane or **New Rex pane** form inside Alton's main view.
 pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement {
     let active = computed(move || open.active());
-    dynamic(move || match active.get() {
+    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(dynamic(move || match active.get() {
         Some(ActiveRex::Pane { host, target }) => untracked(|| detail_pane(desk, host, open, target)).into_element(),
         Some(ActiveRex::Creating { host }) => untracked(|| new_pane_view(desk, host, open)).into_element(),
         None => view().flex_1().into_element(),
-    })
+    }))
 }
 
 fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
     let state = computed(move || {
+        let folders: Vec<FolderChoice> = host
+            .projects_added()
+            .into_iter()
+            .map(|p| {
+                let display = host.written(&p.path).to_string();
+                FolderChoice { name: p.name, path: p.path, display }
+            })
+            .collect();
         host.rex_cache().with(|r| {
             let hosts: Vec<(String, String)> = r
                 .list
@@ -46,12 +61,14 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
                         .collect()
                 })
                 .unwrap_or_default();
-            (hosts, r.starting, r.start_error.clone())
+            (hosts, folders, r.starting, r.start_error.clone())
         })
     });
 
+    let use_remote_browser = !is_desktop() || host.elsewhere();
+
     view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bg(|| theme().background).child(dynamic(move || {
-        let (hosts, starting, start_error) = state.get();
+        let (hosts, folders, starting, start_error) = state.get();
         if hosts.is_empty() {
             return empty_state_with_action(
                 "Connect a Rex server over built-in Tailscale first before starting a new pane.",
@@ -62,10 +79,30 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
                 },
             );
         }
+        let remote_browser = use_remote_browser.then(|| FolderBrowser {
+            listing: move || host.listing().map(Listing::from),
+            on_open: move |path: Option<SharedString>| host.browse(path.map(|p| p.to_string())),
+            on_take: move |_: SharedString| {},
+        });
+        let pick_local: Option<Rc<dyn Fn(Signal<String>)>> = (!use_remote_browser).then(|| {
+            Rc::new(move |cwd_draft: Signal<String>| {
+                let dialog = OpenDialog::folders().title("Choose working folder").button_label("Choose");
+                drop(spawn(async move {
+                    if let Ok(Some(paths)) = pick_paths(dialog).await
+                        && let Some(path) = paths.into_iter().next()
+                    {
+                        cwd_draft.try_set(path.to_string_lossy().into_owned());
+                    }
+                }));
+            }) as Rc<dyn Fn(Signal<String>)>
+        });
         new_pane_form(
             hosts,
+            folders,
             starting,
             start_error,
+            pick_local,
+            remote_browser.map(|b| (b.listing, b.on_open)),
             move || open.close(),
             move |rex_host, label, cwd, command| {
                 host.rex_start_pane(rex_host, label, cwd, command);
@@ -75,18 +112,27 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
     }))
 }
 
-pub(super) fn new_pane_form(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn new_pane_form<Said, BrowseOpen>(
     hosts: Vec<(String, String)>,
+    folders: Vec<FolderChoice>,
     starting: bool,
     start_error: Option<String>,
+    pick_local_folder: Option<Rc<dyn Fn(Signal<String>)>>,
+    remote_browser: Option<(Said, BrowseOpen)>,
     on_cancel: impl Fn() + Clone + 'static,
     on_submit: impl Fn(String, Option<String>, Option<String>, Option<String>) + Clone + 'static,
-) -> impl IntoElement {
+) -> impl IntoElement
+where
+    Said: Fn() -> Option<Listing> + Copy + 'static,
+    BrowseOpen: Fn(Option<SharedString>) + Copy + 'static,
+{
     let default_host = hosts.first().map(|(id, _)| id.clone()).unwrap_or_default();
     let chosen_host = signal(default_host);
     let label_draft = signal(String::new());
     let cwd_draft = signal(String::new());
     let cmd_draft = signal(String::new());
+    let browsing_folders = signal(false);
 
     let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
     let input_height = if is_desktop() { 36.0 } else { 44.0 };
@@ -178,6 +224,121 @@ pub(super) fn new_pane_form(
         note(move || msg.clone())
     });
 
+    let has_browse = pick_local_folder.is_some() || remote_browser.is_some();
+    let cwd_input_row = {
+        let browse_btn = has_browse.then(|| {
+            let pick_local = pick_local_folder.clone();
+            let remote_open = remote_browser.map(|(_, open_fn)| open_fn);
+            button(Variant::Default, btn_size, "Browse\u{2026}")
+                .test_id("rex-new-cwd-browse")
+                .accessibility_label("Choose working folder")
+                .on_press(move || {
+                    if let Some(ref pick) = pick_local {
+                        pick(cwd_draft);
+                    } else if let Some(open_fn) = remote_open {
+                        let opening = !browsing_folders.get_untracked();
+                        browsing_folders.set(opening);
+                        if opening {
+                            let current = cwd_draft.get_untracked();
+                            let trimmed = current.trim();
+                            open_fn((!trimmed.is_empty()).then(|| SharedString::from(trimmed.to_owned())));
+                        }
+                    }
+                })
+        });
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(input_height))
+                    .justify_center()
+                    .px_3()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .child(
+                        input()
+                            .w_full()
+                            .test_id("rex-new-cwd")
+                            .value(move || cwd_draft.get())
+                            .placeholder("Optional (e.g. ~/code/app)")
+                            .on_change(move |text: &str| cwd_draft.set(text.to_owned()))
+                            .text_size(px(14.0))
+                            .text_color(|| theme().foreground),
+                    ),
+            )
+            .child(browse_btn)
+    };
+
+    let folder_chips = (!folders.is_empty()).then(|| {
+        let pills = folders.into_iter().enumerate().map(move |(idx, folder)| {
+            let path_cmp = folder.path.clone();
+            let path_set = folder.path.clone();
+            let chip_name = SharedString::from(folder.name);
+            let tip_path = SharedString::from(folder.display);
+            let active = computed(move || cwd_draft.with(|cur| cur.trim() == path_cmp));
+            pressable()
+                .test_id(&format!("rex-new-cwd-choice-{idx}"))
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_2p5()
+                .py_1()
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(move || if active.get() { theme().ring } else { theme().border })
+                .bg(move || if active.get() { theme().muted } else { theme().card })
+                .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+                .on_press(move || {
+                    let already = cwd_draft.with_untracked(|cur| cur.trim() == path_set);
+                    cwd_draft.set(if already { String::new() } else { path_set.clone() });
+                    browsing_folders.set(false);
+                })
+                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 13.0)))
+                .child(
+                    label(move || chip_name.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground),
+                )
+                .child(hint_on(move || tip_path.clone(), Placement::Bottom))
+        });
+        view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills)
+    });
+
+    let folder_browser_panel = remote_browser.map(|(listing, on_open)| {
+        when(
+            move || browsing_folders.get(),
+            move || {
+                let browser = FolderBrowser {
+                    listing,
+                    on_open,
+                    on_take: move |chosen: SharedString| {
+                        cwd_draft.set(chosen.to_string());
+                        browsing_folders.set(false);
+                    },
+                };
+                view()
+                    .mt_1p5()
+                    .p_1p5()
+                    .rounded(|| corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .child(browser.build(move || browsing_folders.set(false)))
+            },
+        )
+    });
+
+    let cwd_field = view()
+        .gap_1()
+        .child(label("Working folder", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(cwd_input_row)
+        .child(folder_chips)
+        .child(folder_browser_panel);
+
     scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(
         view().w_full().items_center().px_6().py_8().child(
             view()
@@ -205,7 +366,7 @@ pub(super) fn new_pane_form(
                     label_draft,
                     None,
                 ))
-                .child(field_box("Working folder", "rex-new-cwd", "Optional (e.g. ~/code/app)", cwd_draft, None))
+                .child(cwd_field)
                 .child(field_box(
                     "Initial command",
                     "rex-new-command",
@@ -355,10 +516,12 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     };
 
     let write_target = target.clone();
+    let write_key = target_key.clone();
     let send_bytes: Rc<dyn Fn(&str)> = Rc::new(move |bytes: &str| {
         if bytes.is_empty() {
             return;
         }
+        host.rex_claim_size(&write_key);
         host.rex_write(
             write_target.host_id.clone(),
             write_target.session_id.clone(),
@@ -426,6 +589,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let terminal_el = nsh_base::terminal()
         .component_ref(&term_ref)
         .answers(false)
+        .auto_resize(false)
         .scrollback(5000)
         .font_size(px(13.0))
         .line_height(px(17.0))
@@ -433,6 +597,8 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .accessibility_label("Rex terminal")
         .test_id("rex-terminal")
         .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
         .px(px(pad_x))
         .py(px(pad_y))
         .on_data(move |data: &SharedString| {
@@ -710,6 +876,33 @@ fn detail_context_strip(
         }
     });
 
+    let fit_key = target.key();
+    let fit_btn = dynamic(move || {
+        let server = host.rex_server_size()?;
+        let viewport = host.rex_viewport_size()?;
+        if server == viewport {
+            return None;
+        }
+        let fit_key = fit_key.clone();
+        let caption = if is_desktop() {
+            SharedString::from(format!("{}\u{00d7}{} \u{00b7} Fit", server.0, server.1))
+        } else {
+            SharedString::from("Fit")
+        };
+        let a11y = SharedString::from(format!(
+            "Fit Rex terminal from {} by {} to {} by {}",
+            server.0, server.1, viewport.0, viewport.1
+        ));
+        Some(
+            button(Variant::Soft, Size::Sm, move || caption.clone())
+                .test_id("rex-fit-size")
+                .accessibility_label(move || Some(a11y.clone()))
+                .on_press(move || {
+                    host.rex_fit_terminal(&fit_key);
+                }),
+        )
+    });
+
     let continue_target = target.clone();
     let continue_snap = snapshot;
     let continue_btn = button(Variant::Soft, Size::Sm, "Continue in Alton")
@@ -758,6 +951,7 @@ fn detail_context_strip(
                 .items_center()
                 .flex_shrink_0()
                 .gap_1()
+                .child(fit_btn)
                 .child(continue_btn)
                 .child(copy_btn)
                 .child(refresh_btn),

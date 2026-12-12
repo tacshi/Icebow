@@ -284,13 +284,24 @@ pub fn steps_aside<M>(on: impl Fn() -> bool + 'static, line: impl IntoChild<M>) 
     let up = computed(on);
     let slide = motion();
     let was = Cell::new(false);
+    let foot_aside = crate::ui::layout::foot_aside_signal();
     effect(move || {
         let aside = up.get();
+        if let Some(sig) = foot_aside
+            && sig.get_untracked() != aside
+        {
+            let _ = sig.try_set(aside);
+        }
         if was.replace(aside) != aside {
             let moves = if aside { motion::line_steps_aside() } else { motion::line_comes_back() };
             let _ = untracked(|| slide.play(moves));
         }
     });
+    if let Some(sig) = foot_aside {
+        cleanup(move || {
+            let _ = sig.try_set(false);
+        });
+    }
     view()
         .pointer_events(PointerEvents::BoxNone)
         .bind_motion(&slide)

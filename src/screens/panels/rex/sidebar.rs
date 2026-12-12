@@ -1,7 +1,7 @@
 //! Rex sidebar rows and offline-server status rows matching Alton's [`crate::ui::SessionRow`].
 
 use alton_proto::{RexHostDetail, RexHostState};
-use nsh_base::theme;
+use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, pane_title};
@@ -119,6 +119,18 @@ pub(in crate::screens) fn sidebar_session_row(
             }
         }));
 
+    let editing = signal(false);
+    let draft = signal(String::new());
+    let rename_host_id = host_id.clone();
+    let rename_session_id = session_id.clone();
+    let commit_rename = move || {
+        if !editing.get_untracked() {
+            return;
+        }
+        editing.set(false);
+        let next = draft.get_untracked();
+        host.rex_rename_session(rename_host_id.clone(), rename_session_id.clone(), next);
+    };
     let title = label(move || title_text.clone(), step)
         .mt_1()
         .font_weight(STRONG)
@@ -162,7 +174,11 @@ pub(in crate::screens) fn sidebar_session_row(
         .test_id(&key)
         .accessibility_label(move || Some(spoken.clone()))
         .selected(move || is_selected.get())
-        .on_press(move || open.pick_session(desk, host, &pick_row))
+        .on_press(move || {
+            if !editing.get_untracked() {
+                open.pick_session(desk, host, &pick_row);
+            }
+        })
         .child(top)
         .child(title)
         .child(bottom);
@@ -186,6 +202,10 @@ pub(in crate::screens) fn sidebar_session_row(
                 });
                 continue_in_alton(desk, host, open, &target, snap.as_ref());
             }
+            "rename" => {
+                draft.set(sidebar_session_title(&session));
+                editing.set(true);
+            }
             "refresh" => {
                 host.rex_refresh_list(None);
                 host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
@@ -193,16 +213,82 @@ pub(in crate::screens) fn sidebar_session_row(
             _ => {}
         }
     };
-    offering(
+
+    let edit_card = when(
+        move || editing.get(),
+        move || {
+            let commit_submit = commit_rename.clone();
+            let commit_btn = commit_rename.clone();
+            view()
+                .w_full()
+                .px_2p5()
+                .py_2()
+                .gap_1p5()
+                .rounded(|| corner(Corner::Medium))
+                .bg(wash)
+                .child(label("Rename session", small).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h(px(28.0))
+                                .px_2()
+                                .justify_center()
+                                .rounded(|| corner(Corner::Small))
+                                .border_1()
+                                .border_color(|| theme().ring)
+                                .bg(|| theme().background)
+                                .child(
+                                    input()
+                                        .w_full()
+                                        .test_id("rex-session-rename-input")
+                                        .label("Session name")
+                                        .placeholder("Blank restores default")
+                                        .value(move || draft.get())
+                                        .on_change(move |text: &str| draft.set(text.to_owned()))
+                                        .on_submit(move |_: &str| commit_submit())
+                                        .on_key_press(move |key: &str| {
+                                            if key == "Escape" {
+                                                editing.set(false);
+                                            }
+                                        })
+                                        .auto_focus(true)
+                                        .text_size(px(13.0))
+                                        .text_color(|| theme().foreground),
+                                ),
+                        )
+                        .child(
+                            crate::ui::small_icon_button(Icon::Check, || SharedString::from("Save session name"))
+                                .test_id("rex-session-rename-save")
+                                .on_press(commit_btn),
+                        )
+                        .child(
+                            crate::ui::small_icon_button(Icon::Close, || SharedString::from("Cancel rename"))
+                                .test_id("rex-session-rename-cancel")
+                                .on_press(move || editing.set(false)),
+                        ),
+                )
+        },
+    );
+
+    let normal_row = view().style_when(move || editing.get(), |s| s.hidden()).child(offering(
         row_btn,
         || {
             vec![
                 Act { key: "continue", name: "Continue in Alton", symbol: "arrow.up.right.square" },
+                Act { key: "rename", name: "Rename session", symbol: "pencil" },
                 Act { key: "refresh", name: "Refresh", symbol: "arrow.clockwise" },
             ]
         },
         act,
-    )
+    ));
+
+    view().w_full().child(edit_card).child(normal_row)
 }
 
 /// Compact offline/connecting server notice shown at the bottom of the sidebar `Rex` group.

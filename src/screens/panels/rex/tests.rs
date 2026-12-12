@@ -8,9 +8,9 @@ use super::{
     flatten_panes, group_sessions, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
-    view::{blocked_attention_banner, new_pane_form, pane_tabs_bar},
+    view::{FolderChoice, blocked_attention_banner, new_pane_form, pane_tabs_bar},
 };
-use crate::ui::GitHubTone;
+use crate::ui::{GitHubTone, Listing};
 
 fn sample_snapshot() -> RexListSnapshot {
     RexListSnapshot {
@@ -240,10 +240,19 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     #[component]
     fn NewPaneBench() -> impl IntoElement {
         let log = STARTED.get().unwrap().clone();
-        view().w(px(390.0)).h(px(540.0)).child(new_pane_form(
+        let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
+        view().w(px(390.0)).h(px(640.0)).child(new_pane_form(
             vec![("studio".into(), "Studio".into()), ("linux".into(), "Linux".into())],
+            vec![
+                FolderChoice { name: "Alton".into(), path: "/Users/dev/Alton".into(), display: "~/Alton".into() },
+                FolderChoice { name: "Rex".into(), path: "/Users/dev/Rex".into(), display: "~/Rex".into() },
+            ],
             false,
             None,
+            Some(std::rc::Rc::new(|cwd: Signal<String>| {
+                cwd.set("/Users/dev/Picked".into());
+            })),
+            no_remote,
             || {},
             move |host, label, cwd, cmd| {
                 log.lock().unwrap().push((host, label, cwd, cmd));
@@ -252,20 +261,39 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     }
 
     let mut config = EngineConfig::new(Root::of::<NewPaneBench>());
-    config.viewport = nsh_core::Size::new(Points(390.0), Points(540.0));
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(640.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:rex-new-submit")?;
 
     let cancel = app.screen().layout("id:rex-new-cancel")?.ok_or("missing cancel")?.bounds;
     let submit = app.screen().layout("id:rex-new-submit")?.ok_or("missing submit")?.bounds;
+    let cwd_inp = app.screen().layout("id:rex-new-cwd")?.ok_or("missing cwd input")?.bounds;
+    let browse = app.screen().layout("id:rex-new-cwd-browse")?.ok_or("missing browse button")?.bounds;
     assert!(
         cancel.origin.x.0 + cancel.size.width.0 <= submit.origin.x.0 + 0.5,
         "Cancel and Submit overlap: {cancel:?}, {submit:?}"
     );
+    assert!(
+        cwd_inp.origin.x.0 + cwd_inp.size.width.0 <= browse.origin.x.0 + 0.5,
+        "Working folder input and Browse button overlap: {cwd_inp:?}, {browse:?}"
+    );
 
+    // Selecting a known project folder chip populates cwd and submits it.
+    app.press("id:rex-new-cwd-choice-0")?;
     app.press("id:rex-new-submit")?;
+
+    // Pressing Browse… picks a folder via the folder chooser callback.
+    app.press("id:rex-new-cwd-browse")?;
+    app.press("id:rex-new-submit")?;
+
     let recorded = started.lock().unwrap().clone();
-    assert_eq!(recorded, vec![("studio".to_owned(), None, None, None)]);
+    assert_eq!(
+        recorded,
+        vec![
+            ("studio".to_owned(), None, Some("/Users/dev/Alton".to_owned()), None),
+            ("studio".to_owned(), None, Some("/Users/dev/Picked".to_owned()), None),
+        ]
+    );
     Ok(())
 }
 
@@ -381,5 +409,138 @@ fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_adds_and_closes_pan
     assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned()]);
     assert_eq!(added.load(Ordering::Relaxed), 1);
     assert_eq!(closed.lock().unwrap().clone(), vec!["block:working".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn mobile_tool_bar_and_direction_wheel_stay_above_keyboard_in_nav_stack() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{PageBar, Top, frame, leave_room_underneath, stack, stacked, steps_aside},
+    };
+
+    #[component]
+    fn MobileRexBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let bar = keys::bar_for(|_| {}, || false, || {}, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(nsh_base::terminal().flex_1().min_h(px(0.0))))
+            .child(bar);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over =
+            stacked("rex-page", Some(PageBar::new(|| "drifting-savanna \u{00b7} shell".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(56.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<MobileRexBench>());
+    config.environment.os = Os::Ios;
+    config.environment.keyboard_height = Points(327.0);
+    config.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing terminal-key-bar")?.bounds;
+    let wheel = app.screen().layout("id:terminal-direction-wheel")?.ok_or("missing terminal-direction-wheel")?.bounds;
+    let fade = app.screen().layout("id:touch-line-fade")?;
+
+    assert!(
+        fade.is_none_or(|f| f.bounds.size.height.0 <= 0.5),
+        "touch-line-fade must hide while Rex is active so it does not paint over the key bar: {fade:?}"
+    );
+    assert!(bar.size.width.0 > 350.0, "bar too narrow: {bar:?}");
+    assert!(bar.size.height.0 >= 44.0, "bar too short: {bar:?}");
+    assert!(
+        bar.origin.y.0 + bar.size.height.0 <= 852.0 - 327.0 + 0.5,
+        "bar covered by keyboard (keyboard top = 525): {bar:?}"
+    );
+    assert!(wheel.size.width.0 >= 44.0 && wheel.size.height.0 >= 44.0, "wheel target too small: {wheel:?}");
+    assert!(wheel.origin.x.0 + wheel.size.width.0 <= 393.0 + 0.5, "wheel overflows right edge: {wheel:?}");
+    Ok(())
+}
+
+#[test]
+fn ipad_split_pane_with_magic_keyboard_hides_bottom_fade_and_keeps_terminal_unobscured()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{PageBar, Top, frame, leave_room_underneath, stack, stacked, steps_aside},
+    };
+
+    #[component]
+    fn IpadMagicKeyboardRexBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let bar = keys::bar_for(|_| {}, || false, || {}, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(nsh_base::terminal().test_id("ipad-rex-term").flex_1().min_h(px(0.0))),
+            )
+            .child(bar);
+        let side = stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, view().flex_1());
+        let pane = stacked("pane", Some(PageBar::new(|| "rockymac-rex / drifting-savanna".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(88.0)));
+        frame(
+            Top::<View>::System,
+            stack(side, None::<View>),
+            stack(pane, None::<View>),
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<IpadMagicKeyboardRexBench>());
+    config.environment.os = Os::Ios;
+    config.environment.keyboard_height = Points(0.0);
+    config.viewport = nsh_core::Size::new(Points(1376.0), Points(1032.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let term = app.screen().layout("id:ipad-rex-term")?.ok_or("missing ipad-rex-term")?.bounds;
+    let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing terminal-key-bar")?.bounds;
+    let fade = app.screen().layout("id:touch-line-fade")?;
+
+    assert!(
+        fade.is_none_or(|f| f.bounds.size.height.0 <= 0.5),
+        "touch-line-fade must stay hidden on iPad with Magic Keyboard so bottom terminal lines are never blacked out: {fade:?}"
+    );
+    assert!(
+        term.origin.y.0 + term.size.height.0 <= bar.origin.y.0 + 0.5,
+        "terminal and mobile key bar overlap on iPad: term={term:?}, bar={bar:?}"
+    );
+    assert!(bar.origin.y.0 + bar.size.height.0 <= 1032.0 + 0.5, "key bar overflows iPad viewport bottom: {bar:?}");
     Ok(())
 }
