@@ -709,7 +709,9 @@ impl Store {
         let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
         let place = tx
             .query_row(
-                "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
+                "UPDATE sessions SET state = 'running', settled = 0,
+                 settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
+                 next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
@@ -751,7 +753,9 @@ impl Store {
         let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
         let place = tx
             .query_row(
-                "UPDATE sessions SET state = 'running', settled = 0, next = NULL, items = items + 1, turns = turns + 1,
+                "UPDATE sessions SET state = 'running', settled = 0,
+                 settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
+                 next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",

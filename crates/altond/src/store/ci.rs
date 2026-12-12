@@ -139,7 +139,9 @@ fn tx_ci(tx: &Transaction<'_>, id: i64) -> Result<Option<Ci>> {
 
 fn write_ci_failure_alert(tx: &Transaction<'_>, id: i64, failed: Failed<'_>) -> Result<()> {
     tx.execute(
-        "UPDATE sessions SET settled = 0, updated_ms = ?2,
+        "UPDATE sessions SET settled = 0,
+             settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
+             updated_ms = ?2,
              says = CASE WHEN state IN ('done', 'stopped') THEN ?3 ELSE says END,
              next = CASE WHEN state = 'done' THEN ?4 ELSE next END
          WHERE id = ?1",

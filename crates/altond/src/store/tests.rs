@@ -634,10 +634,18 @@ fn opening_an_existing_database_migrates_missing_columns_idempotently() {
                 last_seq INTEGER NOT NULL DEFAULT 0,
                 updated_ms INTEGER NOT NULL
             );
+            CREATE TABLE session_github_links (
+                session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
+                title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
+                draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL,
+                PRIMARY KEY (session_id, kind, repo, number)
+            );
             INSERT INTO sessions (id, title, state, says, updated_ms)
             VALUES (1, 'Existing work', 'done', 'All good', 1000);
             INSERT INTO plugin_cursors (plugin, last_seq, updated_ms)
-            VALUES ('ops-pulse', 4, 1000);",
+            VALUES ('ops-pulse', 4, 1000);
+            INSERT INTO session_github_links (session_id, kind, repo, number, title, url, state, linked_ms)
+            VALUES (1, 'pull_request', 'ada/storefront', 7, 'Old PR', 'https://gh/7', 'merged', 1000);",
         )
         .unwrap();
     }
@@ -658,6 +666,11 @@ fn opening_an_existing_database_migrates_missing_columns_idempotently() {
         })
         .unwrap();
     assert_eq!((failed_seq, failed_attempts), (0, 0));
+    let linked_turn: i64 = store
+        .db
+        .query_row("SELECT linked_turn FROM session_github_links WHERE session_id = 1 AND number = 7", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(linked_turn, 0);
     drop(store);
 
     // Reopening the already-migrated database succeeds cleanly (idempotent).
@@ -707,6 +720,177 @@ fn light_and_recent_snapshots_bound_session_payloads() {
     };
     assert!(sessions.iter().any(|s| s.id == ids[4]), "running session must be included");
     assert!(sessions.len() <= 3, "expected at most active + limit sessions, got {}", sessions.len());
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() {
+    let (folder, mut store) = fresh("continued-settled-stays-done");
+    let session = begun(&mut store, "Fix the tides").id;
+    let kept =
+        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
+    let left = |files: u32, branch: Option<&str>, head: Option<&str>| Left {
+        after: "a".into(),
+        files,
+        branch: branch.map(str::to_owned),
+        head: head.map(str::to_owned),
+    };
+    let asked =
+        |text: &str| Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() };
+    let taken = || Taken { agent: "", choice: "", hops: 0 };
+
+    // Turn 1: branch commit c1 + linked PR #42, then merged & settled.
+    store.keep_before(&session, 1, &kept).unwrap();
+    store.keep_after(&session, 1, 0, &left(2, Some("tide-fix"), Some("c1"))).unwrap();
+    store
+        .link_github_item(
+            &session,
+            &alton_proto::GitHubLink {
+                kind: alton_proto::GitHubKind::PullRequest,
+                repo: "ada/storefront".into(),
+                number: 42,
+                title: "Fix the tides".into(),
+                url: "https://github.com/ada/storefront/pull/42".into(),
+                state: "merged".into(),
+                head_sha: Some("c1".into()),
+                draft: false,
+            },
+        )
+        .unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    store.settled(&session).unwrap();
+
+    // Turn 2: continue settled session and edit files on trunk (branch = None, e.g. after worktree tidy).
+    // Must stay Done: must NOT fall back to turn 1's merged branch or old merged PR #42.
+    store.again(&session, asked("Also update docs on main"), "Starting", taken(), None).unwrap();
+    let turn = store.turn(&session).unwrap();
+    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_after(&session, turn, 0, &left(1, None, None)).unwrap();
+    store.settle(&session, SessionState::Done, "Updated docs.").unwrap();
+    let summary = store.summary(&session).unwrap().unwrap();
+    assert!(!summary.settled && summary.state == SessionState::Done);
+    assert!(store.landings(&session).unwrap().is_empty(), "old merged branch must not be re-checked");
+    assert!(!store.unsettled_pull_links_merged(&session), "old merged PR must not auto-settle reopened session");
+    assert!(store.all_pull_links_merged(&session), "tidy still sees all historical PR links merged");
+    assert!(store.open_pull_links(&session).is_empty());
+
+    // Turn 3: uncommitted edit while HEAD is still on the pre-settle commit c1.
+    // Must NOT treat old commit c1 as a new landing.
+    store.again(&session, asked("Tweak formatting"), "Starting", taken(), None).unwrap();
+    let turn = store.turn(&session).unwrap();
+    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_after(&session, turn, 0, &left(1, Some("tide-fix"), Some("c1"))).unwrap();
+    store.settle(&session, SessionState::Done, "Formatted.").unwrap();
+    assert!(store.landings(&session).unwrap().is_empty(), "pre-settle commit c1 must not trigger landing");
+
+    // Turn 4: new commit c2 on a branch DOES register as a fresh landing waiting to merge.
+    store.again(&session, asked("Commit the fix"), "Starting", taken(), None).unwrap();
+    let turn = store.turn(&session).unwrap();
+    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_after(&session, turn, 0, &left(1, Some("tide-fix-2"), Some("c2"))).unwrap();
+    store.settle(&session, SessionState::Done, "Committed.").unwrap();
+    assert_eq!(
+        store.landings(&session).unwrap(),
+        [Landing { path: "/code/web".into(), branch: "tide-fix-2".into(), head: "c2".into() }]
+    );
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
+    let (folder, mut store) = fresh("reopened-pr-links");
+    let session = begun(&mut store, "Review PR 10").id;
+    let asked =
+        |text: &str| Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() };
+    let taken = || Taken { agent: "", choice: "", hops: 0 };
+    let pr = |number: u64, state: &str, sha: &str| alton_proto::GitHubLink {
+        kind: alton_proto::GitHubKind::PullRequest,
+        repo: "ada/storefront".into(),
+        number,
+        title: format!("PR {number}"),
+        url: format!("https://github.com/ada/storefront/pull/{number}"),
+        state: state.into(),
+        head_sha: Some(sha.into()),
+        draft: false,
+    };
+
+    // Turn 1: open PR #10 linked, then manually settled before PR #10 merged.
+    let kept =
+        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
+    store.keep_before(&session, 1, &kept).unwrap();
+    store
+        .keep_after(
+            &session,
+            1,
+            0,
+            &Left { after: "a".into(), files: 1, branch: Some("pr-10".into()), head: Some("sha10".into()) },
+        )
+        .unwrap();
+    store.link_github_item(&session, &pr(10, "open", "sha10")).unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    store.settled(&session).unwrap();
+
+    // Continue session (Turn 2, pure question -> rests in Done).
+    store.again(&session, asked("Follow-up question"), "Starting", taken(), None).unwrap();
+    store.settle(&session, SessionState::Done, "Answered.").unwrap();
+    assert!(store.unsettled().unwrap().is_empty());
+    assert!(store.open_pull_links(&session).is_empty(), "pre-settle open PR must not be watched after reopen");
+
+    // When old PR #10 later merges, the badge updates (event emitted), but this reopened session
+    // is NOT returned for auto-settling by link or by head commit.
+    let (settleable, events) = store
+        .update_github_link_state("ada/storefront", alton_proto::GitHubKind::PullRequest, 10, "merged", Some("sha10"))
+        .unwrap();
+    assert!(settleable.is_empty(), "pre-settle PR merge must not auto-settle reopened session");
+    assert_eq!(events.len(), 1, "reopened session still receives updated PR state event");
+    assert!(
+        store.sessions_for_head("sha10").unwrap().is_empty(),
+        "pre-settle head commit must not auto-settle reopened session"
+    );
+
+    // Linking a brand-new PR #11 on Turn 2 DOES opt the reopened session into watching PR #11.
+    store.link_github_item(&session, &pr(11, "open", "sha11")).unwrap();
+    assert_eq!(store.unsettled().unwrap(), std::slice::from_ref(&session));
+    assert_eq!(store.open_pull_links(&session), vec![("ada/storefront".to_owned(), 11)]);
+    assert!(!store.unsettled_pull_links_merged(&session));
+
+    let (settleable, _) = store
+        .update_github_link_state("ada/storefront", alton_proto::GitHubKind::PullRequest, 11, "merged", Some("sha11"))
+        .unwrap();
+    assert_eq!(settleable, std::slice::from_ref(&session), "post-settle PR merge settles the session");
+    assert!(store.unsettled_pull_links_merged(&session));
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn continuing_a_legacy_settled_session_without_settled_turns_keeps_it_done() {
+    let (folder, mut store) = fresh("legacy-settled-null-turns");
+    let session = begun(&mut store, "Old settled work").id;
+    let kept =
+        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
+    store.keep_before(&session, 1, &kept).unwrap();
+    store
+        .keep_after(
+            &session,
+            1,
+            0,
+            &Left { after: "a".into(), files: 2, branch: Some("old-branch".into()), head: Some("c1".into()) },
+        )
+        .unwrap();
+    store.settle(&session, SessionState::Done, "Done.").unwrap();
+    store.settled(&session).unwrap();
+    // Simulate a legacy row where settled = 1 but settled_turns was NULL.
+    store.db.execute("UPDATE sessions SET settled_turns = NULL WHERE id = 1", []).unwrap();
+
+    let asked =
+        Item::Said { delivery: None, text: "Quick question".into(), about: Vec::new(), from: None, files: Vec::new() };
+    store.again(&session, asked, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
+    store.settle(&session, SessionState::Done, "Answer.").unwrap();
+    assert!(store.unsettled().unwrap().is_empty(), "legacy settled session must stay Done on follow-up");
+    assert!(store.landings(&session).unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&folder);
 }
