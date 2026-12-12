@@ -30,6 +30,7 @@ enum Tail {
     Received,
     Machine,
     Providers,
+    Rex,
 }
 
 struct Piece {
@@ -52,7 +53,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 9] = [
+const PIECES: [Piece; 10] = [
     Piece {
         id: "alton",
         name: "Working inside Alton",
@@ -64,6 +65,7 @@ const PIECES: [Piece; 9] = [
     },
     working("machine", "This computer", "This computer:", Goes::Every, Tail::Machine),
     working("providers", "Available providers", "Available providers on this host:", Goes::Tools, Tail::Providers),
+    working("rex", "Connected Rex servers", "Connected Rex servers:", Goes::Tools, Tail::Rex),
     working(
         "handing",
         "Handing over files",
@@ -175,9 +177,10 @@ impl Theirs {
 
     /// What Alton tells the agent of a session that `has` what it has, in the person's words where
     /// they put theirs, and without the pieces they turned off or removed.
-    pub(super) fn told(&self, has: &Has, machine: &str, providers: &str) -> String {
+    pub(super) fn told(&self, has: &Has, machine: &str, providers: &str, rex: &str) -> String {
         let machine = machine.trim();
         let providers = providers.trim();
+        let rex = rex.trim();
         let said = PIECES
             .iter()
             .filter(|piece| piece.goes.to(has) && !self.is_off(piece) && !self.is_deleted(piece))
@@ -188,6 +191,7 @@ impl Theirs {
                     Some(Tail::Received) => Some(format!("{words} {}", has.received.display())),
                     Some(Tail::Machine) => (!machine.is_empty()).then(|| format!("{words} {machine}")),
                     Some(Tail::Providers) => (!providers.is_empty()).then(|| format!("{words} {providers}")),
+                    Some(Tail::Rex) => (!rex.is_empty()).then(|| format!("{words} {rex}")),
                     None => Some(words.to_owned()),
                 }
             });
@@ -201,15 +205,17 @@ impl Theirs {
 
     /// Each piece Alton tells agents on this host, as Settings shows it: the folders named after
     /// some as each session's own under `home`, and this computer's hardware/OS summary.
-    pub(super) fn listed(&self, home: &Path, machine: &str, providers: &str) -> Vec<Instruction> {
+    pub(super) fn listed(&self, home: &Path, machine: &str, providers: &str, rex: &str) -> Vec<Instruction> {
         let machine = machine.trim();
         let providers = providers.trim();
+        let rex = rex.trim();
         let named = |tail: Tail| -> Option<String> {
             match tail {
                 Tail::Handed => Some(home.join("handed").join("<session>").display().to_string()),
                 Tail::Received => Some(home.join("received").join("<session>").display().to_string()),
                 Tail::Machine => (!machine.is_empty()).then(|| machine.to_owned()),
                 Tail::Providers => (!providers.is_empty()).then(|| providers.to_owned()),
+                Tail::Rex => (!rex.is_empty()).then(|| rex.to_owned()),
             }
         };
         let shown = |piece: &Piece| {
@@ -371,29 +377,33 @@ mod tests {
         let theirs = Theirs::default();
         let machine = "Studio PC (Windows 11, x86_64 \u{b7} 16 cores \u{b7} 64 GB RAM)";
         let providers = "Claude Code (@claude, id: claude-agent-acp), Codex (@codex, id: codex-acp).";
-        let bare = theirs.told(&has(true, false), machine, providers);
+        let rex = "LinuxBox (2 sessions, 1 blocked). Call `list_rex`, `start_rex`, `message_rex`, or `read_rex`.";
+        let bare = theirs.told(&has(true, false), machine, providers, rex);
         assert!(bare.contains(&format!("This computer: {machine}")), "{bare}");
         assert!(bare.contains(&format!("Available providers on this host: {providers}")), "{bare}");
+        assert!(bare.contains(&format!("Connected Rex servers: {rex}")), "{bare}");
         assert!(bare.contains(words("parallel")), "{bare}");
         assert!(bare.contains(words("tools")), "{bare}");
         assert!(!bare.contains(words("tidying")), "{bare}");
-        let in_git = theirs.told(&has(true, true), machine, providers);
+        let in_git = theirs.told(&has(true, true), machine, providers, rex);
         assert!(in_git.contains(words("tidying")) && in_git.contains(words("tools")), "{in_git}");
-        let without_tools = theirs.told(&has(false, true), machine, providers);
+        let without_tools = theirs.told(&has(false, true), machine, providers, rex);
         assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("tools")));
         assert!(!without_tools.contains("Available providers on this host:"), "{without_tools}");
-        let without_machine = theirs.told(&has(true, false), "", "");
+        assert!(!without_tools.contains("Connected Rex servers:"), "{without_tools}");
+        let without_machine = theirs.told(&has(true, false), "", "", "");
         assert!(!without_machine.contains("This computer:"), "{without_machine}");
         assert!(!without_machine.contains("Available providers on this host:"), "{without_machine}");
+        assert!(!without_machine.contains("Connected Rex servers:"), "{without_machine}");
     }
 
     #[test]
     fn an_agent_is_told_where_to_hand_files_and_with_altons_tools_where_they_come_back() {
         let theirs = Theirs::default();
-        let told_with = theirs.told(&has(true, false), "MacBook Pro (macOS 15, arm64)", "");
+        let told_with = theirs.told(&has(true, false), "MacBook Pro (macOS 15, arm64)", "", "");
         assert!(told_with.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_with}");
         assert!(told_with.contains(&format!("{} /alton/received/w8\n\n", words("others"))), "{told_with}");
-        let told_without = theirs.told(&has(false, false), "MacBook Pro (macOS 15, arm64)", "");
+        let told_without = theirs.told(&has(false, false), "MacBook Pro (macOS 15, arm64)", "", "");
         assert!(told_without.contains(&format!("{} /alton/handed/w8\n\n", words("handing"))), "{told_without}");
         assert!(!told_without.contains("preview_*"), "{told_without}");
     }
@@ -407,7 +417,7 @@ mod tests {
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, true), "MacBook Pro (macOS 15, arm64)", "");
+        let told = theirs.told(&has(true, true), "MacBook Pro (macOS 15, arm64)", "", "");
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
         assert!(!told.contains(words("tidying")) && !told.contains(words("pictures")), "{told}");
         assert!(!told.contains("preview_*"), "a removed template is not told: {told}");
@@ -448,12 +458,19 @@ mod tests {
             String::new(),
             String::new(),
         );
-        let listed = theirs.listed(Path::new("/alton"), "Studio PC (Windows 11, x86_64)", "Codex (@codex)");
+        let listed = theirs.listed(
+            Path::new("/alton"),
+            "Studio PC (Windows 11, x86_64)",
+            "Codex (@codex)",
+            "LinuxBox (1 session)",
+        );
         let of = |id: &str| listed.iter().find(|piece| piece.id == id).unwrap();
         assert_eq!(of("machine").altons, "This computer: Studio PC (Windows 11, x86_64)");
         assert_eq!(of("providers").altons, "Available providers on this host: Codex (@codex)");
+        assert_eq!(of("rex").altons, "Connected Rex servers: LinuxBox (1 session)");
         assert!(!of("providers").changeable);
         assert!(!of("machine").changeable);
+        assert!(!of("rex").changeable);
         assert_eq!((of("pictures").yours.as_deref(), of("pictures").moved), (Some("Mine."), true));
         assert_eq!(
             (of("tidying").yours.as_deref(), of("tidying").moved),

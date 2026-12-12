@@ -4,12 +4,12 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alton_proto::{
-    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, RemoteJob, SessionState,
-    SessionSummary, Shell,
+    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, RemoteJob, RexHostState,
+    RexHostStatus, SessionState, SessionSummary, Shell,
 };
 use serde_json::Value;
 
-use super::{CLAIM, LIST_AGENTS, MESSAGE, REMOTE_JOB, RUN_ON_COMPUTER, START, WAIT};
+use super::{CLAIM, LIST_AGENTS, LIST_REX, MESSAGE, MESSAGE_REX, REMOTE_JOB, RUN_ON_COMPUTER, START, WAIT};
 
 pub(super) fn listed_terminals(shells: &[Shell]) -> String {
     if shells.is_empty() {
@@ -347,6 +347,31 @@ pub(super) fn listed(computers: &[Described]) -> String {
     listed_with_options(computers, now_ms(), false, false)
 }
 
+fn rex_host_summary(host: &RexHostStatus) -> String {
+    let mut parts = Vec::new();
+    match host.state {
+        RexHostState::Connected => {
+            parts.push("connected".to_owned());
+            let sessions = match host.session_count {
+                0 => "no sessions".to_owned(),
+                1 => "1 session".to_owned(),
+                n => format!("{n} sessions"),
+            };
+            parts.push(sessions);
+            if host.blocked_count > 0 {
+                parts.push(format!("{} blocked", host.blocked_count));
+            }
+            if let Some(label) = host.client_label.as_deref().filter(|s| !s.is_empty()) {
+                parts.push(format!("rex -C {label}"));
+            }
+        }
+        RexHostState::Connecting => parts.push("connecting".to_owned()),
+        RexHostState::Disconnected => parts.push("disconnected".to_owned()),
+        RexHostState::Error => parts.push("error".to_owned()),
+    }
+    format!("{} ({})", host.label, parts.join(", "))
+}
+
 pub(super) fn listed_with_options(
     computers: &[Described],
     now_ms: u64,
@@ -399,6 +424,14 @@ pub(super) fn listed_with_options(
                 }
                 if computer.runs_jobs {
                     told.push(format!("  Remote commands: supported ({RUN_ON_COMPUTER})"));
+                }
+            }
+            if !computer.rex_hosts.is_empty() {
+                let rex_list: Vec<String> = computer.rex_hosts.iter().map(rex_host_summary).collect();
+                if computer.here {
+                    told.push(format!("  Rex servers: {} ({LIST_REX} / {MESSAGE_REX})", rex_list.join(", ")));
+                } else {
+                    told.push(format!("  Rex servers: {}", rex_list.join(", ")));
                 }
             }
             if !active_sessions.is_empty() || !computer.jobs.is_empty() {

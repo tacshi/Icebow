@@ -288,7 +288,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             let context_mode = match maybe("context_mode") {
                 None => SidecarContextMode::Auto,
                 Some(raw) => SidecarContextMode::parse(&raw).ok_or_else(|| {
-                    format!("{name}: unknown context_mode `{raw}` (use auto, diff_and_goal, repo_only, or recent_summary).")
+                    format!(
+                        "{name}: unknown context_mode `{raw}` (use auto, diff_and_goal, repo_only, or recent_summary)."
+                    )
                 })?,
             };
             let reset = given["reset"].as_bool().unwrap_or(false);
@@ -317,10 +319,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         READ_SIDECAR => {
             let agent = text("agent")?.trim().trim_start_matches('@').to_owned();
             let include_history = given["include_history"].as_bool().unwrap_or(false);
-            let answer = alton_client::ask_once(
-                home,
-                Call::ReadSidecar { session: session.clone(), agent, include_history },
-            )?;
+            let answer =
+                alton_client::ask_once(home, Call::ReadSidecar { session: session.clone(), agent, include_history })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),
@@ -514,6 +514,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 notify_on_done: given["notify_on_done"].as_bool().unwrap_or(true),
                 include_reply_hint: given["include_reply_hint"].as_bool().unwrap_or(false),
                 from_session: Some(session.clone()),
+                wait_seconds: wait.min(90),
             };
             let answer = alton_client::ask_once(home, call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
@@ -535,8 +536,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 cwd: maybe("cwd"),
                 command: maybe("command"),
                 notify_on_done: given["notify_on_done"].as_bool().unwrap_or(true),
-                include_reply_hint: given["include_reply_hint"].as_bool().unwrap_or(false),
+                include_reply_hint: given["include_reply_hint"].as_bool().unwrap_or(true),
                 from_session: Some(session.clone()),
+                wait_seconds: wait.min(90),
             };
             let answer = alton_client::ask_once(home, call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))

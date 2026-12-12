@@ -328,10 +328,12 @@ enum RexCliAction {
     NotifyBlocked { id: String, notify_blocked: bool },
     Peers,
     Skill { label: String },
+    Mcp { client_label: String, server: Option<String> },
+    McpScript { client_label: String, server: Option<String> },
 }
 
 fn parse_rex_args(args: &[String]) -> Result<RexCliAction, String> {
-    let usage = "usage: altond rex [list [host] | start [--host <host>] [--label <name>] [--cwd <dir>] [--command <cmd>] [-- <cmd...>] | add <host> [--label <name>] [--port <port>] | remove <id> | on <id> | off <id> | notify <id> <on|off> | peers | skill [--label <client-label>]]";
+    let usage = "usage: altond rex [list [host] | start [--host <host>] [--label <name>] [--cwd <dir>] [--command <cmd>] [-- <cmd...>] | add <host> [--label <name>] [--port <port>] | remove <id> | on <id> | off <id> | notify <id> <on|off> | peers | skill [--label <client-label>] | mcp [--client <label>] [--server <host>] | mcp-script [--client <label>] [--server <host>]]";
     if args.is_empty() {
         return Ok(RexCliAction::List { host: None });
     }
@@ -386,6 +388,36 @@ fn parse_rex_args(args: &[String]) -> Result<RexCliAction, String> {
             Ok(RexCliAction::Start { host, label, cwd, command })
         }
         "peers" => Ok(RexCliAction::Peers),
+        "mcp" | "mcp-script" => {
+            let is_script = args[0] == "mcp-script";
+            let mut client_label = "alton".to_owned();
+            let mut server = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--client" | "--label" | "-C" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("{} needs a value\n{usage}", args[i]));
+                        };
+                        client_label = v.clone();
+                        i += 2;
+                    }
+                    "--server" | "-S" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("{} needs a value\n{usage}", args[i]));
+                        };
+                        server = Some(v.clone());
+                        i += 2;
+                    }
+                    other => return Err(format!("unknown argument `{other}`\n{usage}")),
+                }
+            }
+            if is_script {
+                Ok(RexCliAction::McpScript { client_label, server })
+            } else {
+                Ok(RexCliAction::Mcp { client_label, server })
+            }
+        }
         "skill" => {
             let mut label = "alton".to_owned();
             let mut i = 1;
@@ -471,19 +503,44 @@ Alton connects to this Rex server as client `{client_label}` over built-in Tails
 rex -C {client_label} actions\n\n\
 # List Alton sessions and registered projects\n\
 rex -C {client_label} do alton.list_sessions --json\n\n\
-# Send a message to an Alton session (wait up to 25s for an inline reply)\n\
-rex -C {client_label} do alton.message_session session=<id> message=\"...\" wait_seconds=20 --json\n\n\
-# Start a new Alton session in a registered project\n\
-rex -C {client_label} do alton.start_session prompt=\"...\" folder=\"<project>\" --json\n\n\
+# Send a message to an Alton session and auto-deliver the reply back to this Rex pane\n\
+rex -C {client_label} do alton.message_session session=<id> message=\"...\" reply_back=true --json\n\n\
+# Or wait inline up to 25s (pass --timeout 30s when waiting > 10s)\n\
+rex --timeout 30s -C {client_label} do alton.message_session session=<id> message=\"...\" wait_seconds=20 --json\n\n\
+# Start a new Alton session in a registered project (supports wait_seconds and reply_back)\n\
+rex -C {client_label} do alton.start_session prompt=\"...\" folder=\"<project>\" reply_back=true --json\n\n\
+# Wait for a running Alton session to finish (or arm reply_back)\n\
+rex --timeout 30s -C {client_label} do alton.wait_session session=<id> wait_seconds=20 --json\n\n\
 # Read the latest state and reply of an Alton session\n\
-rex -C {client_label} do alton.read_session session=<id> --json\n\
-```\n"
+rex -C {client_label} do alton.read_session session=<id> --json\n\n\
+# List Alton computers & enabled AI providers (for consult / run_on_computer)\n\
+rex -C {client_label} do alton.list_computers --json\n\n\
+# Consult another AI provider on Alton (e.g. codex, claude, agy) with auto-reply\n\
+rex -C {client_label} do alton.consult agent=codex request=\"Review this diff\" reply_back=true --json\n\n\
+# Send a sealed push notification to your phone via Alton\n\
+rex -C {client_label} do alton.notify title=\"Training finished\" body=\"Loss 0.042\" --json\n\n\
+# Hand a report or screenshot into an Alton session for desktop/phone viewing\n\
+rex -C {client_label} do alton.hand_file session=<id> filename=report.md content=\"# Done\" --json\n\n\
+# Run a shell command on a paired Alton computer (e.g. Mac/Windows)\n\
+rex -C {client_label} do alton.run_on_computer computer=here command=\"uname -a\" --json\n\
+```\n\n\
+## Native MCP Server For Coding Agents Inside Rex\n\n\
+Expose all `alton.*` actions as native MCP tools (no shell escaping, automatic timeouts):\n\n\
+- If `altond` is installed on the Rex host: run `altond rex mcp --client {client_label}` as a stdio MCP server.\n\
+- On headless Linux Rex hosts without `altond`: export a zero-dependency Python 3 bridge with `altond rex mcp-script --client {client_label} > alton-rex-mcp.py && chmod +x alton-rex-mcp.py`.\n"
     )
 }
 
 fn rex_cmd(args: &[String]) -> Result<String, String> {
     let call = match parse_rex_args(args)? {
         RexCliAction::Skill { label } => return Ok(rex_skill_markdown(&label)),
+        RexCliAction::Mcp { client_label, server } => {
+            altond::rex_mcp::serve_rex_mcp(altond::rex_mcp::RexMcpConfig { client_label, server, rex_bin: None });
+            return Ok(String::new());
+        }
+        RexCliAction::McpScript { client_label, server } => {
+            return Ok(altond::rex_mcp::portable_python_script(&client_label, server.as_deref()));
+        }
         RexCliAction::List { host } => Call::RexList { host },
         RexCliAction::Start { host, label, cwd, command } => Call::RexStart {
             host,
@@ -493,6 +550,7 @@ fn rex_cmd(args: &[String]) -> Result<String, String> {
             notify_on_done: false,
             include_reply_hint: false,
             from_session: None,
+            wait_seconds: 0,
         },
         RexCliAction::Add { host, label, port } => Call::RexAddHost { label, host, port },
         RexCliAction::Remove { id } => Call::RexRemoveHost { id },
@@ -1350,7 +1408,9 @@ async fn main() -> std::process::ExitCode {
     if let Some(told) = told {
         return match told {
             Ok(text) => {
-                println!("{text}");
+                if !text.is_empty() {
+                    println!("{text}");
+                }
                 std::process::ExitCode::SUCCESS
             }
             Err(why) => {

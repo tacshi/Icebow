@@ -663,3 +663,11 @@ fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn rex_mcp_config_snippet_is_valid_json_with_client_label() {
+    let raw = super::network::rex_mcp_config_snippet("alton-mac");
+    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid MCP JSON");
+    assert_eq!(parsed["mcpServers"]["alton"]["command"], "altond");
+    assert_eq!(parsed["mcpServers"]["alton"]["args"], serde_json::json!(["rex", "mcp", "--client", "alton-mac"]));
+}

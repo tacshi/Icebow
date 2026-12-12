@@ -643,10 +643,12 @@ fn rex_tools() -> [Value; 4] {
         json!({
             "name": MESSAGE_REX,
             "description": "Sends a message or prompt to a terminal block on a connected Rex server over built-in \
-                            Tailscale. By default submits with Enter (`submit: true`) and watches OSC 7501 status \
+                            Tailscale. Multiline prompts are wrapped in bracketed paste so TUI coding agents do not \
+                            submit early. By default submits with Enter (`submit: true`) and watches OSC 7501 status \
                             (`notify_on_done: true`) to wake this session automatically when the Rex pane finishes \
-                            or blocks. Set `include_reply_hint: true` when messaging a coding agent in Rex so it \
-                            knows how to call back into this Alton session directly.",
+                            or blocks. Pass `seconds` (1..=90) to wait inline for completion and output. Set \
+                            `include_reply_hint: true` when messaging a coding agent in Rex so it knows how to call \
+                            back into this Alton session directly.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -677,6 +679,12 @@ fn rex_tools() -> [Value; 4] {
                     "include_reply_hint": {
                         "type": "boolean",
                         "description": "Append a one-line `rex -C <label> do alton.message_session ...` hint for AI coding agents running inside Rex (default false)."
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 90,
+                        "description": "Optional seconds to wait inline for OSC 7501 completion or process exit (0..=90, default 0 returns immediately)."
                     }
                 },
                 "required": ["session", "message"]
@@ -713,8 +721,9 @@ fn rex_tools() -> [Value; 4] {
             "name": START_REX,
             "description": "Starts a new Rex session with a terminal pane on a connected Rex server over built-in \
                             Tailscale. Optionally sets a session label, working directory, and initial command, \
-                            and watches OSC 7501 status (`notify_on_done: true`) to wake this session when the \
-                            Rex pane finishes, blocks, or exits.",
+                            exposes `ALTON_SESSION`, `ALTON_REX_CLIENT`, and `ALTON_REPLY_HINT` in the pane's \
+                            environment, and watches OSC 7501 status (`notify_on_done: true`) to wake this session \
+                            when the Rex pane finishes, blocks, or exits. Pass `seconds` (1..=90) to wait inline.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -740,7 +749,13 @@ fn rex_tools() -> [Value; 4] {
                     },
                     "include_reply_hint": {
                         "type": "boolean",
-                        "description": "Expose ALTON_REPLY_HINT in the new Rex terminal's environment and return the `rex -C <label> do alton.message_session ...` hint (default false)."
+                        "description": "Expose ALTON_REPLY_HINT in the new Rex terminal's environment and return the `rex -C <label> do alton.message_session ...` hint (default true)."
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 90,
+                        "description": "Optional seconds to wait inline for OSC 7501 completion or process exit (0..=90, default 0 returns immediately)."
                     }
                 }
             }

@@ -380,6 +380,50 @@ fn cap_rex_pane_output(snap: &mut alton_proto::RexPaneSnapshot) {
 
 pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Terminals>) -> Result<()> {
     let errands = Arc::new(Errands::default());
+    {
+        let host_for_rex = host.clone();
+        let errands_for_rex = errands.clone();
+        host.attach_rex_job_runner(Arc::new(move |req: crate::host::RexJobRequest| {
+            let host = host_for_rex.clone();
+            let errands = errands_for_rex.clone();
+            Box::pin(async move {
+                match req {
+                    crate::host::RexJobRequest::Run {
+                        computer,
+                        command,
+                        summary,
+                        folder,
+                        shell,
+                        session,
+                        timeout_secs,
+                        wait_secs,
+                    } => {
+                        let asked = AskedJob {
+                            computer,
+                            command,
+                            summary,
+                            folder,
+                            shell,
+                            sync: false,
+                            artifacts: Vec::new(),
+                            timeout_secs,
+                        };
+                        let job_id = errands.ask_job_from_rex(&host, session.as_ref(), asked)?;
+                        let job = errands.job_standing(&job_id, wait_secs, None).await?;
+                        Ok(json!({ "remote_job": job }))
+                    }
+                    crate::host::RexJobRequest::Wait { job, wait_secs } => {
+                        let standing = errands.job_standing(&job, wait_secs, None).await?;
+                        Ok(json!({ "remote_job": standing }))
+                    }
+                    crate::host::RexJobRequest::Stop { job } => {
+                        let standing = errands.stop_job(&job, None).await?;
+                        Ok(json!({ "remote_job": standing }))
+                    }
+                }
+            })
+        }));
+    }
     door.answer(move |read, write, peer_pid| {
         let plugin_peer = peer_pid.is_some_and(|pid| host.is_plugin_peer_pid(pid));
         if plugin_peer {

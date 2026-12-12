@@ -420,6 +420,7 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             notify_on_done: true,
             include_reply_hint: true,
             from_session: Some(SessionId("w9".into())),
+            wait_seconds: 30,
         },
     };
     let encoded = wire(&start);

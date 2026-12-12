@@ -302,6 +302,7 @@ impl Host {
             notify_on_done: false,
             include_reply_hint: false,
             from_session: None,
+            wait_seconds: 0,
         });
         if !sent {
             self.rex.update(|r| {

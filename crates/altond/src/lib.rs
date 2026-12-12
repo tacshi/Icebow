@@ -6,6 +6,7 @@ mod host;
 mod http;
 mod machine;
 mod projects;
+pub mod rex_mcp;
 mod router;
 mod serve;
 mod store;

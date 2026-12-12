@@ -1037,6 +1037,14 @@ pub struct RexSendOutcome {
     pub watching_status: bool,
     #[serde(default)]
     pub client_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 /// Confirmation returned by `Call::RexStart`.
@@ -1060,6 +1068,14 @@ pub struct RexStartOutcome {
     pub client_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 /// Normalizes a Rex terminal working directory reported via OSC 7 (such as

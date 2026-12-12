@@ -1125,10 +1125,23 @@ pub(super) fn rex_peer_suggestions(
     out
 }
 
+pub(super) fn rex_mcp_config_snippet(client_label: &str) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            "alton": {
+                "command": "altond",
+                "args": ["rex", "mcp", "--client", client_label]
+            }
+        }
+    })
+    .to_string()
+}
+
 fn rex_server_menu(
     title: String,
     enabled: bool,
     cli_command: Option<String>,
+    mcp_config: Option<String>,
     on_toggle_enabled: impl Fn(bool) + Copy + 'static,
     on_remove: impl Fn() + Copy + 'static,
 ) -> AnyElement {
@@ -1137,6 +1150,8 @@ fn rex_server_menu(
     if !is_desktop() {
         let cli_for_items = cli_command.clone();
         let cli_for_select = cli_command;
+        let mcp_for_items = mcp_config.clone();
+        let mcp_for_select = mcp_config;
         let trigger = view()
             .size(px(32.0))
             .items_center()
@@ -1154,6 +1169,9 @@ fn rex_server_menu(
                 if cli_for_items.is_some() {
                     items.push(MenuButtonItem::new("copy-cli", "Copy agent CLI command"));
                 }
+                if mcp_for_items.is_some() {
+                    items.push(MenuButtonItem::new("copy-mcp", "Copy MCP server config"));
+                }
                 items.push(MenuButtonItem::new("remove", "Remove server").destructive(true));
                 items
             },
@@ -1162,6 +1180,11 @@ fn rex_server_menu(
                 "copy-cli" => {
                     if let Some(cmd) = &cli_for_select {
                         drop(set_clipboard_text(cmd.clone()));
+                    }
+                }
+                "copy-mcp" => {
+                    if let Some(cfg) = &mcp_for_select {
+                        drop(set_clipboard_text(cfg.clone()));
                     }
                 }
                 "remove" => on_remove(),
@@ -1215,6 +1238,26 @@ fn rex_server_menu(
             .child(label("Copy agent CLI command", Type::Step))
     });
 
+    let copy_mcp_item = mcp_config.map(|cfg| {
+        pressable()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded(|| corner(Corner::Small))
+            .text_color(|| theme().foreground)
+            .hover(|s| s.bg(|| theme().muted))
+            .test_id("rex-host-copy-mcp")
+            .on_press(move || {
+                open.set(false);
+                drop(set_clipboard_text(cfg.clone()));
+            })
+            .child(icon(Icon::Copy, 14.0))
+            .child(label("Copy MCP server config", Type::Step))
+    });
+
     let remove_item = pressable()
         .w_full()
         .flex_row()
@@ -1244,6 +1287,7 @@ fn rex_server_menu(
         .shadow_lg()
         .child(toggle_item)
         .child(copy_cli_item)
+        .child(copy_mcp_item)
         .child(view().my_0p5().child(rule()))
         .child(remove_item);
 
@@ -1603,14 +1647,15 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             };
             let title = host_item.label.clone();
             let notify_toggle_label = format!("Blocked-pane phone alerts for {title}");
-            let cli_command = (enabled && host_item.state == RexHostState::Connected).then(|| {
-                let client_label = host_item.client_label.clone().unwrap_or_else(|| "alton".to_owned());
-                format!("rex -C {client_label} actions")
-            });
+            let connected_label = (enabled && host_item.state == RexHostState::Connected)
+                .then(|| host_item.client_label.clone().unwrap_or_else(|| "alton".to_owned()));
+            let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
+            let mcp_config = connected_label.as_deref().map(rex_mcp_config_snippet);
             let controls = rex_server_menu(
                 title.clone(),
                 enabled,
                 cli_command,
+                mcp_config,
                 move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
                 move || id_remove.with(|id| own.rex_remove_host(id)),
             );
