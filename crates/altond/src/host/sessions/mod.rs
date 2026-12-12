@@ -140,7 +140,7 @@ struct AgentExitGuard {
 
 impl Drop for AgentExitGuard {
     fn drop(&mut self) {
-        if !self.armed {
+        if !self.armed || !std::thread::panicking() {
             return;
         }
         let host = Arc::clone(&self.host);
@@ -1156,6 +1156,7 @@ impl Sessions {
         // again a while after, so what it changed shows while it works, not only once it ends.
         let mut stepped: Option<u64> = None;
         let mut active_origin: Option<String> = None;
+        let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1222,7 +1223,9 @@ impl Sessions {
                         {
                             self.plugin_file_handed(session, files, active_origin.as_deref());
                         }
-                        self.did(session, id, turn, did);
+                        if let Some(task) = self.did(session, id, turn, did) {
+                            out_task = Some(task);
+                        }
                         if ended {
                             if let Some(browser) = &browser {
                                 browser.close().await;
@@ -1239,6 +1242,9 @@ impl Sessions {
                     None => break,
                 },
             }
+        }
+        if let Some(task) = out_task {
+            let _ = task.await;
         }
     }
 
@@ -1303,13 +1309,19 @@ impl Sessions {
         pushes
     }
 
-    fn did(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, did: Did) {
+    fn did(
+        self: &Arc<Self>,
+        session: &SessionId,
+        agent: u64,
+        turn: u64,
+        did: Did,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let asked = matches!(
             did,
             Did::Asked(_) | Did::Allowed(_) | Did::ApprovedPreviewEval | Did::Rewound { .. } | Did::ContextUsage(_)
         );
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
-            return;
+            return None;
         }
         if matches!(
             did,
@@ -1475,10 +1487,7 @@ impl Sessions {
                 Ok(())
             }
             Did::Stopped => Ok(()),
-            Did::Out { out, said } => {
-                self.out(session, out, said);
-                Ok(())
-            }
+            Did::Out { out, said } => return Some(self.out(session, out, said)),
             Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).and_then(|ended| match ended {
                 Ended::Asks => Ok(()),
                 Ended::Now | Ended::Before => self.release(session).map(drop),
@@ -1487,6 +1496,7 @@ impl Sessions {
         if let Err(why) = outcome {
             crate::host_log!("an agent update for {} was not kept: {why:#}", session.0);
         }
+        None
     }
 
     fn session_picture_roots(&self, session: &SessionId) -> Vec<PathBuf> {
