@@ -279,6 +279,17 @@ fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it()
         ..offered("Codex", false)
     };
     assert_eq!(row(pinned_custom_missing, true), ("Custom path not found".into(), String::new()));
+    let needs_adapter_global = AgentOffer {
+        id: "codex-acp".into(),
+        found: false,
+        installable: true,
+        global_found: true,
+        global_path: "/opt/homebrew/bin/codex".into(),
+        source: AgentSource::Global,
+        needs_adapter: true,
+        ..offered("Codex", false)
+    };
+    assert_eq!(row(needs_adapter_global, true), ("Needs codex-acp".into(), "Install".into()));
     let theirs = AgentOffer { installable: false, ..offered("Quill", true) };
     assert_eq!(row(theirs, true), ("Your own install".into(), String::new()));
 }

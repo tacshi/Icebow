@@ -113,6 +113,8 @@ impl Default for AgentPrefs {
     }
 }
 
+const CLAUDE_CODE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedStart {
     command: Vec<String>,
@@ -121,10 +123,60 @@ struct ResolvedStart {
     active_source: AgentSource,
     active_path: String,
     prefer_global_cli: bool,
+    /// Underlying CLI binary path injected into an ACP adapter via `CODEX_PATH` /
+    /// `CLAUDE_CODE_EXECUTABLE` when bridging the user's own CLI through an adapter.
+    cli_override: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AgentResolution {
+    global_found: bool,
+    global_path: String,
+    needs_adapter: bool,
+    resolved: Option<ResolvedStart>,
+}
+
+struct CustomCommand {
+    program: String,
+    command: Vec<String>,
+    bare_executable: bool,
 }
 
 fn is_bare_program(program: &str) -> bool {
     Path::new(program).components().count() == 1 && !program.contains(['/', '\\'])
+}
+
+/// Environment variable honored by an ACP adapter to run a specific underlying CLI binary instead
+/// of its bundled copy (`codex-acp` → `CODEX_PATH`, `claude-agent-acp` → `CLAUDE_CODE_EXECUTABLE`).
+fn cli_override_env(id: &str) -> Option<&'static str> {
+    match id {
+        account::CODEX => Some(codex::CODEX_PATH_ENV),
+        account::CLAUDE => Some(CLAUDE_CODE_EXECUTABLE_ENV),
+        _ => None,
+    }
+}
+
+/// Resolves the user's own underlying CLI binary on PATH for adapter-backed agents (`codex` for
+/// `codex-acp`, `claude` for `claude-agent-acp`).
+fn resolve_global_cli(id: &str) -> Option<String> {
+    match id {
+        account::CODEX => codex::global_codex_cli(),
+        account::CLAUDE => on_path("claude").map(|path| path.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+/// Whether a bare executable path given for `Custom` source points to the underlying CLI binary
+/// rather than the ACP adapter itself (e.g. `/opt/homebrew/bin/codex` instead of `codex-acp`).
+fn is_underlying_cli_path(id: &str, program: &str) -> bool {
+    match id {
+        account::CODEX => codex::is_codex_cli(Path::new(program)),
+        account::CLAUDE => Path::new(program)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("claude")),
+        _ => false,
+    }
 }
 
 /// Resolves a known agent's globally installed binary on PATH (or honors test fixtures with
@@ -151,7 +203,7 @@ fn resolve_global(agent: &KnownAgent) -> Option<(String, Vec<String>)> {
 
 /// Resolves a user-supplied custom binary path (or command line) for a known agent. When only a
 /// single executable path/program is given, appends the known agent's default ACP arguments.
-fn resolve_custom(agent: &KnownAgent, raw: &str) -> Option<(String, Vec<String>)> {
+fn resolve_custom(agent: &KnownAgent, raw: &str) -> Option<CustomCommand> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -161,7 +213,7 @@ fn resolve_custom(agent: &KnownAgent, raw: &str) -> Option<(String, Vec<String>)
         let mut command = Vec::with_capacity(agent.command.len().max(1));
         command.push(raw.to_owned());
         command.extend(agent.command.get(1..).unwrap_or_default().iter().cloned());
-        return Some((raw.to_owned(), command));
+        return Some(CustomCommand { program: raw.to_owned(), command, bare_executable: true });
     }
     let parts = command_line(raw)?;
     let (program, explicit_args) = parts.split_first()?;
@@ -178,19 +230,28 @@ fn resolve_custom(agent: &KnownAgent, raw: &str) -> Option<(String, Vec<String>)
     } else {
         command.extend(explicit_args.iter().cloned());
     }
-    Some((resolved, command))
+    Some(CustomCommand { program: resolved, command, bare_executable: explicit_args.is_empty() })
 }
 
-fn resolve_agent(
+fn resolve_agent_with(
     agent: &KnownAgent,
     installed: Option<&Installed>,
     prefs: &AgentPrefs,
-) -> (Option<(String, Vec<String>)>, Option<ResolvedStart>) {
-    let global = resolve_global(agent);
+    global_cli: Option<&str>,
+    custom_is_cli: impl Fn(&str) -> bool,
+    newer_codex: impl Fn(&[String], &Path) -> Option<String>,
+) -> AgentResolution {
+    let global_adapter = resolve_global(agent);
     let managed = installed.map(|i| (i.command.first().cloned().unwrap_or_default(), i.command.clone(), i.env.clone()));
     let configured = prefs.sources.get(&agent.id).copied().unwrap_or(AgentSource::Auto);
+    let (global_found, global_path) = match (&global_adapter, global_cli) {
+        (Some((path, _)), _) => (true, path.clone()),
+        (None, Some(cli)) => (true, cli.to_owned()),
+        (None, None) => (false, String::new()),
+    };
     let make = |active_source: AgentSource,
-                (active_path, command, env): (String, Vec<String>, BTreeMap<String, String>)| {
+                (active_path, command, env): (String, Vec<String>, BTreeMap<String, String>),
+                cli_override: Option<String>| {
         ResolvedStart {
             command,
             env,
@@ -202,30 +263,117 @@ fn resolve_agent(
                 AgentSource::Managed => false,
                 AgentSource::Auto => prefs.prefer_global,
             },
+            cli_override,
         }
     };
     let with_empty = |(path, command): (String, Vec<String>)| (path, command, BTreeMap::new());
+    let bridge = |active_source: AgentSource,
+                  (_, command, env): (String, Vec<String>, BTreeMap<String, String>),
+                  cli_path: String| {
+        make(active_source, (cli_path.clone(), command, env), Some(cli_path))
+    };
+    let mut needs_adapter = false;
     let resolved = match configured {
         AgentSource::Auto => {
             if prefs.prefer_global {
-                global
-                    .clone()
-                    .map(|g| make(AgentSource::Global, with_empty(g)))
-                    .or_else(|| managed.map(|m| make(AgentSource::Managed, m)))
+                if let Some(g) = global_adapter.clone() {
+                    Some(make(AgentSource::Global, with_empty(g), None))
+                } else if let Some(m) = managed {
+                    if agent.id == account::CODEX
+                        && let Some(cli) = global_cli
+                        && let Some(newer_path) = newer_codex(&m.1, Path::new(cli))
+                    {
+                        Some(bridge(AgentSource::Global, m, newer_path))
+                    } else {
+                        Some(make(AgentSource::Managed, m, None))
+                    }
+                } else {
+                    needs_adapter = global_cli.is_some() && agent.listed.is_some();
+                    None
+                }
+            } else if let Some(m) = managed {
+                Some(make(AgentSource::Managed, m, None))
+            } else if let Some(g) = global_adapter.clone() {
+                Some(make(AgentSource::Global, with_empty(g), None))
             } else {
-                managed
-                    .map(|m| make(AgentSource::Managed, m))
-                    .or_else(|| global.clone().map(|g| make(AgentSource::Global, with_empty(g))))
+                needs_adapter = global_cli.is_some() && agent.listed.is_some();
+                None
             }
         }
-        AgentSource::Global => global.clone().map(|g| make(AgentSource::Global, with_empty(g))),
-        AgentSource::Managed => managed.map(|m| make(AgentSource::Managed, m)),
+        AgentSource::Global => {
+            if let Some(g) = global_adapter.clone() {
+                Some(make(AgentSource::Global, with_empty(g), None))
+            } else if let Some(cli) = global_cli {
+                if let Some(m) = managed {
+                    Some(bridge(AgentSource::Global, m, cli.to_owned()))
+                } else {
+                    needs_adapter = agent.listed.is_some();
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        AgentSource::Managed => managed.map(|m| make(AgentSource::Managed, m, None)),
         AgentSource::Custom => {
             let raw = prefs.custom_paths.get(&agent.id).map(String::as_str).unwrap_or_default();
-            resolve_custom(agent, raw).map(|c| make(AgentSource::Custom, with_empty(c)))
+            match resolve_custom(agent, raw) {
+                Some(custom)
+                    if custom.bare_executable
+                        && cli_override_env(&agent.id).is_some()
+                        && custom_is_cli(&custom.program) =>
+                {
+                    let adapter = if prefs.prefer_global {
+                        global_adapter.clone().map(with_empty).or(managed)
+                    } else {
+                        managed.or_else(|| global_adapter.clone().map(with_empty))
+                    };
+                    if let Some(adapter) = adapter {
+                        Some(bridge(AgentSource::Custom, adapter, custom.program))
+                    } else {
+                        needs_adapter = agent.listed.is_some();
+                        None
+                    }
+                }
+                Some(custom) => Some(make(AgentSource::Custom, with_empty((custom.program, custom.command)), None)),
+                None => None,
+            }
         }
     };
-    (global, resolved)
+    AgentResolution { global_found, global_path, needs_adapter, resolved }
+}
+
+fn resolve_agent_live(agent: &KnownAgent, installed: Option<&Installed>, prefs: &AgentPrefs) -> AgentResolution {
+    let global_cli = resolve_global_cli(&agent.id);
+    resolve_agent_with(
+        agent,
+        installed,
+        prefs,
+        global_cli.as_deref(),
+        |program| is_underlying_cli_path(&agent.id, program),
+        codex::newer_global_codex_with,
+    )
+}
+
+fn apply_cli_override_env(
+    id: &str,
+    resolved: &ResolvedStart,
+    env: &mut BTreeMap<String, String>,
+    host_env_value: Option<&std::ffi::OsStr>,
+) {
+    let Some(var) = cli_override_env(id) else {
+        return;
+    };
+    let Some(cli_path) = resolved.cli_override.as_deref() else {
+        return;
+    };
+    if env.contains_key(var) {
+        return;
+    }
+    if resolved.configured_source != AgentSource::Custom && host_env_value.is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    env.insert(var.to_owned(), cli_path.to_owned());
 }
 
 fn apply_codex_path_env(
@@ -323,9 +471,11 @@ impl Agents {
     }
 
     fn resolve(&self, agent: &KnownAgent) -> Option<ResolvedStart> {
-        let now = self.now();
-        let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
-        resolved
+        let (installed, prefs) = {
+            let now = self.now();
+            (now.installed.get(&agent.id).cloned(), now.prefs.clone())
+        };
+        resolve_agent_live(agent, installed.as_ref(), &prefs).resolved
     }
 
     fn started(&self, agent: &KnownAgent) -> Option<(String, Vec<String>)> {
@@ -337,11 +487,11 @@ impl Agents {
         self.started(self.known.iter().find(|agent| agent.id == id)?)
     }
 
-    pub(crate) fn start_with_cli_pref(&self, id: &str) -> Option<(String, Vec<String>, bool)> {
+    pub(crate) fn start_with_cli_pref(&self, id: &str) -> Option<(String, Vec<String>, bool, Option<String>)> {
         let agent = self.known.iter().find(|agent| agent.id == id)?;
         let resolved = self.resolve(agent)?;
         let prefer_global = effective_prefer_global_cli(id, &resolved);
-        Some((agent.name.clone(), resolved.command, prefer_global))
+        Some((agent.name.clone(), resolved.command, prefer_global, resolved.cli_override))
     }
 
     pub(crate) fn first_enabled(&self, disabled: &HashSet<String>) -> Option<(String, Vec<String>)> {
@@ -363,21 +513,26 @@ impl Agents {
             return BTreeMap::new();
         };
         let mut env = resolved.env.clone();
+        if let Some(var) = cli_override_env(id) {
+            let host_value = std::env::var_os(var);
+            apply_cli_override_env(id, &resolved, &mut env, host_value.as_deref());
+        }
         let host_codex_path = std::env::var_os(codex::CODEX_PATH_ENV);
         apply_codex_path_env(id, &resolved, &mut env, host_codex_path.as_deref(), codex::newer_global_codex);
         env
     }
 
     pub(crate) fn can_sign_out(&self, id: &str) -> bool {
-        self.start_with_cli_pref(id)
-            .is_some_and(|(_, server, prefer_global)| account::can_sign_out(id, &server, prefer_global))
+        self.start_with_cli_pref(id).is_some_and(|(_, server, prefer_global, cli_override)| {
+            account::can_sign_out(id, &server, prefer_global, cli_override.as_deref())
+        })
     }
 
     pub(crate) async fn sign_out(&self, id: &str) -> Result<String> {
-        let Some((name, server, prefer_global)) = self.start_with_cli_pref(id) else {
+        let Some((name, server, prefer_global, cli_override)) = self.start_with_cli_pref(id) else {
             bail!("That agent is not installed on this computer.");
         };
-        account::sign_out(id, &server, prefer_global).await?;
+        account::sign_out(id, &server, prefer_global, cli_override.as_deref()).await?;
         let mut now = self.now();
         now.accounts.insert(id.to_owned(), Account { signed_in: Some(false), who: String::new() });
         now.quotas.remove(id);
@@ -387,10 +542,11 @@ impl Agents {
     }
 
     pub(crate) async fn use_reset_ticket(&self, id: &str, ticket_id: Option<&str>) -> Result<String> {
-        let Some((name, server, prefer_global)) = self.start_with_cli_pref(id) else {
+        let Some((name, server, prefer_global, cli_override)) = self.start_with_cli_pref(id) else {
             bail!("That agent is not installed on this computer.");
         };
-        let refreshed = quota::use_reset_ticket(id, &server, prefer_global, ticket_id).await?;
+        let refreshed =
+            quota::use_reset_ticket(id, &server, prefer_global, cli_override.as_deref(), ticket_id).await?;
         let mut now = self.now();
         if let Some(snapshot) = refreshed {
             now.quotas.insert(id.to_owned(), snapshot);
@@ -439,22 +595,26 @@ impl Agents {
     }
 
     pub(crate) fn offers(&self) -> Vec<AgentOffer> {
+        let (installed_map, prefs) = {
+            let now = self.now();
+            (now.installed.clone(), now.prefs.clone())
+        };
+        let resolutions: Vec<AgentResolution> = self
+            .known
+            .iter()
+            .map(|agent| resolve_agent_live(agent, installed_map.get(&agent.id), &prefs))
+            .collect();
         let now = self.now();
-        let offer = |agent: &KnownAgent| {
+        let offer = |(agent, resolution): (&KnownAgent, AgentResolution)| {
             let installed = now.installed.get(&agent.id);
-            let (global, resolved) = resolve_agent(agent, installed, &now.prefs);
             let version = installed.map(|installed| installed.version.clone()).unwrap_or_default();
             let offered = now.offered.get(&agent.id);
             let latest = offered.filter(|offered| installed.is_none() || newer(&offered.version, &version));
             let source = now.prefs.sources.get(&agent.id).copied().unwrap_or(AgentSource::Auto);
             let custom_path = now.prefs.custom_paths.get(&agent.id).cloned().unwrap_or_default();
-            let (found, active_source, active_path) = match resolved {
+            let (found, active_source, active_path) = match resolution.resolved {
                 Some(resolved) => (true, resolved.active_source, resolved.active_path),
                 None => (false, AgentSource::Auto, String::new()),
-            };
-            let (global_found, global_path) = match global {
-                Some((path, _)) => (true, path),
-                None => (false, String::new()),
             };
             AgentOffer {
                 id: agent.id.clone(),
@@ -470,22 +630,23 @@ impl Agents {
                 account: now.accounts.get(&agent.id).map(|account| account.who.clone()).unwrap_or_default(),
                 quota: now.quotas.get(&agent.id).cloned(),
                 quota_supported: quota::supports(&agent.id) && !now.quota_unsupported.contains(&agent.id),
-                global_found,
-                global_path,
+                global_found: resolution.global_found,
+                global_path: resolution.global_path,
                 source,
                 active_source,
                 custom_path,
                 active_path,
+                needs_adapter: resolution.needs_adapter,
                 ..AgentOffer::default()
             }
         };
-        self.known.iter().map(offer).collect()
+        self.known.iter().zip(resolutions).map(offer).collect()
     }
 
     /// Who the agent `id` says is signed in, asked now, for an agent here that says.
     pub(crate) async fn account(&self, id: &str) -> Option<Account> {
-        let (_, server, prefer_global) = self.start_with_cli_pref(id)?;
-        let account = account::ask(id, &server, prefer_global).await;
+        let (_, server, prefer_global, cli_override) = self.start_with_cli_pref(id)?;
+        let account = account::ask(id, &server, prefer_global, cli_override.as_deref()).await;
         match &account {
             Some(said) => self.now().accounts.insert(id.to_owned(), said.clone()),
             None => self.now().accounts.remove(id),
@@ -510,29 +671,36 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let here: Vec<(String, ResolvedStart, bool)> = {
+            let candidates: Vec<(KnownAgent, Option<Installed>, bool)> = {
                 let now = agents.now();
                 agents
                     .known
                     .iter()
-                    .filter_map(|agent| {
-                        let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
-                        let resolved = resolved?;
+                    .map(|agent| {
                         let stale_quota =
                             again || now.quota_checked.get(&agent.id).is_none_or(|at| at.elapsed() >= QUOTA_FRESH);
-                        Some((agent.id.clone(), resolved, stale_quota))
+                        (agent.clone(), now.installed.get(&agent.id).cloned(), stale_quota)
                     })
                     .collect()
             };
+            let prefs = agents.now().prefs.clone();
+            let here: Vec<(String, ResolvedStart, bool)> = candidates
+                .into_iter()
+                .filter_map(|(agent, installed, stale_quota)| {
+                    let resolved = resolve_agent_live(&agent, installed.as_ref(), &prefs).resolved?;
+                    Some((agent.id, resolved, stale_quota))
+                })
+                .collect();
             let mut tasks = tokio::task::JoinSet::new();
             for (id, resolved, ask_quota) in here {
                 tasks.spawn(async move {
                     let prefer_global = effective_prefer_global_cli(&id, &resolved);
-                    let server = resolved.command;
-                    let mut account = account::ask(&id, &server, prefer_global).await;
+                    let cli_override = resolved.cli_override.as_deref();
+                    let server = &resolved.command;
+                    let mut account = account::ask(&id, server, prefer_global, cli_override).await;
                     let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
                     let outcome = if ask_quota && !signed_out {
-                        let outcome = quota::ask(&id, &server, prefer_global).await;
+                        let outcome = quota::ask(&id, server, prefer_global, cli_override).await;
                         match &outcome {
                             quota::QuotaOutcome::Available(_) => {
                                 if account.is_none() {
@@ -599,24 +767,25 @@ impl Agents {
     /// Refreshes one agent's quota in the background (debounced to at most once per minute),
     /// calling `news` when a new snapshot arrives.
     pub(crate) fn refresh_quota(self: &Arc<Self>, id: &str, news: impl FnOnce() + Send + 'static) {
-        let Some((id, resolved)) = ({
-            let mut now = self.now();
-            let agent = self.known.iter().find(|agent| agent.id == id);
-            let Some(agent) = agent else { return };
+        let Some((agent, installed, prefs)) = ({
+            let now = self.now();
+            let Some(agent) = self.known.iter().find(|agent| agent.id == id) else { return };
             if now.quota_checked.get(&agent.id).is_some_and(|at| at.elapsed() < QUOTA_TURN_DEBOUNCE) {
                 return;
             }
-            let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
-            let Some(resolved) = resolved else { return };
-            now.quota_checked.insert(agent.id.clone(), Instant::now());
-            Some((agent.id.clone(), resolved))
+            Some((agent.clone(), now.installed.get(&agent.id).cloned(), now.prefs.clone()))
         }) else {
             return;
         };
+        let Some(resolved) = resolve_agent_live(&agent, installed.as_ref(), &prefs).resolved else {
+            return;
+        };
+        self.now().quota_checked.insert(agent.id.clone(), Instant::now());
+        let id = agent.id;
         let agents = self.clone();
         tokio::spawn(async move {
             let prefer_global = effective_prefer_global_cli(&id, &resolved);
-            match quota::ask(&id, &resolved.command, prefer_global).await {
+            match quota::ask(&id, &resolved.command, prefer_global, resolved.cli_override.as_deref()).await {
                 quota::QuotaOutcome::Available(snapshot) => {
                     let mut now = agents.now();
                     if now.accounts.get(&id).is_none_or(|acc| acc.signed_in != Some(true)) {
@@ -905,47 +1074,229 @@ mod tests {
             env: BTreeMap::from([("AGY_MANAGED".into(), "1".into())]),
         };
 
+        let resolve = |installed: Option<&Installed>, prefs: &AgentPrefs| {
+            resolve_agent_with(&agent, installed, prefs, None, |_| false, |_, _| None)
+        };
+
         // Default: prefer_global = true -> picks global over managed.
         let prefs = AgentPrefs::default();
-        let (global, resolved) = resolve_agent(&agent, Some(&managed), &prefs);
-        assert!(global.is_some());
-        let resolved = resolved.unwrap();
+        let res = resolve(Some(&managed), &prefs);
+        assert!(res.global_found);
+        let resolved = res.resolved.unwrap();
         assert_eq!(resolved.active_source, AgentSource::Global);
         assert_eq!(resolved.active_path, "/usr/local/bin/agy");
         assert!(resolved.prefer_global_cli);
 
         // prefer_global = false -> picks managed over global.
         let mut prefs_managed = AgentPrefs { prefer_global: false, ..AgentPrefs::default() };
-        let (_, resolved) = resolve_agent(&agent, Some(&managed), &prefs_managed);
-        let resolved = resolved.unwrap();
+        let resolved = resolve(Some(&managed), &prefs_managed).resolved.unwrap();
         assert_eq!(resolved.active_source, AgentSource::Managed);
         assert_eq!(resolved.active_path, "/home/user/.alton/agents/agy/1.5.22/agy");
         assert!(!resolved.prefer_global_cli);
 
         // Per-agent Global override wins even when host prefers managed.
         prefs_managed.sources.insert("agy".into(), AgentSource::Global);
-        let (_, resolved) = resolve_agent(&agent, Some(&managed), &prefs_managed);
-        assert_eq!(resolved.unwrap().active_source, AgentSource::Global);
+        assert_eq!(resolve(Some(&managed), &prefs_managed).resolved.unwrap().active_source, AgentSource::Global);
 
         // Per-agent Managed override wins even when host prefers global.
         let mut per_managed = AgentPrefs::default();
         per_managed.sources.insert("agy".into(), AgentSource::Managed);
-        let (_, resolved) = resolve_agent(&agent, Some(&managed), &per_managed);
-        assert_eq!(resolved.unwrap().active_source, AgentSource::Managed);
+        assert_eq!(resolve(Some(&managed), &per_managed).resolved.unwrap().active_source, AgentSource::Managed);
 
         // Per-agent Custom path appends default `acp` arg when bare binary path is given.
         let mut per_custom = AgentPrefs::default();
         per_custom.sources.insert("agy".into(), AgentSource::Custom);
         per_custom.custom_paths.insert("agy".into(), custom_bin.to_string_lossy().into_owned());
-        let (_, resolved) = resolve_agent(&agent, Some(&managed), &per_custom);
-        let resolved = resolved.unwrap();
+        let resolved = resolve(Some(&managed), &per_custom).resolved.unwrap();
         assert_eq!(resolved.active_source, AgentSource::Custom);
         assert_eq!(resolved.command, vec![custom_bin.to_string_lossy().into_owned(), "acp".into()]);
 
         // Missing custom path does not silently fall back.
         per_custom.custom_paths.insert("agy".into(), "/nonexistent/custom-agy".into());
-        let (_, resolved) = resolve_agent(&agent, Some(&managed), &per_custom);
-        assert!(resolved.is_none());
+        assert!(resolve(Some(&managed), &per_custom).resolved.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_and_claude_global_and_custom_clis_bridge_through_managed_adapter_or_flag_needs_adapter() {
+        let dir = std::env::temp_dir().join(format!("alton-bridge-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom_codex = dir.join("codex");
+        std::fs::write(&custom_codex, "#!/bin/sh\necho 'codex-cli 0.177.1'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&custom_codex).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&custom_codex, perms).unwrap();
+        }
+        let custom_codex_str = custom_codex.to_string_lossy().into_owned();
+
+        let codex_agent = KnownAgent {
+            id: "codex-acp".into(),
+            name: "Codex".into(),
+            command: vec!["/nowhere/codex-acp".into()],
+            found: false,
+            listed: Some(Listing::Registry { registry: ACP_REGISTRY.into(), id: "codex-acp".into() }),
+        };
+        let managed = Installed {
+            version: "2.14.0".into(),
+            command: vec!["/home/user/.alton/agents/codex-acp/2.14.0/bin/codex-acp".into()],
+            env: BTreeMap::new(),
+        };
+
+        // Global `codex` found on PATH, but neither global nor managed `codex-acp` installed yet:
+        // both Auto and Global recognize `/opt/homebrew/bin/codex` and report `needs_adapter`.
+        let mut prefs_global = AgentPrefs::default();
+        prefs_global.sources.insert("codex-acp".into(), AgentSource::Global);
+        for prefs in [AgentPrefs::default(), prefs_global.clone()] {
+            let res = resolve_agent_with(
+                &codex_agent,
+                None,
+                &prefs,
+                Some("/opt/homebrew/bin/codex"),
+                |_| false,
+                |_, _| None,
+            );
+            assert!(res.global_found);
+            assert_eq!(res.global_path, "/opt/homebrew/bin/codex");
+            assert!(res.needs_adapter);
+            assert!(res.resolved.is_none());
+        }
+
+        // Once Alton's managed `codex-acp` is installed, `Your own install` bridges `/opt/homebrew/bin/codex`
+        // unconditionally via `CODEX_PATH` even if it is not strictly newer than bundled.
+        let res = resolve_agent_with(
+            &codex_agent,
+            Some(&managed),
+            &prefs_global,
+            Some("/opt/homebrew/bin/codex"),
+            |_| false,
+            |_, _| None,
+        );
+        assert!(res.global_found);
+        assert!(!res.needs_adapter);
+        let resolved = res.resolved.unwrap();
+        assert_eq!(resolved.active_source, AgentSource::Global);
+        assert_eq!(resolved.active_path, "/opt/homebrew/bin/codex");
+        assert_eq!(resolved.command, managed.command);
+        assert_eq!(resolved.cli_override.as_deref(), Some("/opt/homebrew/bin/codex"));
+        assert!(resolved.prefer_global_cli);
+        let mut env = resolved.env.clone();
+        apply_cli_override_env("codex-acp", &resolved, &mut env, None);
+        assert_eq!(env.get("CODEX_PATH").map(String::as_str), Some("/opt/homebrew/bin/codex"));
+
+        // In Automatic mode with prefer_global=true, a strictly newer global `codex` is bridged and
+        // reported as Global; an older/equal one stays on Managed.
+        let newer_auto = resolve_agent_with(
+            &codex_agent,
+            Some(&managed),
+            &AgentPrefs::default(),
+            Some("/opt/homebrew/bin/codex"),
+            |_| false,
+            |_, cli| Some(cli.to_string_lossy().into_owned()),
+        );
+        let resolved_auto = newer_auto.resolved.unwrap();
+        assert_eq!(resolved_auto.active_source, AgentSource::Global);
+        assert_eq!(resolved_auto.active_path, "/opt/homebrew/bin/codex");
+        assert_eq!(resolved_auto.cli_override.as_deref(), Some("/opt/homebrew/bin/codex"));
+
+        let older_auto = resolve_agent_with(
+            &codex_agent,
+            Some(&managed),
+            &AgentPrefs::default(),
+            Some("/opt/homebrew/bin/codex"),
+            |_| false,
+            |_, _| None,
+        );
+        let resolved_older = older_auto.resolved.unwrap();
+        assert_eq!(resolved_older.active_source, AgentSource::Managed);
+        assert_eq!(resolved_older.cli_override, None);
+
+        // Explicit Managed source ignores global `codex` completely.
+        let mut prefs_managed = AgentPrefs::default();
+        prefs_managed.sources.insert("codex-acp".into(), AgentSource::Managed);
+        let pinned = resolve_agent_with(
+            &codex_agent,
+            Some(&managed),
+            &prefs_managed,
+            Some("/opt/homebrew/bin/codex"),
+            |_| false,
+            |_, cli| Some(cli.to_string_lossy().into_owned()),
+        );
+        let pinned_resolved = pinned.resolved.unwrap();
+        assert_eq!(pinned_resolved.active_source, AgentSource::Managed);
+        assert_eq!(pinned_resolved.cli_override, None);
+
+        // Custom path pointing to a `codex` CLI binary reports `needs_adapter` before `codex-acp`
+        // is installed, and bridges through managed `codex-acp` once installed (overriding host env).
+        let mut prefs_custom = AgentPrefs::default();
+        prefs_custom.sources.insert("codex-acp".into(), AgentSource::Custom);
+        prefs_custom.custom_paths.insert("codex-acp".into(), custom_codex_str.clone());
+        let custom_missing_adapter = resolve_agent_with(
+            &codex_agent,
+            None,
+            &prefs_custom,
+            None,
+            |p| p == custom_codex_str,
+            |_, _| None,
+        );
+        assert!(custom_missing_adapter.needs_adapter);
+        assert!(custom_missing_adapter.resolved.is_none());
+
+        let custom_bridged = resolve_agent_with(
+            &codex_agent,
+            Some(&managed),
+            &prefs_custom,
+            None,
+            |p| p == custom_codex_str,
+            |_, _| None,
+        );
+        assert!(!custom_bridged.needs_adapter);
+        let custom_resolved = custom_bridged.resolved.unwrap();
+        assert_eq!(custom_resolved.active_source, AgentSource::Custom);
+        assert_eq!(custom_resolved.active_path, custom_codex_str);
+        assert_eq!(custom_resolved.command, managed.command);
+        let mut custom_env = BTreeMap::new();
+        apply_cli_override_env(
+            "codex-acp",
+            &custom_resolved,
+            &mut custom_env,
+            Some(std::ffi::OsStr::new("/host/codex")),
+        );
+        assert_eq!(custom_env.get("CODEX_PATH").map(String::as_str), Some(custom_codex_str.as_str()));
+
+        // Claude Code global CLI bridges via `CLAUDE_CODE_EXECUTABLE` when `Your own install` is chosen.
+        let claude_agent = KnownAgent {
+            id: "claude-agent-acp".into(),
+            name: "Claude Code".into(),
+            command: vec!["/nowhere/claude-agent-acp".into()],
+            found: false,
+            listed: Some(Listing::Registry { registry: ACP_REGISTRY.into(), id: "claude-acp".into() }),
+        };
+        let claude_managed = Installed {
+            version: "0.114.0".into(),
+            command: vec!["/home/user/.alton/agents/claude-agent-acp/0.114.0/bin/claude-agent-acp".into()],
+            env: BTreeMap::new(),
+        };
+        let mut claude_global = AgentPrefs::default();
+        claude_global.sources.insert("claude-agent-acp".into(), AgentSource::Global);
+        let claude_res = resolve_agent_with(
+            &claude_agent,
+            Some(&claude_managed),
+            &claude_global,
+            Some("/usr/local/bin/claude"),
+            |_| false,
+            |_, _| None,
+        );
+        let claude_resolved = claude_res.resolved.unwrap();
+        assert_eq!(claude_resolved.active_source, AgentSource::Global);
+        assert_eq!(claude_resolved.active_path, "/usr/local/bin/claude");
+        let mut claude_env = BTreeMap::new();
+        apply_cli_override_env("claude-agent-acp", &claude_resolved, &mut claude_env, None);
+        assert_eq!(claude_env.get("CLAUDE_CODE_EXECUTABLE").map(String::as_str), Some("/usr/local/bin/claude"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -980,6 +1331,7 @@ mod tests {
             active_source: AgentSource::Managed,
             active_path: "/home/user/.alton/agents/codex-acp/2.14.0/bin/codex-acp".into(),
             prefer_global_cli: false,
+            cli_override: None,
         };
 
         // Automatic source injects newer global `codex` path even when `codex-acp` fell back to managed.

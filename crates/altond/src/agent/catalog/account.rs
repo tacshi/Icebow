@@ -37,11 +37,11 @@ const ASKED_FOR: Duration = Duration::from_secs(15);
 
 /// Codex's ACP server offers no sign-in in a terminal; its CLI signs in with a one-time code,
 /// entered on a page any phone or computer can open.
-pub(crate) fn own_login(id: &str, server: &[String], prefer_global: bool) -> Option<Login> {
+pub(crate) fn own_login(id: &str, server: &[String], prefer_global: bool, cli_override: Option<&str>) -> Option<Login> {
     if id != CODEX {
         return None;
     }
-    let mut argv = codex_cli(server, prefer_global)?;
+    let mut argv = codex_cli(server, prefer_global, cli_override)?;
     argv.extend(["login", "--device-auth"].map(str::to_owned));
     let way = SignIn {
         id: format!("{CODEX}-device"),
@@ -68,9 +68,13 @@ fn sibling_codex_cli(server: &[String]) -> Option<Vec<String>> {
     Some(vec![sibling.to_string_lossy().into_owned()])
 }
 
-/// Codex's CLI: prefers the sibling/global `codex` binary when `prefer_global` is set, or the one
-/// bundled beside its ACP server first when Alton's managed copy is active (falling back either way).
-pub(super) fn codex_cli(server: &[String], prefer_global: bool) -> Option<Vec<String>> {
+/// Codex's CLI: honors an explicit `cli_override` first, then prefers the sibling/global `codex`
+/// binary when `prefer_global` is set, or the one bundled beside its ACP server first when
+/// Alton's managed copy is active (falling back either way).
+pub(super) fn codex_cli(server: &[String], prefer_global: bool, cli_override: Option<&str>) -> Option<Vec<String>> {
+    if let Some(cli) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(vec![cli.to_owned()]);
+    }
     if prefer_global {
         if let Some(sibling) = sibling_codex_cli(server) {
             return Some(sibling);
@@ -90,44 +94,49 @@ pub(super) fn codex_cli(server: &[String], prefer_global: bool) -> Option<Vec<St
     }
 }
 
-/// Candidate Claude Code CLI invocations in priority order: global `claude` on PATH vs
-/// `<claude-agent-acp> --cli`, ordered by `prefer_global`.
-pub(super) fn claude_cli_candidates(server: &[String], prefer_global: bool) -> Vec<Vec<String>> {
+/// Candidate Claude Code CLI invocations in priority order: explicit `cli_override` first, then
+/// global `claude` on PATH vs `<claude-agent-acp> --cli`, ordered by `prefer_global`.
+pub(super) fn claude_cli_candidates(
+    server: &[String],
+    prefer_global: bool,
+    cli_override: Option<&str>,
+) -> Vec<Vec<String>> {
+    let explicit = cli_override.map(str::trim).filter(|s| !s.is_empty()).map(|s| vec![s.to_owned()]);
     let global = on_path("claude").map(|own| vec![own.to_string_lossy().into_owned()]);
     let bundled = (!server.is_empty()).then(|| {
         let mut argv = server.to_vec();
         argv.push("--cli".to_owned());
         argv
     });
-    let mut out = Vec::with_capacity(2);
+    let mut out = Vec::with_capacity(3);
+    let mut push_unique = |candidate: Option<Vec<String>>| {
+        if let Some(candidate) = candidate
+            && !out.contains(&candidate)
+        {
+            out.push(candidate);
+        }
+    };
+    push_unique(explicit);
     if prefer_global {
-        if let Some(global) = global {
-            out.push(global);
-        }
-        if let Some(bundled) = bundled {
-            out.push(bundled);
-        }
+        push_unique(global);
+        push_unique(bundled);
     } else {
-        if let Some(bundled) = bundled {
-            out.push(bundled);
-        }
-        if let Some(global) = global {
-            out.push(global);
-        }
+        push_unique(bundled);
+        push_unique(global);
     }
     out
 }
 
-fn status_candidates(id: &str, server: &[String], prefer_global: bool) -> Vec<Vec<String>> {
+fn status_candidates(id: &str, server: &[String], prefer_global: bool, cli_override: Option<&str>) -> Vec<Vec<String>> {
     match id {
-        CLAUDE => claude_cli_candidates(server, prefer_global)
+        CLAUDE => claude_cli_candidates(server, prefer_global, cli_override)
             .into_iter()
             .map(|mut argv| {
                 argv.extend(["auth", "status"].map(str::to_owned));
                 argv
             })
             .collect(),
-        CODEX => codex_cli(server, prefer_global)
+        CODEX => codex_cli(server, prefer_global, cli_override)
             .map(|mut argv| {
                 argv.extend(["login", "status"].map(str::to_owned));
                 argv
@@ -138,20 +147,20 @@ fn status_candidates(id: &str, server: &[String], prefer_global: bool) -> Vec<Ve
     }
 }
 
-pub(crate) fn can_sign_out(id: &str, server: &[String], prefer_global: bool) -> bool {
-    !logout_candidates(id, server, prefer_global).is_empty()
+pub(crate) fn can_sign_out(id: &str, server: &[String], prefer_global: bool, cli_override: Option<&str>) -> bool {
+    !logout_candidates(id, server, prefer_global, cli_override).is_empty()
 }
 
-fn logout_candidates(id: &str, server: &[String], prefer_global: bool) -> Vec<Vec<String>> {
+fn logout_candidates(id: &str, server: &[String], prefer_global: bool, cli_override: Option<&str>) -> Vec<Vec<String>> {
     match id {
-        CLAUDE => claude_cli_candidates(server, prefer_global)
+        CLAUDE => claude_cli_candidates(server, prefer_global, cli_override)
             .into_iter()
             .map(|mut argv| {
                 argv.extend(["auth", "logout"].map(str::to_owned));
                 argv
             })
             .collect(),
-        CODEX => codex_cli(server, prefer_global)
+        CODEX => codex_cli(server, prefer_global, cli_override)
             .map(|mut argv| {
                 argv.push("logout".to_owned());
                 argv
@@ -163,8 +172,13 @@ fn logout_candidates(id: &str, server: &[String], prefer_global: bool) -> Vec<Ve
 }
 
 /// Signs an agent out using its own CLI.
-pub(crate) async fn sign_out(id: &str, server: &[String], prefer_global: bool) -> anyhow::Result<()> {
-    let candidates = logout_candidates(id, server, prefer_global);
+pub(crate) async fn sign_out(
+    id: &str,
+    server: &[String],
+    prefer_global: bool,
+    cli_override: Option<&str>,
+) -> anyhow::Result<()> {
+    let candidates = logout_candidates(id, server, prefer_global, cli_override);
     if candidates.is_empty() {
         anyhow::bail!("This agent does not support signing out from Alton.");
     }
@@ -203,8 +217,13 @@ pub(crate) async fn sign_out(id: &str, server: &[String], prefer_global: bool) -
 }
 
 /// Asks an agent who is signed in, when it says; `None` for one that does not, or did not answer.
-pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool) -> Option<Account> {
-    for argv in status_candidates(id, server, prefer_global) {
+pub(crate) async fn ask(
+    id: &str,
+    server: &[String],
+    prefer_global: bool,
+    cli_override: Option<&str>,
+) -> Option<Account> {
+    for argv in status_candidates(id, server, prefer_global, cli_override) {
         let Some((program, args)) = argv.split_first() else { continue };
         let mut asking = tokio::process::Command::new(program);
         crate::http::apply_proxy_env(&mut asking);
@@ -388,19 +407,30 @@ mod tests {
 
     #[test]
     fn only_codex_has_a_sign_in_of_its_own_beside_its_acp_server() {
-        assert_eq!(own_login("agy", &["agy".to_owned(), "acp".to_owned()], true), None);
-        assert!(status_candidates("agy", &["agy".to_owned()], true).is_empty());
-        let claude = status_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false);
+        assert_eq!(own_login("agy", &["agy".to_owned(), "acp".to_owned()], true, None), None);
+        assert!(status_candidates("agy", &["agy".to_owned()], true, None).is_empty());
+        let claude = status_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false, None);
         assert_eq!(
             claude.first().map(Vec::as_slice),
             Some(["/opt/claude-agent-acp", "--cli", "auth", "status"].map(str::to_owned).as_slice())
         );
-        let claude_out = logout_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false);
+        let claude_override =
+            status_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false, Some("/custom/claude"));
+        assert_eq!(
+            claude_override.first().map(Vec::as_slice),
+            Some(["/custom/claude", "auth", "status"].map(str::to_owned).as_slice())
+        );
+        let codex_override = own_login(CODEX, &["/opt/codex-acp".to_owned()], false, Some("/opt/homebrew/bin/codex"));
+        assert_eq!(
+            codex_override.map(|l| l.argv),
+            Some(vec!["/opt/homebrew/bin/codex".into(), "login".into(), "--device-auth".into()])
+        );
+        let claude_out = logout_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false, None);
         assert_eq!(
             claude_out.first().map(Vec::as_slice),
             Some(["/opt/claude-agent-acp", "--cli", "auth", "logout"].map(str::to_owned).as_slice())
         );
-        assert!(logout_candidates("agy", &["agy".to_owned(), "acp".to_owned()], true).is_empty());
+        assert!(logout_candidates("agy", &["agy".to_owned(), "acp".to_owned()], true, None).is_empty());
     }
 
     #[test]
