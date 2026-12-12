@@ -61,10 +61,10 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     Allowance, FolderBrowser, HostStatus, Kept, Listing, MaskedFieldCopy, Part, Pick, PickStyle, Projects,
-    SegmentedStyle, Way, allowances, binding_chips, group_of, grouped_page, habits, kept_field, kept_words,
-    key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay, quiet_kept_field, row_button, rule,
-    scope_pick, segmented, setting, setting_with_status, settings_frame, settings_list, spaced, status_note, swatches,
-    toggle, ways, workings,
+    SegmentedStyle, Way, allowances, binding_chips, controller_connected_banner, group_of, grouped_page, habits,
+    kept_field, kept_words, key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay,
+    quiet_kept_field, row_button, rule, scope_pick, segmented, setting, setting_with_status, settings_frame,
+    settings_list, spaced, status_note, swatches, toggle, ways, workings,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};

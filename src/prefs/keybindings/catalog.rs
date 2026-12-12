@@ -92,8 +92,8 @@ impl Preset {
 
     pub(crate) fn about(self) -> &'static str {
         match self {
-            Self::Default => "Desktop keyboard shortcuts plus plug-and-play gamepad bindings.",
-            Self::Gamepad => "Controller-first bindings with couch mode enabled for hands-off vibe coding.",
+            Self::Default => "Desktop keyboard shortcuts.",
+            Self::Gamepad => "Controller-first bindings with couch mode enabled for hands-off coding.",
             Self::TvRemote => "D-pad, OK, Back, Channel \u{b1}, and number keys for 6\u{2013}12 button TV remotes.",
         }
     }
@@ -543,29 +543,32 @@ impl ActionId {
 
     /// Default bindings for `self` under `preset` on `os`.
     pub(crate) fn defaults(self, preset: Preset, os: Os) -> Vec<Binding> {
-        let mut list = default_keyboard(self, os);
+        let keyboard = default_keyboard(self, os);
         match preset {
-            Preset::Default => {
-                // Include plug-and-play gamepad bindings so connecting a controller works out of the box.
-                list.extend(default_gamepad(self));
-            }
+            Preset::Default => keyboard,
             Preset::Gamepad => {
                 // Controller bindings lead so badges favor gamepad glyphs when shown.
                 let mut pad = default_gamepad(self);
-                pad.extend(list);
-                list = pad;
+                pad.extend(keyboard);
+                pad
             }
             Preset::TvRemote => {
-                let mut remote = default_tv_remote(self);
-                for key in list {
-                    if !remote.iter().any(|existing| existing.same_trigger(&key, os)) {
-                        remote.push(key);
-                    }
+                let remote = default_tv_remote(self);
+                if !remote.is_empty() {
+                    return remote;
                 }
-                list = remote;
+                // Keep modified desktop shortcuts (⌘/Ctrl/Alt combos) on actions without a remote
+                // trigger, while omitting bare single-letter keys so remote rows stay uncluttered.
+                keyboard
+                    .into_iter()
+                    .filter(|binding| {
+                        binding.keystroke(os).is_some_and(|stroke| {
+                            stroke.modifiers.cmd || stroke.modifiers.ctrl || stroke.modifiers.alt
+                        })
+                    })
+                    .collect()
             }
         }
-        list
     }
 }
 

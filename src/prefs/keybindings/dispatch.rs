@@ -28,6 +28,13 @@ fn next_id() -> u64 {
     NEXT_REG_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Display metadata for an action's primary shortcut badge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActionBadge {
+    pub(crate) label: SharedString,
+    pub(crate) is_gamepad: bool,
+}
+
 /// Which input family the user interacted with most recently, used to choose between keyboard and
 /// controller badges when both are bound to an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +110,8 @@ pub(crate) struct Keybindings {
     folder: Stored<Option<PathBuf>>,
     revision: Signal<u64>,
     connected_pad: Signal<Option<GamepadInfo>>,
+    /// Non-blocking prompt offered when a controller connects while no gamepad bindings are active.
+    pad_prompt: Signal<Option<GamepadInfo>>,
     last_input: Signal<LastInput>,
     used_shortcut: Signal<bool>,
     overlay_blocks_cards: Signal<bool>,
@@ -146,6 +155,7 @@ impl Keybindings {
             folder: stored(folder),
             revision: signal(1),
             connected_pad: signal(None),
+            pad_prompt: signal(None),
             last_input: signal(LastInput::Keyboard),
             used_shortcut: signal(false),
             overlay_blocks_cards: signal(false),
@@ -168,10 +178,10 @@ impl Keybindings {
             while let Some(event) = rx.recv().await {
                 match event {
                     GamepadEvent::Connected(info) => {
-                        let _ = self.connected_pad.try_set(Some(info));
+                        self.handle_pad_connection(Some(info));
                     }
                     GamepadEvent::Disconnected => {
-                        let _ = self.connected_pad.try_set(None);
+                        self.handle_pad_connection(None);
                     }
                     GamepadEvent::Trigger { chord, repeat } => {
                         self.handle_gamepad_chord(chord, repeat);
@@ -191,6 +201,31 @@ impl Keybindings {
                 }
             }
         }));
+    }
+
+    fn handle_pad_connection(self, info: Option<GamepadInfo>) {
+        match info {
+            Some(pad) => {
+                let _ = self.connected_pad.try_set(Some(pad.clone()));
+                let needs_prompt = untracked(|| {
+                    self.config.try_get().is_some_and(|cfg| {
+                        cfg.preset != Preset::Gamepad && !cfg.has_any_gamepad_bindings(current_os())
+                    })
+                });
+                if needs_prompt {
+                    let _ = self.pad_prompt.try_set(Some(pad));
+                }
+            }
+            None => {
+                let _ = self.connected_pad.try_set(None);
+                let _ = self.pad_prompt.try_set(None);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_pad_connection(self, info: Option<GamepadInfo>) {
+        self.handle_pad_connection(info);
     }
 
     fn keep(self, mutate: impl FnOnce(&mut KeybindingsConfig)) {
@@ -213,6 +248,9 @@ impl Keybindings {
 
     pub(crate) fn set_preset(self, preset: Preset) {
         self.keep(|cfg| cfg.apply_preset(preset));
+        if preset == Preset::Gamepad {
+            self.pad_prompt.set(None);
+        }
     }
 
     pub(crate) fn badge_mode(self) -> BadgeMode {
@@ -251,6 +289,35 @@ impl Keybindings {
         self.connected_pad.get()
     }
 
+    pub(crate) fn pad_prompt(self) -> Option<GamepadInfo> {
+        self.pad_prompt.get()
+    }
+
+    pub(crate) fn dismiss_pad_prompt(self) {
+        self.pad_prompt.set(None);
+    }
+
+    pub(crate) fn accept_pad_prompt(self) {
+        self.set_preset(Preset::Gamepad);
+    }
+
+    pub(crate) fn has_any_gamepad_bindings(self) -> bool {
+        let current_os = current_os();
+        self.config.with(|cfg| cfg.has_any_gamepad_bindings(current_os))
+    }
+
+    /// Whether controller connection status is relevant in Settings (Gamepad preset, a connected
+    /// controller, or at least one custom gamepad binding).
+    pub(crate) fn show_controller_status(self) -> bool {
+        self.preset() == Preset::Gamepad || self.connected_pad.with(Option::is_some) || self.has_any_gamepad_bindings()
+    }
+
+    /// Whether controller face-button glyph settings are relevant (Gamepad preset or at least one
+    /// active gamepad binding).
+    pub(crate) fn show_controller_glyphs(self) -> bool {
+        self.preset() == Preset::Gamepad || self.has_any_gamepad_bindings()
+    }
+
     pub(crate) fn resolved_glyph_style(self) -> GlyphStyle {
         let detected = self.connected_pad.with(|pad| pad.as_ref().map(|info| info.style));
         self.glyph_style().resolve(detected)
@@ -276,7 +343,11 @@ impl Keybindings {
 
     pub(crate) fn add_binding(self, action: ActionId, binding: Binding, replace_conflicts: bool) {
         let current_os = current_os();
+        let is_pad = binding.is_gamepad();
         self.keep(|cfg| cfg.add_binding(action, binding, current_os, replace_conflicts));
+        if is_pad {
+            self.pad_prompt.set(None);
+        }
     }
 
     pub(crate) fn remove_binding(self, action: ActionId, binding: &Binding) {
@@ -319,9 +390,9 @@ impl Keybindings {
         }
     }
 
-    /// Best single display label for `action` (adapting between keyboard and gamepad glyphs based
-    /// on connected controller, active preset, and last-used input).
-    pub(crate) fn primary_badge(self, action: ActionId) -> Option<SharedString> {
+    /// Best single display label + input kind for `action` (adapting between keyboard and gamepad
+    /// glyphs based on connected controller, active preset, and last-used input).
+    pub(crate) fn primary_badge_info(self, action: ActionId) -> Option<ActionBadge> {
         let current_os = current_os();
         let list = self.config.with(|cfg| cfg.bindings_for(action, current_os));
         if list.is_empty() {
@@ -336,7 +407,16 @@ impl Keybindings {
             list.iter().find(|b| b.is_key()).or_else(|| list.first())
         }?;
         let style = self.resolved_glyph_style();
-        Some(SharedString::from(chosen.display(current_os, style)))
+        Some(ActionBadge {
+            label: SharedString::from(chosen.display(current_os, style)),
+            is_gamepad: chosen.is_gamepad(),
+        })
+    }
+
+    /// Best single display label for `action` (adapting between keyboard and gamepad glyphs based
+    /// on connected controller, active preset, and last-used input).
+    pub(crate) fn primary_badge(self, action: ActionId) -> Option<SharedString> {
+        self.primary_badge_info(action).map(|info| info.label)
     }
 
     /// Best keyboard-specific label for menus/palette (or gamepad label if only a gamepad is bound).
@@ -759,7 +839,8 @@ mod tests {
 
         #[component]
         fn DispatchHarness() -> impl IntoElement {
-            let cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() }; // disable timing flake in unit test
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() }; // disable timing flake in unit test
+            cfg.apply_preset(Preset::Gamepad);
             let kb = Keybindings::in_memory(cfg);
             provide_context(kb);
 

@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{ActionId, Binding, Keybindings, key_event_to_binding},
+    keybindings::{ActionId, Binding, Keybindings, Preset, key_event_to_binding},
     ui::{
         Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono, overlay_presence,
         palette_closes, palette_opens, small_icon_button,
@@ -29,11 +29,11 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
     let commit = move |binding: Binding| {
         let conflicts = untracked(|| kb.conflicts(action, &binding));
         if conflicts.is_empty() {
+            let _ = pending.try_set(PendingCapture::None);
             kb.add_binding(action, binding, false);
-            pending.set(PendingCapture::None);
             on_done();
         } else {
-            pending.set(PendingCapture::Conflict { binding, conflicts });
+            let _ = pending.try_set(PendingCapture::Conflict { binding, conflicts });
         }
     };
 
@@ -69,6 +69,19 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         }
     };
 
+    let prompt_text = move || -> SharedString {
+        if kb.connected_pad().is_some() || kb.preset() == Preset::Gamepad {
+            SharedString::from("Press any key or controller button\u{2026}")
+        } else if kb.preset() == Preset::TvRemote {
+            SharedString::from("Press any remote button or key\u{2026}")
+        } else {
+            SharedString::from("Press any key\u{2026}")
+        }
+    };
+    let prompt_icon = move || {
+        if kb.preset() == Preset::Gamepad { Icon::Gamepad } else { Icon::Keyboard }
+    };
+
     let capture_box = view()
         .element_ref(&capture_ref)
         .focusable(true)
@@ -95,10 +108,13 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(
-                    view().flex_shrink_0().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Keyboard, 15.0)),
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| crate::ui::ink(Ink::Live))
+                        .child(dynamic(move || icon(prompt_icon(), 15.0))),
                 )
                 .child(
-                    label("Press any key or controller button\u{2026}", Type::Step)
+                    label(prompt_text, Type::Step)
                         .flex_1()
                         .min_w(px(0.0))
                         .font_weight(FontWeight::MEDIUM)
@@ -140,13 +156,13 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                             .justify_end()
                             .gap_1p5()
                             .child(button(Variant::Default, Size::Xs, "Keep both").on_press(move || {
+                                let _ = pending.try_set(PendingCapture::None);
                                 kb.add_binding(action, b_keep.clone(), false);
-                                pending.set(PendingCapture::None);
                                 on_done();
                             }))
                             .child(button(Variant::Primary, Size::Xs, "Replace").on_press(move || {
+                                let _ = pending.try_set(PendingCapture::None);
                                 kb.add_binding(action, b_replace.clone(), true);
-                                pending.set(PendingCapture::None);
                                 on_done();
                             })),
                     ),
@@ -170,35 +186,69 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
             let chips: Vec<View> = bindings
                 .into_iter()
                 .map(|binding| {
+                    let is_pad = binding.is_gamepad();
                     let display = binding.display(current_os, style);
                     let remove_target = binding.clone();
-                    let spoken = SharedString::from(format!("Remove {display}"));
-                    view()
-                        .flex_row()
+                    let spoken = SharedString::from(if is_pad {
+                        format!("Remove controller button {display}")
+                    } else {
+                        format!("Remove {display}")
+                    });
+                    let remove_btn = nsh_base::button()
+                        .size(px(16.0))
                         .items_center()
-                        .gap_1()
-                        .pl_2()
-                        .pr_1()
-                        .h(px(24.0))
-                        .rounded(|| corner(Corner::Small))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().background)
-                        .child(mono(SharedString::from(display), Type::Micro).text_color(|| theme().foreground))
-                        .child(
-                            nsh_base::button()
-                                .size(px(16.0))
-                                .items_center()
-                                .justify_center()
-                                .rounded(|| corner(Corner::Small))
-                                .text_color(|| theme().muted_foreground)
-                                .transition_all()
-                                .duration(INSTANT)
-                                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                                .accessibility_label(move || Some(spoken.clone()))
-                                .on_press(move || kb.remove_binding(action, &remove_target))
-                                .child(icon(Icon::Close, 10.0)),
-                        )
+                        .justify_center()
+                        .when(is_pad, |b| b.rounded_full())
+                        .when(!is_pad, |b| b.rounded(|| corner(Corner::Small)))
+                        .text_color(|| theme().muted_foreground)
+                        .transition_all()
+                        .duration(INSTANT)
+                        .hover(move |s| {
+                            s.bg(move || if is_pad { theme().background } else { theme().muted })
+                                .text_color(|| theme().foreground)
+                        })
+                        .accessibility_label(move || Some(spoken.clone()))
+                        .on_press(move || kb.remove_binding(action, &remove_target))
+                        .child(icon(Icon::Close, 10.0));
+                    if is_pad {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .pl_2()
+                            .pr_1()
+                            .h(px(24.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().muted)
+                            .child(
+                                view()
+                                    .flex_shrink_0()
+                                    .text_color(|| theme().muted_foreground)
+                                    .child(icon(Icon::Gamepad, 11.0)),
+                            )
+                            .child(
+                                mono(SharedString::from(display), Type::Micro)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(remove_btn)
+                    } else {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .pl_2()
+                            .pr_1()
+                            .h(px(24.0))
+                            .rounded(|| corner(Corner::Small))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().background)
+                            .child(mono(SharedString::from(display), Type::Micro).text_color(|| theme().foreground))
+                            .child(remove_btn)
+                    }
                 })
                 .collect();
             view().flex_row().flex_wrap().items_center().gap_1p5().children(chips).into_element()
@@ -318,4 +368,64 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
             .child(backdrop)
             .child(center)
     })
+}
+
+/// Non-blocking floating prompt shown when a game controller connects while no gamepad bindings are
+/// active, offering one-click switching to the Gamepad preset without cluttering keyboard-only setups.
+pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
+    when(
+        move || kb.pad_prompt().is_some(),
+        move || {
+            let arrives = motion().entering(super::super::motion::line_arrives());
+            let title = move || {
+                kb.pad_prompt()
+                    .map(|info| SharedString::from(format!("{} connected", info.name)))
+                    .unwrap_or_else(|| SharedString::from("Controller connected"))
+            };
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_4()
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .bind_motion(&arrives)
+                        .flex_row()
+                        .items_center()
+                        .gap_2p5()
+                        .pl_3()
+                        .pr_2()
+                        .py_1p5()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().card)
+                        .shadow_lg()
+                        .test_id("pad-connected-banner")
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| crate::ui::ink(Ink::Live))
+                                .child(icon(Icon::Gamepad, 14.0)),
+                        )
+                        .child(
+                            label(title, Type::Step)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            button(Variant::Primary, Size::Xs, "Use Gamepad")
+                                .test_id("pad-prompt-accept")
+                                .on_press(move || kb.accept_pad_prompt()),
+                        )
+                        .child(
+                            small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                                .test_id("pad-prompt-dismiss")
+                                .on_press(move || kb.dismiss_pad_prompt()),
+                        ),
+                )
+        },
+    )
 }

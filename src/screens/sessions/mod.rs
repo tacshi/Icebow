@@ -46,6 +46,7 @@ use crate::{
         action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form, frame, frame_with_swipes, hint_on,
         ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay, resolve_glow, side_list,
         side_search, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, waiting_icon_button,
+        controller_connected_banner,
         way_button,
     },
 };
@@ -581,6 +582,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
         ))
         .child(quick_bind_overlay(desk.keybindings()))
+        .child(when(move || !ways.over(), move || controller_connected_banner(desk.keybindings())))
         .child(when(
             move || ways.over() && desk.trouble().is_some(),
             move || {

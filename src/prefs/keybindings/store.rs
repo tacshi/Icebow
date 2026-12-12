@@ -134,6 +134,13 @@ impl KeybindingsConfig {
         }
     }
 
+    /// Whether any action currently has a gamepad binding (from the active preset or overrides).
+    pub(crate) fn has_any_gamepad_bindings(&self, os: Os) -> bool {
+        ActionId::ALL
+            .into_iter()
+            .any(|action| self.bindings_for(action, os).iter().any(Binding::is_gamepad))
+    }
+
     /// Whether `action` has been customized away from the active preset's defaults.
     pub(crate) fn is_customized(&self, action: ActionId) -> bool {
         self.overrides.contains_key(action.id())
@@ -227,7 +234,8 @@ mod tests {
 
     #[test]
     fn scope_aware_conflict_detection_allows_card_and_global_sharing() {
-        let cfg = KeybindingsConfig::default();
+        let mut cfg = KeybindingsConfig::default();
+        cfg.apply_preset(Preset::Gamepad);
         // `pad:east` is bound to both CardReject (Card scope) and NavDismiss (Global scope):
         // different scopes should not conflict.
         assert!(cfg.conflicts(ActionId::CardReject, &Binding::pad(PadButton::East), Os::Windows).is_empty());

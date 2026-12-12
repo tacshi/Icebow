@@ -13,10 +13,10 @@ use nsh_testing::Headless;
 use super::shortcuts::shortcuts_view;
 use crate::{
     keybindings::{
-        ActionId, BadgeMode, Binding, CardHandlers, CardPriority, GlyphStyle, Keybindings, KeybindingsConfig,
-        PadButton, PadChord, Preset,
+        ActionId, BadgeMode, Binding, CardHandlers, CardPriority, GamepadInfo, GlyphStyle, Keybindings,
+        KeybindingsConfig, PadButton, PadChord, Preset,
     },
-    ui::{Size as ButtonSize, Variant, action_button, bindable, quick_bind_overlay},
+    ui::{Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay},
 };
 
 #[test]
@@ -27,7 +27,9 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
     #[component]
     fn CardBindHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            let cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::Gamepad);
+            cfg.badge_mode = BadgeMode::Auto;
             let kb = Keybindings::in_memory(cfg);
             provide_context(kb);
 
@@ -43,8 +45,8 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
             );
             effect(move || active_sig.set(kb.is_active_card(card_id)));
 
-            // Auto mode starts quiet (no inline badge before controller/custom/shortcut).
-            assert!(!kb.show_card_badges());
+            // Gamepad preset activates Auto card badges immediately.
+            assert!(kb.show_card_badges());
 
             let allow = bindable(
                 ActionId::CardPrimary,
@@ -122,20 +124,96 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
     let mut cfg = KeybindingsConfig::default();
     assert!(!cfg.couch_mode);
     assert_eq!(cfg.badge_mode, BadgeMode::Auto);
+    for os in [Os::MacOs, Os::Windows, Os::Linux] {
+        assert!(!cfg.has_any_gamepad_bindings(os), "Default preset must not predefine gamepad bindings");
+    }
 
     cfg.apply_preset(Preset::TvRemote);
     assert!(cfg.couch_mode, "TV Remote preset enables couch mode");
     let primary = cfg.bindings_for(ActionId::CardPrimary, Os::Windows);
-    assert!(primary.contains(&Binding::key("enter")));
+    assert_eq!(primary, vec![Binding::key("enter"), Binding::key("space")]);
+    assert!(!cfg.has_any_gamepad_bindings(Os::Windows));
     let next_waiting = cfg.bindings_for(ActionId::SessionNextWaiting, Os::Windows);
-    assert!(next_waiting.contains(&Binding::key("pagedown")));
+    assert_eq!(next_waiting, vec![Binding::key("pagedown")]);
+    // Non-remote actions still keep modified desktop shortcuts, without bare single-letter clutter.
+    assert_eq!(cfg.bindings_for(ActionId::SessionNew, Os::Windows), vec![Binding::key("mod+n")]);
+    assert_eq!(cfg.bindings_for(ActionId::ComposerFocus, Os::Windows), vec![Binding::key("mod+l")]);
 
     cfg.apply_preset(Preset::Gamepad);
     assert!(cfg.couch_mode, "Gamepad preset enables couch mode");
+    assert!(cfg.has_any_gamepad_bindings(Os::MacOs));
     let pad_primary = cfg.bindings_for(ActionId::CardPrimary, Os::MacOs);
     assert_eq!(pad_primary[0], Binding::pad(PadButton::South));
     assert_eq!(pad_primary[0].display(Os::MacOs, GlyphStyle::PlayStation), "\u{2715}");
     assert_eq!(pad_primary[0].display(Os::Windows, GlyphStyle::Xbox), "A");
+}
+
+#[test]
+fn settings_shortcuts_hides_controller_controls_until_relevant_and_prompts_on_connect() {
+    #[component]
+    fn ProgressiveControllerHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            provide_context(kb);
+            let sim_connect = nsh_base::button()
+                .test_id("sim-pad-connect")
+                .on_press(move || {
+                    kb.simulate_pad_connection(Some(GamepadInfo {
+                        name: "DualSense Wireless Controller".into(),
+                        style: GlyphStyle::PlayStation,
+                    }));
+                })
+                .child(text("ConnectPad"));
+            let sim_disconnect = nsh_base::button()
+                .test_id("sim-pad-disconnect")
+                .on_press(move || {
+                    kb.simulate_pad_connection(None);
+                })
+                .child(text("DisconnectPad"));
+            view()
+                .relative()
+                .flex_1()
+                .child(view().flex_row().gap_2().child(sim_connect).child(sim_disconnect))
+                .child(scroll().flex_1().child(view().p_4().child(shortcuts_view(kb))))
+                .child(controller_connected_banner(kb))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ProgressiveControllerHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(760.0), Points(680.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:settings-shortcuts").unwrap();
+
+    // Default preset with no controller hides all controller chrome.
+    assert_eq!(app.screen().count("id:shortcuts-controller-status").unwrap(), 0);
+    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 0);
+    assert_eq!(app.screen().count("id:pad-connected-banner").unwrap(), 0);
+
+    // TV Remote preset with no controller also hides all controller chrome.
+    app.press("text:TV Remote").unwrap();
+    app.wait_for("text:Space").unwrap();
+    assert_eq!(app.screen().count("id:shortcuts-controller-status").unwrap(), 0);
+    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 0);
+
+    // Plugging in a controller while on TV Remote reveals the non-blocking prompt and status row
+    // with one-click "Use Gamepad", while keeping glyphs hidden until gamepad bindings are active.
+    app.press("id:sim-pad-connect").unwrap();
+    app.wait_for("id:pad-connected-banner").unwrap();
+    app.wait_for("id:shortcuts-controller-status").unwrap();
+    app.wait_for("id:shortcuts-use-gamepad").unwrap();
+    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 0);
+
+    // Accepting the prompt switches to Gamepad preset, dismisses the banner, and reveals glyphs.
+    app.press("id:pad-prompt-accept").unwrap();
+    app.wait_for("id:shortcuts-controller-glyphs").unwrap();
+    assert_eq!(app.screen().count("id:pad-connected-banner").unwrap(), 0);
+    assert_eq!(app.screen().count("id:shortcuts-use-gamepad").unwrap(), 0);
+
+    // Disconnecting while on Gamepad keeps controller status + glyphs visible for the Gamepad preset.
+    app.press("id:sim-pad-disconnect").unwrap();
+    app.wait_for("text:/No game controller detected/").unwrap();
+    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 1);
 }
 
 #[test]
