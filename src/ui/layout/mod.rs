@@ -251,21 +251,40 @@ pub fn group<M>(
     empty: Option<&'static str>,
     content: impl IntoChild<M>,
 ) -> View {
+    group_with_action(name, tone, count, None::<View>, empty, content)
+}
+
+pub fn group_with_action<A, M>(
+    name: &'static str,
+    tone: Tone,
+    count: impl Fn() -> usize + Copy + 'static,
+    action: impl IntoChild<A>,
+    empty: Option<&'static str>,
+    content: impl IntoChild<M>,
+) -> View {
     let ink = move || if count() == 0 { Tone::Neutral.ink() } else { tone.ink() };
-    let head = view()
+    let head_left = view()
         .flex_row()
         .items_center()
         .gap_1p5()
-        .px_3p5()
-        .py_1()
         .child(label(name, Type::Meta).font_weight(STRONG).text_color(ink))
         .child(when(
             move || count() > 0,
             move || {
                 label(move || SharedString::from(count().to_string()), Type::Meta)
+                    .tabular_nums()
                     .text_color(|| theme().muted_foreground)
             },
         ));
+    let head = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_3p5()
+        .py_1()
+        .child(head_left)
+        .child(action);
     let none = empty.map(|words| {
         when(
             move || count() == 0,
@@ -311,20 +330,27 @@ pub const BAR: f32 = 44.0;
 const FADE: f32 = 28.0;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
-/// prefix (`Alton/`) wears that project's colour.
+/// prefix (`Alton/`) wears that project's colour (or a Rex server prefix with a Rex mark).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarTitle {
     pub project: Option<SharedString>,
     pub text: SharedString,
+    pub rex: bool,
 }
 
 impl BarTitle {
     pub fn plain(text: impl Into<SharedString>) -> Self {
-        Self { project: None, text: text.into() }
+        Self { project: None, text: text.into(), rex: false }
     }
 
     pub fn in_project(project: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { project: Some(project.into()), text: text.into() }
+        Self { project: Some(project.into()), text: text.into(), rex: false }
+    }
+
+    pub fn rex(host: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        let host: SharedString = host.into();
+        let project = (!host.is_empty()).then_some(host);
+        Self { project, text: text.into(), rex: true }
     }
 
     pub fn full(&self) -> SharedString {
@@ -343,9 +369,12 @@ fn bar_tile(step: Type) -> f32 {
 fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'static) -> View {
     let paint = status::project_ink();
     let project = computed(move || title.with(|title| title.project.clone()));
-    let prefix = text(move || project.get().unwrap_or_default()).style_with(move |s| match project.get() {
-        Some(project) => s.text_color(paint(&project)),
-        None => s,
+    let is_rex = computed(move || title.with(|title| title.rex));
+    let prefix = text(move || project.get().unwrap_or_default()).style_with(move |s| match (is_rex.get(), project.get())
+    {
+        (true, Some(_)) => s.font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground),
+        (false, Some(project)) => s.text_color(paint(&project)),
+        (_, None) => s,
     });
     let slash =
         text(move || if project.with(Option::is_some) { " / " } else { "" }).text_color(|| theme().muted_foreground);
@@ -362,6 +391,21 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
         .child(slash)
         .child(rest);
     let mark = dynamic(move || {
+        if is_rex.get() {
+            let side = bar_tile(step);
+            return Some(untracked(|| {
+                view()
+                    .size(px(side))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(|| tokens::corner(Corner::Small))
+                    .bg(|| theme().muted)
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon(Icon::Rex, (side - 6.0).max(11.0)))
+                    .into_element()
+            }));
+        }
         project.get().map(|project| untracked(|| status::project_mark(&project, bar_tile(step)).into_element()))
     });
     view().flex_row().items_center().gap_2().min_w_0().child(mark).child(words)

@@ -706,9 +706,16 @@ fn build_entries(
 
 /// Readies the Line for a new session, in `there`'s repo or on the current computer: Glance ends, the
 /// open session closes, and the Line takes the keys.
-fn fresh_line(desk: Desk, composing: Signal<bool>, field: LineField, there: Option<(Host, &ProjectId)>) {
+fn fresh_line(
+    desk: Desk,
+    composing: Signal<bool>,
+    rex_open: rex::Open,
+    field: LineField,
+    there: Option<(Host, &ProjectId)>,
+) {
     batch(|| {
         desk.set_glancing(false);
+        rex_open.close();
         if !crate::ui::panes() && !is_desktop() {
             composing.set(true);
         }
@@ -725,11 +732,12 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
     match &entry.kind {
         EntryKind::Project { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx).copied() {
-                fresh_line(desk, composing, field, Some((host, id)));
+                fresh_line(desk, composing, rex_open, field, Some((host, id)));
             }
         }
         EntryKind::Session { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx) {
+                rex_open.close();
                 desk.open_on(host, id);
             }
         }
@@ -741,12 +749,13 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         EntryKind::CreateSession(prompt) => {
             batch(|| {
                 desk.set_glancing(false);
+                rex_open.close();
                 desk.current().close_session();
             });
             desk.send(prompt.clone());
         }
         EntryKind::Command(cmd) => match cmd {
-            CommandId::NewSession => fresh_line(desk, composing, field, None),
+            CommandId::NewSession => fresh_line(desk, composing, rex_open, field, None),
             CommandId::ToggleTerminal => {
                 if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
                     field.focus();
@@ -785,9 +794,15 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
             CommandId::OpenGitHub => github::open_default(desk.current(), gh),
             CommandId::OpenRex => {
-                let host = desk.current();
+                let host = untracked(|| {
+                    desk.hosts()
+                        .into_iter()
+                        .find(|h| h.rex_blocked_count() > 0)
+                        .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
+                        .unwrap_or_else(|| desk.current())
+                });
                 let has_blocked = untracked(|| host.rex_blocked_count() > 0);
-                rex::open_default(host, rex_open, has_blocked);
+                rex::open_default(desk, host, rex_open, has_blocked);
             }
             CommandId::OpenSettings => settings_open.set(Some(settings::first(desk))),
             CommandId::OpenShortcuts => settings_open.set(Some(settings::SHORTCUTS)),

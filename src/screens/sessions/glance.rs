@@ -108,6 +108,14 @@ fn at_work_line(working: usize, needing: usize) -> String {
 pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> View {
     let tiles = tiles(desk);
     let open = move || {
+        if let Some((host, target)) = rex_open.picked() {
+            return Some(Key::Rex {
+                home: host.place().home().clone(),
+                host_id: target.host_id,
+                session_id: target.session_id,
+                block_id: target.block_id,
+            });
+        }
         let host = desk.current();
         host.open_session().map(|session| Key::Session(host.place().home().clone(), session.id))
     };

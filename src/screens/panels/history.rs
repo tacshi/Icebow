@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
+use super::rex::{self, ActiveRex, RexTarget};
 use crate::desk::Desk;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,20 +12,26 @@ pub(crate) enum Go {
     Forward,
 }
 
-type Opened = Option<(PathBuf, SessionId)>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Opened {
+    Start,
+    Session(PathBuf, SessionId),
+    Rex(PathBuf, RexTarget),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct History {
     desk: Desk,
+    rex: rex::Open,
     places: Signal<Places<Opened>>,
 }
 
 impl History {
-    pub(crate) fn start(desk: Desk) -> Self {
-        let history = Self { desk, places: signal(Places::new(untracked(|| opened(desk)))) };
+    pub(crate) fn start(desk: Desk, rex: rex::Open) -> Self {
+        let history = Self { desk, rex, places: signal(Places::new(untracked(|| opened(desk, rex)))) };
         effect(move || {
             let mut places = history.places.get_untracked();
-            places.visit(opened(desk));
+            places.visit(opened(desk, rex));
             history.places.set(places);
         });
         history
@@ -36,24 +43,54 @@ impl History {
 
     pub(crate) fn go(&self, go: Go) {
         let desk = self.desk;
+        let rex = self.rex;
         let mut places = self.places.get_untracked();
         let Some(opened) = untracked(|| places.step(go, |opened| shows(desk, opened))) else { return };
         self.places.set(places);
         match opened {
-            Some((home, session)) => desk.open(&home, &session),
-            None => desk.current().close_session(),
+            Opened::Session(home, session) => {
+                rex.close();
+                desk.open(&home, &session);
+            }
+            Opened::Rex(home, target) => {
+                if let Some(host) = desk.hosts().into_iter().find(|h| *h.place().home() == home) {
+                    rex.pick(desk, host, target);
+                }
+            }
+            Opened::Start => {
+                rex.close();
+                desk.current().close_session();
+            }
         }
     }
 }
 
-fn opened(desk: Desk) -> Opened {
+fn opened(desk: Desk, rex: rex::Open) -> Opened {
+    if let Some(ActiveRex::Pane { host, target }) = rex.active() {
+        return Opened::Rex(host.place().home().clone(), target);
+    }
     let host = desk.current();
-    host.open_session().map(|session| (host.place().home().clone(), session.id))
+    match host.open_session() {
+        Some(session) => Opened::Session(host.place().home().clone(), session.id),
+        None => Opened::Start,
+    }
 }
 
 fn shows(desk: Desk, opened: &Opened) -> bool {
-    let Some((home, session)) = opened else { return true };
-    desk.hosts().into_iter().any(|host| host.place().home() == home && host.session(session).is_some())
+    match opened {
+        Opened::Start => true,
+        Opened::Session(home, session) => {
+            desk.hosts().into_iter().any(|host| host.place().home() == home && host.session(session).is_some())
+        }
+        Opened::Rex(home, target) => desk.hosts().into_iter().any(|host| {
+            host.place().home() == home
+                && host.rex_cache().with(|r| {
+                    r.list
+                        .as_ref()
+                        .is_some_and(|l| rex::flatten_panes(l).iter().any(|row| row.target.key() == target.key()))
+                })
+        }),
+    }
 }
 
 const KEPT: usize = 100;

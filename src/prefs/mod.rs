@@ -24,6 +24,7 @@ const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const MUTED: &str = "muted";
 const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
+const REX_IN_SIDEBAR: &str = "rex_in_sidebar";
 const SPELL_CHECK: &str = "spell_check";
 const WELCOMED: &str = "welcomed";
 const PROXY_MODE: &str = "proxy_mode";
@@ -458,6 +459,7 @@ struct Chosen {
     muted: Vec<String>,
     notifications: bool,
     quota_strip: bool,
+    rex_in_sidebar: bool,
     spell_check: bool,
     /// The steps of setting Alton up done or passed by.
     welcomed: Vec<String>,
@@ -484,6 +486,7 @@ impl Default for Chosen {
             muted: Vec::new(),
             notifications: true,
             quota_strip: true,
+            rex_in_sidebar: true,
             spell_check: true,
             welcomed: Vec::new(),
             proxy_mode: ProxyMode::System,
@@ -550,6 +553,8 @@ impl Chosen {
                 (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
                 (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
+                (REX_IN_SIDEBAR, "off" | "false" | "0") => chosen.rex_in_sidebar = false,
+                (REX_IN_SIDEBAR, "on" | "true" | "1") => chosen.rex_in_sidebar = true,
                 (SPELL_CHECK, "off" | "false" | "0") => chosen.spell_check = false,
                 (SPELL_CHECK, "on" | "true" | "1") => chosen.spell_check = true,
                 (WELCOMED, steps) => {
@@ -624,6 +629,9 @@ impl Chosen {
         }
         if !self.quota_strip {
             out.push_str(&format!("{QUOTA_STRIP}=off\n"));
+        }
+        if !self.rex_in_sidebar {
+            out.push_str(&format!("{REX_IN_SIDEBAR}=off\n"));
         }
         if !self.spell_check {
             out.push_str(&format!("{SPELL_CHECK}=off\n"));
@@ -917,6 +925,15 @@ impl Prefs {
         self.keep(|chosen| chosen.quota_strip = shown);
     }
 
+    /// Whether connected Rex terminal panes appear in the session list sidebar.
+    pub(crate) fn rex_in_sidebar(&self) -> bool {
+        self.chosen.with(|chosen| chosen.rex_in_sidebar)
+    }
+
+    pub(crate) fn set_rex_in_sidebar(&self, shown: bool) {
+        self.keep(|chosen| chosen.rex_in_sidebar = shown);
+    }
+
     pub(crate) fn is_muted(&self, key: &str) -> bool {
         self.chosen.with(|chosen| chosen.muted.iter().any(|entry| entry == key))
     }
@@ -1037,6 +1054,7 @@ mod tests {
                     muted: vec!["local\tw9".to_owned()],
                     notifications: false,
                     quota_strip: false,
+                    rex_in_sidebar: false,
                     spell_check: false,
                     welcomed: vec!["agents".to_owned()],
                     proxy_mode: ProxyMode::Custom,
@@ -1066,6 +1084,7 @@ mod tests {
                 muted: Vec::new(),
                 notifications: true,
                 quota_strip: true,
+                rex_in_sidebar: true,
                 spell_check: true,
                 welcomed: Vec::new(),
                 proxy_mode: ProxyMode::System,
