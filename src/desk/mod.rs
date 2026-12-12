@@ -507,6 +507,7 @@ impl Desk {
         }
         if untracked(|| self.current()) != *host {
             batch(|| {
+                host.close_session();
                 host.work_in_no_folder();
                 self.show(host);
             });

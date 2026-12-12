@@ -243,7 +243,9 @@ fn did_of(shown: shape::Shown) -> Did {
 #[derive(Default)]
 struct Speaking {
     seen: shape::Turn,
-    passed: Option<std::time::Instant>,
+    passed: Option<tokio::time::Instant>,
+    /// When throttled streamed words should be flushed if no later chunk emits them first.
+    flush_saying: Option<tokio::time::Instant>,
     quiet: Option<tokio::time::Instant>,
     /// A plan the agent wrote for the person to review, held until its turn ends.
     proposed: Option<String>,
@@ -269,6 +271,11 @@ impl Speaking {
         Self { seen, ..Self::default() }
     }
 
+    /// When throttled streamed words are due to be flushed.
+    fn saying_at(&self) -> Option<tokio::time::Instant> {
+        self.flush_saying
+    }
+
     /// When the agent has been quiet long enough for what it wrote to be shown as it stands.
     fn quiet_at(&self) -> Option<tokio::time::Instant> {
         self.quiet
@@ -281,7 +288,9 @@ impl Speaking {
 
     /// Shows what the agent has said so far, before the person's next words break into the turn.
     fn interrupted(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        self.flush_saying = None;
         if let Some(before) = self.seen.said() {
+            self.passed = None;
             did(turn, did_of(before));
         }
     }
@@ -298,6 +307,8 @@ impl Speaking {
 
     /// The turn's last message and the plan it ended on, taken out of it.
     fn end(&mut self) -> (String, Option<String>) {
+        self.flush_saying = None;
+        self.quiet = None;
         (self.seen.take_message(), self.proposed.take())
     }
 
@@ -309,6 +320,10 @@ impl Speaking {
                     self.proposed = Some(plan);
                 }
                 shown => {
+                    if matches!(shown, shape::Shown::Said(_)) {
+                        self.flush_saying = None;
+                        self.passed = None;
+                    }
                     if matches!(shown, shape::Shown::Step { .. } | shape::Shown::Picture(_)) {
                         self.had_steps = true;
                     }
@@ -322,21 +337,37 @@ impl Speaking {
             Some("agent_thought_chunk") => Some(THOUGHT),
             _ => None,
         };
+        let now = tokio::time::Instant::now();
         if let Some(quiet) = quiet {
-            self.quiet = Some(tokio::time::Instant::now() + quiet);
+            self.quiet = Some(now + quiet);
         }
-        let due = self.passed.is_none_or(|passed| passed.elapsed() >= SAYING);
-        if writing
-            && due
-            && let Some(words) = self.seen.saying()
-        {
+        if writing && let Some(words) = self.seen.saying() {
+            let due = self.passed.is_none_or(|passed| now.saturating_duration_since(passed) >= SAYING);
+            if due {
+                did(turn, Did::Saying(words));
+                self.passed = Some(now);
+                self.flush_saying = None;
+            } else if self.flush_saying.is_none() {
+                self.flush_saying = Some(self.passed.map_or(now, |passed| passed + SAYING));
+            }
+        }
+    }
+
+    /// Emits any streamed words held back by the [`SAYING`] throttle so trailing chunks never
+    /// stay hidden while the agent pauses or waits on background work.
+    fn flush_saying(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        self.flush_saying = None;
+        if let Some(words) = self.seen.saying() {
             did(turn, Did::Saying(words));
-            self.passed = Some(std::time::Instant::now());
+            self.passed = Some(tokio::time::Instant::now());
         }
     }
 
     fn quieted(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
         self.quiet = None;
+        if self.flush_saying.is_some() {
+            self.flush_saying(turn, did);
+        }
         if let Some(shown) = self.seen.quiet() {
             did(turn, did_of(shown));
         }
@@ -531,6 +562,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Doing::Guessing { state: Guess::Waiting(at), .. } => Some(at),
                 _ => None,
             };
+            let flush_saying = match &self.doing {
+                Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.saying_at(),
+                Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
+            };
             let stilled = match &self.doing {
                 Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet_at(),
                 Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
@@ -555,6 +590,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 },
                 () = tokio::time::sleep_until(guess.unwrap_or_else(tokio::time::Instant::now)), if guess.is_some() => {
                     self.guess().await;
+                }
+                () = tokio::time::sleep_until(flush_saying.unwrap_or_else(tokio::time::Instant::now)), if flush_saying.is_some() => {
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                        speaking.flush_saying(*turn, &self.did);
+                    }
                 }
                 () = tokio::time::sleep_until(stilled.unwrap_or_else(tokio::time::Instant::now)), if stilled.is_some() => {
                     if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
@@ -1536,5 +1576,64 @@ mod tests {
         let fallback = describe_missing_plan_model_error(raw, true, true, None, None);
         assert!(fallback.contains("could not start with the selected model"), "{fallback}");
         assert!(fallback.contains("plan model not specified"), "{fallback}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn throttled_saying_chunks_flush_trailing_tail_and_clear_on_tool_call() {
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+        let record = {
+            let emitted = emitted.clone();
+            move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+        };
+        let chunk = |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "text": text } });
+        let sayings = || -> Vec<String> {
+            emitted
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|did| match did {
+                    Did::Saying(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut speaking = Speaking::default();
+        speaking.heard(1, &chunk("Fixed import in [`feed.rs`](file:///C:/Users/Rocky/.alton/"), &record);
+        assert_eq!(sayings(), ["Fixed import in [`feed.rs`](file:///C:/Users/Rocky/.alton/"]);
+        assert!(speaking.saying_at().is_none(), "leading chunk emits immediately without scheduling a flush");
+
+        tokio::time::advance(Duration::from_millis(30)).await;
+        speaking.heard(1, &chunk("worktrees/w195/"), &record);
+        let deadline = speaking.saying_at().expect("throttled chunk schedules a trailing flush");
+        assert_eq!(sayings().len(), 1, "still within SAYING throttle window");
+
+        tokio::time::advance(Duration::from_millis(20)).await;
+        speaking.heard(1, &chunk("feed.rs)."), &record);
+        assert_eq!(speaking.saying_at(), Some(deadline), "subsequent chunks reuse the pending flush deadline");
+
+        tokio::time::advance(SAYING).await;
+        speaking.flush_saying(1, &record);
+        assert!(speaking.saying_at().is_none());
+        assert_eq!(
+            sayings().last().map(String::as_str),
+            Some("Fixed import in [`feed.rs`](file:///C:/Users/Rocky/.alton/worktrees/w195/feed.rs).")
+        );
+
+        // If a tool call commits the words before a pending flush fires, the flush is cancelled.
+        tokio::time::advance(Duration::from_millis(20)).await;
+        speaking.heard(1, &chunk(" Running tests."), &record);
+        assert!(speaking.saying_at().is_some());
+        speaking.heard(1, &json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "cargo test" }), &record);
+        assert!(speaking.saying_at().is_none(), "committing words via tool_call cancels pending saying flush");
+
+        // If quieted fires while a trailing flush is still pending, it flushes the tail too.
+        speaking.heard(1, &chunk("Still waiting"), &record);
+        tokio::time::advance(Duration::from_millis(20)).await;
+        speaking.heard(1, &chunk(" on tests."), &record);
+        assert!(speaking.saying_at().is_some());
+        speaking.quieted(1, &record);
+        assert!(speaking.saying_at().is_none());
+        assert_eq!(sayings().last().map(String::as_str), Some("Still waiting on tests."));
     }
 }

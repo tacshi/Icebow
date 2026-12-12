@@ -1,7 +1,8 @@
-//! What the Line holds and has not sent: a draft for each place it speaks to, a host and the
-//! session open on it or a new one. The draft of the place shown is in signals the Line reads and
-//! writes; the others wait aside until their place is shown again. What is sent is taken out of
-//! its draft, and what the host does not take is put back in it.
+//! What the Line holds and has not sent: one shared new-session draft across all computers,
+//! projects, and Just chat, plus a draft per open session. Agent option overrides for a new session
+//! stay scoped to the host they were chosen for. The draft of the place shown is in signals the
+//! Line reads and writes; the others wait aside until their place is shown again. What is sent is
+//! taken out of its draft, and what the host does not take is put back in it.
 
 use std::{
     collections::HashMap,
@@ -13,6 +14,23 @@ use nsh_core::prelude::*;
 
 /// Where a draft is written: a host's home, and the session open on it, none for a new one.
 pub(crate) type LineOf = (PathBuf, Option<SessionId>);
+
+/// Which draft slot a [`LineOf`] uses for message text and attachments: all new-session targets
+/// share [`Slot::New`], while each open session keeps its own slot.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Slot {
+    New,
+    Session(PathBuf, SessionId),
+}
+
+impl Slot {
+    fn of(line: &LineOf) -> Self {
+        match &line.1 {
+            Some(session) => Self::Session(line.0.clone(), session.clone()),
+            None => Self::New,
+        }
+    }
+}
 
 /// What is in a Line and not sent: the words, the parts quoted, the earlier message it changes, what
 /// goes along with it, and the agent's settings chosen for a new session.
@@ -55,7 +73,8 @@ pub(crate) struct Drafts {
     editing: Signal<Option<u64>>,
     attached: Signal<Vec<PathBuf>>,
     preferred: Signal<Vec<Chosen>>,
-    aside: Stored<HashMap<LineOf, Unsent>>,
+    aside: Stored<HashMap<Slot, Unsent>>,
+    preferred_aside: Stored<HashMap<PathBuf, Vec<Chosen>>>,
     shown: Stored<Option<LineOf>>,
     forked: Stored<Option<String>>,
 }
@@ -69,26 +88,45 @@ impl Drafts {
             attached: signal(Vec::new()),
             preferred: signal(Vec::new()),
             aside: stored(HashMap::new()),
+            preferred_aside: stored(HashMap::new()),
             shown: stored(None),
             forked: stored(None),
         }
     }
 
     /// Shows the draft written for `to`, and keeps the one shown until now aside for its place.
+    /// Moving between new-session targets on different computers keeps the unsent message and
+    /// attachments in place while switching host-scoped agent option overrides.
     pub(crate) fn speak_to(&self, to: LineOf) {
         let was = self.shown.get();
         if was.as_ref() == Some(&to) {
             return;
         }
+        let was_slot = was.as_ref().map(Slot::of);
+        let to_slot = Slot::of(&to);
         batch(|| {
-            let now = self.written();
-            let next = self.aside.with(|all| {
-                if let Some(was) = was.filter(|_| now != Unsent::default()) {
-                    all.insert(was, now);
+            if was_slot.as_ref() != Some(&to_slot) {
+                let now = self.written_message();
+                let next = self.aside.with(|all| {
+                    if let Some(was_slot) = was_slot.filter(|_| now != Unsent::default()) {
+                        all.insert(was_slot, now);
+                    }
+                    all.remove(&to_slot).unwrap_or_default()
+                });
+                self.write_message(next);
+            }
+            let prev_preferred = self.preferred.get_untracked();
+            let next_preferred = self.preferred_aside.with(|all| {
+                if let Some((was_home, None)) = &was {
+                    if prev_preferred.is_empty() {
+                        all.remove(was_home);
+                    } else {
+                        all.insert(was_home.clone(), prev_preferred);
+                    }
                 }
-                all.remove(&to).unwrap_or_default()
+                if to.1.is_none() { all.remove(&to.0).unwrap_or_default() } else { Vec::new() }
             });
-            self.write(next);
+            self.preferred.set(next_preferred);
         });
         self.shown.replace(Some(to));
     }
@@ -101,15 +139,29 @@ impl Drafts {
         }
     }
 
-    /// What the Line shown holds now.
-    fn written(&self) -> Unsent {
+    /// What the Line shown holds now, excluding host-scoped agent option overrides.
+    fn written_message(&self) -> Unsent {
         Unsent {
             draft: self.draft.get_untracked(),
             quotes: self.quotes.get_untracked(),
             editing: self.editing.get_untracked(),
             attached: self.attached.get_untracked(),
-            preferred: self.preferred.get_untracked(),
+            preferred: Vec::new(),
         }
+    }
+
+    /// What the Line shown holds now.
+    fn written(&self) -> Unsent {
+        Unsent { preferred: self.preferred.get_untracked(), ..self.written_message() }
+    }
+
+    fn write_message(&self, unsent: Unsent) {
+        batch(|| {
+            self.draft.set(unsent.draft);
+            self.quotes.set(unsent.quotes);
+            self.editing.set(unsent.editing);
+            self.attached.set(unsent.attached);
+        });
     }
 
     fn write(&self, unsent: Unsent) {
@@ -133,15 +185,35 @@ impl Drafts {
     /// Puts `said`, not sent, back in the Line it was said in, ahead of what was written there
     /// since, whether that Line is shown or kept aside. True when it is the Line shown.
     pub(crate) fn put_back(&self, line: &LineOf, said: Unsent) -> bool {
-        if self.shown.with(|shown| shown.as_ref() == Some(line)) {
-            self.write(said.before(self.written()));
-            return true;
-        }
-        self.aside.with(|all| {
-            let since = all.remove(line).unwrap_or_default();
-            all.insert(line.clone(), said.before(since));
+        let slot = Slot::of(line);
+        let shown = self.shown.get();
+        let message_shown = shown.as_ref().map(Slot::of).as_ref() == Some(&slot);
+        let preferred_shown = shown.as_ref() == Some(line);
+        let Unsent { draft, quotes, editing, attached, preferred } = said;
+        let message = Unsent { draft, quotes, editing, attached, preferred: Vec::new() };
+        batch(|| {
+            if message_shown {
+                self.write_message(message.before(self.written_message()));
+            } else {
+                self.aside.with(|all| {
+                    let since = all.remove(&slot).unwrap_or_default();
+                    all.insert(slot, message.before(since));
+                });
+            }
+            if line.1.is_none() && !preferred.is_empty() {
+                if preferred_shown {
+                    self.preferred.update(|since| {
+                        *since = ahead(preferred, std::mem::take(since), |one, other| one.id == other.id);
+                    });
+                } else {
+                    self.preferred_aside.with(|all| {
+                        let since = all.remove(&line.0).unwrap_or_default();
+                        all.insert(line.0.clone(), ahead(preferred, since, |one, other| one.id == other.id));
+                    });
+                }
+            }
         });
-        false
+        message_shown
     }
 
     pub(crate) fn draft(&self) -> Signal<String> {
@@ -284,5 +356,62 @@ mod tests {
         let back = drafts.written();
         assert_eq!(back.draft, "Read the tide notes\n\nAnd the chart");
         assert_eq!(back.attached, [PathBuf::from("tide notes.txt")]);
+    }
+
+    #[test]
+    fn new_session_draft_follows_across_hosts_while_keeping_host_preferred_and_session_drafts_apart() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let drafts = Drafts::new();
+        let pc_new = (PathBuf::from("pc"), None);
+        let mac_new = (PathBuf::from("mac"), None);
+        let pc_open = (PathBuf::from("pc"), Some(SessionId("w1".into())));
+
+        drafts.speak_to(pc_new.clone());
+        drafts.draft.set("Fix the bug".into());
+        drafts.attach(vec![PathBuf::from("shot.png")]);
+        drafts.prefer("model", "pc-model");
+
+        // Switching to another computer on the new-session screen keeps text and attachments,
+        // while swapping host-scoped model/agent preferences.
+        drafts.speak_to(mac_new.clone());
+        assert_eq!(drafts.draft.get_untracked(), "Fix the bug");
+        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert!(drafts.preferred().is_empty());
+
+        drafts.draft.set("Fix the bug on Mac".into());
+        drafts.prefer("model", "mac-model");
+
+        drafts.speak_to(pc_new.clone());
+        assert_eq!(drafts.draft.get_untracked(), "Fix the bug on Mac");
+        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "pc-model".into() }]);
+
+        // Existing sessions keep their own independent draft slot.
+        drafts.speak_to(pc_open.clone());
+        assert_eq!(drafts.written(), Unsent::default());
+        drafts.draft.set("Session note".into());
+
+        // Returning to new session on either host restores the shared new-session draft and that host's prefs.
+        drafts.speak_to(mac_new.clone());
+        assert_eq!(drafts.draft.get_untracked(), "Fix the bug on Mac");
+        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "mac-model".into() }]);
+
+        // A failed new-session send from pc restores text into the visible new-session line even if
+        // the user switched to mac, while restoring pc's preferred options only to pc.
+        drafts.speak_to(pc_new.clone());
+        let failed = drafts.take("Fix the bug on Mac".into());
+        drafts.speak_to(mac_new.clone());
+        assert!(drafts.put_back(&pc_new, failed));
+        assert_eq!(drafts.draft.get_untracked(), "Fix the bug on Mac");
+        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "mac-model".into() }]);
+        drafts.speak_to(pc_new);
+        assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "pc-model".into() }]);
+
+        // Session draft stayed intact throughout.
+        drafts.speak_to(pc_open);
+        assert_eq!(drafts.draft.get_untracked(), "Session note");
     }
 }
