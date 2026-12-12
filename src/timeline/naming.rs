@@ -33,11 +33,12 @@ pub const AFTER: &str = "after";
 /// a name of a session; the pattern matches it with what joins it, to be read as words.
 pub fn pattern(computers: &[SharedString]) -> String {
     let id = format!(r"(?P<{BEFORE}>[/\\])?\bw(?P<{ID}>[1-9][0-9]*)\b(?P<{AFTER}>[/\\]|\.\w)?");
-    if computers.is_empty() {
+    let mut ordered: Vec<&str> = computers.iter().map(SharedString::as_str).filter(|name| !name.is_empty()).collect();
+    if ordered.is_empty() {
         return id;
     }
-    let mut ordered: Vec<&str> = computers.iter().map(SharedString::as_str).collect();
-    ordered.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    ordered.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    ordered.dedup();
     let names: Vec<String> = ordered
         .into_iter()
         .map(|name| {
@@ -106,6 +107,268 @@ pub fn names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
             })
         })
         .collect()
+}
+
+/// Byte ranges of `words` that are plain prose (outside fenced code blocks, inline code spans, and
+/// Markdown inline links `[...](...)`).
+fn prose_ranges(words: &str) -> Vec<Range<usize>> {
+    let bytes = words.as_bytes();
+    let len = bytes.len();
+    let mut ranges = Vec::new();
+    let mut prose_start: Option<usize> = None;
+    let mut i = 0;
+    let mut at_line_start = true;
+    let mut fence: Option<(u8, usize)> = None;
+
+    let close_prose = |ranges: &mut Vec<Range<usize>>, start: &mut Option<usize>, end: usize| {
+        if let Some(s) = start.take()
+            && s < end
+        {
+            ranges.push(s..end);
+        }
+    };
+
+    while i < len {
+        if at_line_start {
+            let line_start = i;
+            let mut indent = 0;
+            while i < len && bytes[i] == b' ' && indent < 3 {
+                i += 1;
+                indent += 1;
+            }
+            if let Some((ch, count)) = fence {
+                let mut run = 0;
+                while i + run < len && bytes[i + run] == ch {
+                    run += 1;
+                }
+                let rest_blank = run >= count
+                    && bytes[i + run..]
+                        .iter()
+                        .take_while(|&&b| b != b'\n')
+                        .all(|&b| b == b' ' || b == b'\t' || b == b'\r');
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+                if rest_blank {
+                    fence = None;
+                }
+                at_line_start = true;
+                continue;
+            }
+            if i < len && (bytes[i] == b'`' || bytes[i] == b'~') {
+                let ch = bytes[i];
+                let mut run = 0;
+                while i + run < len && bytes[i + run] == ch {
+                    run += 1;
+                }
+                let info_has_backtick = ch == b'`'
+                    && bytes[i + run..].iter().take_while(|&&b| b != b'\n').any(|&b| b == b'`');
+                if run >= 3 && !info_has_backtick {
+                    close_prose(&mut ranges, &mut prose_start, line_start);
+                    fence = Some((ch, run));
+                    while i < len && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    if i < len {
+                        i += 1;
+                    }
+                    at_line_start = true;
+                    continue;
+                }
+            }
+            i = line_start;
+            at_line_start = false;
+        }
+
+        match bytes[i] {
+            b'\n' => {
+                if prose_start.is_none() {
+                    prose_start = Some(i);
+                }
+                i += 1;
+                at_line_start = true;
+            }
+            b'`' => {
+                let mut run = 0;
+                while i + run < len && bytes[i + run] == b'`' {
+                    run += 1;
+                }
+                let mut scan = i + run;
+                let mut closed = None;
+                while scan < len {
+                    if bytes[scan] == b'`' {
+                        let mut end_run = 0;
+                        while scan + end_run < len && bytes[scan + end_run] == b'`' {
+                            end_run += 1;
+                        }
+                        if end_run == run {
+                            closed = Some(scan + end_run);
+                            break;
+                        }
+                        scan += end_run;
+                    } else {
+                        scan += 1;
+                    }
+                }
+                if let Some(end) = closed {
+                    close_prose(&mut ranges, &mut prose_start, i);
+                    at_line_start = end > 0 && bytes[end - 1] == b'\n';
+                    i = end;
+                } else {
+                    if prose_start.is_none() {
+                        prose_start = Some(i);
+                    }
+                    i += run;
+                }
+            }
+            b'[' => {
+                if let Some(end) = inline_link_end(bytes, i) {
+                    close_prose(&mut ranges, &mut prose_start, i);
+                    at_line_start = false;
+                    i = end;
+                } else {
+                    if prose_start.is_none() {
+                        prose_start = Some(i);
+                    }
+                    i += 1;
+                }
+            }
+            _ => {
+                if prose_start.is_none() {
+                    prose_start = Some(i);
+                }
+                i += 1;
+            }
+        }
+    }
+    close_prose(&mut ranges, &mut prose_start, len);
+    ranges
+}
+
+/// If `bytes[start]` starts a Markdown inline link `[label](destination)`, returns the byte index
+/// right after the closing `)`.
+fn inline_link_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = bytes.len();
+    if bytes.get(start) != Some(&b'[') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut depth = 1usize;
+    while i < len && depth > 0 {
+        match bytes[i] {
+            b'\\' if i + 1 < len => i += 2,
+            b'\n' => return None,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if depth != 0 || bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    i += 1;
+    if bytes.get(i) == Some(&b'<') {
+        i += 1;
+        while i < len {
+            match bytes[i] {
+                b'\\' if i + 1 < len => i += 2,
+                b'\n' => return None,
+                b'>' => {
+                    i += 1;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        return (bytes.get(i) == Some(&b')')).then_some(i + 1);
+    }
+    let mut parens = 1usize;
+    while i < len && parens > 0 {
+        match bytes[i] {
+            b'\\' if i + 1 < len => i += 2,
+            b'\n' => return None,
+            b'(' => {
+                parens += 1;
+                i += 1;
+            }
+            b')' => {
+                parens -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (parens == 0).then_some(i)
+}
+
+/// The sessions `words` name in Markdown prose (skipping fenced code blocks, inline code spans,
+/// and inline links `[...](...)`).
+pub fn prose_names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
+    if !may_name(words) {
+        return Vec::new();
+    }
+    let Ok(read) = Regex::new(&pattern(computers)) else { return Vec::new() };
+    let mut found_all = Vec::new();
+    for range in prose_ranges(words) {
+        let slice = &words[range.clone()];
+        if !may_name(slice) {
+            continue;
+        }
+        for found in read.captures_iter(slice) {
+            let joined = [BEFORE, AFTER].iter().any(|side| found.name(side).is_some_and(|by| !by.is_empty()));
+            let Some(id) = found.name(ID).filter(|_| !joined) else { continue };
+            let Some(whole) = found.get(0) else { continue };
+            found_all.push(NameOf {
+                at: (range.start + whole.start())..(range.start + whole.end()),
+                id: format!("w{}", id.as_str()),
+                on: found.name(ON).map(|on| on.as_str().to_owned()),
+            });
+        }
+    }
+    found_all
+}
+
+/// Rewrites bare session mentions in Markdown prose when `qualify` returns `Some(computer)` for a
+/// mention, turning `w191` into `w191 on ROCKYPC`. Code blocks, inline code, links, and already
+/// qualified mentions are left untouched.
+pub fn qualify_sessions(
+    words: &str,
+    computers: &[SharedString],
+    qualify: impl Fn(&NameOf) -> Option<String>,
+) -> String {
+    let names = prose_names_in(words, computers);
+    if names.is_empty() {
+        return words.to_owned();
+    }
+    let mut out = String::with_capacity(words.len());
+    let mut cursor = 0;
+    let mut changed = false;
+    for name in &names {
+        if name.on.is_some() {
+            continue;
+        }
+        let Some(host) = qualify(name).filter(|host| !host.trim().is_empty()) else {
+            continue;
+        };
+        out.push_str(&words[cursor..name.at.start]);
+        out.push_str(&session_written(&name.id, Some(host.trim())));
+        cursor = name.at.end;
+        changed = true;
+    }
+    if !changed {
+        return words.to_owned();
+    }
+    out.push_str(&words[cursor..]);
+    out
 }
 
 /// How words name session `id` on computer `on` (`None`: on their own).
@@ -350,5 +613,34 @@ mod tests {
         assert_eq!(source_linked("@linear:a)b", "plugin://linear/a)b"), None);
         assert_eq!(source_linked("@x:ENG-412", "plugin://x/ENG-412"), None);
         assert_eq!(source_written("linear", "a)b"), "[@linear:a)b](<plugin://linear/a)b>)");
+    }
+
+    #[test]
+    fn prose_names_skip_code_blocks_inline_code_and_links() {
+        let computers: Vec<SharedString> = vec!["ROCKYPC".into(), "RockyMac".into()];
+        let text = "Check w191, `w191`, ``w191``, [w191](https://example.com), and [@w191.rs](src/w191.rs).\n```rust\nlet x = w191;\n```\nThen w191 on RockyMac and w192.";
+        let found: Vec<(String, Option<String>)> =
+            prose_names_in(text, &computers).into_iter().map(|n| (n.id, n.on)).collect();
+        assert_eq!(
+            found,
+            vec![
+                ("w191".to_owned(), None),
+                ("w191".to_owned(), Some("RockyMac".to_owned())),
+                ("w192".to_owned(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn qualify_sessions_rewrites_only_bare_prose_mentions_that_resolve_elsewhere() {
+        let computers: Vec<SharedString> = vec!["ROCKYPC".into(), "RockyMac".into()];
+        let text = "Something you mentioned is being changed in w191 now (keep `w191`, [w191](https://example.com), w191 on RockyMac, and w1274)";
+        let qualified = qualify_sessions(text, &computers, |name| {
+            (name.id == "w191").then(|| "ROCKYPC".to_owned())
+        });
+        assert_eq!(
+            qualified,
+            "Something you mentioned is being changed in w191 on ROCKYPC now (keep `w191`, [w191](https://example.com), w191 on RockyMac, and w1274)"
+        );
     }
 }

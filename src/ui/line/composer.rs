@@ -292,7 +292,7 @@ impl NodeView for Chip {
 /// (`[@moon.rs](src/moon.rs)`), and a session `naming` knows by its id (`w4`, `w7 on The studio PC`).
 fn chipped(schema: &Schema, blocks: &Fragment, naming: Option<&Naming>) -> Fragment {
     let computers = naming.map(|naming| naming.computers()).unwrap_or_default();
-    let known = |id: &str, on: Option<&str>| naming.is_some_and(|naming| naming.named(id, on).is_some());
+    let known = |id: &str, on: Option<&str>| naming.and_then(|naming| naming.named(id, on));
     let reading = Chipping { schema, computers: &computers, known: &known, names: MarkdownNames::default() };
     Fragment::from((0..blocks.child_count()).map(|at| reading.node(blocks.child(at))).collect::<Vec<_>>())
 }
@@ -300,7 +300,7 @@ fn chipped(schema: &Schema, blocks: &Fragment, naming: Option<&Naming>) -> Fragm
 struct Chipping<'a> {
     schema: &'a Schema,
     computers: &'a [SharedString],
-    known: &'a dyn Fn(&str, Option<&str>) -> bool,
+    known: &'a dyn Fn(&str, Option<&str>) -> Option<super::mention::Named>,
     names: MarkdownNames,
 }
 
@@ -341,12 +341,11 @@ impl Chipping<'_> {
         let mut from = 0;
         for name in names::names_in(words, self.computers) {
             let Some(chip) = (self.known)(&name.id, name.on.as_deref())
-                .then(|| {
-                    let on = name.on.as_deref().map(|on| (ON, on));
+                .and_then(|named| {
+                    let on = name.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
                     let given: Vec<(&str, &str)> = std::iter::once((ID, name.id.as_str())).chain(on).collect();
                     self.atom(SESSION, &given, marks.clone())
                 })
-                .flatten()
             else {
                 continue;
             };
@@ -548,8 +547,8 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
                 } else if marked(&names.code).is_none() {
                     let marks = child.marks().to_vec();
                     for found in names::names_in(words, &computers) {
-                        if naming.named(&found.id, found.on.as_deref()).is_some() {
-                            let on = found.on.as_deref().map(|on| (ON, on));
+                        if let Some(named) = naming.named(&found.id, found.on.as_deref()) {
+                            let on = found.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
                             let given: Vec<(&str, &str)> = std::iter::once((ID, found.id.as_str())).chain(on).collect();
                             if let Some(chip) = atom(schema, SESSION, &given, marks.clone()) {
                                 let from = at + utf16_len(&words[..found.at.start]);
@@ -575,6 +574,139 @@ fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
         }
     }
     session.dispatch(tr).is_ok()
+}
+
+fn is_trailing_mention_punct(c: char) -> bool {
+    matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\u{201d}' | '\u{2019}')
+}
+
+/// If the caret sits right after a space following a known session reference (e.g. `w1275 ` or
+/// `w191, `), replaces that reference in place with a session chip while keeping the trailing
+/// punctuation, space, and caret position intact.
+fn chip_before_space(session: &EditorSession, naming: Option<&Naming>) -> bool {
+    if session.composing() {
+        return false;
+    }
+    let Some(naming) = naming else { return false };
+    let state = session.state();
+    let sel = state.selection();
+    if !sel.empty() {
+        return false;
+    }
+    let rp = sel.resolved_head();
+    let parent = rp.parent();
+    if !parent.is_textblock() || parent.ty().spec().code {
+        return false;
+    }
+    let parent_start = rp.start(rp.depth);
+    let offset = sel.head().saturating_sub(parent_start);
+    if offset == 0 {
+        return false;
+    }
+    let names = MarkdownNames::default();
+    let mut child_offset = 0;
+    for i in 0..parent.child_count() {
+        let child = parent.child(i);
+        let size = child.node_size();
+        let child_end = child_offset + size;
+        if offset > child_offset && offset <= child_end {
+            let Some(words) = child.text() else { return false };
+            if child.marks().iter().any(|mark| mark.ty.name() == names.code || mark.ty.name() == names.link) {
+                return false;
+            }
+            let cut = utf16_to_byte(words, offset - child_offset);
+            let before = &words[..cut];
+            let Some(trimmed) = before.strip_suffix(' ').or_else(|| before.strip_suffix('\u{00a0}')) else {
+                return false;
+            };
+            let computers = naming.computers();
+            let Some(found) = names::names_in(trimmed, &computers).into_iter().last() else {
+                return false;
+            };
+            if trimmed[..found.at.start].ends_with('@') {
+                return false;
+            }
+            if !trimmed[found.at.end..].chars().all(is_trailing_mention_punct) {
+                return false;
+            }
+            let Some(named) = naming.named(&found.id, found.on.as_deref()) else {
+                return false;
+            };
+            let on = found.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
+            let given: Vec<(&str, &str)> = std::iter::once((ID, found.id.as_str())).chain(on).collect();
+            let Some(chip) = atom(state.schema(), SESSION, &given, child.marks().to_vec()) else {
+                return false;
+            };
+            let child_doc_pos = parent_start + child_offset;
+            let from = child_doc_pos + utf16_len(&words[..found.at.start]);
+            let to = child_doc_pos + utf16_len(&words[..found.at.end]);
+            let mut tr = state.tr();
+            if tr.replace_with(from, to, Fragment::from(vec![chip])).is_err() {
+                return false;
+            }
+            return session.dispatch(tr).is_ok();
+        }
+        child_offset = child_end;
+    }
+    false
+}
+
+/// Detects when a user transaction just inserted a trailing space at a collapsed caret (e.g.
+/// pressing Space, or iOS double-space inserting `. `), while ignoring deletions, chip undos (even
+/// for 2-char IDs like `w1`), and programmatic document replacements.
+fn inserted_space_at_caret(tr: &Transaction, old: &EditorState, new: &EditorState) -> bool {
+    if !tr.doc_changed() {
+        return false;
+    }
+    let (old_sel, new_sel) = (old.selection(), new.selection());
+    if !old_sel.empty() || !new_sel.empty() {
+        return false;
+    }
+    let (old_head, new_head) = (old_sel.head(), new_sel.head());
+    let delta = new_head.saturating_sub(old_head);
+    if !(1..=2).contains(&delta) {
+        return false;
+    }
+    if new.doc().content().size() != old.doc().content().size() + delta {
+        return false;
+    }
+    let old_rp = old_sel.resolved_head();
+    let new_rp = new_sel.resolved_head();
+    let (old_parent, new_parent) = (old_rp.parent(), new_rp.parent());
+    if !new_parent.is_textblock() || new_parent.ty().spec().code {
+        return false;
+    }
+    let hard_break = MarkdownNames::default().hard_break;
+    let old_before = text_before_caret(old_parent, old_head.saturating_sub(old_rp.start(old_rp.depth)), &hard_break);
+    let new_before = text_before_caret(new_parent, new_head.saturating_sub(new_rp.start(new_rp.depth)), &hard_break);
+    matches!(new_before.strip_prefix(&old_before), Some(" " | "\u{00a0}" | ". "))
+}
+
+struct WatchTypedSpace {
+    flag: Arc<AtomicBool>,
+}
+
+impl PluginSpec for WatchTypedSpace {
+    fn key(&self) -> PluginKey {
+        PluginKey::new("composer-typed-space")
+    }
+
+    fn init_state(&self, _config: &EditorStateConfig, _state: &EditorState) -> Option<nsh_base::rich_editor::state::PluginState> {
+        Some(Arc::new(()))
+    }
+
+    fn apply_state(
+        &self,
+        tr: &Transaction,
+        value: &nsh_base::rich_editor::state::PluginState,
+        old: &EditorState,
+        new: &EditorState,
+    ) -> nsh_base::rich_editor::state::PluginState {
+        if inserted_space_at_caret(tr, old, new) {
+            self.flag.store(true, Ordering::Relaxed);
+        }
+        value.clone()
+    }
 }
 
 struct SubmitOnEnter {
@@ -626,13 +758,19 @@ fn session(
     returned: Signal<u64>,
     chose_files: Signal<u64>,
     accept_on_double_click: Option<(Signal<bool>, Signal<u64>)>,
+    typed_space: Arc<AtomicBool>,
 ) -> EditorSession {
     let kit = as_typed();
     let schema = kit.schema().clone();
     let enters: Vec<BoxCommand> =
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
-    let mut plugins: Vec<Plugin> = vec![Arc::new(SubmitOnEnter { returned }), keymap(bindings), spell::plugin()];
+    let mut plugins: Vec<Plugin> = vec![
+        Arc::new(SubmitOnEnter { returned }),
+        Arc::new(WatchTypedSpace { flag: typed_space }),
+        keymap(bindings),
+        spell::plugin(),
+    ];
     if let Some((has_prediction, accepted)) = accept_on_double_click {
         plugins.push(Arc::new(AcceptOnDoubleClick { has_prediction, accepted }));
     }
@@ -761,7 +899,8 @@ impl Composer {
             accepted_prediction,
         } = self;
         let accept_on_double_click = is_desktop().then_some((has_prediction, accepted_prediction));
-        let session = session(returned, chose_files, accept_on_double_click);
+        let typed_space = Arc::new(AtomicBool::new(false));
+        let session = session(returned, chose_files, accept_on_double_click, typed_space.clone());
         let checker = Rc::new(spell::Checker::new());
         let alive = Rc::new(Cell::new(true));
         let spell_gen = Rc::new(Cell::new(0u64));
@@ -911,6 +1050,10 @@ impl Composer {
         let spell_after_change = schedule_spell.clone();
         let changed = move |_: &_| {
             if pasted_doc.swap(false, Ordering::Relaxed) && chip_doc(&from, naming.as_ref()) {
+                typed_space.store(false, Ordering::Relaxed);
+                return;
+            }
+            if typed_space.swap(false, Ordering::Relaxed) && chip_before_space(&from, naming.as_ref()) {
                 return;
             }
             if spell_menu.get_untracked().is_some() {
@@ -1345,6 +1488,7 @@ mod tests {
                 title: "Stable project sort order".into(),
                 folders: Vec::new(),
                 state: alton_proto::SessionState::Done,
+                on: None,
             })
         }
 
@@ -1492,5 +1636,148 @@ mod tests {
         assert_eq!(chips, ["w12"]);
         assert_eq!(markdown_of(&doc), pasted);
         assert_eq!(session.state().selection().head(), Selection::at_end(&doc).head());
+    }
+
+    #[test]
+    fn pasting_a_bare_cross_machine_session_qualifies_the_chip() {
+        struct RemoteBare;
+        impl crate::ui::Mentions for RemoteBare {
+            fn computers(&self) -> Vec<SharedString> {
+                vec!["ROCKYPC".into()]
+            }
+            fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
+                (id == "w191" && on.is_none()).then(|| crate::ui::Named {
+                    title: "Debating Subagent Roles and Models".into(),
+                    folders: vec!["Alton".into()],
+                    state: alton_proto::SessionState::Running,
+                    on: Some("ROCKYPC".into()),
+                })
+            }
+            fn open(&self, _: &str, _: Option<&str>) {}
+            fn opens_files(&self) -> bool {
+                false
+            }
+            fn open_file(&self, _: &str) {}
+        }
+        let naming: Naming = Rc::new(RemoteBare);
+        let session = editor_with("");
+        assert!(session.paste_text("Changed in w191 now"));
+        assert!(chip_doc(&session, Some(&naming)));
+        assert_eq!(markdown_of(session.state().doc()), "Changed in w191 on ROCKYPC now");
+    }
+
+    #[test]
+    fn typing_space_after_session_id_auto_chips_local_and_remote_references() {
+        struct MixedNaming;
+        impl crate::ui::Mentions for MixedNaming {
+            fn computers(&self) -> Vec<SharedString> {
+                vec!["ROCKYPC".into()]
+            }
+            fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
+                match (id, on) {
+                    ("w1275", None) => Some(crate::ui::Named {
+                        title: "Connecting Alton And Rex Via Tailscale".into(),
+                        folders: vec!["Alton".into()],
+                        state: alton_proto::SessionState::Running,
+                        on: None,
+                    }),
+                    ("w191", None) => Some(crate::ui::Named {
+                        title: "Debating Subagent Roles and Models".into(),
+                        folders: vec!["Alton".into()],
+                        state: alton_proto::SessionState::Running,
+                        on: Some("ROCKYPC".into()),
+                    }),
+                    ("w1", None) => Some(crate::ui::Named {
+                        title: "First".into(),
+                        folders: Vec::new(),
+                        state: alton_proto::SessionState::Done,
+                        on: None,
+                    }),
+                    _ => None,
+                }
+            }
+            fn open(&self, _: &str, _: Option<&str>) {}
+            fn opens_files(&self) -> bool {
+                false
+            }
+            fn open_file(&self, _: &str) {}
+        }
+
+        let naming: Naming = Rc::new(MixedNaming);
+        let session_chips = |doc: &Node| -> Vec<(String, Option<String>)> {
+            let mut out = Vec::new();
+            doc.descendants(&mut |node, _, _, _| {
+                if node.ty().name() == SESSION {
+                    let id = node.attrs().get(ID).and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let on = node.attrs().get(ON).and_then(Value::as_str).map(str::to_owned);
+                    out.push((id, on));
+                }
+                true
+            });
+            out
+        };
+
+        // Typing a space right after `w1275` chips it and leaves the caret right after the space.
+        let typed_space = Arc::new(AtomicBool::new(false));
+        let schema = as_typed().schema().clone();
+        let blocks = blocks_of(&schema, "Fix the wrong reference, tell w1275").unwrap();
+        let doc = schema.node("doc", None, blocks, Vec::new()).unwrap();
+        let state = EditorState::create(
+            EditorStateConfig::new(schema.clone())
+                .doc(doc)
+                .plugins(vec![Arc::new(WatchTypedSpace { flag: typed_space.clone() })]),
+        )
+        .unwrap();
+        let editor = EditorSession::new(state, NodeViews::new());
+        let end = Selection::at_end(editor.state().doc()).head();
+        move_caret(&editor, end);
+        let mut tr = editor.state().tr();
+        tr.insert_text(" ", Some(end), Some(end));
+        editor.dispatch(tr).unwrap();
+        assert!(typed_space.swap(false, Ordering::Relaxed));
+        assert!(chip_before_space(&editor, Some(&naming)));
+        assert_eq!(session_chips(editor.state().doc()), vec![("w1275".to_owned(), None)]);
+        assert_eq!(markdown_of(editor.state().doc()), "Fix the wrong reference, tell w1275 ");
+        assert_eq!(editor.state().selection().head(), Selection::at_end(editor.state().doc()).head());
+
+        // Cross-machine `w191` followed by punctuation + space chips as `w191 on ROCKYPC` and keeps `, `.
+        let editor = editor_with("Changed in w191, ");
+        let end = Selection::at_end(editor.state().doc()).head();
+        move_caret(&editor, end);
+        assert!(chip_before_space(&editor, Some(&naming)));
+        assert_eq!(session_chips(editor.state().doc()), vec![("w191".to_owned(), Some("ROCKYPC".to_owned()))]);
+        assert_eq!(markdown_of(editor.state().doc()), "Changed in w191 on ROCKYPC, ");
+
+        // Typing `@w1275 ` must NOT chip `w1275` leaving a stray `@`.
+        let at_editor = editor_with("Check @w1275 ");
+        move_caret(&at_editor, Selection::at_end(at_editor.state().doc()).head());
+        assert!(!chip_before_space(&at_editor, Some(&naming)));
+        assert!(session_chips(at_editor.state().doc()).is_empty());
+
+        // Joined paths (`alton/w1275 `) and unknown IDs (`w9999 `) stay plain text.
+        for plain in ["Branch alton/w1275 ", "Unknown w9999 "] {
+            let e = editor_with(plain);
+            move_caret(&e, Selection::at_end(e.state().doc()).head());
+            assert!(!chip_before_space(&e, Some(&naming)), "{plain}");
+            assert!(session_chips(e.state().doc()).is_empty());
+        }
+
+        // Reverting a 2-char `[w1] ` chip back to plain `w1 ` does NOT falsely trigger `WatchTypedSpace`.
+        let flag = Arc::new(AtomicBool::new(false));
+        let chip = atom(&schema, SESSION, &[(ID, "w1")], Vec::new()).unwrap();
+        let para = schema.node(&MarkdownNames::default().paragraph, None, Fragment::from(vec![chip, schema.text(" ", Vec::new())]), Vec::new()).unwrap();
+        let doc = schema.node("doc", None, Fragment::from(vec![para]), Vec::new()).unwrap();
+        let state = EditorState::create(
+            EditorStateConfig::new(schema.clone())
+                .doc(doc)
+                .plugins(vec![Arc::new(WatchTypedSpace { flag: flag.clone() })]),
+        )
+        .unwrap();
+        let undo_editor = EditorSession::new(state, NodeViews::new());
+        move_caret(&undo_editor, Selection::at_end(undo_editor.state().doc()).head());
+        let mut undo_tr = undo_editor.state().tr();
+        undo_tr.replace_with(1, 2, Fragment::from(vec![schema.text("w1", Vec::new())])).unwrap();
+        undo_editor.dispatch(undo_tr).unwrap();
+        assert!(!flag.load(Ordering::Relaxed));
     }
 }
