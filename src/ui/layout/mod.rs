@@ -1512,10 +1512,14 @@ fn following_with<M>(
     });
     let room = room_below();
     let below = move || if under_line { room() } else { 0.0 };
+    let last_size = std::cell::Cell::new((0.0_f32, 0.0_f32));
     let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below()))).on_layout(
-        move |_: &Bounds<Points>| {
+        move |bounds: &Bounds<Points>| {
+            let (prev_w, prev_h) = last_size.replace((bounds.size.width.0, bounds.size.height.0));
+            let width_changed = prev_w > 0.0 && (prev_w - bounds.size.width.0).abs() > 0.5;
+            let height_changed = prev_h > 0.0 && (prev_h - bounds.size.height.0).abs() > 0.5;
             if pinned.get_untracked() {
-                list.scroll_to_end(false);
+                list.scroll_to_end(width_changed && height_changed && motion::pane_animating());
             }
         },
     );

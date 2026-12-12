@@ -3,7 +3,7 @@
 //! internal vertical split (e.g. Canvas/Simulator above Terminal), and degrades to a sheet on
 //! phones and narrow windows.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::theme;
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time::unix_ms};
@@ -16,9 +16,9 @@ use crate::{
         clamp_split_ratio, clamp_stage_width, should_park_side,
     },
     ui::{
-        Corner, INSTANT, Icon, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner, icon_of,
-        label, panes, room_above, room_below, small_icon_button, stage_slides_in, stage_slides_out, swipe_committed,
-        swipe_exit, swipe_spring, wide_stage,
+        BASE, Corner, INSTANT, Icon, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
+        icon_of, label, panes, room_above, room_below, small_icon_button, stage_moves, swipe_committed, swipe_exit,
+        swipe_spring, wide_stage,
     },
 };
 
@@ -458,7 +458,7 @@ fn switcher_bar(
 /// switching tabs, splitting, or toggling Full never unmounts a `keep_alive` surface.
 #[allow(clippy::too_many_arguments)]
 fn surface_pane(
-    desk: Desk,
+    glancing: impl Fn() -> bool + Copy + 'static,
     stage: Stage,
     shown: Shown,
     spec: crate::stage::SurfaceSpec,
@@ -477,7 +477,7 @@ fn surface_pane(
     let keep_alive = spec.keep_alive;
 
     let active = computed(move || {
-        if !shown.is_open() || (panes_active && desk.glancing()) {
+        if !shown.is_open() || (panes_active && glancing()) {
             return false;
         }
         let primary = shown.primary();
@@ -620,7 +620,13 @@ fn surface_pane(
 }
 
 /// Shared body of the Stage (switcher bar + mounted surfaces + optional vertical split handle).
-fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field: LineField) -> impl IntoElement {
+fn stage_inner(
+    glancing: impl Fn() -> bool + Copy + 'static,
+    stage: Stage,
+    shown: Shown,
+    panes_active: bool,
+    field: LineField,
+) -> impl IntoElement {
     let room = signal(0.0_f32);
     let split_active = move || panes_active && shown.split_bottom().is_some() && room.get() >= MIN_SPLIT_TOTAL_HEIGHT;
     let top_height = move || {
@@ -679,7 +685,7 @@ fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field
             move |id, _| {
                 let id = id.get_untracked();
                 stage.surface_with_spec(&id).map(|(spec, surface)| {
-                    surface_pane(desk, stage, shown, spec, surface, panes_active, split_active, top_height, field)
+                    surface_pane(glancing, stage, shown, spec, surface, panes_active, split_active, top_height, field)
                 })
             },
         ))
@@ -705,30 +711,37 @@ fn stage_inner(desk: Desk, stage: Stage, shown: Shown, panes_active: bool, field
 /// Switches seamlessly between `Docked` (fixed resizable width) and `Full` (`flex_1()`) with zero
 /// surface unmounting.
 ///
-/// Opening or closing it resizes the conversation at once: the feed pins its end by jumping its
-/// scroll offset, so rows gliding to new places in the same change would show the wrong part of
-/// it. Only the panel moves: it slides in from the window's edge, and when it closes it slides
-/// back out over the conversation, which has already taken the room it leaves.
+/// Opening or closing animates the Stage slot's width in lockstep with the conversation beside it
+/// via a scoped `LayoutAnimation`, while the inner panel stays pinned at its full width inside the
+/// clipped slot so surfaces (Terminal, Preview, Simulator) glide in and out without reflowing.
 pub(crate) fn docked(
     desk: Desk,
     side_visible: impl Fn() -> bool + Copy + 'static,
     field: LineField,
 ) -> impl IntoElement {
-    let stage = desk.stage();
+    docked_with(desk.stage(), move || desk.glancing(), side_visible, field)
+}
+
+fn docked_with(
+    stage: Stage,
+    glancing: impl Fn() -> bool + Copy + 'static,
+    side_visible: impl Fn() -> bool + Copy + 'static,
+    field: LineField,
+) -> impl IntoElement {
     let whole = element_ref();
+    let slot_ref = element_ref();
     hand_back(whole, stage, field);
 
-    let on_screen = signal(false);
+    let visible = computed(move || stage.is_open() && !glancing());
+    let on_screen = signal(untracked(|| visible.get()));
     let shown = Shown::new(stage, computed(move || on_screen.get()));
-    let visible = computed(move || stage.is_open() && !desk.glancing());
-    let full = move || stage.is_full();
+    let full = move || stage.is_full() && !glancing();
     let min_surface =
         move || shown.primary().and_then(|id| stage.spec_of(&id)).map_or(MIN_STAGE_WIDTH, |s| s.min_width);
     let width = move || {
         let side_up = side_visible() && wide_stage();
         clamp_stage_width(stage.width(), across_width(), side_up, min_surface())
     };
-    let slide = sliding(desk, visible, on_screen, width);
 
     let resize_grip = move || {
         let began = signal(0.0_f32);
@@ -767,6 +780,7 @@ pub(crate) fn docked(
             swipe_dismissing.set(false);
         }
     });
+    animate_docked(stage, glancing, visible, on_screen, swipe_dismissing, slot_ref);
     let right_slide = drag_x.node().interpolate_with(
         &[0.0, 1.0],
         AnimationOutput::Numbers(vec![0.0, 1.0]),
@@ -831,8 +845,9 @@ pub(crate) fn docked(
         .flex_1()
         .min_h(px(0.0))
         .relative()
+        .style_when(move || !on_screen.get(), |s| s.hidden())
         .bind_translate_x(&right_slide)
-        .child(stage_inner(desk, stage, shown, true, field))
+        .child(stage_inner(glancing, stage, shown, true, field))
         .child(when(move || is_desktop() && visible.get() && !full(), resize_grip))
         .child(when(move || !is_desktop() && visible.get(), touch_close_edge));
 
@@ -841,26 +856,28 @@ pub(crate) fn docked(
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
-        .right(px(0.0))
+        .left(px(0.0))
         .min_h(px(0.0))
         .bg(|| theme().background)
         .overflow_hidden()
         .pt(tablet_top)
-        .style_when(full, |s| s.left(px(0.0)))
+        .style_when(full, |s| s.right(px(0.0)))
         .style_when(move || !full(), |s| s.border_l(px(1.0)).border_color(|| theme().border))
+        .style_when(move || !visible.get(), |s| s.pointer_events(PointerEvents::None))
         .w(move || if full() { auto() } else { Length::from(px(width())) })
-        .bind_motion(&slide)
         .test_id("stage")
         .child(panel_body);
 
-    // The room the Stage takes in the row: none once it closes, while the panel, drawn over the
-    // conversation, slides away.
+    // Always kept in the row (width 0 when closed, clipped) so the native layout animation glides
+    // both the Stage slot and the conversation beside it smoothly from their real frames.
     view()
+        .element_ref(&slot_ref)
         .relative()
         .flex_shrink_0()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .style_when(move || !on_screen.get(), |s| s.hidden())
+        .overflow_hidden()
+        .test_id("stage-slot")
         .style_when(full, |s| s.flex_1())
         .w(move || {
             if full() {
@@ -874,22 +891,23 @@ pub(crate) fn docked(
         .child(panel)
 }
 
-/// The docked panel's slide, and whether it is `on_screen`: it slides in as `visible` turns on and
-/// out as it turns off, staying on screen until it is gone. Opening or leaving Full, Glance, and
-/// reduced motion show and hide it at once.
-fn sliding(
-    desk: Desk,
+/// Coordinates the docked Stage slot's native layout slide and `on_screen` visibility: opening
+/// reveals content immediately and glides the slot open; closing glides the slot shut while keeping
+/// `on_screen` true until the transition completes. Opening/leaving Full, Glance, and reduced
+/// motion update at once; swipe-dismiss hides the already-offscreen body immediately.
+fn animate_docked(
+    stage: Stage,
+    glancing: impl Fn() -> bool + Copy + 'static,
     visible: Memo<bool>,
     on_screen: Signal<bool>,
-    width: impl Fn() -> f32 + Copy + 'static,
-) -> Motion {
-    let stage = desk.stage();
-    let slide = motion();
+    swipe_dismissing: Signal<bool>,
+    slot_ref: ElementRef,
+) {
+    let hide_gen = stored(0_u64);
     let was = Cell::new(None::<(bool, bool, bool)>);
     effect(move || {
-        let now = (visible.get(), desk.glancing(), stage.is_full());
+        let now = (visible.get(), glancing(), stage.is_full());
         let Some((was_visible, was_glancing, was_full)) = was.replace(Some(now)) else {
-            on_screen.set(now.0);
             return;
         };
         let (open, glancing, full) = now;
@@ -897,31 +915,29 @@ fn sliding(
             return;
         }
         untracked(|| {
+            let epoch = hide_gen.with(|g| {
+                *g = g.wrapping_add(1);
+                *g
+            });
+            let swiped = !open && swipe_dismissing.get_untracked();
             let at_once = reduce_motion() || glancing != was_glancing || full || was_full;
-            // Past the window's edge, border and all.
-            let travel = width() + 1.0;
-            // The panel is brought back from past the edge only as it opens: put back as it
-            // hides, it would show again for the moment its room is taken away, shrinking.
+            if !at_once {
+                stage_moves(slot_ref);
+            }
             if open {
                 on_screen.set(true);
-                if at_once {
-                    slide.value(MotionChannel::TranslateX).set(0.0);
-                } else {
-                    let _ = slide.play(stage_slides_in(travel));
-                }
-            } else if at_once {
+            } else if at_once || swiped {
                 on_screen.set(false);
             } else {
-                let gone = slide.play(stage_slides_out(travel));
-                drop(spawn(async move {
-                    if gone.await && !visible.get_untracked() {
-                        on_screen.set(false);
+                drop(set_timeout(Duration::from_millis(BASE as u64 + 30), move || {
+                    let current = hide_gen.try_with(|g| *g);
+                    if current == Some(epoch) && !visible.get_untracked() {
+                        let _ = on_screen.try_set(false);
                     }
                 }));
             }
         });
     });
-    slide
 }
 
 /// Sheet / overlay presentation of the Stage on phones and narrow windows (`!panes()`, `< 820px`).
@@ -1058,7 +1074,7 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         .bind_translate_x(&right)
         .bind_translate_y(&down)
         .child(grabber)
-        .child(stage_inner(desk, stage, shown, false, field))
+        .child(stage_inner(move || desk.glancing(), stage, shown, false, field))
         .child(back_edge_anchor);
     let body = if !is_desktop() {
         body.pan_values(Some(&drag_x), None)
@@ -1118,4 +1134,230 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         .child(body);
 
     view().absolute().inset(px(0.0)).pointer_events(PointerEvents::BoxNone).child(panel)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::*;
+    use crate::{
+        prefs::Prefs,
+        stage::{DEFAULT_STAGE_WIDTH, SurfaceScope, SurfaceSpec},
+    };
+
+    struct TestSurface(&'static AtomicBool);
+
+    impl Surface for TestSurface {
+        fn spec(&self) -> SurfaceSpec {
+            SurfaceSpec {
+                id: SurfaceId::terminal(),
+                scope: SurfaceScope::Host,
+                title: computed(|| SharedString::from("Terminal")),
+                close_label: computed(|| SharedString::from("Hide the terminal")),
+                icon: Icon::Terminal,
+                symbol: "terminal",
+                min_width: MIN_STAGE_WIDTH,
+                can_split_bottom: true,
+                keep_alive: true,
+                available: computed(|| true),
+                badge: computed(|| None),
+            }
+        }
+
+        fn body(&self, ctx: SurfaceContext) -> AnyElement {
+            let active = self.0;
+            effect(move || {
+                active.store(ctx.active.get(), Ordering::SeqCst);
+            });
+            view().flex_1().test_id("test-surface-body").child(label("Shell output", Type::Body)).into_element()
+        }
+    }
+
+    #[test]
+    fn docked_stage_slot_slides_flush_with_beside_and_collapses_in_glance() -> Result<(), String> {
+        static ACTIVE: AtomicBool = AtomicBool::new(false);
+        ACTIVE.store(false, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("alton-stage-test-{}", std::process::id()));
+
+        #[component]
+        fn StageBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let dir = std::env::temp_dir().join(format!("alton-stage-test-{}", std::process::id()));
+                let prefs = Prefs::start(dir);
+                let glancing = signal(false);
+                let stage = Stage::new(prefs, glancing);
+                stage.register(TestSurface(&ACTIVE));
+                let field = LineField::default();
+
+                let controls = view()
+                    .h(px(44.0))
+                    .flex_shrink_0()
+                    .flex_row()
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-stage")
+                            .on_press(move || {
+                                stage.toggle(SurfaceId::terminal());
+                            })
+                            .child(label("Toggle", Type::Body)),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-full")
+                            .on_press(move || stage.toggle_full())
+                            .child(label("Full", Type::Body)),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-glance")
+                            .on_press(move || glancing.update(|g| *g = !*g))
+                            .child(label("Glance", Type::Body)),
+                    );
+
+                let beside = view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .style_when(move || stage.is_full() && !glancing.get(), |s| s.hidden())
+                    .test_id("beside")
+                    .child(label("Conversation", Type::Body));
+
+                let body = view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+                    stage,
+                    move || glancing.get(),
+                    || true,
+                    field,
+                ));
+
+                view().flex_1().min_h(px(0.0)).child(controls).child(body)
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<StageBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(1440.0), Points(900.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:beside")?;
+
+        // Closed: beside fills the full width, slot is clipped at 0px, and surface is inactive.
+        let beside = app.screen().layout("id:beside")?.ok_or("beside missing")?.bounds;
+        assert!((beside.size.width.0 - 1440.0).abs() <= 0.5, "beside fills window when closed: {beside:?}");
+        assert!(!ACTIVE.load(Ordering::SeqCst), "surface starts inactive when closed");
+        assert!(app.screen().layout("id:test-surface-body")?.is_none(), "surface body stays hidden when closed");
+
+        // Open: slot grows to target width flush with beside, panel sits at slot's leading edge.
+        app.press("id:toggle-stage")?;
+        app.wait_for("id:test-surface-body")?;
+        assert!(ACTIVE.load(Ordering::SeqCst), "surface activates immediately on open");
+        let beside_open = app.screen().layout("id:beside")?.ok_or("beside missing")?.bounds;
+        let slot_open = app.screen().layout("id:stage-slot")?.ok_or("stage-slot missing")?.bounds;
+        let panel_open = app.screen().layout("id:stage")?.ok_or("stage panel missing")?.bounds;
+        let expected_beside = 1440.0 - DEFAULT_STAGE_WIDTH;
+        assert!(
+            (beside_open.size.width.0 - expected_beside).abs() <= 0.5,
+            "beside shrinks flush with slot: {beside_open:?}"
+        );
+        assert!(
+            (slot_open.origin.x.0 - expected_beside).abs() <= 0.5
+                && (slot_open.size.width.0 - DEFAULT_STAGE_WIDTH).abs() <= 0.5,
+            "slot occupies trailing width: {slot_open:?}"
+        );
+        assert!(
+            (panel_open.origin.x.0 - slot_open.origin.x.0).abs() <= 0.5
+                && (panel_open.size.width.0 - DEFAULT_STAGE_WIDTH).abs() <= 0.5,
+            "panel aligns to slot leading edge with full target width: {panel_open:?}"
+        );
+
+        // Close: slot targets 0px while surface stays active during the slide-out, then deactivates.
+        app.press("id:toggle-stage")?;
+        let beside_closing = app.screen().layout("id:beside")?.ok_or("beside missing")?.bounds;
+        assert!(
+            (beside_closing.size.width.0 - 1440.0).abs() <= 0.5,
+            "beside expands to full width: {beside_closing:?}"
+        );
+        assert!(ACTIVE.load(Ordering::SeqCst), "surface remains active while slide-out animation runs");
+        std::thread::sleep(Duration::from_millis(BASE as u64 + 80));
+        app.wait_for("id:beside")?;
+        assert!(!ACTIVE.load(Ordering::SeqCst), "surface deactivates once close slide completes");
+
+        // Rapid close -> reopen cancels the pending hide timer so surface stays active.
+        app.press("id:toggle-stage")?;
+        app.wait_for("id:test-surface-body")?;
+        app.press("id:toggle-stage")?;
+        std::thread::sleep(Duration::from_millis(50));
+        app.press("id:toggle-stage")?;
+        std::thread::sleep(Duration::from_millis(BASE as u64 + 80));
+        app.wait_for("id:test-surface-body")?;
+        assert!(ACTIVE.load(Ordering::SeqCst), "reopening mid-close cancels stale hide timer");
+
+        // Full + Glance: full Stage takes 100%, and entering Glance collapses slot to 0px immediately.
+        app.press("id:toggle-full")?;
+        let slot_full = app.screen().layout("id:stage-slot")?.ok_or("stage-slot missing")?.bounds;
+        assert!((slot_full.size.width.0 - 1440.0).abs() <= 0.5, "full stage takes full width: {slot_full:?}");
+        app.press("id:toggle-glance")?;
+        let beside_glance = app.screen().layout("id:beside")?.ok_or("beside missing")?.bounds;
+        assert!(
+            (beside_glance.size.width.0 - 1440.0).abs() <= 0.5,
+            "beside reclaims full width when glancing: {beside_glance:?}"
+        );
+        assert!(app.screen().layout("id:stage-slot")?.is_none(), "full stage slot collapses in Glance");
+        assert!(!ACTIVE.load(Ordering::SeqCst), "surface deactivates immediately in Glance");
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn docked_stage_hides_immediately_when_reduce_motion_is_enabled() -> Result<(), String> {
+        static ACTIVE: AtomicBool = AtomicBool::new(false);
+        ACTIVE.store(false, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("alton-stage-rm-test-{}", std::process::id()));
+
+        #[component]
+        fn ReducedBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let dir = std::env::temp_dir().join(format!("alton-stage-rm-test-{}", std::process::id()));
+                let prefs = Prefs::start(dir);
+                let glancing = signal(false);
+                let stage = Stage::new(prefs, glancing);
+                stage.register(TestSurface(&ACTIVE));
+                let field = LineField::default();
+
+                let beside = view().flex_1().min_w(px(0.0)).test_id("beside").child(
+                    nsh_base::button()
+                        .test_id("toggle-stage")
+                        .on_press(move || {
+                            stage.toggle(SurfaceId::terminal());
+                        })
+                        .child(label("Toggle", Type::Body)),
+                );
+
+                view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+                    stage,
+                    move || glancing.get(),
+                    || true,
+                    field,
+                ))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ReducedBench>());
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        config.viewport = Size::new(Points(1440.0), Points(900.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:beside")?;
+
+        app.press("id:toggle-stage")?;
+        app.wait_for("id:test-surface-body")?;
+        assert!(ACTIVE.load(Ordering::SeqCst));
+
+        app.press("id:toggle-stage")?;
+        assert!(!ACTIVE.load(Ordering::SeqCst), "reduce_motion deactivates surface immediately on close");
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
 }

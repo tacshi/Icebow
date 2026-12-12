@@ -46,8 +46,8 @@ pub(crate) use line::{
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{
-    INSTANT, SwipeRule, animate_popover, glides, palette_closes, palette_opens, result_closes, result_opens,
-    stage_slides_in, stage_slides_out, swipe_committed, swipe_exit, swipe_spring, words_rise,
+    BASE, INSTANT, SwipeRule, animate_popover, glides, palette_closes, palette_opens, result_closes, result_opens,
+    stage_moves, swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
