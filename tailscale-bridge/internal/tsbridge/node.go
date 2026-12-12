@@ -15,6 +15,7 @@ import (
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
@@ -165,7 +166,7 @@ func (n *Node) Start(cfg Config) error {
 	n.bgWG.Add(1)
 	go func() {
 		defer n.bgWG.Done()
-		n.watchLoop(ctx, gen, lc, cfg)
+		n.watchLoop(ctx, gen, localIPNClient{lc: lc}, cfg)
 	}()
 	return nil
 }
@@ -399,14 +400,42 @@ func (n *Node) NetworkChange(ctx context.Context) {
 				ms.ReSTUN("alton-network-change")
 			}
 		}
-		n.refreshStatus(probeCtx, gen, lc, cfg, nil, "", "")
+		n.refreshStatus(probeCtx, gen, localIPNClient{lc: lc}, cfg, nil, "", "")
 	}()
 }
 
-func (n *Node) watchLoop(ctx context.Context, gen uint64, lc *local.Client, cfg Config) {
+type ipnBusWatcher interface {
+	Next() (ipn.Notify, error)
+	Close() error
+}
+
+type ipnClient interface {
+	WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (ipnBusWatcher, error)
+	StatusWithoutPeers(ctx context.Context) (*ipnstate.Status, error)
+	StartLoginInteractive(ctx context.Context) error
+}
+
+type localIPNClient struct {
+	lc *local.Client
+}
+
+func (c localIPNClient) WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (ipnBusWatcher, error) {
+	return c.lc.WatchIPNBus(ctx, mask)
+}
+
+func (c localIPNClient) StatusWithoutPeers(ctx context.Context) (*ipnstate.Status, error) {
+	return c.lc.StatusWithoutPeers(ctx)
+}
+
+func (c localIPNClient) StartLoginInteractive(ctx context.Context) error {
+	return c.lc.StartLoginInteractive(ctx)
+}
+
+func (n *Node) watchLoop(ctx context.Context, gen uint64, lc ipnClient, cfg Config) {
 	backoff := 250 * time.Millisecond
 	var lastAuthURL string
 	var lastErr string
+	loginKicked := false
 
 	sleepBackoff := func() bool {
 		t := time.NewTimer(backoff)
@@ -434,20 +463,6 @@ func (n *Node) watchLoop(ctx context.Context, gen uint64, lc *local.Client, cfg 
 			continue
 		}
 
-		// Kick interactive login if needed (AuthKey login starts automatically).
-		if cfg.AuthKey == "" {
-			n.bgWG.Add(1)
-			go func() {
-				defer n.bgWG.Done()
-				loginCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				st, err := lc.StatusWithoutPeers(loginCtx)
-				if err == nil && (st.BackendState == "NeedsLogin" || st.BackendState == "NoState") {
-					_ = lc.StartLoginInteractive(loginCtx)
-				}
-			}()
-		}
-
 		gotEvent := false
 		for {
 			notify, err := watcher.Next()
@@ -467,10 +482,21 @@ func (n *Node) watchLoop(ctx context.Context, gen uint64, lc *local.Client, cfg 
 			if notify.State != nil && *notify.State == ipn.Running {
 				lastAuthURL = ""
 				lastErr = ""
+				loginKicked = false
 			}
 			if notify.State != nil || notify.BrowseToURL != nil || notify.NetMap != nil || notify.ErrMessage != nil {
-				n.refreshStatus(ctx, gen, lc, cfg, notify.State, lastAuthURL, lastErr)
-				if notify.State != nil && *notify.State == ipn.NeedsLogin && lastAuthURL == "" && cfg.AuthKey == "" {
+				snap, updated := n.refreshStatus(ctx, gen, lc, cfg, notify.State, lastAuthURL, lastErr)
+				if updated && snap.State == "running" {
+					lastAuthURL = ""
+					lastErr = ""
+					loginKicked = false
+				}
+				// Never call StartLoginInteractive while BackendState is NoState/Starting:
+				// LocalBackend starts in NoState while restoring a saved node key via non-interactive
+				// LoginDefault, and StartLoginInteractive forces key regeneration (re-authentication).
+				// Only kick interactive login once per NeedsLogin episode when no AuthURL is available.
+				if updated && snap.State == "needs_login" && snap.AuthURL == "" && lastAuthURL == "" && cfg.AuthKey == "" && !loginKicked {
+					loginKicked = true
 					n.bgWG.Add(1)
 					go func() {
 						defer n.bgWG.Done()
@@ -493,14 +519,14 @@ func (n *Node) watchLoop(ctx context.Context, gen uint64, lc *local.Client, cfg 
 func (n *Node) refreshStatus(
 	ctx context.Context,
 	gen uint64,
-	lc *local.Client,
+	lc ipnClient,
 	cfg Config,
 	notifiedState *ipn.State,
 	browseURL string,
 	errMsg string,
-) {
+) (StatusSnapshot, bool) {
 	if ctx.Err() != nil || !n.isCurrentGen(gen) {
-		return
+		return StatusSnapshot{}, false
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -514,7 +540,7 @@ func (n *Node) refreshStatus(
 
 	st, err := lc.StatusWithoutPeers(queryCtx)
 	if ctx.Err() != nil || !n.isCurrentGen(gen) {
-		return
+		return StatusSnapshot{}, false
 	}
 	if err == nil && st != nil {
 		snap.State = mapBackendState(st.BackendState)
@@ -556,7 +582,7 @@ func (n *Node) refreshStatus(
 	} else {
 		// StatusWithoutPeers failed during shutdown or transient probe without a state event;
 		// do not clobber the current status with a synthetic "starting" snapshot.
-		return
+		return StatusSnapshot{}, false
 	}
 
 	if snap.State == "needs_login" && snap.AuthURL == "" && browseURL != "" {
@@ -567,6 +593,7 @@ func (n *Node) refreshStatus(
 		snap.Error = ""
 	}
 	n.setStatusForGen(gen, snap)
+	return snap, true
 }
 
 func (n *Node) isCurrentGen(gen uint64) bool {
