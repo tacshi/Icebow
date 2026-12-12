@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 
 pub use cli::{ALTON_TSNET_PORT, default_tsnet_hostname, detect, merge_endpoint_ips};
-pub(crate) use cli::{format_host_port, magic_dns_entry, on_tailnet, parse_magic_dns, parse_tsnet_entry, tsnet_entry};
+pub(crate) use cli::{
+    format_host_port, is_fake_tun_ip, magic_dns_entry, on_tailnet, parse_magic_dns, parse_tsnet_entry, tsnet_entry,
+};
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use ffi::{BoxStream, dial_via_sidecar, tsnet_dir};
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -238,6 +240,30 @@ pub(crate) async fn dial_tsnet_target(
     }
 }
 
+/// Selects candidate socket addresses from an OS MagicDNS lookup for a `tsnet:` target.
+///
+/// Prefers direct tailnet IPs (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and also accepts RFC 2544
+/// Fake-IP TUN addresses (`198.18.0.0/15`, used by Shadowrocket/Surge/Clash when routing `*.ts.net`
+/// through an embedded Tailscale outbound). Public, LAN, and loopback IPs remain rejected; every
+/// dialed peer is still strictly authenticated by mTLS 1.3 pinned to the expected Ed25519 `EndpointId`.
+fn filter_os_tailnet_magic_dns_addrs(found: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut tailnet = Vec::new();
+    let mut fake_tun = Vec::new();
+    for addr in found {
+        let canonical = addr.ip().to_canonical();
+        let sock = SocketAddr::new(canonical, addr.port());
+        if on_tailnet(canonical) {
+            if !tailnet.contains(&sock) {
+                tailnet.push(sock);
+            }
+        } else if is_fake_tun_ip(canonical) && !fake_tun.contains(&sock) {
+            fake_tun.push(sock);
+        }
+    }
+    tailnet.extend(fake_tun);
+    tailnet
+}
+
 async fn dial_os_tailnet_tcp(host: &str, port: u16) -> Result<BoxStream> {
     let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
         let canonical = ip.to_canonical();
@@ -249,7 +275,7 @@ async fn dial_os_tailnet_tcp(host: &str, port: u16) -> Result<BoxStream> {
         let found = tokio::time::timeout(Duration::from_secs(2), tokio::net::lookup_host((host, port)))
             .await
             .context("MagicDNS lookup timed out")??;
-        let tailnet: Vec<SocketAddr> = found.filter(|addr| on_tailnet(addr.ip())).collect();
+        let tailnet = filter_os_tailnet_magic_dns_addrs(found);
         if tailnet.is_empty() {
             bail!("MagicDNS {host} resolved to no tailnet IPs");
         }
@@ -461,5 +487,37 @@ mod tests {
         accept_task.abort();
         runtime().block_on(listening.close());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn os_tailnet_magic_dns_filter_prefers_tailnet_allows_fake_tun_and_rejects_other_ips() {
+        let candidates: Vec<SocketAddr> = vec![
+            "192.168.1.20:44330".parse().unwrap(),
+            "127.0.0.1:44330".parse().unwrap(),
+            "198.18.0.42:44330".parse().unwrap(),
+            "100.113.187.0:44330".parse().unwrap(),
+            "8.8.8.8:44330".parse().unwrap(),
+            "[fd7a:115c:a1e0::1739:bb02]:44330".parse().unwrap(),
+            "198.18.0.42:44330".parse().unwrap(),
+        ];
+        let kept = filter_os_tailnet_magic_dns_addrs(candidates);
+        assert_eq!(
+            kept,
+            vec![
+                "100.113.187.0:44330".parse().unwrap(),
+                "[fd7a:115c:a1e0::1739:bb02]:44330".parse().unwrap(),
+                "198.18.0.42:44330".parse().unwrap(),
+            ]
+        );
+
+        let fake_only = filter_os_tailnet_magic_dns_addrs(["198.19.1.7:44330".parse().unwrap()]);
+        assert_eq!(fake_only, vec!["198.19.1.7:44330".parse().unwrap()]);
+
+        let rejected = filter_os_tailnet_magic_dns_addrs([
+            "192.168.1.5:44330".parse().unwrap(),
+            "1.1.1.1:44330".parse().unwrap(),
+            "127.0.0.1:44330".parse().unwrap(),
+        ]);
+        assert!(rejected.is_empty(), "non-tailnet, non-Fake-IP addresses must be rejected: {rejected:?}");
     }
 }

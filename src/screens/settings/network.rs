@@ -723,10 +723,7 @@ fn reachability_group(own: Host) -> impl IntoElement {
     )
 }
 
-fn client_tailscale_group(desk: Desk) -> Option<impl IntoElement> {
-    if !is_desktop() && !alton_link::is_tsnet_available() {
-        return None;
-    }
+fn client_tailscale_group(desk: Desk) -> impl IntoElement {
     let system_running = signal(false);
     if is_desktop() {
         drop(spawn(async move {
@@ -741,7 +738,7 @@ fn client_tailscale_group(desk: Desk) -> Option<impl IntoElement> {
     } else {
         "Connect this device to your tailnet inside Alton without installing the Tailscale app or conflicting with other VPNs."
     };
-    Some(group_of(
+    group_of(
         heading,
         embedded_tailscale_panel(
             about,
@@ -751,7 +748,7 @@ fn client_tailscale_group(desk: Desk) -> Option<impl IntoElement> {
             move |on| desk.client_tsnet_set_enabled(on),
             move || desk.client_tsnet_logout(),
         ),
-    ))
+    )
 }
 
 fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
@@ -790,6 +787,33 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
         "Localhost previews",
         view().child(incoming).child((has_incoming && has_outgoing).then(rule)).child(outgoing),
     ))
+}
+
+pub(super) fn proxy_mode_controls(
+    compact: bool,
+    shown_mode: impl Fn() -> ProxyMode + Copy + 'static,
+    can_edit: impl Fn() -> bool + Copy + 'static,
+    choose_mode: impl Fn(&'static str) + Copy + 'static,
+    open_editor: impl Fn() + Copy + 'static,
+) -> View {
+    let modes = vec![("system", None, "System"), ("none", None, "No proxy"), ("custom", None, "Custom")];
+    let style = if compact { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
+    let mode_control = segmented("Proxy", style, modes, move || shown_mode().as_str(), choose_mode);
+    if compact {
+        let edit_row = when(can_edit, move || {
+            view().self_start().child(
+                row_button("Edit", false)
+                    .accessibility_label(|| Some("Edit proxy settings".into()))
+                    .on_press(open_editor),
+            )
+        });
+        view().w_full().gap_2().child(mode_control).child(edit_row)
+    } else {
+        let edit_btn = when(can_edit, move || {
+            row_button("Edit", false).accessibility_label(|| Some("Edit proxy settings".into())).on_press(open_editor)
+        });
+        view().flex_row().items_center().gap_2().child(mode_control).child(edit_btn)
+    }
 }
 
 pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
@@ -876,18 +900,10 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
         }
     };
 
-    let modes = vec![("system", None, "System"), ("none", None, "No proxy"), ("custom", None, "Custom")];
-    let mode_control = segmented("Proxy", SegmentedStyle::Standard, modes, move || shown_mode().as_str(), choose_mode);
-    let edit_btn = when(
-        move || {
-            let current = proxy_settings(desk);
-            shown_mode() == ProxyMode::Custom && !editing_custom.get() && !current.url.trim().is_empty()
-        },
-        move || {
-            row_button("Edit", false).accessibility_label(|| Some("Edit proxy settings".into())).on_press(open_editor)
-        },
-    );
-    let controls = view().flex_row().flex_wrap().items_center().gap_2().child(mode_control).child(edit_btn);
+    let can_edit = move || {
+        let current = proxy_settings(desk);
+        shown_mode() == ProxyMode::Custom && !editing_custom.get() && !current.url.trim().is_empty()
+    };
 
     let about = move || SharedString::from(proxy_about(shown_mode(), desk.own().is_some()));
     let status = move || proxy_status(shown_mode(), &proxy_settings(desk), &system_proxy.get());
@@ -1028,22 +1044,22 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             )
     });
 
-    group_of(
-        "Outbound proxy",
-        view()
-            .child(setting_with_status(
-                "Proxy mode",
-                about,
-                move || status().0,
-                move || SharedString::from(status().1),
-                controls,
-                crate::ui::compact(),
-            ))
-            .child(custom_editor),
-    )
+    let mode_row = dynamic(move || {
+        let compact = crate::ui::compact();
+        setting_with_status(
+            "Proxy mode",
+            about,
+            move || status().0,
+            move || SharedString::from(status().1),
+            proxy_mode_controls(compact, shown_mode, can_edit, choose_mode, open_editor),
+            compact,
+        )
+    });
+
+    group_of("Outbound proxy", view().child(mode_row).child(custom_editor))
 }
 
 pub(super) fn network(desk: Desk, own: Option<Host>) -> impl IntoElement {
-    let client_ts = if own.is_none() { client_tailscale_group(desk) } else { None };
+    let client_ts = own.is_none().then(|| client_tailscale_group(desk));
     view().child(own.map(reachability_group)).child(client_ts).child(previews_group(desk, own)).child(proxy_group(desk))
 }
