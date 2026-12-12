@@ -10,10 +10,11 @@
 //!   the system Tailscale app installed.
 
 mod client;
+mod config;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -21,19 +22,25 @@ use std::{
 use alton_link::TsnetSupervisor;
 use alton_proto::{
     DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, RexBlockInfo, RexHostConfig, RexHostState, RexHostStatus,
-    RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
+    RexPaneSnapshot, RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 
-use self::client::{
-    BlockEventCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient, RexPerformReply, RexPerformRequest,
+use self::{
+    client::{
+        BlockEventCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient, RexPerformReply,
+        RexPerformRequest,
+    },
+    config::{
+        active_magic_dns_suffix, format_inbound_rex_message, load_configs, make_rex_id, matches_host,
+        normalize_rex_host, resolve_rex_host, save_configs, tail_lines,
+    },
 };
 use super::{Pairing, Pushes};
 use crate::host::shared::{Change, Shared};
 
-const REX_CONFIG_FILE: &str = "rex.json";
 const REX_CLIENT_LABEL: &str = "alton";
 const REX_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REX_WAIT_SECONDS: u64 = 25;
@@ -91,6 +98,7 @@ pub(in crate::host) struct RexBridge {
     tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     watches: Mutex<HashMap<(String, String, String), BlockWatch>>,
     blocked_pushed: Mutex<HashMap<(String, String, String), (Instant, String)>>,
+    pane_events: broadcast::Sender<(String, String, String)>,
     config_notify: Arc<Notify>,
     allow_anonymous_requesters: bool,
 }
@@ -102,6 +110,7 @@ impl RexBridge {
         for cfg in &configs {
             runtimes.insert(cfg.id.clone(), HostRuntime::default());
         }
+        let (pane_events, _) = broadcast::channel(128);
         Arc::new(Self {
             shared,
             pairing,
@@ -113,9 +122,16 @@ impl RexBridge {
             tasks: Mutex::new(HashMap::new()),
             watches: Mutex::new(HashMap::new()),
             blocked_pushed: Mutex::new(HashMap::new()),
+            pane_events,
             config_notify: Arc::new(Notify::new()),
             allow_anonymous_requesters: false,
         })
+    }
+
+    /// Subscribes to live `(host_id, session_id, block_id)` change notifications fired whenever a
+    /// Rex pane emits a terminal event or receives input from Alton.
+    pub(in crate::host) fn subscribe_pane_events(&self) -> broadcast::Receiver<(String, String, String)> {
+        self.pane_events.subscribe()
     }
 
     pub(in crate::host) fn attach_session_sender(&self, sender: SessionSender) {
@@ -484,6 +500,8 @@ impl RexBridge {
             watching_status = true;
         }
 
+        let _ = self.pane_events.send((cfg.id.clone(), target.session_id.clone(), target.block_id.clone()));
+
         Ok(json!({
             "host_id": cfg.id,
             "host": cfg.label,
@@ -498,15 +516,150 @@ impl RexBridge {
         }))
     }
 
+    /// Creates a new Rex session with one terminal block (`com.superlogical.terminal.shell`),
+    /// optionally labeled, started in `cwd`, and running an initial `command`. When invoked from
+    /// an Alton session, sets `ALTON_SESSION`/`ALTON_REX_CLIENT` (plus `ALTON_REPLY_HINT` when
+    /// `include_reply_hint` is true) and optionally arms an OSC 7501 auto-wake watch.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::host) async fn start(
+        self: &Arc<Self>,
+        host: &str,
+        label: Option<&str>,
+        cwd: Option<&str>,
+        command: Option<&str>,
+        notify_on_done: bool,
+        include_reply_hint: bool,
+        from_session: Option<&SessionId>,
+    ) -> Result<Value> {
+        let (cfg, client) = self.connected_client(host)?;
+        let active_label = client.welcome().client_label.clone();
+        let reply_hint = if include_reply_hint && let Some(sid) = from_session {
+            Some(format!("rex -C {active_label} do alton.message_session session={} message=\"...\"", sid.0))
+        } else {
+            None
+        };
+
+        let clean_label = label.map(str::trim).filter(|s| !s.is_empty());
+        let clean_cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
+        let clean_cmd = command.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut options = serde_json::Map::new();
+        if let Some(dir) = clean_cwd {
+            options.insert("cwd".to_owned(), json!(dir));
+        }
+        if let Some(cmd) = clean_cmd {
+            let input = if cmd.ends_with('\r') || cmd.ends_with('\n') { cmd.to_owned() } else { format!("{cmd}\r") };
+            options.insert("initial_input".to_owned(), json!(input));
+        }
+        if let Some(sid) = from_session {
+            let mut env = serde_json::Map::new();
+            env.insert("ALTON_SESSION".to_owned(), json!(sid.0));
+            env.insert("ALTON_REX_CLIENT".to_owned(), json!(active_label));
+            if let Some(ref hint) = reply_hint {
+                env.insert("ALTON_REPLY_HINT".to_owned(), json!(hint));
+            }
+            options.insert("env".to_owned(), Value::Object(env));
+        }
+
+        let mut block = serde_json::Map::new();
+        block.insert("flavor".to_owned(), json!("com.superlogical.terminal.shell"));
+        if let Some(lbl) = clean_label {
+            block.insert("label".to_owned(), json!(lbl));
+        }
+        if !options.is_empty() {
+            block.insert("options".to_owned(), Value::Object(options));
+        }
+
+        let mut payload = serde_json::Map::new();
+        if let Some(lbl) = clean_label {
+            payload.insert("label".to_owned(), json!(lbl));
+        }
+        payload.insert(
+            "initial_windows".to_owned(),
+            json!([{
+                "window_label": "main",
+                "layout": { "block": Value::Object(block) }
+            }]),
+        );
+
+        let created = client
+            .call("session.create", Value::Object(payload), REX_RPC_TIMEOUT)
+            .await
+            .context("create Rex session")?;
+        let session_id = created["session_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Rex session.create returned no session_id"))?
+            .to_owned();
+        let block_id = created["initial_windows"]
+            .as_array()
+            .and_then(|wins| wins.first())
+            .and_then(|w| w["block_ids"].as_array())
+            .and_then(|ids| ids.first())
+            .and_then(|id| id.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Rex session.create returned no terminal block_id"))?
+            .to_owned();
+
+        let session_label = if let Some(lbl) = clean_label {
+            lbl.to_owned()
+        } else {
+            client
+                .call("session.list", json!({}), Duration::from_secs(3))
+                .await
+                .ok()
+                .and_then(|list| {
+                    list["sessions"]
+                        .as_array()?
+                        .iter()
+                        .find(|s| s["session_id"].as_str() == Some(session_id.as_str()))
+                        .and_then(|s| s["label"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| session_id.clone())
+        };
+        let block_label = clean_label.unwrap_or_default().to_owned();
+
+        let mut watching_status = false;
+        if notify_on_done && let Some(alton_sid) = from_session {
+            self.arm_block_watch(
+                cfg.id.clone(),
+                cfg.label.clone(),
+                session_id.clone(),
+                session_label.clone(),
+                block_id.clone(),
+                block_label.clone(),
+                alton_sid.clone(),
+            );
+            watching_status = true;
+        }
+
+        let _ = self.pane_events.send((cfg.id.clone(), session_id.clone(), block_id.clone()));
+
+        Ok(json!({
+            "host_id": cfg.id,
+            "host": cfg.label,
+            "session_id": session_id,
+            "session_label": session_label,
+            "block_id": block_id,
+            "block_label": block_label,
+            "watching_status": watching_status,
+            "client_label": active_label,
+            "reply_hint": reply_hint,
+        }))
+    }
+
     /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
-    /// terminal block.
-    pub(in crate::host) async fn read(
+    /// terminal block as a typed [`RexPaneSnapshot`].
+    pub(in crate::host) async fn read_snapshot(
         self: &Arc<Self>,
         host: &str,
         session: &str,
         block: Option<&str>,
         lines: Option<usize>,
-    ) -> Result<Value> {
+    ) -> Result<RexPaneSnapshot> {
         let (cfg, client) = self.connected_client(host)?;
         let target = resolve_rex_block(&client, session, block).await?;
         let max_lines = lines.unwrap_or(DEFAULT_REX_READ_LINES).clamp(1, MAX_REX_READ_LINES);
@@ -534,20 +687,33 @@ impl RexBridge {
         let (title, pwd, program_state, program_kind, program_detail) =
             fetch_terminal_meta(&client, &target.session_id, &target.block_id).await;
 
-        Ok(json!({
-            "host_id": cfg.id,
-            "host": cfg.label,
-            "session_id": target.session_id,
-            "session_label": target.session_label,
-            "block_id": target.block_id,
-            "block_label": target.block_label,
-            "title": title,
-            "pwd": pwd,
-            "program_state": program_state,
-            "program_kind": program_kind,
-            "program_detail": program_detail,
-            "output": tail,
-        }))
+        Ok(RexPaneSnapshot {
+            host_id: cfg.id,
+            host: cfg.label,
+            session_id: target.session_id,
+            session_label: target.session_label,
+            block_id: target.block_id,
+            block_label: target.block_label,
+            title,
+            pwd,
+            program_state,
+            program_kind,
+            program_detail,
+            output: tail,
+        })
+    }
+
+    /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
+    /// terminal block.
+    pub(in crate::host) async fn read(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        lines: Option<usize>,
+    ) -> Result<Value> {
+        let snap = self.read_snapshot(host, session, block, lines).await?;
+        Ok(serde_json::to_value(snap)?)
     }
 
     fn connected_client(&self, host_query: &str) -> Result<(RexHostConfig, RexClient)> {
@@ -1114,6 +1280,11 @@ impl RexBridge {
     fn handle_block_event(self: &Arc<Self>, host_id: &str, ev: RexBlockEvent) {
         let now = Instant::now();
         let key = (host_id.to_owned(), ev.session_id.clone(), ev.block_id.clone());
+        let _ = self.pane_events.send(key.clone());
+
+        if matches!(ev.kind, RexBlockEventKind::Activity) {
+            return;
+        }
 
         // Check for a watched Alton session before consuming the watch so blocked-pane phone
         // pushes can deep-link into the originating Alton session when one exists.
@@ -1159,6 +1330,7 @@ impl RexBridge {
                     };
                     watches.remove(&key).map(|w| (w, desc))
                 }
+                RexBlockEventKind::Activity => None,
             }
         };
 
@@ -1595,167 +1767,6 @@ async fn resolve_rex_block(
         block_id: chosen["block_id"].as_str().unwrap_or_default().to_owned(),
         block_label: chosen["label"].as_str().unwrap_or_default().to_owned(),
     })
-}
-
-fn format_inbound_rex_message(host_label: &str, req: &RexPerformRequest, body: &str) -> String {
-    let mut from_parts = vec![format!("host: {host_label}")];
-    if let Some(sid) = &req.session_id {
-        from_parts.push(format!("session: {sid}"));
-    }
-    if let Some(bid) = &req.block_id {
-        from_parts.push(format!("block: {bid}"));
-    }
-    if let Some(label) = req.requester_label.as_deref().or(req.requester_name.as_deref()) {
-        from_parts.push(format!("client: {label}"));
-    }
-    let header = format!("[From Rex ({})]", from_parts.join(" · "));
-
-    let reply_hint = match (&req.session_id, &req.block_id) {
-        (Some(sid), Some(bid)) => format!(
-            "\n\n(To reply to that Rex pane, call `message_rex` with host=\"{host_label}\", session=\"{sid}\", block=\"{bid}\".)"
-        ),
-        (Some(sid), None) => format!(
-            "\n\n(To reply to that Rex session, call `message_rex` with host=\"{host_label}\", session=\"{sid}\".)"
-        ),
-        _ => format!("\n\n(To inspect or reply to Rex, call `list_rex` / `message_rex` for host=\"{host_label}\".)"),
-    };
-    format!("{header}\n\n{body}{reply_hint}")
-}
-
-fn tail_lines(text: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= max_lines {
-        text.trim_end().to_owned()
-    } else {
-        lines[lines.len() - max_lines..].join("\n").trim_end().to_owned()
-    }
-}
-
-fn matches_host(cfg: &RexHostConfig, query: &str) -> bool {
-    cfg.id.eq_ignore_ascii_case(query)
-        || cfg.label.eq_ignore_ascii_case(query)
-        || cfg.host.eq_ignore_ascii_case(query)
-        || cfg.host.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(query))
-}
-
-fn active_magic_dns_suffix(status: &alton_proto::EmbeddedTailscaleStatus) -> Option<String> {
-    if let Some(dns) = status.dns_name.as_deref() {
-        let trimmed = dns.trim().trim_end_matches('.');
-        if let Some((_, suffix)) = trimmed.split_once('.')
-            && !suffix.is_empty()
-        {
-            return Some(suffix.to_ascii_lowercase());
-        }
-    }
-    status.tailnet_name.as_deref().map(|s| s.trim().trim_matches('.').to_ascii_lowercase()).filter(|s| s.contains('.'))
-}
-
-/// Validates and normalizes a user-supplied Rex Tailscale hostname (stripping scheme/path/trailing
-/// dot and rejecting invalid characters or raw IP addresses, since Rex's Tailscale TLS cert is
-/// issued for its MagicDNS name).
-pub(super) fn normalize_rex_host(raw: &str) -> Result<String> {
-    let mut s = raw.trim();
-    if s.is_empty() {
-        bail!("Enter a Rex Tailscale hostname, such as rex.your-tailnet.ts.net or rex.");
-    }
-    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        bail!("Rex hostname must not contain spaces or control characters.");
-    }
-    for scheme in ["https://", "http://", "wss://", "ws://"] {
-        if let Some(rest) = s.strip_prefix(scheme) {
-            s = rest;
-            break;
-        }
-    }
-    if s.contains('@') {
-        bail!("Rex hostname must not include credentials.");
-    }
-    // Drop optional path/query and optional :port suffix.
-    s = s.split(['/', '?', '#']).next().unwrap_or("");
-    if let Some((h, _port)) = s.rsplit_once(':') {
-        s = h;
-    }
-    let s = s.trim_end_matches('.').to_ascii_lowercase();
-    if s.is_empty() || s.len() > 253 {
-        bail!("Rex hostname must be a valid DNS name.");
-    }
-    if s.parse::<std::net::IpAddr>().is_ok() {
-        bail!("Use Rex's Tailscale MagicDNS name (e.g. rex.your-tailnet.ts.net) rather than a raw IP address.");
-    }
-    if s.starts_with('.') || s.starts_with('-') || s.ends_with('-') || s.contains("..") {
-        bail!("Rex hostname `{s}` is not a valid DNS name.");
-    }
-    if !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.') {
-        bail!("Rex hostname `{s}` contains invalid characters.");
-    }
-    Ok(s)
-}
-
-/// Resolves a normalized Rex host against the active tailnet's MagicDNS suffix when a short
-/// single-label hostname (like `rex`) was entered.
-pub(super) fn resolve_rex_host(host: &str, magic_dns_suffix: Option<&str>) -> Result<String> {
-    if host.contains('.') {
-        return Ok(host.to_owned());
-    }
-    let Some(suffix) = magic_dns_suffix.filter(|s| !s.is_empty()) else {
-        bail!(
-            "Built-in Tailscale MagicDNS suffix is not known yet; sign in to built-in Tailscale or enter the full `.ts.net` name."
-        );
-    };
-    Ok(format!("{host}.{suffix}"))
-}
-
-fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
-    let base: String = host
-        .split('.')
-        .next()
-        .unwrap_or("rex")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
-        .collect();
-    let base = base.trim_matches('-');
-    let base = if base.is_empty() { "rex" } else { base };
-    if !existing.iter().any(|c| c.id == base) {
-        return base.to_owned();
-    }
-    for i in 2..=999 {
-        let candidate = format!("{base}-{i}");
-        if !existing.iter().any(|c| c.id == candidate) {
-            return candidate;
-        }
-    }
-    format!("{base}-{}", existing.len() + 1)
-}
-
-fn config_path(home: &Path) -> PathBuf {
-    home.join(REX_CONFIG_FILE)
-}
-
-fn load_configs(home: &Path) -> Vec<RexHostConfig> {
-    std::fs::read(config_path(home)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
-}
-
-fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
-    let path = config_path(home);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(configs)?;
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    #[cfg(unix)]
-    {
-        use std::{
-            io::Write,
-            os::unix::fs::{OpenOptionsExt, PermissionsExt},
-        };
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        f.write_all(&bytes)?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
-    Ok(())
 }
 
 #[cfg(test)]

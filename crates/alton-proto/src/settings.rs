@@ -1042,6 +1042,29 @@ pub struct RexSendOutcome {
     pub client_label: String,
 }
 
+/// Confirmation returned by `Call::RexStart`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexStartOutcome {
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_label: String,
+    #[serde(default)]
+    pub block_id: String,
+    #[serde(default)]
+    pub block_label: String,
+    #[serde(default)]
+    pub watching_status: bool,
+    #[serde(default)]
+    pub client_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_hint: Option<String>,
+}
+
 /// System and built-in Tailscale status observed on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TailscaleStatus {

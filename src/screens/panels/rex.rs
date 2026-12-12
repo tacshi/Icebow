@@ -5,7 +5,7 @@
 //! displays recent terminal output, and offers one-tap quick replies (`Yes`, `No`, `Enter`,
 //! `Ctrl+C`, or custom text) on both desktop and phone.
 
-use alton_proto::{RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot};
+use alton_proto::{ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -14,8 +14,8 @@ use crate::{
     host::Host,
     screens::settings,
     ui::{
-        BarButton, Corner, GitHubTone, Icon, PageBar, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
-        for_form, gh_badge, gh_meta_pill, icon, label, mono, note, panes, path_line, pressable, result_frame_with,
+        BarButton, Corner, GitHubTone, Icon, Ink, PageBar, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
+        for_form, gh_badge, gh_meta_pill, icon, ink, label, mono, note, panes, path_line, pressable, result_frame_with,
         result_sheet_stack, segmented, sheet_page_body, small_icon_button, stacked,
     },
 };
@@ -23,10 +23,11 @@ use crate::{
 /// Width of the pane list beside the terminal inspector on wide screens.
 const LIST: f32 = 340.0;
 const DEFAULT_READ_LINES: usize = 120;
+const HANDOFF_TAIL_LINES: usize = 80;
 
 /// Selected Rex terminal pane target.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RexTarget {
+pub(in crate::screens) struct RexTarget {
     pub host_id: String,
     pub host_label: String,
     pub session_id: String,
@@ -36,11 +37,11 @@ pub(super) struct RexTarget {
 }
 
 impl RexTarget {
-    fn key(&self) -> (String, String, String) {
+    pub(in crate::screens) fn key(&self) -> (String, String, String) {
         (self.host_id.clone(), self.session_id.clone(), self.block_id.clone())
     }
 
-    fn display_name(&self) -> String {
+    pub(in crate::screens) fn display_name(&self) -> String {
         let sess = if self.session_label.is_empty() { &self.session_id } else { &self.session_label };
         let blk = if self.block_label.is_empty() { &self.block_id } else { &self.block_label };
         if blk == sess || blk.is_empty() { sess.to_owned() } else { format!("{sess} / {blk}") }
@@ -49,7 +50,7 @@ impl RexTarget {
 
 /// One flattened terminal pane row rendered in the Rex list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RexPaneRow {
+pub(in crate::screens) struct RexPaneRow {
     pub target: RexTarget,
     pub title: Option<String>,
     pub pwd: Option<String>,
@@ -59,11 +60,11 @@ pub(super) struct RexPaneRow {
 }
 
 impl RexPaneRow {
-    fn is_blocked(&self) -> bool {
+    pub(in crate::screens) fn is_blocked(&self) -> bool {
         is_blocked_state(self.program_state.as_deref())
     }
 
-    fn needs_attention(&self) -> bool {
+    pub(in crate::screens) fn needs_attention(&self) -> bool {
         matches!(self.program_state.as_deref(), Some("blocked" | "error"))
     }
 }
@@ -73,6 +74,7 @@ impl RexPaneRow {
 pub(in crate::screens) struct Open {
     open: Signal<bool>,
     selected: Signal<Option<RexTarget>>,
+    creating: Signal<bool>,
     attention_only: Signal<bool>,
     prefer_blocked: Signal<bool>,
 }
@@ -82,6 +84,7 @@ impl Open {
         Self {
             open: signal(false),
             selected: signal(None),
+            creating: signal(false),
             attention_only: signal(false),
             prefer_blocked: signal(false),
         }
@@ -89,6 +92,10 @@ impl Open {
 
     pub(in crate::screens) fn is_open(self) -> bool {
         self.open.get()
+    }
+
+    pub(super) fn is_creating(self) -> bool {
+        self.creating.get()
     }
 
     pub(super) fn has_picked(self) -> bool {
@@ -108,14 +115,31 @@ impl Open {
         let session_id = target.session_id.clone();
         let block_id = target.block_id.clone();
         batch(|| {
+            self.creating.set(false);
             self.prefer_blocked.set(false);
             self.selected.set(Some(target));
         });
-        host.rex_read_pane(host_id, session_id, block_id, Some(DEFAULT_READ_LINES));
+        host.rex_watch(Some((host_id, session_id, block_id, Some(DEFAULT_READ_LINES))));
+    }
+
+    pub(super) fn start_creating(self, host: Host) {
+        host.rex_cache().update(|r| r.start_error = None);
+        batch(|| {
+            self.prefer_blocked.set(false);
+            self.creating.set(true);
+        });
+        if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
+            host.rex_refresh_list(None);
+        }
+    }
+
+    pub(super) fn stop_creating(self) {
+        self.creating.set(false);
     }
 
     pub(super) fn clear_picked(self) {
         batch(|| {
+            self.creating.set(false);
             self.prefer_blocked.set(false);
             self.selected.set(None);
         });
@@ -123,13 +147,17 @@ impl Open {
 
     pub(super) fn refresh(self, host: Host) {
         host.rex_refresh_list(None);
-        if let Some(target) = self.selected.get_untracked() {
+        if !self.creating.get_untracked()
+            && let Some(target) = self.selected.get_untracked()
+        {
             host.rex_read_pane(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
         }
     }
 
     pub(super) fn back(self) {
-        if !panes() && self.selected.with_untracked(Option::is_some) {
+        if self.creating.get_untracked() {
+            self.stop_creating();
+        } else if !panes() && self.selected.with_untracked(Option::is_some) {
             self.clear_picked();
         } else {
             self.close();
@@ -139,6 +167,7 @@ impl Open {
     pub(super) fn close(self) {
         batch(|| {
             self.open.set(false);
+            self.creating.set(false);
             self.prefer_blocked.set(false);
         });
     }
@@ -157,6 +186,7 @@ pub(in crate::screens) fn open_default(host: Host, open: Open, jump_to_blocked: 
     });
     batch(|| {
         open.open.set(true);
+        open.creating.set(false);
         open.attention_only.set(false);
         open.prefer_blocked.set(jump_to_blocked);
         if let Some(target) = cached_target.clone() {
@@ -165,8 +195,29 @@ pub(in crate::screens) fn open_default(host: Host, open: Open, jump_to_blocked: 
     });
     host.rex_refresh_list(None);
     if let Some(target) = cached_target {
-        host.rex_read_pane(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
+        host.rex_watch(Some((target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES))));
     }
+}
+
+/// Opens the Rex attention panel focused directly on a specific Rex pane (used from Glance tiles
+/// and Command Palette search).
+pub(in crate::screens) fn open_target(desk: Desk, host: Host, open: Open, target: RexTarget) {
+    let host_id = target.host_id.clone();
+    let session_id = target.session_id.clone();
+    let block_id = target.block_id.clone();
+    batch(|| {
+        desk.set_glancing(false);
+        if untracked(|| desk.current()) != host {
+            desk.show(&host);
+        }
+        open.open.set(true);
+        open.creating.set(false);
+        open.attention_only.set(false);
+        open.prefer_blocked.set(false);
+        open.selected.set(Some(target));
+    });
+    host.rex_refresh_list(None);
+    host.rex_watch(Some((host_id, session_id, block_id, Some(DEFAULT_READ_LINES))));
 }
 
 pub(in crate::screens) fn close(open: Open) {
@@ -178,11 +229,64 @@ pub(in crate::screens) fn screen(desk: Desk, host: Host, open: Open) -> impl Int
     when(
         move || open.is_open(),
         move || {
+            // Keep the currently selected Rex pane live-watched while open, and stop cleanly when
+            // switched, creating a new pane, or closed.
+            effect(move || {
+                let connected = host.connected();
+                let creating = open.is_creating();
+                let picked = open.picked();
+                untracked(|| {
+                    if connected
+                        && !creating
+                        && let Some(target) = picked
+                    {
+                        host.rex_watch(Some((
+                            target.host_id,
+                            target.session_id,
+                            target.block_id,
+                            Some(DEFAULT_READ_LINES),
+                        )));
+                    } else {
+                        host.rex_watch(None);
+                    }
+                });
+            });
+            cleanup(move || host.rex_watch(None));
+
+            // Auto-select a freshly started Rex pane as soon as `Call::RexStart` completes.
+            let seen_start_seq = std::cell::Cell::new(host.rex_cache().with_untracked(|r| r.start_seq));
+            effect(move || {
+                let (seq, started) = host.rex_cache().with(|r| (r.start_seq, r.last_started.clone()));
+                if seq > seen_start_seq.get() {
+                    seen_start_seq.set(seq);
+                    if let Some(started) = started {
+                        untracked(|| {
+                            let target = RexTarget {
+                                host_id: if started.host_id.is_empty() {
+                                    started.host.clone()
+                                } else {
+                                    started.host_id.clone()
+                                },
+                                host_label: started.host,
+                                session_id: started.session_id,
+                                session_label: started.session_label,
+                                block_id: started.block_id,
+                                block_label: started.block_label,
+                            };
+                            open.pick(host, target);
+                        });
+                    }
+                }
+            });
+
             // Auto-select the first blocked pane (or first pane on wide desktop) when the list loads.
             effect(move || {
                 let list = host.rex_cache().with(|r| r.list.clone());
                 let Some(list) = list else { return };
                 untracked(|| {
+                    if open.creating.get_untracked() {
+                        return;
+                    }
                     let rows = flatten_panes(&list);
                     let cur = open.selected.get_untracked();
                     let still_exists = cur.as_ref().is_some_and(|sel| rows.iter().any(|r| r.target.key() == sel.key()));
@@ -202,12 +306,20 @@ pub(in crate::screens) fn screen(desk: Desk, host: Host, open: Open) -> impl Int
                 return touch_sheet(desk, host, open).into_element();
             }
 
+            let has_connected = computed(move || {
+                host.rex_cache().with(|r| {
+                    r.list.as_ref().is_some_and(|l| l.hosts.iter().any(|h| h.state == RexHostState::Connected))
+                })
+            });
             let tools = dynamic(move || {
-                Some(
-                    small_icon_button(Icon::Refresh, || "Refresh Rex".into())
-                        .test_id("refresh-rex")
-                        .on_press(move || open.refresh(host)),
-                )
+                let new_btn = small_icon_button(Icon::Plus, || "New Rex pane".into())
+                    .test_id("new-rex-pane")
+                    .disabled(move || !has_connected.get())
+                    .on_press(move || open.start_creating(host));
+                let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh Rex".into())
+                    .test_id("refresh-rex")
+                    .on_press(move || open.refresh(host));
+                Some(view().flex_row().items_center().gap_1().child(new_btn).child(refresh_btn))
             });
             let body = for_form(move || {
                 if panes() { side_by_side(desk, host, open).into_element() } else { one_at_a_time(desk, host, open) }
@@ -232,6 +344,13 @@ fn touch_sheet(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let make_trail = move || {
         vec![
             BarButton::new(
+                "new-rex-pane",
+                Icon::Plus,
+                "plus",
+                || "New Rex pane".into(),
+                move || open.start_creating(host),
+            ),
+            BarButton::new(
                 "refresh-rex",
                 Icon::Refresh,
                 "arrow.clockwise",
@@ -249,6 +368,7 @@ fn touch_sheet(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             return result_sheet_stack(root, None::<View>, close_all).into_element();
         }
         let picked = computed(move || open.picked());
+        let creating = computed(move || open.is_creating());
         let root = stacked(
             "rex-list",
             Some(PageBar::new(|| "Rex".into()).trail(make_trail())),
@@ -256,12 +376,29 @@ fn touch_sheet(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             sheet_page_body(list_pane(desk, host, open, true)),
         );
         let detail = dynamic(move || {
+            if creating.get() {
+                let bar = PageBar::new(|| "New Rex pane".into()).trail(vec![BarButton::new(
+                    "close-rex",
+                    Icon::Close,
+                    "xmark",
+                    || "Back to sessions".into(),
+                    close_all,
+                )]);
+                return Some(untracked(|| {
+                    stacked(
+                        "rex-new-pane",
+                        Some(bar),
+                        move || open.stop_creating(),
+                        sheet_page_body(new_pane_view(host, open)),
+                    )
+                }));
+            }
             let target = picked.get()?;
             let key = format!("rex-{}-{}", target.session_id, target.block_id);
             let title = SharedString::from(target.display_name());
             let bar = PageBar::new(move || title.clone()).trail(make_trail());
             Some(untracked(|| {
-                stacked(key, Some(bar), move || open.clear_picked(), sheet_page_body(detail_pane(host, open)))
+                stacked(key, Some(bar), move || open.clear_picked(), sheet_page_body(detail_pane(desk, host, open)))
             }))
         });
         result_sheet_stack(root, detail, close_all).into_element()
@@ -277,19 +414,29 @@ fn side_by_side(desk: Desk, host: Host, open: Open) -> View {
         .border_r_1()
         .border_color(|| theme().border)
         .child(list_pane(desk, host, open, false));
+    let right = dynamic(move || {
+        if open.is_creating() {
+            untracked(|| new_pane_view(host, open)).into_element()
+        } else {
+            untracked(|| detail_pane(desk, host, open)).into_element()
+        }
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
         .flex_row()
         .child(list)
-        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).overflow_hidden().child(detail_pane(host, open)))
+        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).overflow_hidden().child(right))
 }
 
 fn one_at_a_time(desk: Desk, host: Host, open: Open) -> AnyElement {
+    let creating = computed(move || open.is_creating());
     let shows_one = computed(move || open.has_picked());
     dynamic(move || {
-        if shows_one.get() {
-            untracked(|| detail_pane(host, open)).into_element()
+        if creating.get() {
+            untracked(|| new_pane_view(host, open)).into_element()
+        } else if shows_one.get() {
+            untracked(|| detail_pane(desk, host, open)).into_element()
         } else {
             untracked(|| list_pane(desk, host, open, true)).into_element()
         }
@@ -354,12 +501,15 @@ fn list_pane(desk: Desk, host: Host, open: Open, chevron: bool) -> View {
         let mut children: Vec<AnyElement> = Vec::new();
 
         if visible_rows.is_empty() && offline_hosts.is_empty() {
-            let msg = if attention_only {
-                "No Rex panes need attention right now."
+            if attention_only {
+                children.push(quiet("No Rex panes need attention right now."));
             } else {
-                "Connected to Rex, but no open terminal panes were found."
-            };
-            children.push(quiet(msg));
+                children.push(empty_state_with_action(
+                    "Connected to Rex, but no open terminal panes were found.",
+                    "New Rex pane",
+                    move || open.start_creating(host),
+                ));
+            }
         } else {
             for row in visible_rows {
                 children.push(pane_row_view(host, open, row, multi_host, chevron).into_element());
@@ -477,7 +627,196 @@ fn host_status_row(h: RexHostDetail) -> View {
         .child(label(move || detail.clone(), Type::Micro).text_pretty().text_color(|| theme().muted_foreground))
 }
 
-fn detail_pane(host: Host, open: Open) -> impl IntoElement {
+fn new_pane_view(host: Host, open: Open) -> View {
+    let state = computed(move || {
+        host.rex_cache().with(|r| {
+            let hosts: Vec<(String, String)> = r
+                .list
+                .as_ref()
+                .map(|l| {
+                    l.hosts
+                        .iter()
+                        .filter(|h| h.state == RexHostState::Connected)
+                        .map(|h| (h.id.clone(), h.label.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (hosts, r.starting, r.start_error.clone())
+        })
+    });
+
+    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(dynamic(move || {
+        let (hosts, starting, start_error) = state.get();
+        if hosts.is_empty() {
+            return empty_state_with_action(
+                "Connect a Rex server over built-in Tailscale first before starting a new pane.",
+                "Back",
+                move || open.stop_creating(),
+            );
+        }
+        new_pane_form(
+            hosts,
+            starting,
+            start_error,
+            move || open.stop_creating(),
+            move |rex_host, label, cwd, command| {
+                host.rex_start_pane(rex_host, label, cwd, command);
+            },
+        )
+        .into_element()
+    }))
+}
+
+fn new_pane_form(
+    hosts: Vec<(String, String)>,
+    starting: bool,
+    start_error: Option<String>,
+    on_cancel: impl Fn() + Clone + 'static,
+    on_submit: impl Fn(String, Option<String>, Option<String>, Option<String>) + Clone + 'static,
+) -> impl IntoElement {
+    let default_host = hosts.first().map(|(id, _)| id.clone()).unwrap_or_default();
+    let chosen_host = signal(default_host);
+    let label_draft = signal(String::new());
+    let cwd_draft = signal(String::new());
+    let cmd_draft = signal(String::new());
+
+    let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
+    let input_height = if is_desktop() { 34.0 } else { 42.0 };
+
+    let submit_action = move || {
+        let rex_host = chosen_host.get_untracked();
+        if rex_host.is_empty() {
+            return;
+        }
+        let clean = |s: String| {
+            let t = s.trim();
+            if t.is_empty() { None } else { Some(t.to_owned()) }
+        };
+        on_submit(
+            rex_host,
+            clean(label_draft.get_untracked()),
+            clean(cwd_draft.get_untracked()),
+            clean(cmd_draft.get_untracked()),
+        );
+    };
+    let submit_from_cmd = submit_action.clone();
+
+    let field_box = move |caption: &'static str,
+                          test_id_str: &'static str,
+                          placeholder: &'static str,
+                          value: Signal<String>,
+                          on_enter: Option<Box<dyn Fn()>>| {
+        let on_enter = on_enter.map(std::rc::Rc::new);
+        let inp = input()
+            .w_full()
+            .test_id(test_id_str)
+            .value(move || value.get())
+            .placeholder(placeholder)
+            .on_change(move |text: &str| value.set(text.to_owned()))
+            .text_size(px(14.0))
+            .text_color(|| theme().foreground);
+        let inp = if let Some(cb) = on_enter { inp.on_submit(move |_: &str| cb()) } else { inp };
+        view().gap_1().child(label(caption, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground)).child(
+            view()
+                .w_full()
+                .min_h(px(input_height))
+                .justify_center()
+                .px_2p5()
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().background)
+                .child(inp),
+        )
+    };
+
+    let host_picker = if hosts.len() > 1 {
+        let pills = hosts.into_iter().map(move |(id, host_label)| {
+            let id_cmp = id.clone();
+            let id_set = id.clone();
+            let text = SharedString::from(host_label);
+            let active = computed(move || chosen_host.with(|cur| cur == &id_cmp));
+            pressable()
+                .px_3()
+                .py_1p5()
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(move || if active.get() { theme().ring } else { theme().border })
+                .bg(move || if active.get() { theme().muted } else { theme().background })
+                .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+                .on_press(move || chosen_host.set(id_set.clone()))
+                .child(label(move || text.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+        });
+        view()
+            .gap_1()
+            .child(label("Rex server", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+            .child(view().flex_row().flex_wrap().gap_2().children(pills))
+    } else {
+        let host_name = SharedString::from(hosts.first().map(|(_, l)| l.clone()).unwrap_or_default());
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(label("Server:", Type::Meta).text_color(|| theme().muted_foreground))
+            .child(gh_meta_pill(host_name.to_string()))
+    };
+
+    let error_banner = start_error.filter(|e| !e.trim().is_empty()).map(|err| {
+        let msg = SharedString::from(err);
+        note(move || msg.clone())
+    });
+
+    scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(
+        view()
+            .w_full()
+            .max_w(px(560.0))
+            .p_4()
+            .gap_3()
+            .child(
+                view()
+                    .gap_0p5()
+                    .child(label("New Rex pane", Type::Body).font_weight(STRONG).text_color(|| theme().foreground))
+                    .child(
+                        label("Creates a fresh Rex session with a terminal pane over built-in Tailscale.", Type::Meta)
+                            .text_pretty()
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            )
+            .child(host_picker)
+            .child(field_box("Session label", "rex-new-label", "Optional (e.g. build, review)", label_draft, None))
+            .child(field_box("Working folder", "rex-new-cwd", "Optional (e.g. ~/code/app)", cwd_draft, None))
+            .child(field_box(
+                "Initial command",
+                "rex-new-command",
+                "Optional (e.g. claude, cargo test)",
+                cmd_draft,
+                Some(Box::new(submit_from_cmd)),
+            ))
+            .child(error_banner)
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        button(Variant::Default, btn_size, "Cancel")
+                            .test_id("rex-new-cancel")
+                            .disabled(move || starting)
+                            .on_press(on_cancel),
+                    )
+                    .child(
+                        button(Variant::Primary, btn_size, if starting { "Starting\u{2026}" } else { "Start pane" })
+                            .test_id("rex-new-submit")
+                            .disabled(move || starting || chosen_host.with(|h| h.is_empty()))
+                            .on_press(submit_action),
+                    ),
+            ),
+    )
+}
+
+fn detail_pane(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let picked = computed(move || open.picked());
     let cache = computed(move || host.rex_cache().get());
 
@@ -494,10 +833,11 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
             })
         });
         let loading = cache.with(|c| c.pane_loading);
+        let live = cache.with(|c| c.pane_live);
         let pane_error = cache.with(|c| c.pane_error.clone());
         let sending = cache.with(|c| c.sending);
 
-        let header = detail_header(host, target.clone(), snapshot.clone(), loading);
+        let header = detail_header(desk, host, open, target.clone(), snapshot.clone(), loading, live);
         let attention = snapshot.as_ref().and_then(|snap| {
             if !is_blocked_state(snap.program_state.as_deref()) {
                 return None;
@@ -555,7 +895,42 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
     })
 }
 
-fn detail_header(host: Host, target: RexTarget, snapshot: Option<RexPaneSnapshot>, loading: bool) -> View {
+fn continue_in_alton(desk: Desk, host: Host, open: Open, target: &RexTarget, snapshot: Option<&RexPaneSnapshot>) {
+    let prompt = build_handoff_prompt(target, snapshot);
+    let matched_project = untracked(|| {
+        let pwd = snapshot.and_then(|s| s.pwd.as_deref());
+        let projects = host.projects_added();
+        let written: Vec<(ProjectId, String, String)> = projects
+            .into_iter()
+            .map(|p| {
+                let display = host.written(&p.path).to_string();
+                (p.id, p.path, display)
+            })
+            .collect();
+        match_project_for_pwd(&written, pwd)
+    });
+    open.close();
+    batch(|| {
+        desk.set_glancing(false);
+        if let Some(project_id) = matched_project {
+            desk.start_in(&host, &project_id);
+        } else {
+            host.close_session();
+            desk.show(&host);
+        }
+    });
+    desk.send(prompt);
+}
+
+fn detail_header(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    target: RexTarget,
+    snapshot: Option<RexPaneSnapshot>,
+    loading: bool,
+    live: bool,
+) -> View {
     let heading = SharedString::from(target.display_name());
     let host_meta = SharedString::from(target.host_label.clone());
     let pwd = snapshot.as_ref().and_then(|s| s.pwd.clone().or_else(|| s.title.clone())).unwrap_or_default();
@@ -569,6 +944,25 @@ fn detail_header(host: Host, target: RexTarget, snapshot: Option<RexPaneSnapshot
     } else {
         gh_meta_pill(badge_text).into_element()
     };
+
+    let live_pill = (live && !loading).then(|| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .py_0p5()
+            .rounded_full()
+            .bg(|| theme().muted)
+            .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
+            .child(label("Live", Type::Micro).text_color(|| theme().muted_foreground))
+    });
+
+    let continue_target = target.clone();
+    let continue_snap = snapshot;
+    let continue_btn = button(Variant::Soft, Size::Sm, "Continue in Alton")
+        .test_id("rex-continue-alton")
+        .on_press(move || continue_in_alton(desk, host, open, &continue_target, continue_snap.as_ref()));
 
     let refresh_target = target;
     let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh terminal output".into())
@@ -586,12 +980,13 @@ fn detail_header(host: Host, target: RexTarget, snapshot: Option<RexPaneSnapshot
         .flex_shrink_0()
         .px_4()
         .py_2p5()
-        .gap_1()
+        .gap_1p5()
         .border_b_1()
         .border_color(|| theme().border)
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -601,7 +996,7 @@ fn detail_header(host: Host, target: RexTarget, snapshot: Option<RexPaneSnapshot
                         .items_center()
                         .gap_2()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(px(140.0))
                         .child(
                             label(move || heading.clone(), Type::Body)
                                 .font_weight(STRONG)
@@ -610,9 +1005,12 @@ fn detail_header(host: Host, target: RexTarget, snapshot: Option<RexPaneSnapshot
                                 .min_w(px(0.0))
                                 .text_color(|| theme().foreground),
                         )
-                        .child(badge),
+                        .child(badge)
+                        .child(live_pill),
                 )
-                .child(refresh_btn),
+                .child(
+                    view().flex_row().items_center().flex_shrink_0().gap_1p5().child(continue_btn).child(refresh_btn),
+                ),
         )
         .child(
             view()
@@ -782,7 +1180,7 @@ fn empty_state_with_action(
         .into_element()
 }
 
-pub(super) fn is_blocked_state(state: Option<&str>) -> bool {
+pub(in crate::screens) fn is_blocked_state(state: Option<&str>) -> bool {
     state.is_some_and(|s| s.eq_ignore_ascii_case("blocked"))
 }
 
@@ -796,7 +1194,10 @@ fn state_sort_rank(state: Option<&str>) -> u8 {
     }
 }
 
-pub(super) fn status_badge(state: &Option<String>, kind: &Option<String>) -> (Icon, Option<GitHubTone>, String) {
+pub(in crate::screens) fn status_badge(
+    state: &Option<String>,
+    kind: &Option<String>,
+) -> (Icon, Option<GitHubTone>, String) {
     let normalized = state.as_deref().map(|s| s.trim().to_ascii_lowercase());
     let clean_kind = kind.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(title_case_token);
     match normalized.as_deref() {
@@ -823,7 +1224,7 @@ fn title_case_token(raw: &str) -> String {
     }
 }
 
-pub(super) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRow> {
+pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRow> {
     let mut rows = Vec::new();
     for host in &list.hosts {
         if host.state != RexHostState::Connected {
@@ -878,7 +1279,7 @@ pub(super) fn choose_initial_target(
     if side_by_side { rows.first().map(|r| r.target.clone()) } else { None }
 }
 
-pub(super) fn pane_title(row: &RexPaneRow) -> String {
+pub(in crate::screens) fn pane_title(row: &RexPaneRow) -> String {
     let base = row.target.display_name();
     if !base.is_empty() {
         return base;
@@ -886,7 +1287,7 @@ pub(super) fn pane_title(row: &RexPaneRow) -> String {
     row.title.clone().unwrap_or_else(|| row.target.block_id.clone())
 }
 
-pub(super) fn pane_subtitle(row: &RexPaneRow, multi_host: bool) -> String {
+pub(in crate::screens) fn pane_subtitle(row: &RexPaneRow, multi_host: bool) -> String {
     let mut parts = Vec::new();
     if multi_host && !row.target.host_label.is_empty() {
         parts.push(row.target.host_label.clone());
@@ -899,6 +1300,77 @@ pub(super) fn pane_subtitle(row: &RexPaneRow, multi_host: bool) -> String {
         parts.push(title.to_owned());
     }
     parts.join(" \u{00b7} ")
+}
+
+/// Builds the initial Alton session prompt when handing off a Rex terminal pane via
+/// **Continue in Alton**, carrying all pane metadata, OSC 7501 status, and recent output.
+pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPaneSnapshot>) -> String {
+    let host_name = if target.host_label.is_empty() { &target.host_id } else { &target.host_label };
+    let mut out = format!("Continue work from Rex pane `{}` on {host_name}.\n\n", target.display_name());
+    out.push_str(&format!("- Host: `{host_name}` (`{}`)\n", target.host_id));
+    if target.session_label.is_empty() || target.session_label == target.session_id {
+        out.push_str(&format!("- Session: `{}`\n", target.session_id));
+    } else {
+        out.push_str(&format!("- Session: `{}` (`{}`)\n", target.session_label, target.session_id));
+    }
+    if target.block_label.is_empty() || target.block_label == target.block_id {
+        out.push_str(&format!("- Block: `{}`\n", target.block_id));
+    } else {
+        out.push_str(&format!("- Block: `{}` (`{}`)\n", target.block_label, target.block_id));
+    }
+    if let Some(snap) = snapshot {
+        if let Some(pwd) = snap.pwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!("- Working directory: `{pwd}`\n"));
+        }
+        if let Some(state) = snap.program_state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut status_line = state.to_owned();
+            if let Some(kind) = snap.program_kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                status_line.push_str(&format!(" ({kind})"));
+            }
+            if let Some(detail) = snap.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                status_line.push_str(&format!(": {detail}"));
+            }
+            out.push_str(&format!("- OSC 7501 status: {status_line}\n"));
+        }
+        let trimmed = snap.output.trim_end();
+        if !trimmed.is_empty() {
+            let lines: Vec<&str> = trimmed.lines().collect();
+            let tail = if lines.len() <= HANDOFF_TAIL_LINES {
+                trimmed.to_owned()
+            } else {
+                lines[lines.len() - HANDOFF_TAIL_LINES..].join("\n")
+            };
+            out.push_str("\nRecent terminal output:\n```\n");
+            out.push_str(&tail);
+            out.push_str("\n```\n");
+        }
+    }
+    out.push_str(&format!(
+        "\n(You can inspect or reply back to that Rex pane with `read_rex` or `message_rex` using host=\"{host_name}\", session=\"{}\", block=\"{}\".)",
+        target.session_id, target.block_id
+    ));
+    out
+}
+
+/// Finds the most specific registered Alton project whose path matches or contains a Rex pane's `pwd`.
+pub(super) fn match_project_for_pwd(projects: &[(ProjectId, String, String)], pwd: Option<&str>) -> Option<ProjectId> {
+    let raw_pwd = pwd.map(str::trim).filter(|s| !s.is_empty())?.trim_end_matches('/');
+    let mut best: Option<(usize, ProjectId)> = None;
+    for (id, abs, written) in projects {
+        for candidate in [abs.trim_end_matches('/'), written.trim_end_matches('/')] {
+            if candidate.is_empty() {
+                continue;
+            }
+            let matches = raw_pwd == candidate
+                || (raw_pwd.len() > candidate.len()
+                    && raw_pwd.starts_with(candidate)
+                    && raw_pwd.as_bytes()[candidate.len()] == b'/');
+            if matches && best.as_ref().is_none_or(|(len, _)| candidate.len() > *len) {
+                best = Some((candidate.len(), id.clone()));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
 #[cfg(test)]
@@ -1061,6 +1533,98 @@ mod tests {
 
         let recorded = sent.lock().unwrap().clone();
         assert_eq!(recorded, vec![("y".to_owned(), true), ("\u{0003}".to_owned(), false)]);
+        Ok(())
+    }
+
+    #[test]
+    fn build_handoff_prompt_includes_metadata_osc7501_and_tail() {
+        let target = RexTarget {
+            host_id: "studio".into(),
+            host_label: "Studio".into(),
+            session_id: "sess:1".into(),
+            session_label: "main".into(),
+            block_id: "block:blocked".into(),
+            block_label: "claude".into(),
+        };
+        let snap = RexPaneSnapshot {
+            host_id: "studio".into(),
+            host: "Studio".into(),
+            session_id: "sess:1".into(),
+            session_label: "main".into(),
+            block_id: "block:blocked".into(),
+            block_label: "claude".into(),
+            title: Some("claude".into()),
+            pwd: Some("/Users/dev/alton".into()),
+            program_state: Some("blocked".into()),
+            program_kind: Some("permission".into()),
+            program_detail: Some("Run `cargo test`?".into()),
+            output: "compiling...\nAllow running cargo test? (y/n)\n".into(),
+        };
+        let prompt = build_handoff_prompt(&target, Some(&snap));
+        assert!(prompt.contains("main / claude"));
+        assert!(prompt.contains("Studio"));
+        assert!(prompt.contains("sess:1"));
+        assert!(prompt.contains("block:blocked"));
+        assert!(prompt.contains("/Users/dev/alton"));
+        assert!(prompt.contains("blocked (permission): Run `cargo test`?"));
+        assert!(prompt.contains("Allow running cargo test? (y/n)"));
+        assert!(prompt.contains("message_rex"));
+    }
+
+    #[test]
+    fn match_project_for_pwd_picks_most_specific_project() {
+        let projects = vec![
+            (ProjectId("p1".into()), "/Users/dev/code".into(), "~/code".into()),
+            (ProjectId("p2".into()), "/Users/dev/code/alton".into(), "~/code/alton".into()),
+        ];
+        assert_eq!(match_project_for_pwd(&projects, Some("~/code/alton/crates/altond")), Some(ProjectId("p2".into())));
+        assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/code")), Some(ProjectId("p1".into())));
+        assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/other")), None);
+        assert_eq!(match_project_for_pwd(&projects, Some("~/code/alton-extra")), Some(ProjectId("p1".into())));
+    }
+
+    #[test]
+    fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        use nsh_core::geometry::Points;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        type StartCall = (String, Option<String>, Option<String>, Option<String>);
+        static STARTED: OnceLock<Arc<Mutex<Vec<StartCall>>>> = OnceLock::new();
+        let started = STARTED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        started.lock().unwrap().clear();
+
+        #[component]
+        fn NewPaneBench() -> impl IntoElement {
+            let log = STARTED.get().unwrap().clone();
+            view().w(px(390.0)).h(px(540.0)).child(new_pane_form(
+                vec![("studio".into(), "Studio".into()), ("linux".into(), "Linux".into())],
+                false,
+                None,
+                || {},
+                move |host, label, cwd, cmd| {
+                    log.lock().unwrap().push((host, label, cwd, cmd));
+                },
+            ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<NewPaneBench>());
+        config.viewport = nsh_core::Size::new(Points(390.0), Points(540.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:rex-new-submit")?;
+
+        let cancel = app.screen().layout("id:rex-new-cancel")?.ok_or("missing cancel")?.bounds;
+        let submit = app.screen().layout("id:rex-new-submit")?.ok_or("missing submit")?.bounds;
+        assert!(
+            cancel.origin.x.0 + cancel.size.width.0 <= submit.origin.x.0 + 0.5,
+            "Cancel and Submit overlap: {cancel:?}, {submit:?}"
+        );
+
+        app.press("id:rex-new-submit")?;
+        let recorded = started.lock().unwrap().clone();
+        assert_eq!(recorded, vec![("studio".to_owned(), None, None, None)]);
         Ok(())
     }
 }

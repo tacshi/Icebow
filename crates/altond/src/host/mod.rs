@@ -416,6 +416,20 @@ impl Host {
     }
 
     /// Returns true if `pid` belongs to an active plugin subprocess or its process group.
+    pub(crate) fn subscribe_rex_pane_events(&self) -> tokio::sync::broadcast::Receiver<(String, String, String)> {
+        self.rex.subscribe_pane_events()
+    }
+
+    pub(crate) async fn rex_read_snapshot(
+        &self,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        lines: Option<usize>,
+    ) -> Result<alton_proto::RexPaneSnapshot> {
+        self.rex.read_snapshot(host, session, block, lines).await
+    }
+
     pub(crate) fn is_plugin_peer_pid(&self, pid: u32) -> bool {
         self.plugins.is_plugin_peer_pid(pid)
     }
@@ -874,6 +888,23 @@ impl Host {
             Call::RexRead { host, session, block, lines } => {
                 self.rex.read(&host, &session, block.as_deref(), lines).await
             }
+            Call::RexStart { host, label, cwd, command, notify_on_done, include_reply_hint, from_session } => {
+                if let Some(ref sid) = from_session {
+                    self.reject_if_read_only_role(sid, "start_rex")?;
+                }
+                self.rex
+                    .start(
+                        &host,
+                        label.as_deref(),
+                        cwd.as_deref(),
+                        command.as_deref(),
+                        notify_on_done,
+                        include_reply_hint,
+                        from_session.as_ref(),
+                    )
+                    .await
+            }
+            Call::RexWatch { .. } => Ok(Value::Null),
             Call::RexTailnetPeers {} => {
                 let peers = self.rex.tailnet_peers().await?;
                 Ok(json!({ "peers": peers }))

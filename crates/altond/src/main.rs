@@ -321,6 +321,7 @@ fn tailscale_cmd(args: &[String]) -> Result<String, String> {
 
 enum RexCliAction {
     List { host: Option<String> },
+    Start { host: String, label: Option<String>, cwd: Option<String>, command: Option<String> },
     Add { host: String, label: Option<String>, port: Option<u16> },
     Remove { id: String },
     Enable { id: String, enabled: bool },
@@ -330,12 +331,60 @@ enum RexCliAction {
 }
 
 fn parse_rex_args(args: &[String]) -> Result<RexCliAction, String> {
-    let usage = "usage: altond rex [list [host] | add <host> [--label <name>] [--port <port>] | remove <id> | on <id> | off <id> | notify <id> <on|off> | peers | skill [--label <client-label>]]";
+    let usage = "usage: altond rex [list [host] | start [--host <host>] [--label <name>] [--cwd <dir>] [--command <cmd>] [-- <cmd...>] | add <host> [--label <name>] [--port <port>] | remove <id> | on <id> | off <id> | notify <id> <on|off> | peers | skill [--label <client-label>]]";
     if args.is_empty() {
         return Ok(RexCliAction::List { host: None });
     }
     match args[0].as_str() {
         "list" | "ls" => Ok(RexCliAction::List { host: args.get(1).cloned() }),
+        "start" | "new" => {
+            let mut host = String::new();
+            let mut label = None;
+            let mut cwd = None;
+            let mut command = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--" => {
+                        let rest = args[i + 1..].join(" ");
+                        if !rest.trim().is_empty() {
+                            command = Some(rest);
+                        }
+                        break;
+                    }
+                    "--host" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--host needs a value\n{usage}"));
+                        };
+                        host = v.clone();
+                        i += 2;
+                    }
+                    "--label" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--label needs a value\n{usage}"));
+                        };
+                        label = Some(v.clone());
+                        i += 2;
+                    }
+                    "--cwd" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("--cwd needs a value\n{usage}"));
+                        };
+                        cwd = Some(v.clone());
+                        i += 2;
+                    }
+                    "--command" | "-c" => {
+                        let Some(v) = args.get(i + 1) else {
+                            return Err(format!("{} needs a value\n{usage}", args[i]));
+                        };
+                        command = Some(v.clone());
+                        i += 2;
+                    }
+                    other => return Err(format!("unknown argument `{other}`\n{usage}")),
+                }
+            }
+            Ok(RexCliAction::Start { host, label, cwd, command })
+        }
         "peers" => Ok(RexCliAction::Peers),
         "skill" => {
             let mut label = "alton".to_owned();
@@ -436,6 +485,15 @@ fn rex_cmd(args: &[String]) -> Result<String, String> {
     let call = match parse_rex_args(args)? {
         RexCliAction::Skill { label } => return Ok(rex_skill_markdown(&label)),
         RexCliAction::List { host } => Call::RexList { host },
+        RexCliAction::Start { host, label, cwd, command } => Call::RexStart {
+            host,
+            label,
+            cwd,
+            command,
+            notify_on_done: false,
+            include_reply_hint: false,
+            from_session: None,
+        },
         RexCliAction::Add { host, label, port } => Call::RexAddHost { label, host, port },
         RexCliAction::Remove { id } => Call::RexRemoveHost { id },
         RexCliAction::Enable { id, enabled } => Call::RexSetEnabled { id, enabled },
@@ -1613,5 +1671,37 @@ mod tests {
             })
         );
         assert!(parse_tailscale_args(&s(&["login", "--bogus"])).is_err());
+
+        match parse_rex_args(&s(&[
+            "start",
+            "--host",
+            "studio",
+            "--label",
+            "build",
+            "--cwd",
+            "/tmp/app",
+            "--command",
+            "cargo test",
+        ]))
+        .unwrap()
+        {
+            RexCliAction::Start { host, label, cwd, command } => {
+                assert_eq!(host, "studio");
+                assert_eq!(label.as_deref(), Some("build"));
+                assert_eq!(cwd.as_deref(), Some("/tmp/app"));
+                assert_eq!(command.as_deref(), Some("cargo test"));
+            }
+            _ => panic!("expected RexCliAction::Start"),
+        }
+        match parse_rex_args(&s(&["start", "--label", "agent", "--", "claude", "--help"])).unwrap() {
+            RexCliAction::Start { host, label, cwd, command } => {
+                assert!(host.is_empty());
+                assert_eq!(label.as_deref(), Some("agent"));
+                assert_eq!(cwd, None);
+                assert_eq!(command.as_deref(), Some("claude --help"));
+            }
+            _ => panic!("expected RexCliAction::Start"),
+        }
+        assert!(parse_rex_args(&s(&["start", "--bogus"])).is_err());
     }
 }

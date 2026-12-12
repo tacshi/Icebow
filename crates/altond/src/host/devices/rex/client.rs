@@ -52,8 +52,16 @@ pub(super) struct RexWelcome {
 /// Live terminal status or lifecycle event delivered via Rex `session_event -> block_event`.
 #[derive(Debug, Clone)]
 pub(super) enum RexBlockEventKind {
-    ProgramStatus { state: String, kind: Option<String>, detail: Option<String> },
-    ChildExited { exit_code: Option<i64> },
+    ProgramStatus {
+        state: String,
+        kind: Option<String>,
+        detail: Option<String>,
+    },
+    ChildExited {
+        exit_code: Option<i64>,
+    },
+    /// Terminal metadata or output activity (`title_changed`, `pwd_changed`, `process_changed`, etc.).
+    Activity,
 }
 
 #[derive(Debug, Clone)]
@@ -613,10 +621,14 @@ fn parse_block_event(session_ev: &Value) -> Option<RexBlockEvent> {
                 .map(str::to_owned);
             RexBlockEventKind::ProgramStatus { state, kind, detail }
         }
+        "program_status_removed" => {
+            RexBlockEventKind::ProgramStatus { state: "idle".to_owned(), kind: None, detail: None }
+        }
         "child_exited" => {
             let exit_code = ev_data["exit_code"].as_i64();
             RexBlockEventKind::ChildExited { exit_code }
         }
+        "title_changed" | "pwd_changed" | "process_changed" | "progress_report" | "bell" => RexBlockEventKind::Activity,
         _ => return None,
     };
     Some(RexBlockEvent { session_id, block_id, kind })

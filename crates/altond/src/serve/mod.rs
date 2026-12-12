@@ -48,18 +48,22 @@ struct Following {
     output: mpsc::Sender<Frame>,
     heard: mpsc::Receiver<Frame>,
     tasks: HashMap<TerminalId, JoinHandle<()>>,
+    rex_watch: Option<JoinHandle<()>>,
 }
 
 impl Default for Following {
     fn default() -> Self {
         let (output, heard) = mpsc::channel(OUTPUT_QUEUE);
-        Self { output, heard, tasks: HashMap::new() }
+        Self { output, heard, tasks: HashMap::new(), rex_watch: None }
     }
 }
 
 impl Drop for Following {
     fn drop(&mut self) {
         self.tasks.values().for_each(JoinHandle::abort);
+        if let Some(task) = self.rex_watch.take() {
+            task.abort();
+        }
     }
 }
 
@@ -150,6 +154,94 @@ impl Following {
             }
             kept
         });
+    }
+
+    fn unwatch_rex(&mut self) {
+        if let Some(task) = self.rex_watch.take() {
+            task.abort();
+        }
+    }
+
+    fn watch_rex(
+        &mut self,
+        host: Arc<Host>,
+        rex_host: String,
+        session: String,
+        block: Option<String>,
+        lines: Option<usize>,
+    ) {
+        self.unwatch_rex();
+        let output = self.output.clone();
+        let task = tokio::spawn(async move {
+            const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(750);
+            const EVENT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
+
+            let mut events = host.subscribe_rex_pane_events();
+            let mut last_sent: Option<alton_proto::RexPaneSnapshot> = None;
+            let mut resolved_key: Option<(String, String, String)> = None;
+
+            let mut poll = tokio::time::interval(LIVE_POLL);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            poll.tick().await;
+
+            // Emit an initial snapshot immediately.
+            if let Ok(mut snap) = host.rex_read_snapshot(&rex_host, &session, block.as_deref(), lines).await {
+                cap_rex_pane_output(&mut snap);
+                resolved_key = Some((snap.host_id.clone(), snap.session_id.clone(), snap.block_id.clone()));
+                last_sent = Some(snap.clone());
+                if output.send(Frame::RexPane(Box::new(snap))).await.is_err() {
+                    return;
+                }
+            }
+
+            loop {
+                let triggered = tokio::select! {
+                    _ = poll.tick() => true,
+                    ev = events.recv() => match ev {
+                        Ok((ev_host, ev_session, ev_block)) => {
+                            let matches = match &resolved_key {
+                                Some((h, s, b)) => ev_host == *h && ev_session == *s && ev_block == *b,
+                                None => ev_session == session && block.as_deref().is_none_or(|b| b == ev_block),
+                            };
+                            if matches {
+                                tokio::time::sleep(EVENT_DEBOUNCE).await;
+                                while events.try_recv().is_ok() {}
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => true,
+                        Err(RecvError::Closed) => return,
+                    }
+                };
+                if !triggered {
+                    continue;
+                }
+                if let Ok(mut snap) = host.rex_read_snapshot(&rex_host, &session, block.as_deref(), lines).await {
+                    cap_rex_pane_output(&mut snap);
+                    resolved_key = Some((snap.host_id.clone(), snap.session_id.clone(), snap.block_id.clone()));
+                    if last_sent.as_ref() != Some(&snap) {
+                        last_sent = Some(snap.clone());
+                        if output.send(Frame::RexPane(Box::new(snap))).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        self.rex_watch = Some(task);
+    }
+}
+
+fn cap_rex_pane_output(snap: &mut alton_proto::RexPaneSnapshot) {
+    const MAX_BYTES: usize = 128 * 1024;
+    if snap.output.len() > MAX_BYTES {
+        let mut start = snap.output.len() - MAX_BYTES;
+        while start < snap.output.len() && !snap.output.is_char_boundary(start) {
+            start += 1;
+        }
+        snap.output = snap.output[start..].to_owned();
     }
 }
 
@@ -624,6 +716,7 @@ impl Connection {
                 | Call::RexSetNotifyBlocked { .. }
                 | Call::RexSend { .. }
                 | Call::RexRead { .. }
+                | Call::RexStart { .. }
                 | Call::RexTailnetPeers {}
         ) || matches!(
             call,
@@ -828,6 +921,17 @@ impl Connection {
             Call::CloseTerminal { terminal } => {
                 self.following.stop(&terminal);
                 self.terminals.close(&terminal).map(|()| Value::Null)
+            }
+            Call::RexWatch { host, session, block, lines } => {
+                match (host, session) {
+                    (Some(rex_host), Some(session)) if !session.trim().is_empty() => {
+                        self.following.watch_rex(self.host.clone(), rex_host, session, block, lines);
+                    }
+                    _ => {
+                        self.following.unwatch_rex();
+                    }
+                }
+                Ok(Value::Null)
             }
             call => self.host.answer_on(call, self.device.as_ref(), self.screen()).await,
         }

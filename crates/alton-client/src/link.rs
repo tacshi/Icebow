@@ -290,7 +290,9 @@ pub enum Update {
     RexTailnetPeers(Vec<alton_proto::TailscalePeer>),
     RexList(Box<alton_proto::RexListSnapshot>),
     RexRead(Box<alton_proto::RexPaneSnapshot>),
+    RexPane(Box<alton_proto::RexPaneSnapshot>),
     RexSent(Box<alton_proto::RexSendOutcome>),
+    RexStarted(Box<alton_proto::RexStartOutcome>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
