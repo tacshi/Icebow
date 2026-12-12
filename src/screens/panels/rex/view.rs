@@ -18,9 +18,9 @@ use crate::{
     screens::{settings, terminal::keys},
     ui::{
         Corner, FolderBrowser, INSTANT, Icon, Ink, Listing, MinimapPulse, STRONG, Size, SwipeRule, TerminalDockTab,
-        Type, Variant, button, corner, gh_meta_pill, hint_on, icon, icon_of, ink, label, note, path_line, pressable,
-        small_icon_button, small_icon_button_of, swipe_committed, swipe_exit, swipe_spring, system_menu,
-        terminal_minimap_hud, terminal_tab_dock,
+        Type, Variant, button, corner, gh_meta_pill, hint_on, icon, icon_of, icon_text_button, ink, label, note,
+        path_line, pressable, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_exit,
+        swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock,
     },
 };
 
@@ -1082,6 +1082,29 @@ pub(super) fn pane_tabs_bar(
         )
 }
 
+/// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including
+/// **Continue in Alton** so the handoff action stays reachable without crowding narrow phone chrome).
+pub(super) fn mobile_pane_menu_items(panes: &[RexPaneRow], active_block: &str, loading: bool) -> Vec<MenuButtonItem> {
+    let titles = disambiguate_pane_titles(panes);
+    let mut sections = Vec::new();
+    if !panes.is_empty() {
+        let entries = panes.iter().zip(titles).enumerate().map(|(i, (pane, title))| {
+            MenuButtonItem::new(format!("pane:{i}"), title).checked(pane.target.block_id == active_block)
+        });
+        sections.push(MenuButtonItem::section("Panes", entries).single_selection(true));
+    }
+    sections.push(MenuButtonItem::section(
+        "Actions",
+        vec![
+            MenuButtonItem::new("act:continue", "Continue in Alton").icon("arrow.up.right.square"),
+            MenuButtonItem::new("act:add", "New pane").icon("plus"),
+            MenuButtonItem::new("act:reconnect", "Reconnect terminal stream").icon("arrow.clockwise").disabled(loading),
+            MenuButtonItem::new("act:close", "Close this pane").icon("xmark").destructive(true),
+        ],
+    ));
+    sections
+}
+
 #[allow(clippy::too_many_arguments)]
 fn detail_context_strip(
     desk: Desk,
@@ -1112,6 +1135,90 @@ fn detail_context_strip(
     let (_, _, badge_text) = status_badge(&state_raw, &kind_raw);
     let badge_label = SharedString::from(badge_text);
 
+    let copy_fallback = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
+    let has_fallback = !copy_fallback.is_empty();
+    let has_output = move || has_fallback || host.rex_stream_ready();
+    let on_copy = move || {
+        let text = host.rex_terminal_text().unwrap_or_else(|| copy_fallback.clone());
+        if !text.is_empty() {
+            drop(set_clipboard_text(text));
+            copied.set(true);
+            set_timeout(std::time::Duration::from_millis(1500), move || {
+                let _ = copied.try_set(false);
+            });
+        }
+    };
+
+    let fit_key = target.key();
+    let on_fit = move || {
+        host.rex_fit_terminal(&fit_key);
+    };
+
+    let continue_target = target.clone();
+    let continue_snap = snapshot;
+    let on_continue: Rc<dyn Fn()> = Rc::new(move || {
+        let latest_target = untracked(|| open.picked())
+            .filter(|(h, t)| *h == host && t.key() == continue_target.key())
+            .map(|(_, t)| t)
+            .unwrap_or_else(|| continue_target.clone());
+        continue_in_alton(desk, host, open, &latest_target, continue_snap.as_ref());
+    });
+
+    let refresh_target = target.clone();
+    let on_reconnect: Rc<dyn Fn()> = Rc::new(move || {
+        host.rex_refresh_stream(
+            refresh_target.host_id.clone(),
+            refresh_target.session_id.clone(),
+            refresh_target.block_id.clone(),
+            Some(DEFAULT_READ_LINES),
+        );
+    });
+
+    let close_target = target.clone();
+    let on_close_active: Rc<dyn Fn()> = Rc::new(move || on_close_pane(close_target.clone()));
+    let on_pick_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |picked| open.pick(desk, host, picked));
+
+    context_strip_view(
+        row_state,
+        badge_label,
+        live && !loading,
+        pwd_shared,
+        loading,
+        copied,
+        has_output,
+        on_copy,
+        move || Some((host.rex_server_size()?, host.rex_viewport_size()?)),
+        on_fit,
+        on_continue,
+        on_reconnect,
+        target.block_id,
+        session_tabs,
+        on_pick_pane,
+        on_add_pane,
+        on_close_active,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn context_strip_view(
+    row_state: RexRowState,
+    badge_label: SharedString,
+    show_live: bool,
+    pwd_shared: SharedString,
+    loading: bool,
+    copied: Signal<bool>,
+    has_output: impl Fn() -> bool + Copy + 'static,
+    on_copy: impl Fn() + 'static,
+    size_pair: impl Fn() -> Option<((u16, u16), (u16, u16))> + Copy + 'static,
+    on_fit: impl Fn() + Clone + 'static,
+    on_continue: Rc<dyn Fn()>,
+    on_reconnect: Rc<dyn Fn()>,
+    active_block: String,
+    session_tabs: Memo<Vec<RexPaneRow>>,
+    on_pick_pane: Rc<dyn Fn(RexTarget)>,
+    on_add_pane: Rc<dyn Fn()>,
+    on_close_pane: Rc<dyn Fn()>,
+) -> View {
     let status_pill = view()
         .flex_row()
         .items_center()
@@ -1128,7 +1235,7 @@ fn detail_context_strip(
                 .text_color(move || row_state.badge_fg()),
         );
 
-    let live_chip = (live && !loading).then(|| {
+    let live_chip = show_live.then(|| {
         view()
             .flex_row()
             .items_center()
@@ -1138,11 +1245,9 @@ fn detail_context_strip(
             .child(label("Live", Type::Micro).text_color(|| theme().muted_foreground))
     });
 
-    let pwd_el = (!pwd_shared.is_empty()).then(|| path_line(move || pwd_shared.clone()).flex_1().min_w(px(0.0)));
+    let pwd_el = (!pwd_shared.is_empty())
+        .then(|| path_line(move || pwd_shared.clone()).test_id("rex-context-pwd").flex_1().min_w(px(0.0)));
 
-    let copy_fallback = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
-    let has_fallback = !copy_fallback.is_empty();
-    let has_output = move || has_fallback || host.rex_stream_ready();
     let copy_btn = small_icon_button_of(
         move || if copied.get() { Icon::Check } else { Icon::Copy },
         move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
@@ -1150,25 +1255,14 @@ fn detail_context_strip(
     .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
     .test_id("rex-copy-output")
     .disabled(move || !has_output())
-    .on_press(move || {
-        let text = host.rex_terminal_text().unwrap_or_else(|| copy_fallback.clone());
-        if !text.is_empty() {
-            drop(set_clipboard_text(text));
-            copied.set(true);
-            set_timeout(std::time::Duration::from_millis(1500), move || {
-                let _ = copied.try_set(false);
-            });
-        }
-    });
+    .on_press(on_copy);
 
-    let fit_key = target.key();
     let fit_btn = dynamic(move || {
-        let server = host.rex_server_size()?;
-        let viewport = host.rex_viewport_size()?;
+        let (server, viewport) = size_pair()?;
         if server == viewport {
             return None;
         }
-        let fit_key = fit_key.clone();
+        let on_fit = on_fit.clone();
         let caption = if is_desktop() {
             SharedString::from(format!("{}\u{00d7}{} \u{00b7} Fit", server.0, server.1))
         } else {
@@ -1178,91 +1272,60 @@ fn detail_context_strip(
             "Fit Rex terminal from {} by {} to {} by {}",
             server.0, server.1, viewport.0, viewport.1
         ));
-        Some(
-            button(Variant::Soft, Size::Sm, move || caption.clone())
-                .test_id("rex-fit-size")
-                .accessibility_label(move || Some(a11y.clone()))
-                .on_press(move || {
-                    host.rex_fit_terminal(&fit_key);
-                }),
-        )
+        let tip = a11y.clone();
+        let btn = button(Variant::Ghost, Size::Xs, move || caption.clone())
+            .test_id("rex-fit-size")
+            .accessibility_label(move || Some(a11y.clone()))
+            .on_press(on_fit);
+        Some(if is_desktop() { btn.child(hint_on(move || tip.clone(), Placement::Bottom)) } else { btn })
     });
 
-    let continue_target = target.clone();
-    let continue_snap = snapshot;
-    let continue_btn = button(Variant::Soft, Size::Sm, if is_desktop() { "Continue in Alton" } else { "Continue" })
-        .accessibility_label(|| Some("Continue in Alton".into()))
-        .test_id("rex-continue-alton")
-        .on_press(move || {
-            let latest_target = untracked(|| open.picked())
-                .filter(|(h, t)| *h == host && t.key() == continue_target.key())
-                .map(|(_, t)| t)
-                .unwrap_or_else(|| continue_target.clone());
-            continue_in_alton(desk, host, open, &latest_target, continue_snap.as_ref());
-        });
+    let desktop_continue = on_continue.clone();
+    let continue_btn = is_desktop().then(move || {
+        icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
+            .accessibility_label(|| Some("Continue in Alton".into()))
+            .child(hint_on("Continue in Alton", Placement::Bottom))
+            .test_id("rex-continue-alton")
+            .on_press(move || desktop_continue())
+    });
 
-    let refresh_target = target.clone();
-    let reconnect = move || {
-        host.rex_refresh_stream(
-            refresh_target.host_id.clone(),
-            refresh_target.session_id.clone(),
-            refresh_target.block_id.clone(),
-            Some(DEFAULT_READ_LINES),
-        );
-    };
-    let refresh_btn = is_desktop().then(|| {
+    let desktop_reconnect = on_reconnect.clone();
+    let refresh_btn = is_desktop().then(move || {
         small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
             .test_id("rex-refresh-pane")
             .disabled(move || loading)
-            .on_press(reconnect.clone())
+            .on_press(move || desktop_reconnect())
     });
 
     let mobile_panes_menu = (!is_desktop()).then(move || {
-        let active_block = target.block_id.clone();
-        let close_target = target.clone();
-        let on_add = on_add_pane.clone();
-        let on_close = on_close_pane.clone();
         let trigger = view()
-            .size(px(28.0))
+            .size(px(small()))
             .items_center()
             .justify_center()
             .rounded(|| corner(Corner::Small))
             .text_color(|| theme().muted_foreground)
-            .child(icon_of(|| Icon::More, 15.0));
+            .child(icon_of(|| Icon::More, 16.0));
+        let active_block_for_items = active_block;
         system_menu(
             || "Pane actions".into(),
             move || {
                 let panes = session_tabs.get();
-                let titles = disambiguate_pane_titles(&panes);
-                let mut sections = Vec::new();
-                if !panes.is_empty() {
-                    let entries = panes.iter().zip(titles).enumerate().map(|(i, (pane, title))| {
-                        MenuButtonItem::new(format!("pane:{i}"), title).checked(pane.target.block_id == active_block)
-                    });
-                    sections.push(MenuButtonItem::section("Panes", entries).single_selection(true));
-                }
-                sections.push(MenuButtonItem::section(
-                    "Actions",
-                    vec![
-                        MenuButtonItem::new("act:add", "New pane"),
-                        MenuButtonItem::new("act:reconnect", "Reconnect terminal stream").disabled(loading),
-                        MenuButtonItem::new("act:close", "Close this pane").destructive(true),
-                    ],
-                ));
-                sections
+                mobile_pane_menu_items(&panes, &active_block_for_items, loading)
             },
             move |picked| {
                 if let Some(rest) = picked.strip_prefix("pane:")
                     && let Ok(index) = rest.parse::<usize>()
                     && let Some(pane) = session_tabs.with_untracked(|all| all.get(index).cloned())
                 {
-                    open.pick(desk, host, pane.target);
+                    on_pick_pane(pane.target);
+                } else if picked == "act:continue" {
+                    on_continue();
                 } else if picked == "act:add" {
-                    on_add();
+                    on_add_pane();
                 } else if picked == "act:reconnect" {
-                    reconnect();
+                    on_reconnect();
                 } else if picked == "act:close" {
-                    on_close(close_target.clone());
+                    on_close_pane();
                 }
             },
             trigger,
@@ -1271,17 +1334,17 @@ fn detail_context_strip(
     });
 
     let pad_x = if is_desktop() { 18.0 } else { 12.0 };
-    view()
+    let strip = view()
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_2()
         .px(px(pad_x))
-        .pt_1()
-        .pb_2p5()
         .border_b_1()
-        .border_color(|| theme().border.opacity(0.65))
+        .border_color(|| theme().border.opacity(0.65));
+    let strip = if is_desktop() { strip.py_1p5() } else { strip.py_1() };
+    strip
         .child(
             view()
                 .flex_row()

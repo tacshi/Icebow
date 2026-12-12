@@ -8,7 +8,10 @@ use super::{
     flatten_panes, group_sessions, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
-    view::{FolderChoice, blocked_attention_banner, new_pane_form, pane_tabs_bar},
+    view::{
+        FolderChoice, blocked_attention_banner, context_strip_view, mobile_pane_menu_items, new_pane_form,
+        pane_tabs_bar,
+    },
 };
 use crate::ui::{GitHubTone, Listing};
 
@@ -663,5 +666,131 @@ fn mobile_terminal_tab_dock_and_minimap_stay_above_key_bar_and_keyboard() -> Res
     assert!(hud.origin.x.0 > 200.0 && hud.origin.y.0 >= term.origin.y.0, "minimap floats inside terminal top-right");
 
     app.press("id:rex-pane-tab-p2")?;
+    Ok(())
+}
+
+#[test]
+fn mobile_pane_menu_places_continue_in_alton_first_in_actions() {
+    let sessions = group_sessions(&sample_snapshot());
+    let panes = sessions[0].panes.clone();
+    let sections = mobile_pane_menu_items(&panes, "block:blocked", true);
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].label, "Panes");
+    assert_eq!(sections[1].label, "Actions");
+
+    let ids: Vec<&str> = sections[1].items.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(ids, vec!["act:continue", "act:add", "act:reconnect", "act:close"]);
+    assert_eq!(sections[1].items[0].label, "Continue in Alton");
+    assert_eq!(sections[1].items[0].icon.as_deref(), Some("arrow.up.right.square"));
+    assert!(sections[1].items[2].disabled);
+    assert!(sections[1].items[3].destructive);
+}
+
+#[test]
+fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_iphone()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static CONTINUED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static FITTED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let continued = CONTINUED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let fitted = FITTED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    continued.store(0, Ordering::Relaxed);
+    fitted.store(0, Ordering::Relaxed);
+
+    fn make_strip(width: f32) -> View {
+        let cont = CONTINUED.get().unwrap().clone();
+        let fit = FITTED.get().unwrap().clone();
+        let copied = signal(false);
+        let sessions = group_sessions(&sample_snapshot());
+        let panes = sessions[0].panes.clone();
+        let tabs = computed(move || panes.clone());
+        view().w(px(width)).h(px(80.0)).child(context_strip_view(
+            RexRowState::Idle,
+            "Idle".into(),
+            true,
+            "~/code/alton".into(),
+            false,
+            copied,
+            || true,
+            || {},
+            || Some(((120, 40), (80, 24))),
+            move || {
+                fit.fetch_add(1, Ordering::Relaxed);
+            },
+            Rc::new(move || {
+                cont.fetch_add(1, Ordering::Relaxed);
+            }),
+            Rc::new(|| {}),
+            "block:idle".into(),
+            tabs,
+            Rc::new(|_| {}),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+        ))
+    }
+
+    #[component]
+    fn DesktopContextStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0))
+    }
+
+    #[component]
+    fn IosContextStripBench() -> impl IntoElement {
+        make_strip(390.0)
+    }
+
+    // Desktop: quiet ghost Fit + Continue buttons sit beside Copy and Refresh with no overlap.
+    let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopContextStripBench>());
+    desktop_cfg.environment.os = Os::MacOs;
+    desktop_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
+    let mut desktop = Headless::start(desktop_cfg).map_err(|e| e.to_string())?;
+    desktop.wait_for("id:rex-continue-alton")?;
+
+    let fit_b = desktop.screen().layout("id:rex-fit-size")?.ok_or("missing desktop fit")?.bounds;
+    let cont_b = desktop.screen().layout("id:rex-continue-alton")?.ok_or("missing desktop continue")?.bounds;
+    let copy_b = desktop.screen().layout("id:rex-copy-output")?.ok_or("missing desktop copy")?.bounds;
+    let refresh_b = desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing desktop refresh")?.bounds;
+    assert!(desktop.screen().layout("id:rex-mobile-panes-menu")?.is_none());
+    assert!(fit_b.size.height.0 <= 26.0, "Fit button should stay compact (Size::Xs): {fit_b:?}");
+    assert!(cont_b.size.height.0 <= 26.0, "Continue button should stay compact (Size::Xs): {cont_b:?}");
+    assert!(fit_b.origin.x.0 + fit_b.size.width.0 <= cont_b.origin.x.0 + 0.5, "Fit and Continue overlap");
+    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= copy_b.origin.x.0 + 0.5, "Continue and Copy overlap");
+    assert!(copy_b.origin.x.0 + copy_b.size.width.0 <= refresh_b.origin.x.0 + 0.5, "Copy and Refresh overlap");
+
+    desktop.press("id:rex-fit-size")?;
+    desktop.press("id:rex-continue-alton")?;
+    assert_eq!(fitted.load(Ordering::Relaxed), 1);
+    assert_eq!(continued.load(Ordering::Relaxed), 1);
+
+    // iPhone: Continue is omitted from the inline strip (lives in the ••• menu) so pwd has room.
+    let mut ios_cfg = EngineConfig::new(Root::of::<IosContextStripBench>());
+    ios_cfg.environment.os = Os::Ios;
+    ios_cfg.viewport = nsh_core::Size::new(Points(390.0), Points(80.0));
+    let mut ios = Headless::start(ios_cfg).map_err(|e| e.to_string())?;
+    ios.wait_for("id:rex-mobile-panes-menu")?;
+
+    assert!(ios.screen().layout("id:rex-continue-alton")?.is_none(), "Continue must not appear inline on iPhone");
+    assert!(ios.screen().layout("id:rex-refresh-pane")?.is_none());
+    let pwd_b = ios.screen().layout("id:rex-context-pwd")?.ok_or("missing ios pwd")?.bounds;
+    let ios_fit = ios.screen().layout("id:rex-fit-size")?.ok_or("missing ios fit")?.bounds;
+    let ios_copy = ios.screen().layout("id:rex-copy-output")?.ok_or("missing ios copy")?.bounds;
+    let ios_menu = ios.screen().layout("id:rex-mobile-panes-menu")?.ok_or("missing ios menu")?.bounds;
+
+    assert!(pwd_b.size.width.0 >= 40.0, "iPhone pwd path should remain readable: {pwd_b:?}");
+    assert!(ios_fit.origin.x.0 + ios_fit.size.width.0 <= ios_copy.origin.x.0 + 0.5, "iPhone Fit and Copy overlap");
+    assert!(ios_copy.origin.x.0 + ios_copy.size.width.0 <= ios_menu.origin.x.0 + 0.5, "iPhone Copy and Menu overlap");
+    assert!(ios_menu.origin.x.0 + ios_menu.size.width.0 <= 390.5, "iPhone menu overflows viewport: {ios_menu:?}");
+    assert!(ios_menu.size.width.0 >= 44.0 && ios_menu.size.height.0 >= 44.0, "iPhone menu target < 44pt: {ios_menu:?}");
     Ok(())
 }
