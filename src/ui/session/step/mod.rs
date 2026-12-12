@@ -1261,6 +1261,24 @@ mod tests {
                     |_| {},
                 ))
                 .child(step_row(
+                    || SharedString::from("Talking to another session\u{2026}"),
+                    move || Some(r_other.get()),
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Passed to \u{201c}Build\u{201d}: Check status"),
+                    || None,
+                    SharedString::default,
+                    false,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
                     || SharedString::from("Working\u{2026}"),
                     move || Some(r_other.get()),
                     SharedString::default,
@@ -1313,11 +1331,13 @@ mod tests {
         app.wait_for("text:Thinking\u{2026}")?;
         app.wait_for("text:Guardian allowed: cargo test")?;
         app.wait_for("text:Guardian blocked: destructive command")?;
+        app.wait_for("text:Talking to another session\u{2026}")?;
+        app.wait_for("text:/Passed to/")?;
         app.wait_for("text:Working\u{2026}")?;
         app.wait_for("text:Used Docs from NSH (done)")?;
         app.wait_for("text:exit 2")?;
         app.wait_for("text:/You answered/")?;
-        assert_eq!(app.screen().count("id:step-status-dot")?, 21);
+        assert_eq!(app.screen().count("id:step-status-dot")?, 23);
         Ok(())
     }
 }
