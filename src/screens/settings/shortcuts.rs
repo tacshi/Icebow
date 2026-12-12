@@ -50,14 +50,37 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
     let pad_connected = move || kb.connected_pad().is_some();
     let pad_status = move || -> SharedString {
         match kb.connected_pad() {
-            Some(info) => {
+            Some(info) if kb.preset() == Preset::Gamepad || kb.has_any_gamepad_bindings() => {
                 SharedString::from(format!("{} \u{00b7} Connected ({} legends)", info.name, info.style.label()))
             }
+            Some(info) => SharedString::from(format!("{} \u{00b7} Connected", info.name)),
             None => SharedString::from(
-                "No game controller detected \u{00b7} Connect an Xbox, PlayStation, Switch, or USB controller anytime.",
+                "No game controller detected \u{00b7} Plug in or pair a controller anytime.",
             ),
         }
     };
+
+    let controller_status_row = when(
+        move || kb.show_controller_status(),
+        move || {
+            let switch_to_gamepad = when(
+                move || kb.connected_pad().is_some() && kb.preset() != Preset::Gamepad,
+                move || {
+                    button(Variant::Soft, Size::Xs, "Use Gamepad")
+                        .test_id("shortcuts-use-gamepad")
+                        .on_press(move || {
+                            recording_action.set(None);
+                            kb.accept_pad_prompt();
+                        })
+                },
+            );
+            view().child(rule()).child(
+                status_note(pad_connected, pad_status)
+                    .test_id("shortcuts-controller-status")
+                    .child(switch_to_gamepad),
+            )
+        },
+    );
 
     let glyph_options = vec![
         (GlyphStyle::Auto.key(), None, GlyphStyle::Auto.label()),
@@ -65,15 +88,26 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
         (GlyphStyle::PlayStation.key(), None, GlyphStyle::PlayStation.label()),
         (GlyphStyle::Nintendo.key(), None, GlyphStyle::Nintendo.label()),
     ];
-    let glyph_control = segmented(
-        "Controller glyphs",
-        SegmentedStyle::Standard,
-        glyph_options,
-        move || kb.glyph_style().key(),
-        move |key| {
-            if let Some(style) = GlyphStyle::from_key(key) {
-                kb.set_glyph_style(style);
-            }
+    let glyph_row = when(
+        move || kb.show_controller_glyphs(),
+        move || {
+            let glyph_control = segmented(
+                "Controller glyphs",
+                SegmentedStyle::Standard,
+                glyph_options.clone(),
+                move || kb.glyph_style().key(),
+                move |key| {
+                    if let Some(style) = GlyphStyle::from_key(key) {
+                        kb.set_glyph_style(style);
+                    }
+                },
+            );
+            view().test_id("shortcuts-controller-glyphs").child(rule()).child(setting(
+                "Controller button glyphs",
+                "Choose how gamepad buttons appear on cards and tooltips.",
+                glyph_control,
+                false,
+            ))
         },
     );
 
@@ -93,18 +127,11 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
     );
 
     let profile_group = group_of(
-        "Profile & controller",
+        "Profile",
         view()
             .child(setting("Preset", preset_about, preset_control, false))
-            .child(rule())
-            .child(status_note(pad_connected, pad_status))
-            .child(rule())
-            .child(setting(
-                "Controller button glyphs",
-                "Choose how gamepad buttons appear on cards and tooltips.",
-                glyph_control,
-                false,
-            ))
+            .child(controller_status_row)
+            .child(glyph_row)
             .child(reset_all),
     );
 
@@ -125,27 +152,31 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
             }
         },
     );
+    let badge_about = move || -> SharedString {
+        if kb.show_controller_status() {
+            SharedString::from(
+                "Auto shows inline keycaps or controller badges once a controller, remote, or shortcut is used.",
+            )
+        } else {
+            SharedString::from("Auto shows inline keycaps on card buttons once a remote preset or shortcut is used.")
+        }
+    };
 
     let behavior_group = group_of(
         "Behavior",
         view()
-            .child(setting(
-                "Card button key badges",
-                "Auto shows inline keycaps or controller badges once a controller, remote preset, or shortcut is used.",
-                badge_control,
-                false,
-            ))
+            .child(setting("Card button badges", badge_about, badge_control, false))
             .child(rule())
             .child(setting(
                 "Couch / remote mode",
-                "Blur an empty composer when approval or offer cards arrive so single-key TV remote and keyboard bindings work immediately.",
+                "Blur an empty composer when approval cards arrive so single-key shortcuts work immediately.",
                 toggle("Couch / remote mode", move || kb.couch_mode(), move |on| kb.set_couch_mode(on)),
                 false,
             ))
             .child(rule())
             .child(setting(
                 "Arrival safety guard",
-                "Ignore commit shortcuts for 300 ms when a new approval card appears to prevent accidental approvals.",
+                "Wait 300 ms on new approval cards before accepting commit shortcuts.",
                 toggle(
                     "Arrival safety guard",
                     move || kb.arrival_guard_ms() > 0,
@@ -157,7 +188,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
 
     // --- Filter bar ------------------------------------------------------------------------
     let search_bar = view()
-        .mb_4()
+        .mb_2()
         .flex_row()
         .items_center()
         .gap_2()
@@ -190,7 +221,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
     let groups_view = dynamic(move || {
         let query = filter.get().trim().to_ascii_lowercase();
         let current_os = try_os().unwrap_or(nsh_core::platform::Os::Windows);
-        let style = kb.resolved_glyph_style();
+        let style = if query.is_empty() { GlyphStyle::Auto } else { kb.resolved_glyph_style() };
         untracked(|| {
             let mut rendered = Vec::new();
             for group in ActionGroup::ALL {
@@ -231,16 +262,21 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
         })
     });
 
-    let tip = view().mb_4().child(note(
-        "Tip: Right-click any card button or toolbar button anywhere in Alton to bind or change its key directly.",
-    ));
+    let tip = view().mb_4().px_1().child(
+        label(
+            "Tip: Right-click any card button or toolbar button anywhere in Alton to bind or change its key directly.",
+            Type::Meta,
+        )
+        .text_pretty()
+        .text_color(|| theme().muted_foreground),
+    );
 
     view()
         .test_id("settings-shortcuts")
         .child(profile_group)
         .child(behavior_group)
-        .child(tip)
         .child(search_bar)
+        .child(tip)
         .child(groups_view)
 }
 
