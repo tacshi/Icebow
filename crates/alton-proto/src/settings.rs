@@ -319,6 +319,10 @@ pub struct AgentOffer {
     /// Resolved executable path currently active for this agent, when found.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_path: String,
+    /// Whether an underlying CLI binary (e.g. `codex`, `claude`) was found for the configured
+    /// source, but Alton's ACP adapter (`codex-acp`, `claude-agent-acp`) must be installed first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_adapter: bool,
 }
 
 /// How much quota an agent has left, its reset timers, and any reset tickets its provider gave.

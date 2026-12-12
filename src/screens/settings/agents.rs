@@ -102,7 +102,9 @@ pub(super) fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow
                 _ if agent.disabled => SharedString::default(),
                 _ if signs_in(agent) => SIGN_IN.into(),
                 _ if !changes || !agent.installable => SharedString::default(),
-                _ if !agent.found && matches!(agent.source, AgentSource::Auto | AgentSource::Managed) => {
+                _ if !agent.found
+                    && (agent.needs_adapter || matches!(agent.source, AgentSource::Auto | AgentSource::Managed)) =>
+                {
                     "Install".into()
                 }
                 _ if active == AgentSource::Managed && !agent.latest.is_empty() => "Update".into(),
@@ -142,6 +144,9 @@ fn agent_says(agent: &AgentOffer) -> String {
         return agent.trouble.clone();
     }
     if !agent.found {
+        if agent.needs_adapter {
+            return format!("Needs {}", agent.id);
+        }
         return match agent.source {
             AgentSource::Global => "Not found on PATH".to_owned(),
             AgentSource::Managed => "Alton\u{2019}s copy not installed".to_owned(),
@@ -555,7 +560,11 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 "Follows install priority (Alton\u{2019}s copy first)."
             };
             let global_about = if agent.global_found && !agent.global_path.is_empty() {
-                format!("Uses {}", agent.global_path)
+                if agent.needs_adapter && agent.version.is_empty() {
+                    format!("Uses {} (needs Alton\u{2019}s {} adapter).", agent.global_path, agent.id)
+                } else {
+                    format!("Uses {}", agent.global_path)
+                }
             } else if agent.global_found {
                 "Uses your globally installed binary on PATH.".to_owned()
             } else {
@@ -595,6 +604,23 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     AgentSource::Auto => "Active binary",
                 };
                 SharedString::from(format!("{kind}: {}", agent.active_path))
+            } else if agent.needs_adapter {
+                let found_path = if agent.source == AgentSource::Custom && !agent.custom_path.trim().is_empty() {
+                    agent.custom_path.trim()
+                } else {
+                    agent.global_path.as_str()
+                };
+                if !found_path.is_empty() {
+                    SharedString::from(format!(
+                        "Found {found_path}. Install Alton\u{2019}s {} adapter below to run it.",
+                        agent.id
+                    ))
+                } else {
+                    SharedString::from(format!(
+                        "Install Alton\u{2019}s {} adapter below to run your own install.",
+                        agent.id
+                    ))
+                }
             } else if agent.source == AgentSource::Custom && !agent.custom_path.trim().is_empty() {
                 SharedString::from(format!(
                     "No executable found at {}. Check the path or switch source.",
@@ -645,13 +671,22 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             && offer().is_some_and(|agent| {
                 agent.installable
                     && !agent.installing
-                    && (!agent.version.is_empty() || agent.found || agent.source == AgentSource::Managed)
+                    && (!agent.version.is_empty()
+                        || agent.found
+                        || agent.needs_adapter
+                        || agent.source == AgentSource::Managed)
             })
     };
     let managed_copy = when(show_managed_copy, move || {
         let about = move || {
             let agent = offer().unwrap_or_default();
             if agent.version.is_empty() {
+                if agent.needs_adapter {
+                    return SharedString::from(format!(
+                        "Not installed. Install Alton\u{2019}s {} adapter to run your own install.",
+                        agent.id
+                    ));
+                }
                 return SharedString::from(
                     "Not installed. Install Alton\u{2019}s managed copy to use or keep as a fallback.",
                 );

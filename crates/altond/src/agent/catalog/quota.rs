@@ -66,10 +66,17 @@ pub(crate) fn supports(id: &str) -> bool {
 }
 
 /// Asks an agent for its current quota snapshot when supported.
-pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool) -> QuotaOutcome {
+pub(crate) async fn ask(
+    id: &str,
+    server: &[String],
+    prefer_global: bool,
+    cli_override: Option<&str>,
+) -> QuotaOutcome {
     match id {
-        CODEX => codex(server, prefer_global).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
-        CLAUDE => claude(server, prefer_global).await,
+        CODEX => codex(server, prefer_global, cli_override)
+            .await
+            .map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        CLAUDE => claude(server, prefer_global, cli_override).await,
         AGY => antigravity(server).await,
         _ => QuotaOutcome::Unsupported,
     }
@@ -103,8 +110,8 @@ pub(crate) fn spent_snapshot(existing: Option<&AgentQuota>, until_ms: u64, now_m
 }
 
 /// Queries Codex's own `app-server` JSON-RPC endpoint (`account/rateLimits/read`) over stdio.
-async fn codex(server: &[String], prefer_global: bool) -> Option<AgentQuota> {
-    let mut argv = codex_cli(server, prefer_global)?;
+async fn codex(server: &[String], prefer_global: bool, cli_override: Option<&str>) -> Option<AgentQuota> {
+    let mut argv = codex_cli(server, prefer_global, cli_override)?;
     argv.push("app-server".to_owned());
     let (program, args) = argv.split_first()?;
     let mut cmd = Command::new(program);
@@ -153,10 +160,11 @@ pub(crate) async fn use_reset_ticket(
     id: &str,
     server: &[String],
     prefer_global: bool,
+    cli_override: Option<&str>,
     ticket_id: Option<&str>,
 ) -> anyhow::Result<Option<AgentQuota>> {
     match id {
-        CODEX => codex_use_reset_ticket(server, prefer_global, ticket_id).await,
+        CODEX => codex_use_reset_ticket(server, prefer_global, cli_override, ticket_id).await,
         _ => anyhow::bail!("This agent does not support redeeming reset tickets from Alton."),
     }
 }
@@ -190,10 +198,11 @@ fn uuid_v4() -> anyhow::Result<String> {
 async fn codex_use_reset_ticket(
     server: &[String],
     prefer_global: bool,
+    cli_override: Option<&str>,
     ticket_id: Option<&str>,
 ) -> anyhow::Result<Option<AgentQuota>> {
-    let mut argv =
-        codex_cli(server, prefer_global).ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
+    let mut argv = codex_cli(server, prefer_global, cli_override)
+        .ok_or_else(|| anyhow::anyhow!("Codex CLI was not found on this computer."))?;
     argv.push("app-server".to_owned());
     let (program, args) = argv.split_first().ok_or_else(|| anyhow::anyhow!("Missing Codex CLI command."))?;
     let mut cmd = Command::new(program);
@@ -469,8 +478,8 @@ enum ClaudeCliOutcome {
 /// Queries Claude Code's quota via its own CLI stdio `get_usage` control request (so Claude itself
 /// handles Keychain access and OAuth token refresh), ordering global `claude` vs `claude-agent-acp --cli`
 /// according to `prefer_global`, and falling back to `/api/oauth/usage` only if neither supports `get_usage`.
-async fn claude(server: &[String], prefer_global: bool) -> QuotaOutcome {
-    for candidate in claude_cli_candidates(server, prefer_global) {
+async fn claude(server: &[String], prefer_global: bool, cli_override: Option<&str>) -> QuotaOutcome {
+    for candidate in claude_cli_candidates(server, prefer_global, cli_override) {
         match claude_cli_quota(&candidate).await {
             ClaudeCliOutcome::Available(quota) => return QuotaOutcome::Available(quota),
             ClaudeCliOutcome::Unavailable => return QuotaOutcome::Unsupported,
@@ -1438,7 +1447,7 @@ mod tests {
                 eprintln!("{id}: not installed");
                 continue;
             };
-            let quota = ask(id, &server, true).await;
+            let quota = ask(id, &server, true, None).await;
             eprintln!("{name} ({id}): {quota:#?}");
             assert!(matches!(quota, QuotaOutcome::Available(_)), "expected live quota for {name} ({id})");
         }

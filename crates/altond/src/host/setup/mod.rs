@@ -1303,7 +1303,9 @@ impl Setup {
     /// The ways an agent installed here signs in: those its ACP server offers in a terminal, run as
     /// it runs now, and one through a program of its own.
     fn logins(&self, id: &str) -> Vec<Login> {
-        let Some((name, server, prefer_global)) = self.agents.start_with_cli_pref(id) else { return Vec::new() };
+        let Some((name, server, prefer_global, cli_override)) = self.agents.start_with_cli_pref(id) else {
+            return Vec::new();
+        };
         let agent_env = self.agents.env_of(id);
         let kept = self.setting(&format!("{LOGINS}{name}"));
         let offered: Vec<TerminalLogin> = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
@@ -1312,7 +1314,11 @@ impl Setup {
             env.extend(login.env);
             Login { way: login.way, argv: server.iter().cloned().chain(login.args).collect(), env }
         };
-        offered.into_iter().map(run).chain(agent::own_login(id, &server, prefer_global)).collect()
+        offered
+            .into_iter()
+            .map(run)
+            .chain(agent::own_login(id, &server, prefer_global, cli_override.as_deref()))
+            .collect()
     }
 
     /// Runs one way an agent signs in, in a terminal of its own; once it ends, however it went, the

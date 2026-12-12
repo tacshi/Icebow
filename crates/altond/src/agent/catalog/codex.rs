@@ -177,6 +177,18 @@ fn cached_codex_cli_version(program: &Path) -> Option<String> {
     }
 }
 
+/// Returns whether `program` identifies itself as OpenAI's Codex CLI (`codex-cli <version>`).
+pub(super) fn is_codex_cli(program: &Path) -> bool {
+    cached_codex_cli_version(program).is_some()
+}
+
+/// Resolves a globally installed OpenAI Codex CLI (`codex`) on `PATH`, verified via
+/// `codex --version` so unrelated executables named `codex` are ignored.
+pub(super) fn global_codex_cli() -> Option<String> {
+    let global_codex = on_path("codex")?;
+    is_codex_cli(&global_codex).then(|| global_codex.to_string_lossy().into_owned())
+}
+
 /// Returns `global_codex`'s path if its reported `codex-cli` version is strictly newer than the
 /// `@openai/codex` version bundled with `server`.
 pub(super) fn newer_global_codex_with(server: &[String], global_codex: &Path) -> Option<String> {
@@ -289,10 +301,12 @@ mod tests {
 
         let unrelated = dir.join("codex-unrelated");
         write_script(&unrelated, "#!/bin/sh\necho 'my-other-tool 9.9.9'\n");
+        assert!(!is_codex_cli(&unrelated));
         assert_eq!(newer_global_codex_with(&server, &unrelated), None);
 
         let newer_bin = dir.join("codex-newer");
         write_script(&newer_bin, "#!/bin/sh\necho 'codex-cli 0.177.1'\n");
+        assert!(is_codex_cli(&newer_bin));
         assert_eq!(
             newer_global_codex_with(&server, &newer_bin).as_deref(),
             Some(newer_bin.to_string_lossy().as_ref())
