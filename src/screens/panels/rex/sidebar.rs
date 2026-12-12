@@ -4,7 +4,7 @@ use alton_proto::{RexHostDetail, RexHostState};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, continue_in_alton, pane_title};
+use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, pane_title};
 use crate::{
     desk::Desk,
     host::Host,
@@ -12,50 +12,64 @@ use crate::{
     ui::{Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon, ink, label, offering, panes},
 };
 
-/// One Rex terminal pane row styled to match Alton's [`crate::ui::SessionRow`] 1:1 (shared 3-line
-/// rhythm, selection wash, hover state, and context menu).
-pub(in crate::screens) fn sidebar_row(
+/// One session-grouped Rex sidebar row styled to match Alton's [`crate::ui::SessionRow`] 1:1
+/// (shared 3-line rhythm, selection wash, hover state, aggregate OSC 7501 status, and context menu).
+pub(in crate::screens) fn sidebar_session_row(
     desk: Desk,
     host: Host,
     open: Open,
-    row: RexPaneRow,
+    row: RexSessionRow,
     multi_host: bool,
 ) -> impl IntoElement {
-    let target = row.target.clone();
-    let pick_target = target.clone();
-    let cmp_target = target.clone();
-    let is_selected = computed(move || open.is_picked(host, &cmp_target));
-    let key = format!("rex-row-{}-{}-{}", row.target.host_id, row.target.session_id, row.target.block_id);
+    let host_id = row.host_id.clone();
+    let session_id = row.session_id.clone();
+    let sel_host_id = host_id.clone();
+    let sel_session_id = session_id.clone();
+    let is_selected = computed(move || open.is_session_picked(host, &sel_host_id, &sel_session_id));
+    let key = format!("rex-session-{host_id}-{session_id}");
 
     let touch = fingers();
     let (step, line) = if touch { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
     let (small, head_h) = if touch { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
 
-    let state_kind = RexRowState::from_raw(row.program_state.as_deref());
-    let host_text = SharedString::from(if multi_host || !row.target.host_label.is_empty() {
-        row.target.host_display().to_owned()
+    let state_kind = row.aggregate_state();
+    let pane_count = row.panes.len();
+    let primary = row.primary_pane().cloned();
+    let host_text = SharedString::from(if multi_host || !row.host_label.is_empty() {
+        row.host_display().to_owned()
     } else {
         "Rex".to_owned()
     });
-    let session_text = SharedString::from(row.target.session_display().to_owned());
-    let title_text = SharedString::from(sidebar_pane_title(&row));
+    let pane_count_text = (pane_count > 1).then(|| SharedString::from(format!("{pane_count} panes")));
+    let title_text = SharedString::from(sidebar_session_title(&row));
     let state_word = SharedString::from(state_kind.label());
 
-    let detail_line = row
-        .program_detail
-        .as_deref()
+    let detail_line = primary
+        .as_ref()
+        .and_then(|p| p.program_detail.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
     let is_prompt_detail = state_kind == RexRowState::Blocked && detail_line.is_some();
     let sub_text = SharedString::from(
         detail_line
-            .or_else(|| row.pwd.as_deref().map(|p| host.written(p).to_string()))
-            .or_else(|| row.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned))
+            .or_else(|| primary.as_ref().and_then(|p| p.pwd.as_deref()).map(|p| host.written(p).to_string()))
+            .or_else(|| {
+                primary
+                    .as_ref()
+                    .and_then(|p| p.title.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
             .unwrap_or_default(),
     );
 
-    let spoken = SharedString::from(format!("{title_text}, {host_text} {session_text}, {}", state_kind.label()));
+    let spoken = SharedString::from(if pane_count > 1 {
+        format!("{title_text}, {host_text}, {pane_count} panes, {}", state_kind.label())
+    } else {
+        format!("{title_text}, {host_text}, {}", state_kind.label())
+    });
 
     let badge = view()
         .size(px(17.0))
@@ -66,6 +80,13 @@ pub(in crate::screens) fn sidebar_row(
         .bg(move || state_kind.badge_bg())
         .text_color(move || state_kind.badge_fg())
         .child(icon(Icon::Rex, 11.0));
+
+    let count_el = pane_count_text.map(|txt| {
+        label(move || txt.clone(), small)
+            .flex_shrink_0()
+            .number_of_lines(1_u32)
+            .text_color(|| theme().muted_foreground.opacity(0.75))
+    });
 
     let top = view()
         .flex_row()
@@ -87,24 +108,16 @@ pub(in crate::screens) fn sidebar_row(
                         .min_w(px(0.0))
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(
-                    label(move || session_text.clone(), small)
-                        .flex_shrink_0()
-                        .number_of_lines(1_u32)
-                        .text_color(|| theme().muted_foreground.opacity(0.7)),
-                ),
+                .child(count_el),
         )
-        .child(
-            label(move || state_word.clone(), small)
-                .flex_shrink_0()
-                .number_of_lines(1_u32)
-                .style_with(move |s| match state_kind {
-                    RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
-                    RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
-                    RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
-                    RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
-                }),
-        );
+        .child(label(move || state_word.clone(), small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
+            match state_kind {
+                RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
+                RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
+                RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
+                RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
+            }
+        }));
 
     let title = label(move || title_text.clone(), step)
         .mt_1()
@@ -121,21 +134,18 @@ pub(in crate::screens) fn sidebar_row(
         .items_center()
         .justify_between()
         .gap_2()
-        .child(
-            label(move || sub_text.clone(), small)
-                .flex_1()
-                .min_w(px(0.0))
-                .number_of_lines(1_u32)
-                .style_with(move |s| {
-                    if is_prompt_detail {
-                        s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
-                    } else {
-                        s.text_color(|| theme().muted_foreground)
-                    }
-                }),
-        )
+        .child(label(move || sub_text.clone(), small).flex_1().min_w(px(0.0)).number_of_lines(1_u32).style_with(
+            move |s| {
+                if is_prompt_detail {
+                    s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
+                } else {
+                    s.text_color(|| theme().muted_foreground)
+                }
+            },
+        ))
         .child(dot);
 
+    let pick_row = row.clone();
     let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
     let row_btn = nsh_base::button()
         .w_full()
@@ -152,14 +162,19 @@ pub(in crate::screens) fn sidebar_row(
         .test_id(&key)
         .accessibility_label(move || Some(spoken.clone()))
         .selected(move || is_selected.get())
-        .on_press(move || open.pick(desk, host, pick_target.clone()))
+        .on_press(move || open.pick_session(desk, host, &pick_row))
         .child(top)
         .child(title)
         .child(bottom);
 
-    let ctx_target = stored(target);
+    let ctx_row = stored(row);
     let act = move |act_key: &'static str| {
-        let target = ctx_target.get();
+        let session = ctx_row.get();
+        let active_target = untracked(|| open.picked())
+            .filter(|(h, t)| *h == host && t.host_id == session.host_id && t.session_id == session.session_id)
+            .map(|(_, t)| t)
+            .or_else(|| session.primary_pane().map(|p| p.target.clone()));
+        let Some(target) = active_target else { return };
         match act_key {
             "continue" => {
                 let snap = host.rex_cache().with_untracked(|c| {
@@ -173,7 +188,7 @@ pub(in crate::screens) fn sidebar_row(
             }
             "refresh" => {
                 host.rex_refresh_list(None);
-                host.rex_read_pane(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
+                host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
             }
             _ => {}
         }
@@ -216,7 +231,11 @@ pub(in crate::screens) fn offline_host_row(desk: Desk, h: RexHostDetail) -> impl
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(label(move || host_label.clone(), Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+                .child(
+                    label(move || host_label.clone(), Type::Micro)
+                        .font_weight(STRONG)
+                        .text_color(|| theme().foreground),
+                )
                 .child(
                     label(move || detail.clone(), Type::Micro)
                         .number_of_lines(1_u32)
@@ -226,7 +245,23 @@ pub(in crate::screens) fn offline_host_row(desk: Desk, h: RexHostDetail) -> impl
         )
 }
 
-/// Primary title for a sidebar Rex row (avoids repeating `session_label` already shown on line 1).
+/// Primary title for a session-grouped sidebar Rex row: uses the Rex session name (`drifting-savanna`),
+/// falling back to the primary pane title when the session has no explicit label.
+pub(in crate::screens) fn sidebar_session_title(row: &RexSessionRow) -> String {
+    let sess = row.session_label.trim();
+    if !sess.is_empty() {
+        return sess.to_owned();
+    }
+    if let Some(primary) = row.primary_pane() {
+        let pane = sidebar_pane_title(primary);
+        if !pane.is_empty() {
+            return pane;
+        }
+    }
+    row.session_display().to_owned()
+}
+
+/// Primary title for an individual Rex pane (used for pane tabs and single-pane fallbacks).
 pub(in crate::screens) fn sidebar_pane_title(row: &RexPaneRow) -> String {
     let blk = row.target.block_label.trim();
     if !blk.is_empty() && blk != row.target.session_label.trim() {

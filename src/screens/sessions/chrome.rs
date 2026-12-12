@@ -136,7 +136,9 @@ pub(super) fn list_away(desk: Desk) -> SharedString {
 }
 
 pub(super) fn beside(desk: Desk) -> bool {
-    panes() && desk.side() && (desk.has_sessions() || showing(desk.current()) == Showing::Nothing || any_rex_shown(desk))
+    panes()
+        && desk.side()
+        && (desk.has_sessions() || showing(desk.current()) == Showing::Nothing || any_rex_shown(desk))
 }
 
 pub(super) fn any_rex_shown(desk: Desk) -> bool {
@@ -215,7 +217,7 @@ fn rex_footer_label(panes_count: usize) -> SharedString {
 }
 
 fn rex_live_count(host: Host) -> usize {
-    let cached = host.rex_cache().with(|r| r.list.as_ref().map(|l| rex::flatten_panes(l).len()));
+    let cached = host.rex_cache().with(|r| r.list.as_ref().map(|l| rex::group_sessions(l).len()));
     if let Some(count) = cached {
         return count;
     }

@@ -9,19 +9,18 @@ use nsh_base::{TerminalApi, TerminalEvent, input, theme};
 use nsh_core::prelude::*;
 
 use super::{
-    ActiveRex, DEFAULT_READ_LINES, Open, RexRowState, RexTarget, continue_in_alton, status_badge, title_case_token,
+    ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, continue_in_alton,
+    disambiguate_pane_titles, session_panes, status_badge, title_case_token,
 };
 use crate::{
     desk::Desk,
     host::Host,
     screens::{settings, terminal::keys},
     ui::{
-        Corner, Ink, STRONG, Size, Type, Variant, button, corner, gh_meta_pill, ink, label, note, path_line, pressable,
-        small_icon_button, small_icon_button_of,
+        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, gh_meta_pill, icon, ink, label, note,
+        path_line, pressable, small_icon_button, small_icon_button_of,
     },
 };
-
-use crate::ui::Icon;
 
 /// Renders the active Rex pane or **New Rex pane** form inside Alton's main view.
 pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement {
@@ -267,6 +266,31 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         })
     });
 
+    let tabs_host_id = target.host_id.clone();
+    let tabs_host_label = target.host_label.clone();
+    let tabs_session_id = target.session_id.clone();
+    let tabs_active_block = target.block_id.clone();
+    let session_tabs_memo = computed(move || {
+        cache.with(|c| {
+            c.list
+                .as_ref()
+                .map(|list| session_panes(list, &tabs_host_id, &tabs_host_label, &tabs_session_id))
+                .unwrap_or_default()
+        })
+    });
+    let pane_tabs = dynamic(move || {
+        let panes = session_tabs_memo.get();
+        if panes.len() <= 1 {
+            return None;
+        }
+        let active_block = tabs_active_block.clone();
+        Some(untracked(move || {
+            pane_tabs_bar(panes, active_block, move |picked| {
+                open.pick(desk, host, picked);
+            })
+        }))
+    });
+
     let strip_target = target.clone();
     let context_strip = dynamic(move || {
         let snapshot = snapshot_memo.get();
@@ -452,10 +476,97 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .min_w(px(0.0))
         .min_h(px(0.0))
         .bg(|| theme().background)
+        .child(pane_tabs)
         .child(context_strip)
         .child(attention_strip)
         .child(terminal_surface)
         .child(mobile_keys)
+}
+
+/// Horizontal Alton-style tab strip for switching between panes of a multi-pane Rex session.
+pub(super) fn pane_tabs_bar(
+    panes: Vec<RexPaneRow>,
+    active_block_id: String,
+    on_select: impl Fn(RexTarget) + Clone + 'static,
+) -> View {
+    let titles = disambiguate_pane_titles(&panes);
+    let desktop = is_desktop();
+    let bar_h = if desktop { 34.0 } else { 42.0 };
+    let tab_h = if desktop { 26.0 } else { 32.0 };
+    let pad_x = if desktop { 14.0 } else { 10.0 };
+
+    let tabs = panes.into_iter().zip(titles).map(move |(pane, title)| {
+        let is_selected = pane.target.block_id == active_block_id;
+        let state = RexRowState::from_raw(pane.program_state.as_deref());
+        let title_shared = SharedString::from(title.clone());
+        let spoken = SharedString::from(format!("{title}, {}", state.label()));
+        let test_key = format!("rex-pane-tab-{}", pane.target.block_id);
+        let pick_target = pane.target;
+        let on_select = on_select.clone();
+
+        let lead = match state {
+            RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
+                view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state.dot_color()).into_element()
+            }
+            RexRowState::Done | RexRowState::Idle => {
+                view().flex_shrink_0().child(icon(Icon::Terminal, 12.0)).into_element()
+            }
+        };
+
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .h(px(tab_h))
+            .px_2p5()
+            .max_w(px(200.0))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(|| corner(Corner::Small))
+            .transition_all()
+            .duration(INSTANT)
+            .ease_out()
+            .text_color(move || if is_selected { theme().foreground } else { theme().muted_foreground })
+            .style_when(move || is_selected, |s| s.bg(|| theme().muted))
+            .hover(move |s| {
+                if is_selected {
+                    s.bg(|| theme().muted)
+                } else {
+                    s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.6))
+                }
+            })
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+            .test_id(&test_key)
+            .accessibility_label(move || Some(spoken.clone()))
+            .selected(move || is_selected)
+            .on_press(move || on_select(pick_target.clone()))
+            .child(lead)
+            .child(
+                label(move || title_shared.clone(), Type::Meta)
+                    .style_when(move || is_selected, |s| s.font_weight(STRONG))
+                    .number_of_lines(1_u32)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0)),
+            )
+    });
+
+    view()
+        .flex_shrink_0()
+        .h(px(bar_h))
+        .px(px(pad_x))
+        .justify_center()
+        .border_b_1()
+        .border_color(|| theme().border.opacity(0.65))
+        .bg(|| theme().background)
+        .test_id("rex-pane-tabs")
+        .child(
+            scroll()
+                .horizontal()
+                .flex_1()
+                .min_w(px(0.0))
+                .label("Session panes")
+                .child(view().flex_row().items_center().gap_1().children(tabs)),
+        )
 }
 
 fn detail_context_strip(

@@ -18,7 +18,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub(in crate::screens) use self::{
-    sidebar::{offline_host_row, sidebar_row},
+    sidebar::{offline_host_row, sidebar_session_row},
     view::main_view,
 };
 use crate::{
@@ -62,10 +62,6 @@ impl RexTarget {
     pub(in crate::screens) fn host_display(&self) -> &str {
         if self.host_label.is_empty() { &self.host_id } else { &self.host_label }
     }
-
-    pub(in crate::screens) fn session_display(&self) -> &str {
-        if self.session_label.is_empty() { &self.session_id } else { &self.session_label }
-    }
 }
 
 /// One flattened terminal pane row rendered in the sidebar, Glance, or Command Palette.
@@ -86,6 +82,46 @@ impl RexPaneRow {
 
     pub(in crate::screens) fn needs_attention(&self) -> bool {
         matches!(self.program_state.as_deref(), Some("blocked" | "error"))
+    }
+}
+
+/// One Rex session grouping all of its terminal panes into a single sidebar entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::screens) struct RexSessionRow {
+    pub host_id: String,
+    pub host_label: String,
+    pub session_id: String,
+    pub session_label: String,
+    pub panes: Vec<RexPaneRow>,
+}
+
+impl RexSessionRow {
+    pub(in crate::screens) fn is_blocked(&self) -> bool {
+        self.panes.iter().any(RexPaneRow::is_blocked)
+    }
+
+    pub(in crate::screens) fn host_display(&self) -> &str {
+        if self.host_label.is_empty() { &self.host_id } else { &self.host_label }
+    }
+
+    pub(in crate::screens) fn session_display(&self) -> &str {
+        if self.session_label.is_empty() { &self.session_id } else { &self.session_label }
+    }
+
+    /// Highest-severity OSC 7501 state across all panes in this session (`Blocked` > `Error` >
+    /// `Working` > `Done` > `Idle`).
+    pub(super) fn aggregate_state(&self) -> RexRowState {
+        self.panes
+            .iter()
+            .min_by_key(|p| state_sort_rank(p.program_state.as_deref()))
+            .map(|p| RexRowState::from_raw(p.program_state.as_deref()))
+            .unwrap_or(RexRowState::Idle)
+    }
+
+    /// Best pane to focus when opening the session from the sidebar: first blocked pane, else
+    /// highest-priority active pane, else the first pane in the session.
+    pub(in crate::screens) fn primary_pane(&self) -> Option<&RexPaneRow> {
+        self.panes.iter().min_by_key(|p| state_sort_rank(p.program_state.as_deref()))
     }
 }
 
@@ -218,11 +254,28 @@ impl Open {
         self.active.with(|cur| matches!(cur, Some(ActiveRex::Creating { .. })))
     }
 
-    pub(in crate::screens) fn is_picked(self, host: Host, target: &RexTarget) -> bool {
+    pub(in crate::screens) fn is_session_picked(self, host: Host, host_id: &str, session_id: &str) -> bool {
         self.active.with(|cur| match cur {
-            Some(ActiveRex::Pane { host: h, target: t }) => *h == host && t.key() == target.key(),
+            Some(ActiveRex::Pane { host: h, target: t }) => {
+                *h == host && t.host_id == host_id && t.session_id == session_id
+            }
             _ => false,
         })
+    }
+
+    pub(in crate::screens) fn pick_session(self, desk: Desk, host: Host, session: &RexSessionRow) {
+        if let Some((cur_host, cur_target)) = untracked(|| self.picked())
+            && cur_host == host
+            && cur_target.host_id == session.host_id
+            && cur_target.session_id == session.session_id
+            && let Some(existing) = session.panes.iter().find(|p| p.target.block_id == cur_target.block_id)
+        {
+            self.pick(desk, host, existing.target.clone());
+            return;
+        }
+        if let Some(primary) = session.primary_pane() {
+            self.pick(desk, host, primary.target.clone());
+        }
     }
 
     pub(in crate::screens) fn bar_title(self) -> Option<BarTitle> {
@@ -516,6 +569,38 @@ pub(in crate::screens) fn matches_query(row: &RexPaneRow, query: &str) -> bool {
     tokens.iter().all(|tok| haystack.contains(tok.as_str()))
 }
 
+/// Case-insensitive multi-token search matcher for session-grouped sidebar rows: matches host,
+/// session name, or any pane's title/label/pwd/OSC 7501 status detail.
+pub(in crate::screens) fn matches_session_query(row: &RexSessionRow, query: &str) -> bool {
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_ascii_lowercase()).collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let mut parts: Vec<&str> =
+        vec!["rex", row.host_label.as_str(), row.host_id.as_str(), row.session_label.as_str(), row.session_id.as_str()];
+    for pane in &row.panes {
+        parts.push(pane.target.block_label.as_str());
+        parts.push(pane.target.block_id.as_str());
+        if let Some(t) = pane.title.as_deref() {
+            parts.push(t);
+        }
+        if let Some(p) = pane.pwd.as_deref() {
+            parts.push(p);
+        }
+        if let Some(s) = pane.program_state.as_deref() {
+            parts.push(s);
+        }
+        if let Some(k) = pane.program_kind.as_deref() {
+            parts.push(k);
+        }
+        if let Some(d) = pane.program_detail.as_deref() {
+            parts.push(d);
+        }
+    }
+    let haystack = parts.join(" ").to_ascii_lowercase();
+    tokens.iter().all(|tok| haystack.contains(tok.as_str()))
+}
+
 pub(in crate::screens) fn is_blocked_state(state: Option<&str>) -> bool {
     state.is_some_and(|s| s.eq_ignore_ascii_case("blocked"))
 }
@@ -596,6 +681,126 @@ pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRo
             .then_with(|| a.target.display_name().to_lowercase().cmp(&b.target.display_name().to_lowercase()))
     });
     rows
+}
+
+/// Groups all terminal panes of connected Rex hosts by session (preserving pane order within each
+/// session for stable pane tabs) and sorts sessions by highest severity state, host, and name.
+pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessionRow> {
+    let mut sessions = Vec::new();
+    for host in &list.hosts {
+        if host.state != RexHostState::Connected {
+            continue;
+        }
+        for sess in &host.sessions {
+            let panes: Vec<RexPaneRow> = sess
+                .blocks
+                .iter()
+                .filter(|blk| is_terminal_block(blk))
+                .map(|blk| RexPaneRow {
+                    target: RexTarget {
+                        host_id: host.id.clone(),
+                        host_label: host.label.clone(),
+                        session_id: sess.session_id.clone(),
+                        session_label: sess.label.clone(),
+                        block_id: blk.block_id.clone(),
+                        block_label: blk.label.clone(),
+                    },
+                    title: blk.title.clone(),
+                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
+                    program_state: blk.program_state.clone(),
+                    program_kind: blk.program_kind.clone(),
+                    program_detail: blk.program_detail.clone(),
+                })
+                .collect();
+            if panes.is_empty() {
+                continue;
+            }
+            sessions.push(RexSessionRow {
+                host_id: host.id.clone(),
+                host_label: host.label.clone(),
+                session_id: sess.session_id.clone(),
+                session_label: sess.label.clone(),
+                panes,
+            });
+        }
+    }
+    sessions.sort_by(|a, b| {
+        let rank_a = a.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(4);
+        let rank_b = b.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(4);
+        rank_a
+            .cmp(&rank_b)
+            .then_with(|| a.host_display().to_lowercase().cmp(&b.host_display().to_lowercase()))
+            .then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
+    });
+    sessions
+}
+
+/// Returns all terminal panes belonging to one Rex session in server order (for pane tabs).
+pub(super) fn session_panes(
+    list: &RexListSnapshot,
+    host_id: &str,
+    host_label: &str,
+    session_id: &str,
+) -> Vec<RexPaneRow> {
+    for host in &list.hosts {
+        if host.id != host_id && !host.label.eq_ignore_ascii_case(host_label) {
+            continue;
+        }
+        if let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) {
+            return sess
+                .blocks
+                .iter()
+                .filter(|blk| is_terminal_block(blk))
+                .map(|blk| RexPaneRow {
+                    target: RexTarget {
+                        host_id: host.id.clone(),
+                        host_label: host.label.clone(),
+                        session_id: sess.session_id.clone(),
+                        session_label: sess.label.clone(),
+                        block_id: blk.block_id.clone(),
+                        block_label: blk.label.clone(),
+                    },
+                    title: blk.title.clone(),
+                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
+                    program_state: blk.program_state.clone(),
+                    program_kind: blk.program_kind.clone(),
+                    program_detail: blk.program_detail.clone(),
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Computes crisp, disambiguated tab labels for all panes in a Rex session: distinct names stay as
+/// given, while identical names (like multiple `zsh ~` or `shell` panes) are numbered (`shell 1`,
+/// `shell 2`, ...).
+pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
+    use std::collections::HashMap;
+    let bases: Vec<String> = panes
+        .iter()
+        .map(|row| {
+            let base = sidebar::sidebar_pane_title(row);
+            if base.is_empty() { "shell".to_owned() } else { base }
+        })
+        .collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for base in &bases {
+        *counts.entry(base.as_str()).or_default() += 1;
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    bases
+        .iter()
+        .map(|base| {
+            if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
+                let idx = seen.entry(base.as_str()).or_default();
+                *idx += 1;
+                format!("{base} {idx}")
+            } else {
+                base.clone()
+            }
+        })
+        .collect()
 }
 
 /// Offline, connecting, or errored Rex servers to show quietly beneath the sidebar `Rex` group.

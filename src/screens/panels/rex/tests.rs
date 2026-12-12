@@ -4,11 +4,11 @@ use alton_proto::{
 use nsh_core::prelude::*;
 
 use super::{
-    RexTarget, build_handoff_prompt, choose_initial_target, flatten_panes, match_project_for_pwd, matches_query,
-    pane_subtitle,
-    sidebar::sidebar_pane_title,
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
+    flatten_panes, group_sessions, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
+    sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
-    view::{blocked_attention_banner, new_pane_form},
+    view::{blocked_attention_banner, new_pane_form, pane_tabs_bar},
 };
 use crate::ui::GitHubTone;
 
@@ -266,5 +266,92 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     app.press("id:rex-new-submit")?;
     let recorded = started.lock().unwrap().clone();
     assert_eq!(recorded, vec![("studio".to_owned(), None, None, None)]);
+    Ok(())
+}
+
+#[test]
+fn group_sessions_aggregates_panes_preserves_order_and_picks_blocked_primary() {
+    let sessions = group_sessions(&sample_snapshot());
+    assert_eq!(sessions.len(), 1);
+    let sess = &sessions[0];
+    assert_eq!(sess.session_id, "sess:1");
+    assert_eq!(sidebar_session_title(sess), "main");
+    assert!(sess.is_blocked());
+    assert_eq!(sess.aggregate_state(), RexRowState::Blocked);
+    assert_eq!(sess.primary_pane().map(|p| p.target.block_id.as_str()), Some("block:blocked"));
+    // Server block order is preserved inside the session for stable pane tabs (non-terminal skipped).
+    let tab_ids: Vec<&str> = sess.panes.iter().map(|p| p.target.block_id.as_str()).collect();
+    assert_eq!(tab_ids, vec!["block:idle", "block:blocked", "block:working"]);
+    assert!(matches_session_query(sess, "studio claude"));
+    assert!(matches_session_query(sess, "main cargo"));
+    assert!(!matches_session_query(sess, "nonexistent"));
+}
+
+#[test]
+fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
+    let make = |id: &str, block_label: &str, title: Option<&str>| RexPaneRow {
+        target: RexTarget {
+            host_id: "rockymac-rex".into(),
+            host_label: "rockymac-rex".into(),
+            session_id: "sess:1".into(),
+            session_label: "drifting-savanna".into(),
+            block_id: id.into(),
+            block_label: block_label.into(),
+        },
+        title: title.map(str::to_owned),
+        pwd: Some("~".into()),
+        program_state: None,
+        program_kind: None,
+        program_detail: None,
+    };
+    let same = vec![
+        make("b1", "shell", Some("zsh ~")),
+        make("b2", "shell", Some("zsh ~")),
+        make("b3", "shell", Some("zsh ~")),
+    ];
+    assert_eq!(disambiguate_pane_titles(&same), vec!["shell 1", "shell 2", "shell 3"]);
+
+    let mixed =
+        vec![make("b1", "", Some("zsh ~")), make("b2", "", Some("zsh ~")), make("b3", "claude", Some("claude"))];
+    assert_eq!(disambiguate_pane_titles(&mixed), vec!["zsh ~ 1", "zsh ~ 2", "claude"]);
+}
+
+#[test]
+fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_panes() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let picked = PICKED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    picked.lock().unwrap().clear();
+
+    #[component]
+    fn TabsBench() -> impl IntoElement {
+        let log = PICKED.get().unwrap().clone();
+        let sessions = group_sessions(&sample_snapshot());
+        let panes = sessions[0].panes.clone();
+        view().w(px(390.0)).child(pane_tabs_bar(panes, "block:idle".into(), move |target| {
+            log.lock().unwrap().push(target.block_id);
+        }))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TabsBench>());
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(80.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-tab-block:idle")?;
+
+    let t1 = app.screen().layout("id:rex-pane-tab-block:idle")?.ok_or("missing tab 1")?.bounds;
+    let t2 = app.screen().layout("id:rex-pane-tab-block:blocked")?.ok_or("missing tab 2")?.bounds;
+    let t3 = app.screen().layout("id:rex-pane-tab-block:working")?.ok_or("missing tab 3")?.bounds;
+    assert!(t1.origin.x.0 + t1.size.width.0 <= t2.origin.x.0 + 0.5, "Tab 1 and 2 overlap: {t1:?}, {t2:?}");
+    assert!(t2.origin.x.0 + t2.size.width.0 <= t3.origin.x.0 + 0.5, "Tab 2 and 3 overlap: {t2:?}, {t3:?}");
+
+    app.press("id:rex-pane-tab-block:blocked")?;
+    app.press("id:rex-pane-tab-block:working")?;
+
+    assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned(), "block:working".to_owned()]);
     Ok(())
 }
