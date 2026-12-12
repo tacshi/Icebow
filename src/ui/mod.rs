@@ -17,8 +17,8 @@ pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip, away_glyph, bindable,
     button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile, icon_button,
     icon_text_button, key_bar_divider, key_bar_frame, key_button, key_icon_button, key_toggle_button, picked_tile_row,
-    picker_button, pressable, small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button,
-    update_button, waiting_icon_button, way_button,
+    picker_button, pressable, sidebar_icon_button, small_icon_button, small_icon_button_of, system_menu, tile_row,
+    tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
@@ -36,7 +36,8 @@ pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, column_list, dialog_frame, filling, fold, following,
     following_in_stage, for_form, frame, frame_with_swipes, group, home, home_around_line, leave_room_underneath,
     list_head, listing_with, notice, overlay_presence, panes, pictures, result_frame_with, result_sheet_stack,
-    room_above, room_below, row, search_field, sheet_page_body, side_list, side_search, stack, stacked, toast, waiting,
+    room_above, room_below, row, search_field, sheet_page_body, side_bar, side_list, side_search, stack, stacked,
+    toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter, ContextNudgeBar,

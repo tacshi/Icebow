@@ -289,7 +289,9 @@ pub fn fold<M>(
         .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
         .rounded(|| tokens::corner(Corner::Small))
         .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+        })
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             Some(SharedString::from(format!("{name}: {}, {}", count(), if open() { "shown" } else { "folded" })))
@@ -305,9 +307,6 @@ pub const BAR: f32 = 44.0;
 
 /// How far above the Line what scrolls under it starts to fade.
 const FADE: f32 = 28.0;
-
-const BESIDE: f32 = 272.0;
-const CLEAR: f32 = 12.0;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
 /// prefix (`Alton/`) wears that project's colour.
@@ -366,59 +365,54 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
     view().flex_row().items_center().gap_2().min_w_0().child(mark).child(words)
 }
 
+/// The top row of a full-height desktop sidebar: shares the window's title-bar height and drag
+/// region, keeps clear of the macOS traffic lights, and has no bottom divider so the sidebar reads
+/// as one continuous surface.
+pub fn side_bar<L>(lead: impl IntoChild<L>) -> AnyElement {
+    let row = view().flex_1().min_w(px(0.0)).h_full().flex_row().items_center().px_3().child(lead);
+    title_bar().h(px(BAR)).child(row).into_element()
+}
+
 pub fn bar<L, T>(
     lead: impl IntoChild<L>,
     title: impl Fn() -> BarTitle + 'static,
     quiet: impl Fn() -> bool + 'static,
     trail: impl IntoChild<T>,
-) -> impl IntoElement {
-    let (lead_ends, trail_starts, room) = (signal(0.0_f32), signal(0.0_f32), signal(0.0_f32));
-    let middle = (!tokens::compact()).then(|| {
-        let title = computed(title);
-        let clear = move || BESIDE.max(lead_ends.get() + CLEAR).max(room.get() - trail_starts.get() + CLEAR);
-        let fits = move || (room.get() - 2.0 * clear()).max(0.0);
-        view()
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::None)
-            .items_center()
-            .justify_center()
-            .child(bar_label(title, Type::Step, quiet).style_with(move |s| s.max_w(px(fits()))))
-    });
-    let leading = view()
-        .flex_row()
-        .items_center()
-        .child(lead)
-        .on_layout(move |bounds: &Bounds<Points>| lead_ends.set(bounds.origin.x.0 + bounds.size.width.0));
-    let trailing = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(trail)
-        .on_layout(move |bounds: &Bounds<Points>| trail_starts.set(bounds.origin.x.0));
+) -> AnyElement {
+    let title = computed(title);
+    let quiet = computed(quiet);
+    let has_title = move || title.with(|title| title.project.is_some() || !title.text.is_empty());
+    let middle = view().flex_1().min_w(px(0.0)).flex_row().items_center().pointer_events(PointerEvents::None).child(
+        (!tokens::compact())
+            .then(|| when(has_title, move || bar_label(title, Type::Step, move || quiet.get()).test_id("bar-title"))),
+    );
+    let leading = view().flex_row().flex_shrink_0().items_center().child(lead);
+    let trailing = view().flex_row().flex_shrink_0().items_center().gap_1().child(trail);
     let row = view()
         .flex_1()
+        .min_w(px(0.0))
         .h_full()
         .flex_row()
         .items_center()
+        .gap_2()
         .px_3()
         .child(leading)
-        .child(view().flex_1())
-        .child(trailing)
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0));
-    title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(middle).child(row)
+        .child(middle)
+        .child(trailing);
+    title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(row).into_element()
 }
 
 fn column<M>(content: impl IntoChild<M>) -> View {
     view().items_center().px(px(tokens::inset())).child(view().w_full().max_w(px(tokens::COLUMN)).child(content))
 }
 
-/// What stands at the top of the frame: the app's own bar, or the system's
-/// over each page of the stacks (phones and tablets). Under the system's,
-/// the stacks reach the top of the screen, and what lies over them stays
-/// below the status bar.
+/// What stands at the top of the frame: a single app-drawn bar, a split pair of bars (sidebar +
+/// detail) for a full-height desktop sidebar, or the system's over each page of the stacks (phones
+/// and tablets). Under the system's, the stacks reach the top of the screen, and what lies over
+/// them stays below the status bar.
 pub enum Top<B> {
     Own(B),
+    Split { side: B, pane: B },
     System,
 }
 
@@ -587,7 +581,7 @@ fn stage_reveal_edge(
 
 fn wrap_top_bar<B: IntoChild<T>, T, C>(top: Top<B>, body: View, cover: impl IntoChild<C>) -> View {
     match top {
-        Top::Own(bar) => {
+        Top::Own(bar) | Top::Split { pane: bar, .. } => {
             let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
             let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
@@ -649,31 +643,78 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .child(fade)
         .child(over)
         .child(foot);
-    let body = if tokens::panes() {
-        let list = view()
-            .w(px(INBOX))
-            .flex_shrink_0()
-            .border_r(px(1.0))
-            .border_color(|| theme().border)
-            .style_when(move || !side() || stage_full(), |s| s.hidden())
-            .child(inbox);
-        let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
-        let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
-        let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
-        let beside = view()
-            .flex_1()
-            .min_w(px(0.0))
-            .relative()
-            .style_when(stage_full, |s| s.hidden())
-            .child(view().flex_1().min_h(px(0.0)).child(pane))
-            .child(below)
-            .child(sidebar_edge)
-            .child(stage_edge);
-        view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
-    } else {
-        view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
+    let all = match top {
+        Top::Split { side: side_top, pane: pane_top } if tokens::panes() => {
+            let side_top = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(side_top);
+            let pane_top = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(pane_top);
+            let list = view()
+                .w(px(INBOX))
+                .flex_shrink_0()
+                .bg(|| tokens::ink(Ink::Sidebar))
+                .border_r(px(1.0))
+                .border_color(|| theme().border)
+                .style_when(move || !side() || stage_full(), |s| s.hidden())
+                .child(side_top)
+                .child(view().flex_1().min_h(px(0.0)).child(inbox));
+            let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
+            let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
+            let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
+            let beside = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .relative()
+                .style_when(stage_full, |s| s.hidden())
+                .child(view().flex_1().min_h(px(0.0)).child(pane))
+                .child(below)
+                .child(sidebar_edge)
+                .child(stage_edge);
+            let content = view().flex_1().min_h(px(0.0)).flex_row().child(beside).child(stage);
+            let workspace = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(pane_top).child(content);
+            let split = view().flex_1().min_h(px(0.0)).flex_row().child(list).child(workspace);
+            let squeezed_bar = squeezed();
+            let cover_layer = view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .style_with(move |s| s.top(px(if squeezed_bar() { 0.0 } else { BAR })))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(cover);
+            view().flex_1().min_h(px(0.0)).pt_safe_area().relative().child(split).child(cover_layer)
+        }
+        top => {
+            let body = if tokens::panes() {
+                let list = view()
+                    .w(px(INBOX))
+                    .flex_shrink_0()
+                    .border_r(px(1.0))
+                    .border_color(|| theme().border)
+                    .style_when(move || !side() || stage_full(), |s| s.hidden())
+                    .child(inbox);
+                let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
+                let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
+                let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
+                let beside = view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .relative()
+                    .style_when(stage_full, |s| s.hidden())
+                    .child(view().flex_1().min_h(px(0.0)).child(pane))
+                    .child(below)
+                    .child(sidebar_edge)
+                    .child(stage_edge);
+                view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
+            } else {
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .relative()
+                    .child(view().flex_1().min_h(px(0.0)).child(inbox))
+                    .child(below)
+            };
+            wrap_top_bar(top, body, cover)
+        }
     };
-    let all = wrap_top_bar(top, body, cover);
     let shown = || keyboard_height().0 > 0.0;
     view()
         .flex_1()
@@ -1122,7 +1163,9 @@ pub fn side_search(
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
-    quiet_search(at, SEARCHES, typed, on_type, on_end)
+    quiet_search(at, SEARCHES, typed, on_type, on_end).hover(|s| {
+        s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+    })
 }
 
 /// A field that searches, called `named` for screen readers: quiet, its glyph and Search, until it

@@ -740,6 +740,67 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
 }
 
 #[test]
+fn on_a_computer_the_full_height_sidebar_splits_the_top_bar_with_back_forward_and_left_title_on_the_detail_side()
+-> Result<(), String> {
+    let bench = Bench::new("split-top-bar");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Check the harbour tide")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("id:inbox")?;
+
+    let toggle = app.screen().layout("id:toggle-sessions")?.ok_or("toggle-sessions missing")?.bounds;
+    let new = app.screen().layout("id:new-session")?.ok_or("new-session missing")?.bounds;
+    let back = app.screen().layout("id:go-back")?.ok_or("go-back missing")?.bounds;
+    let forward = app.screen().layout("id:go-forward")?.ok_or("go-forward missing")?.bounds;
+
+    assert!(toggle.origin.y.0 < BAR && new.origin.y.0 < BAR, "sidebar controls sit in the top bar");
+    assert!(
+        new.origin.x.0 + new.size.width.0 <= 300.0,
+        "sidebar controls stay left of the 300pt divider: toggle={toggle:?}, new={new:?}"
+    );
+    assert!(
+        back.origin.y.0 < BAR && back.origin.x.0 >= 300.0 && forward.origin.x.0 >= back.origin.x.0 + back.size.width.0,
+        "Back/Forward sit right of the 300pt divider in the detail bar: back={back:?}, forward={forward:?}"
+    );
+
+    // The bar title is left-aligned right after Back/Forward, not centered in the 1100pt window.
+    let title = app.screen().layout("id:bar-title")?.ok_or("bar title missing")?.bounds;
+    let forward_right = forward.origin.x.0 + forward.size.width.0;
+    assert!(
+        title.origin.y.0 < BAR && title.origin.x.0 >= forward_right && title.origin.x.0 < forward_right + 48.0,
+        "title sits left-aligned beside Back/Forward: title={title:?}, forward={forward:?}"
+    );
+
+    // Collapsing the sidebar keeps the toggle in place and moves Back/Forward right next to it.
+    app.press("id:toggle-sessions")?;
+    app.wait_for_gone("id:inbox", GONE)?;
+    for id in ["toggle-sessions", "new-session", "go-back", "go-forward"] {
+        assert_eq!(app.screen().count(&format!("id:{id}"))?, 1, "one {id} button while collapsed");
+    }
+    let collapsed_toggle = app.screen().layout("id:toggle-sessions")?.ok_or("collapsed toggle missing")?.bounds;
+    let collapsed_new = app.screen().layout("id:new-session")?.ok_or("collapsed new missing")?.bounds;
+    let collapsed_back = app.screen().layout("id:go-back")?.ok_or("collapsed back missing")?.bounds;
+    assert!(
+        (collapsed_toggle.origin.x.0 - toggle.origin.x.0).abs() < 1.0,
+        "sidebar toggle keeps its x position when collapsing: before={toggle:?}, after={collapsed_toggle:?}"
+    );
+    assert!(
+        collapsed_back.origin.x.0 >= collapsed_new.origin.x.0 + collapsed_new.size.width.0
+            && collapsed_back.origin.x.0 < 300.0,
+        "Back shifts into the single bar beside sidebar controls: new={collapsed_new:?}, back={collapsed_back:?}"
+    );
+
+    // Reopening restores the split bar cleanly.
+    app.press("id:toggle-sessions")?;
+    app.wait_for("id:inbox")?;
+    let reopened_back = app.screen().layout("id:go-back")?.ok_or("reopened back missing")?.bounds;
+    assert!(reopened_back.origin.x.0 >= 300.0, "Back returns right of the 300pt divider: {reopened_back:?}");
+    Ok(())
+}
+
+#[test]
 fn on_a_phone_the_lists_top_searches_it_and_back_ends_the_search() -> Result<(), String> {
     let bench = Bench::new("search-phone");
     let _host = bench.host(5);

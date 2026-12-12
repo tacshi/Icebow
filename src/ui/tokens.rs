@@ -7,7 +7,7 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 /// what failed or destroys; and iOS's own font. The Mac keeps Alton's theme,
 /// and a project's mark wears the same hue on every device. Values as iOS
 /// draws them, light then dark.
-const IOS: [(&str, u32, u32); 36] = [
+const IOS: [(&str, u32, u32); 38] = [
     ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
     ("card", 0xFFFFFF, 0x1C1C1E),
@@ -38,6 +38,8 @@ const IOS: [(&str, u32, u32); 36] = [
     ("live-wash", 0xEEEEF0, 0x2C2C2E),
     ("link", 0x000000, 0xFFFFFF),
     ("success", 0x248A3D, 0x30D158),
+    ("sidebar", 0xF9F9FB, 0x000000),
+    ("sidebar-accent", 0xEEEEF0, 0x2C2C2E),
     ("stage", 0xEFEFF4, 0x0B0B0A),
     ("toast-action", 0xFF9500, 0xFF9F0A),
     ("grouped-background", 0xF2F2F7, 0x000000),
@@ -98,6 +100,8 @@ pub enum Ink {
     ScrimForeground,
     Segment,
     SegmentActive,
+    Sidebar,
+    SidebarAccent,
     Stage,
 }
 
@@ -120,6 +124,8 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::ScrimForeground => role("scrim-foreground", theme().primary_foreground),
         Ink::Segment => role("segment", theme().muted),
         Ink::SegmentActive => role("segment-active", theme().card),
+        Ink::Sidebar => role("sidebar", theme().background),
+        Ink::SidebarAccent => role("sidebar-accent", theme().muted),
         Ink::Stage => role("stage", theme().muted),
     }
 }
