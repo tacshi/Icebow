@@ -17,27 +17,32 @@ mod stream;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use alton_link::{TsnetStream, TsnetSupervisor};
 use alton_proto::{
-    DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus,
-    RexListSnapshot, RexPaneSnapshot, RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
+    ConsultSidecar, DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, JobShell, RexHostConfig, RexHostDetail,
+    RexHostState, RexHostStatus, RexListSnapshot, RexPaneSnapshot, RexSessionInfo, Saying, SessionId, SessionState,
+    SessionSummary, SidecarAccess, SidecarContextMode, TailscalePeer,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, oneshot};
 
+pub(crate) use self::client::alton_client_actions;
 use self::{
     client::{
         BlockEventCallback, ListChangedCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient,
         RexPerformReply, RexPerformRequest,
     },
     config::{
-        active_magic_dns_suffix, format_inbound_rex_message, load_configs, make_rex_id, matches_host,
-        normalize_rex_host, resolve_rex_host, save_configs, tail_lines,
+        active_magic_dns_suffix, encode_terminal_input, format_inbound_rex_message, format_outbound_rex_reply,
+        load_configs, make_rex_id, matches_host, normalize_rex_host, resolve_rex_host, save_configs, tail_lines,
     },
     query::{fetch_rex_sessions, fetch_terminal_meta, resolve_rex_block},
     stream::{REX_TERMINAL_SUBPROTOCOL, RexTerminalStream, decode_ticket},
@@ -70,31 +75,58 @@ impl RexLiveStream {
         self.stream.next_chunk().await
     }
 }
-use super::{Pairing, Pushes};
+use super::{ActiveErrand, Pairing, Pushes};
 use crate::host::shared::{Change, Shared};
 
 const REX_CLIENT_LABEL: &str = "alton";
 const REX_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REX_WAIT_SECONDS: u64 = 25;
+const DEFAULT_REX_WAIT_SESSION_SECONDS: u64 = 8;
+const MAX_ALTON_TO_REX_WAIT_SECONDS: u64 = 90;
 const MAX_REX_READ_LINES: usize = 1000;
 const DEFAULT_REX_READ_LINES: usize = 120;
 const REX_WAKE_WINDOW: Duration = Duration::from_secs(60);
 const REX_WAKE_LIMIT_PER_MIN: usize = 12;
 const REX_SUBMIT_PAUSE: Duration = Duration::from_millis(40);
 const REX_WATCH_TTL: Duration = Duration::from_secs(15 * 60);
+const REX_REPLY_BACK_TTL: Duration = Duration::from_secs(15 * 60);
+const RECENT_OUTBOUND_TTL: Duration = Duration::from_secs(30 * 60);
 const REX_WATCH_TAIL_LINES: usize = 80;
 const REX_BLOCKED_PUSH_COOLDOWN: Duration = Duration::from_secs(10);
 const REX_LIST_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
 const MAX_REX_SESSION_LABEL_CHARS: usize = 128;
+const MAX_REX_NOTIFY_TITLE_CHARS: usize = 120;
+const MAX_REX_NOTIFY_BODY_CHARS: usize = 400;
+const MAX_HAND_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HAND_FILENAME_CHARS: usize = 128;
 
 #[derive(Debug, Clone)]
+struct RexWatchOutcome {
+    status: String,
+    output: String,
+}
+
 struct BlockWatch {
-    alton_session: SessionId,
+    watch_id: u64,
+    alton_session: Option<SessionId>,
     host_label: String,
     session_label: String,
     block_label: String,
     created_at: Instant,
     saw_working: bool,
+    /// Suppresses premature parent `Done` phone pushes while Alton is waiting on this Rex pane.
+    _errand: Option<ActiveErrand>,
+    /// Synchronous inline waiter from `message_rex` / `start_rex` (`seconds > 0`).
+    waiter: Option<oneshot::Sender<RexWatchOutcome>>,
+    /// Whether to asynchronously wake `alton_session` if no synchronous waiter consumes the event.
+    wake_on_done: bool,
+}
+
+#[derive(Debug, Clone)]
+struct WatchContext {
+    alton_session: Option<SessionId>,
+    session_label: String,
+    block_label: String,
 }
 
 #[derive(Default)]
@@ -118,6 +150,35 @@ pub(in crate::host) struct RexSessionDelivery {
 }
 
 pub(in crate::host) type SessionSender = Arc<dyn Fn(&Saying, &str) -> Result<RexSessionDelivery> + Send + Sync>;
+pub(in crate::host) type ConsultHandler = Arc<dyn Fn(&ConsultSidecar) -> Result<Value> + Send + Sync>;
+pub(in crate::host) type HandedRefresher = Arc<dyn Fn(&SessionId) -> Result<()> + Send + Sync>;
+pub(in crate::host) type ComputersProvider = Arc<dyn Fn() -> Value + Send + Sync>;
+
+/// Remote job command forwarded from Rex (`alton.run_on_computer` / `alton.remote_job`) into `Errands`.
+#[derive(Debug, Clone)]
+pub(crate) enum RexJobRequest {
+    Run {
+        computer: String,
+        command: String,
+        summary: Option<String>,
+        folder: Option<String>,
+        shell: JobShell,
+        session: Option<SessionId>,
+        timeout_secs: u64,
+        wait_secs: u64,
+    },
+    Wait {
+        job: String,
+        wait_secs: u64,
+    },
+    Stop {
+        job: String,
+    },
+}
+
+pub(crate) type RexJobRunner = Arc<
+    dyn Fn(RexJobRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> + Send + Sync,
+>;
 
 /// Manages persisted Rex server targets, their built-in `tsnet` control connections, outbound
 /// Alton → Rex calls, and inbound Rex → Alton action requests.
@@ -126,11 +187,17 @@ pub(in crate::host) struct RexBridge {
     pairing: Arc<Pairing>,
     tsnet: Arc<TsnetSupervisor>,
     session_sender: std::sync::OnceLock<SessionSender>,
+    consult_handler: std::sync::OnceLock<ConsultHandler>,
+    handed_refresher: std::sync::OnceLock<HandedRefresher>,
+    computers_provider: std::sync::OnceLock<ComputersProvider>,
+    job_runner: std::sync::OnceLock<RexJobRunner>,
     pushes: std::sync::OnceLock<Weak<Pushes>>,
     configs: Mutex<Vec<RexHostConfig>>,
     runtimes: Mutex<HashMap<String, HostRuntime>>,
     tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     watches: Mutex<HashMap<(String, String, String), BlockWatch>>,
+    watch_seq: AtomicU64,
+    recent_outbound: Mutex<HashMap<(SessionId, String, String, String), Instant>>,
     blocked_pushed: Mutex<HashMap<(String, String, String), (Instant, String)>>,
     pane_events: broadcast::Sender<(String, String, String)>,
     config_notify: Arc<Notify>,
@@ -151,11 +218,17 @@ impl RexBridge {
             pairing,
             tsnet,
             session_sender: std::sync::OnceLock::new(),
+            consult_handler: std::sync::OnceLock::new(),
+            handed_refresher: std::sync::OnceLock::new(),
+            computers_provider: std::sync::OnceLock::new(),
+            job_runner: std::sync::OnceLock::new(),
             pushes: std::sync::OnceLock::new(),
             configs: Mutex::new(configs),
             runtimes: Mutex::new(runtimes),
             tasks: Mutex::new(HashMap::new()),
             watches: Mutex::new(HashMap::new()),
+            watch_seq: AtomicU64::new(1),
+            recent_outbound: Mutex::new(HashMap::new()),
             blocked_pushed: Mutex::new(HashMap::new()),
             pane_events,
             config_notify: Arc::new(Notify::new()),
@@ -177,6 +250,22 @@ impl RexBridge {
 
     pub(in crate::host) fn attach_session_sender(&self, sender: SessionSender) {
         let _ = self.session_sender.set(sender);
+    }
+
+    pub(in crate::host) fn attach_consult_handler(&self, handler: ConsultHandler) {
+        let _ = self.consult_handler.set(handler);
+    }
+
+    pub(in crate::host) fn attach_handed_refresher(&self, refresher: HandedRefresher) {
+        let _ = self.handed_refresher.set(refresher);
+    }
+
+    pub(in crate::host) fn attach_computers_provider(&self, provider: ComputersProvider) {
+        let _ = self.computers_provider.set(provider);
+    }
+
+    pub(in crate::host) fn attach_job_runner(&self, runner: RexJobRunner) {
+        let _ = self.job_runner.set(runner);
     }
 
     pub(in crate::host) fn attach_pushes(&self, pushes: &Arc<Pushes>) {
@@ -472,7 +561,7 @@ impl RexBridge {
         Ok(RexListSnapshot {
             hosts: hosts_out,
             rex_reply_hint: format!(
-                "From any Rex pane, call `rex -C {sample_label} actions` or `rex -C {sample_label} do alton.message_session session=<id> message=... --json`."
+                "From any Rex pane, call `rex -C {sample_label} actions` or `rex -C {sample_label} do alton.message_session session=<id> message=... reply_back=true --json`."
             ),
         })
     }
@@ -484,9 +573,10 @@ impl RexBridge {
         Ok(serde_json::to_value(snap)?)
     }
 
-    /// Sends text/instructions to a Rex terminal block, optionally pressing Enter (`\r`) to submit,
-    /// appending a reply hint for coding agents, and arming an OSC 7501 auto-wake watch so the
-    /// calling Alton session is woken automatically when the Rex pane transitions to done/blocked/error.
+    /// Sends text/instructions to a Rex terminal block, wrapping multiline prompts in bracketed
+    /// paste when `submit` is true, optionally pressing Enter (`\r`), appending a reply hint for
+    /// coding agents, arming an OSC 7501 auto-wake watch (with push suppression), and optionally
+    /// waiting inline up to `wait_seconds` for completion.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host) async fn send(
         self: &Arc<Self>,
@@ -498,6 +588,7 @@ impl RexBridge {
         notify_on_done: bool,
         include_reply_hint: bool,
         from_session: Option<&SessionId>,
+        wait_seconds: u64,
     ) -> Result<Value> {
         if message.is_empty() {
             bail!("message_rex needs a non-empty `message`.");
@@ -508,66 +599,60 @@ impl RexBridge {
 
         let wire_text = if include_reply_hint && let Some(sid) = from_session {
             format!(
-                "{message}\n(To reply back to Alton session {0}, run: rex -C {active_label} do alton.message_session session={0} message=\"...\")",
+                "{message}\n(To reply back to Alton session {0}, run: rex -C {active_label} do alton.message_session session={0} message=\"...\" reply_back=true --json)",
                 sid.0
             )
         } else {
             message.to_owned()
         };
 
-        let write_resp = client
-            .call(
-                "com.superlogical.terminal.write",
-                json!({
-                    "session_id": target.session_id,
-                    "block_id": target.block_id,
-                    "args": { "data": wire_text },
-                }),
-                REX_RPC_TIMEOUT,
-            )
-            .await
-            .context("write message to Rex terminal")?;
-        let mut bytes_written = write_resp["bytes_written"].as_u64().unwrap_or(wire_text.len() as u64);
+        let wait_secs = wait_seconds.min(MAX_ALTON_TO_REX_WAIT_SECONDS);
+        let want_async_watch = notify_on_done && submit && from_session.is_some();
+        let want_watch = want_async_watch || wait_secs > 0;
+        let watch_key = (cfg.id.clone(), target.session_id.clone(), target.block_id.clone());
 
-        let mut submitted = false;
-        if submit && !wire_text.ends_with('\r') && !wire_text.ends_with('\n') {
-            tokio::time::sleep(REX_SUBMIT_PAUSE).await;
-            let enter_resp = client
-                .call(
-                    "com.superlogical.terminal.write",
-                    json!({
-                        "session_id": target.session_id,
-                        "block_id": target.block_id,
-                        "args": { "data": "\r" },
-                    }),
-                    REX_RPC_TIMEOUT,
-                )
-                .await
-                .context("send Enter to Rex terminal")?;
-            bytes_written += enter_resp["bytes_written"].as_u64().unwrap_or(1);
-            submitted = true;
-        }
-
-        let mut watching_status = false;
-        if notify_on_done
-            && submit
-            && let Some(alton_sid) = from_session
-        {
-            self.arm_block_watch(
+        let armed = if want_watch {
+            let (waiter_tx, waiter_rx) = if wait_secs > 0 {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let watch_id = self.arm_block_watch(
                 cfg.id.clone(),
                 cfg.label.clone(),
                 target.session_id.clone(),
                 target.session_label.clone(),
                 target.block_id.clone(),
                 target.block_label.clone(),
-                alton_sid.clone(),
+                from_session.cloned(),
+                want_async_watch,
+                waiter_tx,
             );
-            watching_status = true;
+            Some((watch_id, waiter_rx))
+        } else {
+            None
+        };
+
+        let (bytes_written, submitted) =
+            match write_terminal_message(&client, &target.session_id, &target.block_id, &wire_text, submit).await {
+                Ok(written) => written,
+                Err(err) => {
+                    if let Some((watch_id, _)) = armed {
+                        self.disarm_block_watch(&watch_key, watch_id);
+                    }
+                    return Err(err);
+                }
+            };
+
+        if let Some(sid) = from_session {
+            self.record_outbound_send(sid, &cfg.id, &target.session_id, &target.block_id);
         }
 
-        let _ = self.pane_events.send((cfg.id.clone(), target.session_id.clone(), target.block_id.clone()));
+        let _ = self.pane_events.send(watch_key.clone());
 
-        Ok(json!({
+        let mut watching_status = want_async_watch;
+        let mut out = json!({
             "host_id": cfg.id,
             "host": cfg.label,
             "session_id": target.session_id,
@@ -578,13 +663,31 @@ impl RexBridge {
             "submitted": submitted,
             "watching_status": watching_status,
             "client_label": active_label,
-        }))
+        });
+
+        if let Some((watch_id, Some(waiter_rx))) = armed {
+            let waited =
+                self.await_block_watch(&client, &watch_key, watch_id, waiter_rx, wait_secs, want_async_watch).await;
+            watching_status = waited.watching_status;
+            out["watching_status"] = json!(watching_status);
+            out["completed"] = json!(waited.completed);
+            out["waiting"] = json!(waited.waiting);
+            if let Some(status) = waited.status {
+                out["status"] = json!(status);
+            }
+            if let Some(output) = waited.output {
+                out["output"] = json!(output);
+            }
+        }
+
+        Ok(out)
     }
 
     /// Creates a new Rex session with one terminal block (`com.superlogical.terminal.shell`),
     /// optionally labeled, started in `cwd`, and running an initial `command`. When invoked from
     /// an Alton session, sets `ALTON_SESSION`/`ALTON_REX_CLIENT` (plus `ALTON_REPLY_HINT` when
-    /// `include_reply_hint` is true) and optionally arms an OSC 7501 auto-wake watch.
+    /// `include_reply_hint` is true), optionally arms an OSC 7501 auto-wake watch (with push
+    /// suppression), and optionally waits inline up to `wait_seconds` for completion.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host) async fn start(
         self: &Arc<Self>,
@@ -595,11 +698,15 @@ impl RexBridge {
         notify_on_done: bool,
         include_reply_hint: bool,
         from_session: Option<&SessionId>,
+        wait_seconds: u64,
     ) -> Result<Value> {
         let (cfg, client) = self.connected_client(host)?;
         let active_label = client.welcome().client_label.clone();
         let reply_hint = if include_reply_hint && let Some(sid) = from_session {
-            Some(format!("rex -C {active_label} do alton.message_session session={} message=\"...\"", sid.0))
+            Some(format!(
+                "rex -C {active_label} do alton.message_session session={} message=\"...\" reply_back=true --json",
+                sid.0
+            ))
         } else {
             None
         };
@@ -687,24 +794,39 @@ impl RexBridge {
         };
         let block_label = clean_label.unwrap_or_default().to_owned();
 
-        let mut watching_status = false;
-        if notify_on_done && let Some(alton_sid) = from_session {
-            self.arm_block_watch(
+        let wait_secs = wait_seconds.min(MAX_ALTON_TO_REX_WAIT_SECONDS);
+        let want_async_watch = notify_on_done && from_session.is_some();
+        let want_watch = want_async_watch || wait_secs > 0;
+        let watch_key = (cfg.id.clone(), session_id.clone(), block_id.clone());
+
+        let armed = if want_watch {
+            let (waiter_tx, waiter_rx) = if wait_secs > 0 {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let watch_id = self.arm_block_watch(
                 cfg.id.clone(),
                 cfg.label.clone(),
                 session_id.clone(),
                 session_label.clone(),
                 block_id.clone(),
                 block_label.clone(),
-                alton_sid.clone(),
+                from_session.cloned(),
+                want_async_watch,
+                waiter_tx,
             );
-            watching_status = true;
-        }
+            Some((watch_id, waiter_rx))
+        } else {
+            None
+        };
 
-        let _ = self.pane_events.send((cfg.id.clone(), session_id.clone(), block_id.clone()));
+        let _ = self.pane_events.send(watch_key.clone());
         self.schedule_list_refresh();
 
-        Ok(json!({
+        let mut watching_status = want_async_watch;
+        let mut out = json!({
             "host_id": cfg.id,
             "host": cfg.label,
             "session_id": session_id,
@@ -714,7 +836,24 @@ impl RexBridge {
             "watching_status": watching_status,
             "client_label": active_label,
             "reply_hint": reply_hint,
-        }))
+        });
+
+        if let Some((watch_id, Some(waiter_rx))) = armed {
+            let waited =
+                self.await_block_watch(&client, &watch_key, watch_id, waiter_rx, wait_secs, want_async_watch).await;
+            watching_status = waited.watching_status;
+            out["watching_status"] = json!(watching_status);
+            out["completed"] = json!(waited.completed);
+            out["waiting"] = json!(waited.waiting);
+            if let Some(status) = waited.status {
+                out["status"] = json!(status);
+            }
+            if let Some(output) = waited.output {
+                out["output"] = json!(output);
+            }
+        }
+
+        Ok(out)
     }
 
     /// Creates a new shell terminal block inside an existing Rex session (via `session.new_split`,
@@ -1147,6 +1286,7 @@ impl RexBridge {
         if let Some(handle) = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
             handle.abort();
         }
+        self.clear_watches_for_host(id);
         let mut changed = false;
         if let Some(rt) = self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
             if let Some(client) = rt.client.take() {
@@ -1314,8 +1454,16 @@ impl RexBridge {
         }
         rt.error = error;
         drop(runtimes);
+        if state != RexHostState::Connected {
+            self.clear_watches_for_host(id);
+        }
         self.shared.tell(Change::Settings);
         self.schedule_list_refresh();
+    }
+
+    fn clear_watches_for_host(&self, host_id: &str) {
+        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.retain(|(h, _, _), _| h != host_id);
     }
 
     fn make_perform_handler(self: &Arc<Self>, host_id: String, host_label: String) -> PerformHandler {
@@ -1328,7 +1476,12 @@ impl RexBridge {
         })
     }
 
-    async fn handle_perform(&self, host_id: &str, host_label: &str, req: RexPerformRequest) -> RexPerformReply {
+    async fn handle_perform(
+        self: &Arc<Self>,
+        host_id: &str,
+        host_label: &str,
+        req: RexPerformRequest,
+    ) -> RexPerformReply {
         if !self.allow_anonymous_requesters && req.requester_principal_kind == "anonymous" {
             return RexPerformReply::Err {
                 code: "refused".to_owned(),
@@ -1340,7 +1493,14 @@ impl RexBridge {
             "alton.list_sessions" => self.action_list_sessions(&req.args),
             "alton.read_session" => self.action_read_session(&req.args),
             "alton.message_session" => self.action_message_session(host_id, host_label, &req).await,
-            "alton.start_session" => self.action_start_session(host_id, host_label, &req),
+            "alton.start_session" => self.action_start_session(host_id, host_label, &req).await,
+            "alton.wait_session" => self.action_wait_session(host_id, &req).await,
+            "alton.list_computers" => self.action_list_computers(),
+            "alton.consult" => self.action_consult(host_id, host_label, &req).await,
+            "alton.notify" => self.action_notify(host_id, host_label, &req),
+            "alton.hand_file" => self.action_hand_file(&req.args),
+            "alton.run_on_computer" => self.action_run_on_computer(host_id, &req).await,
+            "alton.remote_job" => self.action_remote_job(&req).await,
             other => RexPerformReply::Err {
                 code: "not_supported".to_owned(),
                 message: format!("Unknown Alton action `{other}`."),
@@ -1394,11 +1554,407 @@ impl RexBridge {
             .collect();
         let proj_items: Vec<Value> = projects.into_iter().map(|p| json!({ "name": p.name, "path": p.path })).collect();
 
-        RexPerformReply::Ok(json!({
+        let mut payload = json!({
             "computer": alton_link::machine_name(),
             "sessions": items,
             "projects": proj_items,
+        });
+        if let Some(provider) = self.computers_provider.get() {
+            let overview = provider();
+            if let Some(agents) = overview.get("agents") {
+                payload["agents"] = agents.clone();
+            }
+        }
+        RexPerformReply::Ok(payload)
+    }
+
+    fn action_list_computers(&self) -> RexPerformReply {
+        let Some(provider) = self.computers_provider.get() else {
+            return RexPerformReply::Ok(json!({
+                "computer": alton_link::machine_name(),
+                "agents": [],
+                "paired_computers": [],
+            }));
+        };
+        RexPerformReply::Ok(provider())
+    }
+
+    async fn action_consult(
+        self: &Arc<Self>,
+        host_id: &str,
+        host_label: &str,
+        req: &RexPerformRequest,
+    ) -> RexPerformReply {
+        let Some(agent) =
+            req.args["agent"].as_str().map(|s| s.trim().trim_start_matches('@')).filter(|s| !s.is_empty())
+        else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message:
+                    "`agent` is required (e.g. codex, claude, agy). Call alton.list_computers to see enabled providers."
+                        .to_owned(),
+            };
+        };
+        let Some(request) = req.args["request"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`request` is required.".to_owned(),
+            };
+        };
+        let reply_target = match resolve_reply_back_target(req) {
+            Ok(target) => target,
+            Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
+        };
+        if let Err(reason) = self.check_wake_budget(host_id) {
+            return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+        }
+        let Some(consult_handler) = self.consult_handler.get().cloned() else {
+            return RexPerformReply::Err {
+                code: "internal".to_owned(),
+                message: "Alton host sidecars are not ready.".to_owned(),
+            };
+        };
+
+        let access = match req.args["access"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            None => SidecarAccess::ReadOnly,
+            Some(raw) => match SidecarAccess::parse(raw) {
+                Some(parsed) => parsed,
+                None => {
+                    return RexPerformReply::Err {
+                        code: "bad_request".to_owned(),
+                        message: format!("Unknown `access` `{raw}` (use read_only or workspace)."),
+                    };
+                }
+            },
+        };
+        let parent_session =
+            req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| SessionId(s.to_owned()));
+        let model = req.args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let effort = req.args["effort"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let reset = req.args["reset"].as_bool().unwrap_or(false);
+
+        let wait_secs = req.args["wait_seconds"].as_u64().unwrap_or(0).min(MAX_REX_WAIT_SECONDS);
+        let need_listener = wait_secs > 0 || reply_target.is_some();
+        let mut changes = need_listener.then(|| self.shared.listen());
+        let started_at = Instant::now();
+
+        let formatted = format_inbound_rex_message(host_label, req, request, reply_target.is_some());
+        let consult_req = ConsultSidecar {
+            session: parent_session,
+            agent: agent.to_owned(),
+            model,
+            effort,
+            access,
+            context_mode: SidecarContextMode::Auto,
+            text: formatted,
+            reset,
+            wait_seconds: None,
+            ..ConsultSidecar::default()
+        };
+
+        let invoked = match tokio::task::spawn_blocking(move || consult_handler(&consult_req)).await {
+            Ok(Ok(val)) => val,
+            Ok(Err(err)) => return RexPerformReply::Err { code: "bad_request".to_owned(), message: err.to_string() },
+            Err(err) => return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() },
+        };
+
+        let sidecar = &invoked["sidecar_invoked"];
+        let child_id = sidecar["child"].as_str().unwrap_or_default().to_owned();
+        let parent_id = sidecar["parent"].as_str().unwrap_or_default().to_owned();
+        let child_sid = SessionId(child_id.clone());
+
+        let mut carried_reply = None;
+        if wait_secs > 0
+            && !child_id.is_empty()
+            && let Some(ref mut rx) = changes
+            && let Some((state, reply_text)) =
+                self.wait_for_session_turn(&child_sid, rx, Duration::from_secs(wait_secs), &mut carried_reply).await
+        {
+            return RexPerformReply::Ok(json!({
+                "session": child_id,
+                "parent": parent_id,
+                "agent": sidecar["agent"],
+                "handle": sidecar["handle"],
+                "name": sidecar["name"],
+                "model": sidecar["model"],
+                "access": sidecar["access"],
+                "state": format!("{state:?}").to_ascii_lowercase(),
+                "reply": reply_text,
+                "reply_back": false,
+            }));
+        }
+
+        let mut reply_back_armed = false;
+        if let (Some((rex_session, rex_block)), Some(rx)) = (reply_target, changes)
+            && !child_id.is_empty()
+        {
+            self.spawn_reply_back(host_id.to_owned(), rex_session, rex_block, child_sid, started_at, rx, carried_reply);
+            reply_back_armed = true;
+        }
+
+        let active_label = self.active_client_label(host_id);
+        let hint = if reply_back_armed {
+            format!(
+                "Sidecar reply will be delivered back to this Rex pane automatically. Check progress with `rex -C {active_label} do alton.read_session session={child_id} --json`."
+            )
+        } else {
+            format!(
+                "Call `rex -C {active_label} do alton.wait_session session={child_id} --json` or `alton.read_session` for the sidecar reply."
+            )
+        };
+        RexPerformReply::Ok(json!({
+            "session": child_id,
+            "parent": parent_id,
+            "agent": sidecar["agent"],
+            "handle": sidecar["handle"],
+            "name": sidecar["name"],
+            "model": sidecar["model"],
+            "access": sidecar["access"],
+            "state": "running",
+            "reply_back": reply_back_armed,
+            "hint": hint,
         }))
+    }
+
+    fn action_notify(&self, host_id: &str, host_label: &str, req: &RexPerformRequest) -> RexPerformReply {
+        let Some(raw_title) = req.args["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err { code: "bad_request".to_owned(), message: "`title` is required.".to_owned() };
+        };
+        if raw_title.chars().count() > MAX_REX_NOTIFY_TITLE_CHARS {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: format!("`title` must be {MAX_REX_NOTIFY_TITLE_CHARS} characters or fewer."),
+            };
+        }
+        let body = req.args["body"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(b) = body
+            && b.chars().count() > MAX_REX_NOTIFY_BODY_CHARS
+        {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: format!("`body` must be {MAX_REX_NOTIFY_BODY_CHARS} characters or fewer."),
+            };
+        }
+        if let Err(reason) = self.check_wake_budget(host_id) {
+            return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+        }
+        let linked_session =
+            req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| SessionId(s.to_owned()));
+        if let Some(ref sid) = linked_session
+            && self.shared.store().summary(sid).ok().flatten().is_none()
+        {
+            return RexPerformReply::Err {
+                code: "not_found".to_owned(),
+                message: format!("Session `{}` does not exist on this Alton host.", sid.0),
+            };
+        }
+        let Some(pushes) = self.pushes.get().and_then(Weak::upgrade) else {
+            return RexPerformReply::Err {
+                code: "internal".to_owned(),
+                message: "Alton push notifications are not initialized on this host.".to_owned(),
+            };
+        };
+        let notice = alton_proto::notice::rex_notify(host_label, raw_title, body);
+        pushes.push_rex_blocked(notice, linked_session.clone(), None);
+        RexPerformReply::Ok(json!({
+            "sent": true,
+            "host": host_label,
+            "title": raw_title,
+            "session": linked_session.map(|s| s.0),
+        }))
+    }
+
+    fn action_hand_file(&self, args: &Value) -> RexPerformReply {
+        let Some(raw_session) = args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`session` is required (e.g. session=w1275).".to_owned(),
+            };
+        };
+        let Some(raw_filename) = args["filename"].as_str() else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`filename` is required.".to_owned(),
+            };
+        };
+        let filename = match sanitize_handed_filename(raw_filename) {
+            Ok(name) => name,
+            Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
+        };
+        let session = SessionId(raw_session.to_owned());
+        if !crate::attached::valid_session(&session) || self.shared.store().summary(&session).ok().flatten().is_none() {
+            return RexPerformReply::Err {
+                code: "not_found".to_owned(),
+                message: format!("Session `{raw_session}` does not exist on this Alton host."),
+            };
+        }
+
+        let text_opt = args.get("content").and_then(Value::as_str);
+        let b64_opt = args.get("content_base64").and_then(Value::as_str);
+        let bytes = match (text_opt, b64_opt) {
+            (Some(text), None) => text.as_bytes().to_vec(),
+            (None, Some(b64)) => match decode_base64_bytes(b64) {
+                Ok(decoded) => decoded,
+                Err(err) => return RexPerformReply::Err { code: "bad_request".to_owned(), message: err.to_string() },
+            },
+            (Some(_), Some(_)) => {
+                return RexPerformReply::Err {
+                    code: "bad_request".to_owned(),
+                    message: "Specify either `content` or `content_base64`, not both.".to_owned(),
+                };
+            }
+            (None, None) => {
+                return RexPerformReply::Err {
+                    code: "bad_request".to_owned(),
+                    message: "Specify either `content` (UTF-8 text) or `content_base64`.".to_owned(),
+                };
+            }
+        };
+
+        let append = args["append"].as_bool().unwrap_or(false);
+        let dir = self.shared.home().join("handed").join(&session.0);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() };
+        }
+        let target = dir.join(&filename);
+        let existing_len = match std::fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return RexPerformReply::Err {
+                        code: "refused".to_owned(),
+                        message: format!("`{filename}` is not a regular file."),
+                    };
+                }
+                if append { meta.len() as usize } else { 0 }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(err) => return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() },
+        };
+        let total = existing_len.saturating_add(bytes.len());
+        if total > MAX_HAND_FILE_BYTES {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: format!("Handed file exceeds maximum size ({MAX_HAND_FILE_BYTES} bytes)."),
+            };
+        }
+
+        let write_res = if append {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(&target).and_then(|mut f| f.write_all(&bytes))
+        } else {
+            std::fs::write(&target, &bytes)
+        };
+        if let Err(err) = write_res {
+            return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() };
+        }
+        if let Some(refresh) = self.handed_refresher.get() {
+            let _ = refresh(&session);
+        }
+
+        RexPerformReply::Ok(json!({
+            "session": session.0,
+            "filename": filename,
+            "bytes_written": bytes.len(),
+            "total_bytes": total,
+            "append": append,
+            "path": target.display().to_string(),
+        }))
+    }
+
+    async fn action_run_on_computer(&self, host_id: &str, req: &RexPerformRequest) -> RexPerformReply {
+        let Some(computer) = req.args["computer"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`computer` is required (use \"here\" or a name from alton.list_computers).".to_owned(),
+            };
+        };
+        let Some(command) = req.args["command"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`command` is required.".to_owned(),
+            };
+        };
+        if let Err(reason) = self.check_wake_budget(host_id) {
+            return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+        }
+        let Some(runner) = self.job_runner.get().cloned() else {
+            return RexPerformReply::Err {
+                code: "internal".to_owned(),
+                message: "Remote job runner is not available on this Alton host.".to_owned(),
+            };
+        };
+
+        let shell = match req.args["shell"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("default") => JobShell::Default,
+            Some("powershell") => JobShell::Powershell,
+            Some("cmd") => JobShell::Cmd,
+            Some("sh") => JobShell::Sh,
+            Some(other) => {
+                return RexPerformReply::Err {
+                    code: "bad_request".to_owned(),
+                    message: format!("Unknown `shell` `{other}` (use default, sh, powershell, or cmd)."),
+                };
+            }
+        };
+        let session =
+            req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| SessionId(s.to_owned()));
+        let summary = req.args["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let folder = req.args["folder"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let timeout_secs = req.args["timeout_seconds"].as_u64().unwrap_or(0);
+        let wait_secs =
+            req.args["wait_seconds"].as_u64().unwrap_or(DEFAULT_REX_WAIT_SESSION_SECONDS).min(MAX_REX_WAIT_SECONDS);
+
+        match runner(RexJobRequest::Run {
+            computer: computer.to_owned(),
+            command: command.to_owned(),
+            summary,
+            folder,
+            shell,
+            session,
+            timeout_secs,
+            wait_secs,
+        })
+        .await
+        {
+            Ok(val) => RexPerformReply::Ok(val),
+            Err(err) => RexPerformReply::Err { code: "refused".to_owned(), message: err.to_string() },
+        }
+    }
+
+    async fn action_remote_job(&self, req: &RexPerformRequest) -> RexPerformReply {
+        let Some(job) = req.args["job"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`job` is required (e.g. job=j1).".to_owned(),
+            };
+        };
+        let Some(runner) = self.job_runner.get().cloned() else {
+            return RexPerformReply::Err {
+                code: "internal".to_owned(),
+                message: "Remote job runner is not available on this Alton host.".to_owned(),
+            };
+        };
+        let action = req.args["action"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("wait");
+        let job_req = match action {
+            "wait" => RexJobRequest::Wait {
+                job: job.to_owned(),
+                wait_secs: req.args["wait_seconds"]
+                    .as_u64()
+                    .unwrap_or(DEFAULT_REX_WAIT_SESSION_SECONDS)
+                    .min(MAX_REX_WAIT_SECONDS),
+            },
+            "stop" => RexJobRequest::Stop { job: job.to_owned() },
+            other => {
+                return RexPerformReply::Err {
+                    code: "bad_request".to_owned(),
+                    message: format!("Unknown `action` `{other}` (use wait or stop)."),
+                };
+            }
+        };
+        match runner(job_req).await {
+            Ok(val) => RexPerformReply::Ok(val),
+            Err(err) => RexPerformReply::Err { code: "not_found".to_owned(), message: err.to_string() },
+        }
     }
 
     fn action_read_session(&self, args: &Value) -> RexPerformReply {
@@ -1440,7 +1996,7 @@ impl RexBridge {
     }
 
     async fn action_message_session(
-        &self,
+        self: &Arc<Self>,
         host_id: &str,
         host_label: &str,
         req: &RexPerformRequest,
@@ -1456,6 +2012,10 @@ impl RexBridge {
                 code: "bad_request".to_owned(),
                 message: "`message` is required.".to_owned(),
             };
+        };
+        let reply_target = match resolve_reply_back_target(req) {
+            Ok(target) => target,
+            Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
         };
         if let Err(reason) = self.check_wake_budget(host_id) {
             return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
@@ -1477,10 +2037,12 @@ impl RexBridge {
         }
 
         let wait_secs = req.args["wait_seconds"].as_u64().unwrap_or(0).min(MAX_REX_WAIT_SECONDS);
-        let mut changes = (wait_secs > 0).then(|| self.shared.listen());
+        let need_listener = wait_secs > 0 || reply_target.is_some();
+        let mut changes = need_listener.then(|| self.shared.listen());
+        let started_at = Instant::now();
 
         let origin = format!("rex:{host_id}");
-        let formatted = format_inbound_rex_message(host_label, req, message);
+        let formatted = format_inbound_rex_message(host_label, req, message, reply_target.is_some());
         let said = Saying { session: Some(session.clone()), text: formatted, ..Saying::default() };
 
         let sent = match send_session(&said, &origin) {
@@ -1490,73 +2052,73 @@ impl RexBridge {
             }
         };
 
-        if let Some(ref mut rx) = changes {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
-            let mut reply_text: Option<String> = None;
-            loop {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match tokio::time::timeout(remaining, rx.recv()).await {
-                    Ok(Ok(Change::Item { session: sid, timed })) if sid == session => {
-                        if let Item::Message { text, .. } = timed.item {
-                            reply_text = Some(text);
-                        }
-                    }
-                    Ok(Ok(Change::Shell(Event::Session { session: summary, .. })))
-                        if summary.id == session && summary.state != SessionState::Running =>
-                    {
-                        if reply_text.is_none() {
-                            reply_text = self.shared.store().conversation(&session).ok().and_then(|items| {
-                                items.into_iter().rev().find_map(|t| match t.item {
-                                    Item::Message { text, .. } => Some(text),
-                                    _ => None,
-                                })
-                            });
-                        }
-                        return RexPerformReply::Ok(json!({
-                            "delivered": true,
-                            "session": session.0,
-                            "state": format!("{:?}", summary.state).to_ascii_lowercase(),
-                            "reply": reply_text,
-                        }));
-                    }
-                    Ok(Ok(_)) => {}
-                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                        if let Ok(Some(summary)) = self.shared.store().summary(&session)
-                            && summary.state != SessionState::Running
-                        {
-                            return RexPerformReply::Ok(json!({
-                                "delivered": true,
-                                "session": session.0,
-                                "state": format!("{:?}", summary.state).to_ascii_lowercase(),
-                                "reply": reply_text,
-                            }));
-                        }
-                    }
-                    Ok(Err(_)) | Err(_) => break,
-                }
-            }
+        let mut carried_reply = None;
+        if wait_secs > 0
+            && let Some(ref mut rx) = changes
+            && let Some((state, reply_text)) =
+                self.wait_for_session_turn(&session, rx, Duration::from_secs(wait_secs), &mut carried_reply).await
+        {
+            return RexPerformReply::Ok(json!({
+                "delivered": true,
+                "session": session.0,
+                "state": format!("{state:?}").to_ascii_lowercase(),
+                "reply": reply_text,
+                "reply_back": false,
+            }));
+        }
+
+        let mut reply_back_armed = false;
+        if let (Some((rex_session, rex_block)), Some(rx)) = (reply_target, changes) {
+            self.spawn_reply_back(
+                host_id.to_owned(),
+                rex_session,
+                rex_block,
+                sent.session.clone(),
+                started_at,
+                rx,
+                carried_reply,
+            );
+            reply_back_armed = true;
         }
 
         let active_label = self.active_client_label(host_id);
+        let hint = if reply_back_armed {
+            format!(
+                "Alton's final reply will be delivered back to this Rex pane automatically. You can also check status with `rex -C {active_label} do alton.read_session session={} --json`.",
+                sent.session.0
+            )
+        } else {
+            format!(
+                "Call `rex -C {active_label} do alton.wait_session session={} --json` or `alton.read_session` to get the reply.",
+                sent.session.0
+            )
+        };
         RexPerformReply::Ok(json!({
             "delivered": true,
             "session": sent.session.0,
             "turn": sent.turn,
             "held": sent.held,
             "state": "running",
-            "hint": format!("Call `rex -C {active_label} do alton.read_session session={} --json` to read the reply.", sent.session.0),
+            "reply_back": reply_back_armed,
+            "hint": hint,
         }))
     }
 
-    fn action_start_session(&self, host_id: &str, host_label: &str, req: &RexPerformRequest) -> RexPerformReply {
+    async fn action_start_session(
+        self: &Arc<Self>,
+        host_id: &str,
+        host_label: &str,
+        req: &RexPerformRequest,
+    ) -> RexPerformReply {
         let Some(prompt) = req.args["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return RexPerformReply::Err {
                 code: "bad_request".to_owned(),
                 message: "`prompt` is required.".to_owned(),
             };
+        };
+        let reply_target = match resolve_reply_back_target(req) {
+            Ok(target) => target,
+            Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
         };
         if let Err(reason) = self.check_wake_budget(host_id) {
             return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
@@ -1588,20 +2150,278 @@ impl RexBridge {
             folders.push(proj.path);
         }
 
+        let wait_secs = req.args["wait_seconds"].as_u64().unwrap_or(0).min(MAX_REX_WAIT_SECONDS);
+        let need_listener = wait_secs > 0 || reply_target.is_some();
+        let mut changes = need_listener.then(|| self.shared.listen());
+        let started_at = Instant::now();
+
         let agent = req.args["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
-        let formatted = format_inbound_rex_message(host_label, req, prompt);
+        let formatted = format_inbound_rex_message(host_label, req, prompt, reply_target.is_some());
         let said = Saying { session: None, text: formatted, folders, agent, ..Saying::default() };
         let origin = format!("rex:{host_id}");
 
-        let active_label = self.active_client_label(host_id);
-        match send_session(&said, &origin) {
-            Ok(sent) => RexPerformReply::Ok(json!({
+        let sent = match send_session(&said, &origin) {
+            Ok(sent) => sent,
+            Err(err) => return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() },
+        };
+
+        let mut carried_reply = None;
+        if wait_secs > 0
+            && let Some(ref mut rx) = changes
+            && let Some((state, reply_text)) =
+                self.wait_for_session_turn(&sent.session, rx, Duration::from_secs(wait_secs), &mut carried_reply).await
+        {
+            return RexPerformReply::Ok(json!({
                 "session": sent.session.0,
-                "state": "running",
-                "hint": format!("Call `rex -C {active_label} do alton.read_session session={} --json` to read the reply.", sent.session.0),
-            })),
-            Err(err) => RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() },
+                "state": format!("{state:?}").to_ascii_lowercase(),
+                "reply": reply_text,
+                "reply_back": false,
+            }));
         }
+
+        let mut reply_back_armed = false;
+        if let (Some((rex_session, rex_block)), Some(rx)) = (reply_target, changes) {
+            self.spawn_reply_back(
+                host_id.to_owned(),
+                rex_session,
+                rex_block,
+                sent.session.clone(),
+                started_at,
+                rx,
+                carried_reply,
+            );
+            reply_back_armed = true;
+        }
+
+        let active_label = self.active_client_label(host_id);
+        let hint = if reply_back_armed {
+            format!(
+                "Alton's final reply will be delivered back to this Rex pane automatically. You can also check status with `rex -C {active_label} do alton.read_session session={} --json`.",
+                sent.session.0
+            )
+        } else {
+            format!(
+                "Call `rex -C {active_label} do alton.wait_session session={} --json` or `alton.read_session` to get the reply.",
+                sent.session.0
+            )
+        };
+        RexPerformReply::Ok(json!({
+            "session": sent.session.0,
+            "state": "running",
+            "reply_back": reply_back_armed,
+            "hint": hint,
+        }))
+    }
+
+    async fn action_wait_session(self: &Arc<Self>, host_id: &str, req: &RexPerformRequest) -> RexPerformReply {
+        let Some(raw_id) = req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return RexPerformReply::Err {
+                code: "bad_request".to_owned(),
+                message: "`session` is required (e.g. session=w1275).".to_owned(),
+            };
+        };
+        let reply_target = match resolve_reply_back_target(req) {
+            Ok(target) => target,
+            Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
+        };
+        let session = SessionId(raw_id.to_owned());
+        let mut rx = self.shared.listen();
+        let started_at = Instant::now();
+
+        let summary = match self.shared.store().summary(&session) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                return RexPerformReply::Err {
+                    code: "not_found".to_owned(),
+                    message: format!("Session `{raw_id}` does not exist on this Alton host."),
+                };
+            }
+            Err(err) => {
+                return RexPerformReply::Err { code: "internal".to_owned(), message: err.to_string() };
+            }
+        };
+
+        if summary.state != SessionState::Running {
+            let reply_text = self.last_session_reply(&session);
+            return RexPerformReply::Ok(json!({
+                "session": summary.id.0,
+                "state": format!("{:?}", summary.state).to_ascii_lowercase(),
+                "completed": true,
+                "reply": reply_text,
+                "reply_back": false,
+            }));
+        }
+
+        let wait_secs =
+            req.args["wait_seconds"].as_u64().unwrap_or(DEFAULT_REX_WAIT_SESSION_SECONDS).min(MAX_REX_WAIT_SECONDS);
+        let mut carried_reply = None;
+        if wait_secs > 0
+            && let Some((state, reply_text)) =
+                self.wait_for_session_turn(&session, &mut rx, Duration::from_secs(wait_secs), &mut carried_reply).await
+        {
+            return RexPerformReply::Ok(json!({
+                "session": session.0,
+                "state": format!("{state:?}").to_ascii_lowercase(),
+                "completed": true,
+                "reply": reply_text,
+                "reply_back": false,
+            }));
+        }
+
+        let mut reply_back_armed = false;
+        if let Some((rex_session, rex_block)) = reply_target {
+            self.spawn_reply_back(
+                host_id.to_owned(),
+                rex_session,
+                rex_block,
+                session.clone(),
+                started_at,
+                rx,
+                carried_reply,
+            );
+            reply_back_armed = true;
+        }
+
+        let active_label = self.active_client_label(host_id);
+        let hint = if reply_back_armed {
+            "Still running; Alton's final reply will be delivered back to this Rex pane automatically.".to_owned()
+        } else {
+            format!(
+                "Still running. Call `rex -C {active_label} do alton.wait_session session={} reply_back=true --json` or poll again.",
+                session.0
+            )
+        };
+        RexPerformReply::Ok(json!({
+            "session": session.0,
+            "state": "running",
+            "completed": false,
+            "reply_back": reply_back_armed,
+            "hint": hint,
+        }))
+    }
+
+    fn last_session_reply(&self, session: &SessionId) -> Option<String> {
+        self.shared.store().conversation(session).ok().and_then(|items| {
+            items.into_iter().rev().find_map(|t| match t.item {
+                Item::Message { text, .. } => Some(text),
+                _ => None,
+            })
+        })
+    }
+
+    async fn wait_for_session_turn(
+        &self,
+        session: &SessionId,
+        rx: &mut broadcast::Receiver<Change>,
+        wait: Duration,
+        carried_reply: &mut Option<String>,
+    ) -> Option<(SessionState, Option<String>)> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Ok(Ok(Change::Item { session: sid, timed })) if sid == *session => {
+                    if let Item::Message { text, .. } = timed.item {
+                        *carried_reply = Some(text);
+                    }
+                }
+                Ok(Ok(Change::Shell(Event::Session { session: summary, .. })))
+                    if summary.id == *session && summary.state != SessionState::Running =>
+                {
+                    let reply = carried_reply.clone().or_else(|| self.last_session_reply(session));
+                    return Some((summary.state, reply));
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    if let Ok(Some(summary)) = self.shared.store().summary(session)
+                        && summary.state != SessionState::Running
+                    {
+                        let reply = carried_reply.clone().or_else(|| self.last_session_reply(session));
+                        return Some((summary.state, reply));
+                    }
+                }
+                Ok(Err(_)) | Err(_) => return None,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_reply_back(
+        self: &Arc<Self>,
+        host_id: String,
+        rex_session: String,
+        rex_block: Option<String>,
+        alton_session: SessionId,
+        started_at: Instant,
+        mut rx: broadcast::Receiver<Change>,
+        mut carried_reply: Option<String>,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let bridge = self.clone();
+        handle.spawn(async move {
+            let Some((state, reply_text)) =
+                bridge.wait_for_session_turn(&alton_session, &mut rx, REX_REPLY_BACK_TTL, &mut carried_reply).await
+            else {
+                return;
+            };
+            let client =
+                bridge.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get(&host_id).and_then(|r| r.client.clone());
+            let Some(client) = client else {
+                return;
+            };
+            let (target_session_id, target_block_id) = match rex_block.as_deref() {
+                Some(blk) if rex_session.starts_with("session:") && blk.starts_with("block:") => {
+                    (rex_session, blk.to_owned())
+                }
+                _ => match resolve_rex_block(&client, &rex_session, rex_block.as_deref()).await {
+                    Ok(resolved) => (resolved.session_id, resolved.block_id),
+                    Err(_) => return,
+                },
+            };
+            // If the Alton agent already called `message_rex` for this pane during the turn, skip
+            // automatic reply_back so the Rex pane doesn't receive a duplicate message.
+            if bridge.sent_outbound_since(&alton_session, &host_id, &target_session_id, &target_block_id, started_at) {
+                return;
+            }
+            let active_label = client.welcome().client_label.clone();
+            let computer = alton_link::machine_name();
+            let state_str = format!("{state:?}").to_ascii_lowercase();
+            let text = format_outbound_rex_reply(
+                computer.as_deref(),
+                &alton_session.0,
+                &state_str,
+                reply_text.as_deref(),
+                &active_label,
+            );
+            let _ = write_terminal_message(&client, &target_session_id, &target_block_id, &text, true).await;
+            let _ = bridge.pane_events.send((host_id, target_session_id, target_block_id));
+        });
+    }
+
+    fn record_outbound_send(&self, alton_session: &SessionId, host_id: &str, session_id: &str, block_id: &str) {
+        let now = Instant::now();
+        let mut recent = self.recent_outbound.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|_, ts| now.duration_since(*ts) < RECENT_OUTBOUND_TTL);
+        recent.insert((alton_session.clone(), host_id.to_owned(), session_id.to_owned(), block_id.to_owned()), now);
+    }
+
+    fn sent_outbound_since(
+        &self,
+        alton_session: &SessionId,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        since: Instant,
+    ) -> bool {
+        let recent = self.recent_outbound.lock().unwrap_or_else(|e| e.into_inner());
+        recent
+            .get(&(alton_session.clone(), host_id.to_owned(), session_id.to_owned(), block_id.to_owned()))
+            .is_some_and(|ts| *ts >= since)
     }
 
     fn active_client_label(&self, host_id: &str) -> String {
@@ -1615,22 +2435,106 @@ impl RexBridge {
 
     #[allow(clippy::too_many_arguments)]
     fn arm_block_watch(
-        &self,
+        self: &Arc<Self>,
         host_id: String,
         host_label: String,
         session_id: String,
         session_label: String,
         block_id: String,
         block_label: String,
-        alton_session: SessionId,
-    ) {
+        alton_session: Option<SessionId>,
+        wake_on_done: bool,
+        waiter: Option<oneshot::Sender<RexWatchOutcome>>,
+    ) -> u64 {
         let now = Instant::now();
+        let watch_id = self.watch_seq.fetch_add(1, Ordering::Relaxed);
+        let errand = alton_session
+            .as_ref()
+            .and_then(|sid| self.pushes.get().and_then(Weak::upgrade).map(|p| p.track_errand(sid)));
+        let key = (host_id, session_id, block_id);
+        {
+            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
+            watches.insert(
+                key.clone(),
+                BlockWatch {
+                    watch_id,
+                    alton_session,
+                    host_label,
+                    session_label,
+                    block_label,
+                    created_at: now,
+                    saw_working: false,
+                    _errand: errand,
+                    waiter,
+                    wake_on_done,
+                },
+            );
+        }
+        // Release expired watches proactively so `ActiveErrand` push suppression never lingers past TTL.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let bridge = self.clone();
+            handle.spawn(async move {
+                tokio::time::sleep(REX_WATCH_TTL).await;
+                bridge.disarm_block_watch(&key, watch_id);
+            });
+        }
+        watch_id
+    }
+
+    fn disarm_block_watch(&self, key: &(String, String, String), watch_id: u64) {
         let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-        watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
-        watches.insert(
-            (host_id, session_id, block_id),
-            BlockWatch { alton_session, host_label, session_label, block_label, created_at: now, saw_working: false },
-        );
+        if watches.get(key).is_some_and(|w| w.watch_id == watch_id) {
+            watches.remove(key);
+        }
+    }
+
+    async fn await_block_watch(
+        &self,
+        client: &RexClient,
+        key: &(String, String, String),
+        watch_id: u64,
+        waiter_rx: oneshot::Receiver<RexWatchOutcome>,
+        wait_secs: u64,
+        keep_async_watch: bool,
+    ) -> WaitedRexWatch {
+        match tokio::time::timeout(Duration::from_secs(wait_secs), waiter_rx).await {
+            Ok(Ok(outcome)) => WaitedRexWatch {
+                completed: true,
+                waiting: false,
+                watching_status: false,
+                status: Some(outcome.status),
+                output: Some(outcome.output),
+            },
+            Ok(Err(_)) => {
+                WaitedRexWatch { completed: false, waiting: false, watching_status: false, status: None, output: None }
+            }
+            Err(_) => {
+                let mut still_watching = false;
+                {
+                    let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(w) = watches.get_mut(key)
+                        && w.watch_id == watch_id
+                    {
+                        if keep_async_watch {
+                            w.waiter = None;
+                            still_watching = true;
+                        } else {
+                            watches.remove(key);
+                        }
+                    }
+                }
+                let (_, _, program_state, _, _) = fetch_terminal_meta(client, &key.1, &key.2).await;
+                let output = fetch_watch_tail(client, &key.1, &key.2).await;
+                WaitedRexWatch {
+                    completed: false,
+                    waiting: true,
+                    watching_status: still_watching,
+                    status: program_state.or_else(|| Some("running".to_owned())),
+                    output: (!output.is_empty()).then_some(output),
+                }
+            }
+        }
     }
 
     fn make_block_event_handler(self: &Arc<Self>, host_id: String) -> BlockEventCallback {
@@ -1654,7 +2558,11 @@ impl RexBridge {
         let watch_snapshot = {
             let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
             watches.retain(|_, w| now.duration_since(w.created_at) < REX_WATCH_TTL);
-            watches.get(&key).cloned()
+            watches.get(&key).map(|w| WatchContext {
+                alton_session: w.alton_session.clone(),
+                session_label: w.session_label.clone(),
+                block_label: w.block_label.clone(),
+            })
         };
 
         self.update_blocked_tracking(host_id, &ev);
@@ -1697,12 +2605,9 @@ impl RexBridge {
             }
         };
 
-        let Some((watch, status_desc)) = triggered else {
+        let Some((mut watch, status_desc)) = triggered else {
             return;
         };
-        if self.check_wake_budget(host_id).is_err() {
-            return;
-        }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -1715,25 +2620,28 @@ impl RexBridge {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&host_id)
                 .and_then(|r| r.client.clone());
-            let tail = if let Some(client) = client {
-                client
-                    .call(
-                        "com.superlogical.terminal.format",
-                        json!({
-                            "session_id": ev.session_id,
-                            "block_id": ev.block_id,
-                            "args": { "format": "text", "trim": true, "unwrap": true },
-                        }),
-                        Duration::from_secs(5),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|v| v["content"].as_str().map(|s| tail_lines(s, REX_WATCH_TAIL_LINES)))
-                    .unwrap_or_default()
-            } else {
-                String::new()
+            let tail = match client {
+                Some(ref client) => fetch_watch_tail(client, &ev.session_id, &ev.block_id).await,
+                None => String::new(),
             };
 
+            // If a synchronous `message_rex`/`start_rex` call is still waiting inline, hand it the
+            // result directly. If it timed out concurrently, fall through to async session wake.
+            if let Some(waiter) = watch.waiter.take()
+                && waiter.send(RexWatchOutcome { status: status_desc.clone(), output: tail.clone() }).is_ok()
+            {
+                return;
+            }
+
+            if !watch.wake_on_done {
+                return;
+            }
+            let Some(alton_session) = watch.alton_session else {
+                return;
+            };
+            if bridge.check_wake_budget(&host_id).is_err() {
+                return;
+            }
             let Some(send_session) = bridge.session_sender.get() else {
                 return;
             };
@@ -1750,7 +2658,7 @@ impl RexBridge {
                     watch.host_label, sess_name, blk_name, watch.host_label, ev.session_id, ev.block_id
                 )
             };
-            let said = Saying { session: Some(watch.alton_session), text: body, ..Saying::default() };
+            let said = Saying { session: Some(alton_session), text: body, ..Saying::default() };
             let _ = send_session(&said, &format!("rex:{host_id}"));
         });
     }
@@ -1813,7 +2721,7 @@ impl RexBridge {
         self: &Arc<Self>,
         host_id: &str,
         ev: &RexBlockEvent,
-        watch: Option<&BlockWatch>,
+        watch: Option<&WatchContext>,
         now: Instant,
     ) {
         let key = (host_id.to_owned(), ev.session_id.clone(), ev.block_id.clone());
@@ -1849,7 +2757,7 @@ impl RexBridge {
             pushed.insert(key, (now, sig));
         }
 
-        let linked_session = watch.map(|w| w.alton_session.clone());
+        let linked_session = watch.and_then(|w| w.alton_session.clone());
         let known_sess_label = watch.map(|w| w.session_label.clone()).filter(|s| !s.is_empty());
         let known_blk_label = watch.map(|w| w.block_label.clone()).filter(|s| !s.is_empty());
         let session_id = ev.session_id.clone();
@@ -1933,6 +2841,54 @@ impl RexBridge {
     }
 }
 
+fn sanitize_handed_filename(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("`filename` must not be empty.".to_owned());
+    }
+    if name.chars().count() > MAX_HAND_FILENAME_CHARS {
+        return Err(format!("`filename` must be {MAX_HAND_FILENAME_CHARS} characters or fewer."));
+    }
+    if name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.contains(['/', '\\', '\0'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(
+            "`filename` must be a plain file name with no path separators, leading dots, or control characters."
+                .to_owned(),
+        );
+    }
+    Ok(name.to_owned())
+}
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => bail!("invalid base64 character 0x{b:02x}"),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
 fn last_meaningful_line(content: &str) -> Option<String> {
     content
         .lines()
@@ -1940,6 +2896,98 @@ fn last_meaningful_line(content: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty() && line.chars().any(|c| c.is_alphanumeric()))
         .map(ToOwned::to_owned)
+}
+
+struct WaitedRexWatch {
+    completed: bool,
+    waiting: bool,
+    watching_status: bool,
+    status: Option<String>,
+    output: Option<String>,
+}
+
+fn resolve_reply_back_target(req: &RexPerformRequest) -> Result<Option<(String, Option<String>)>, String> {
+    if req.args["reply_back"].as_bool() != Some(true) {
+        return Ok(None);
+    }
+    let session = req.args["reply_session"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| req.session_id.clone());
+    let Some(session) = session else {
+        return Err("`reply_back=true` requires running inside a Rex pane or passing `reply_session`.".to_owned());
+    };
+    let block = req.args["reply_block"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| req.block_id.clone());
+    Ok(Some((session, block)))
+}
+
+async fn write_terminal_message(
+    client: &RexClient,
+    session_id: &str,
+    block_id: &str,
+    text: &str,
+    submit: bool,
+) -> Result<(u64, bool)> {
+    let (payload, send_enter) = encode_terminal_input(text, submit);
+    let mut bytes_written = 0u64;
+    if !payload.is_empty() {
+        let write_resp = client
+            .call(
+                "com.superlogical.terminal.write",
+                json!({
+                    "session_id": session_id,
+                    "block_id": block_id,
+                    "args": { "data": payload },
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("write message to Rex terminal")?;
+        bytes_written += write_resp["bytes_written"].as_u64().unwrap_or(payload.len() as u64);
+    }
+    if send_enter {
+        if !payload.is_empty() {
+            tokio::time::sleep(REX_SUBMIT_PAUSE).await;
+        }
+        let enter_resp = client
+            .call(
+                "com.superlogical.terminal.write",
+                json!({
+                    "session_id": session_id,
+                    "block_id": block_id,
+                    "args": { "data": "\r" },
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("send Enter to Rex terminal")?;
+        bytes_written += enter_resp["bytes_written"].as_u64().unwrap_or(1);
+    }
+    Ok((bytes_written, send_enter))
+}
+
+async fn fetch_watch_tail(client: &RexClient, session_id: &str, block_id: &str) -> String {
+    client
+        .call(
+            "com.superlogical.terminal.format",
+            json!({
+                "session_id": session_id,
+                "block_id": block_id,
+                "args": { "format": "text", "trim": true, "unwrap": true },
+            }),
+            Duration::from_secs(5),
+        )
+        .await
+        .ok()
+        .and_then(|v| v["content"].as_str().map(|s| tail_lines(s, REX_WATCH_TAIL_LINES)))
+        .unwrap_or_default()
 }
 
 fn machine_client_label() -> String {

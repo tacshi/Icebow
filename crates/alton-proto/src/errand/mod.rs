@@ -133,6 +133,9 @@ pub struct Described {
     /// Active agentless remote jobs (`run_on_computer`) currently running on this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<JobSummary>,
+    /// Enabled Rex servers configured on this computer (connected or reconnecting over built-in Tailscale).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rex_hosts: Vec<crate::RexHostStatus>,
 }
 
 /// Standing of a remote job errand orchestrated by the requesting host (`errands.run` / `errands.job_wait`).

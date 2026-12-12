@@ -8,8 +8,15 @@ use anyhow::{Context, Result, bail};
 use super::client::RexPerformRequest;
 
 const REX_CONFIG_FILE: &str = "rex.json";
+const BRACKETED_PASTE_START: &str = "\x1b[200~";
+const BRACKETED_PASTE_END: &str = "\x1b[201~";
 
-pub(super) fn format_inbound_rex_message(host_label: &str, req: &RexPerformRequest, body: &str) -> String {
+pub(super) fn format_inbound_rex_message(
+    host_label: &str,
+    req: &RexPerformRequest,
+    body: &str,
+    reply_back_armed: bool,
+) -> String {
     let mut from_parts = vec![format!("host: {host_label}")];
     if let Some(sid) = &req.session_id {
         from_parts.push(format!("session: {sid}"));
@@ -22,16 +29,72 @@ pub(super) fn format_inbound_rex_message(host_label: &str, req: &RexPerformReque
     }
     let header = format!("[From Rex ({})]", from_parts.join(" · "));
 
-    let reply_hint = match (&req.session_id, &req.block_id) {
-        (Some(sid), Some(bid)) => format!(
-            "\n\n(To reply to that Rex pane, call `message_rex` with host=\"{host_label}\", session=\"{sid}\", block=\"{bid}\".)"
-        ),
-        (Some(sid), None) => format!(
-            "\n\n(To reply to that Rex session, call `message_rex` with host=\"{host_label}\", session=\"{sid}\".)"
-        ),
-        _ => format!("\n\n(To inspect or reply to Rex, call `list_rex` / `message_rex` for host=\"{host_label}\".)"),
+    let reply_hint = if reply_back_armed {
+        match (&req.session_id, &req.block_id) {
+            (Some(sid), Some(bid)) => format!(
+                "\n\n(Your final reply will be delivered back to that Rex pane automatically, or you can call `message_rex` with host=\"{host_label}\", session=\"{sid}\", block=\"{bid}\" directly.)"
+            ),
+            (Some(sid), None) => format!(
+                "\n\n(Your final reply will be delivered back to that Rex session automatically, or you can call `message_rex` with host=\"{host_label}\", session=\"{sid}\" directly.)"
+            ),
+            _ => "\n\n(Your final reply will be delivered back to the calling Rex pane automatically.)".to_owned(),
+        }
+    } else {
+        match (&req.session_id, &req.block_id) {
+            (Some(sid), Some(bid)) => format!(
+                "\n\n(To reply to that Rex pane, call `message_rex` with host=\"{host_label}\", session=\"{sid}\", block=\"{bid}\".)"
+            ),
+            (Some(sid), None) => format!(
+                "\n\n(To reply to that Rex session, call `message_rex` with host=\"{host_label}\", session=\"{sid}\".)"
+            ),
+            _ => {
+                format!("\n\n(To inspect or reply to Rex, call `list_rex` / `message_rex` for host=\"{host_label}\".)")
+            }
+        }
     };
     format!("{header}\n\n{body}{reply_hint}")
+}
+
+/// Formats an Alton session's completed reply for automatic `reply_back` delivery into a Rex pane.
+pub(super) fn format_outbound_rex_reply(
+    computer: Option<&str>,
+    alton_session_id: &str,
+    state: &str,
+    reply_text: Option<&str>,
+    active_client_label: &str,
+) -> String {
+    let where_str = computer.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Alton");
+    let header = format!("[From Alton ({where_str} · session {alton_session_id} · {state})]");
+    let body = reply_text.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("(no text reply)");
+    format!(
+        "{header}\n\n{body}\n\n(To continue this thread, run: rex -C {active_client_label} do alton.message_session session={alton_session_id} message=\"...\" reply_back=true --json)"
+    )
+}
+
+/// Encodes text for `com.superlogical.terminal.write`.
+///
+/// When `submit` is true:
+/// - Strips trailing `\r`/`\n` so we always submit with a single explicit `\r` after a short pause.
+/// - Wraps multiline bodies (containing internal newlines) in bracketed paste
+///   (`\x1b[200~...\x1b[201~`) so TUI coding agents (Claude Code, Codex, OpenCode) do not submit
+///   prematurely on embedded newlines, while keeping single-line shell commands plain.
+///
+/// Returns `(payload_to_write, should_send_enter)`.
+pub(super) fn encode_terminal_input(text: &str, submit: bool) -> (String, bool) {
+    if !submit {
+        return (text.to_owned(), false);
+    }
+    let body = text.trim_end_matches(['\r', '\n']);
+    if body.is_empty() {
+        return (String::new(), true);
+    }
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.contains('\n') {
+        let sanitized = normalized.replace(BRACKETED_PASTE_END, "");
+        (format!("{BRACKETED_PASTE_START}{sanitized}{BRACKETED_PASTE_END}"), true)
+    } else {
+        (normalized, true)
+    }
 }
 
 pub(super) fn tail_lines(text: &str, max_lines: usize) -> String {

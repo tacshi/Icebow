@@ -345,9 +345,27 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         .expect("run rex -C alton actions");
     assert!(actions_out.status.success(), "rex -C alton actions failed");
     let actions_text = String::from_utf8_lossy(&actions_out.stdout);
-    for expected in ["alton.list_sessions", "alton.message_session", "alton.start_session", "alton.read_session"] {
+    for expected in [
+        "alton.list_sessions",
+        "alton.message_session",
+        "alton.start_session",
+        "alton.wait_session",
+        "alton.read_session",
+        "alton.list_computers",
+        "alton.consult",
+        "alton.notify",
+        "alton.hand_file",
+        "alton.run_on_computer",
+        "alton.remote_job",
+    ] {
         assert!(actions_text.contains(expected), "missing {expected} in {actions_text}");
     }
+    let parsed_actions: Value = serde_json::from_str(&actions_text).expect("parse rex actions JSON");
+    let mcp_tools = crate::rex_mcp::actions_json_to_mcp_tools(&parsed_actions);
+    assert!(
+        mcp_tools.iter().any(|t| t["name"] == "alton_consult") && mcp_tools.iter().any(|t| t["name"] == "alton_notify"),
+        "expected rex_mcp to translate live rex actions into MCP tools: {mcp_tools:?}"
+    );
 
     // Direction 2 (Rex -> Alton): invoke Alton's registered client action via the real `rex` CLI!
     let cli_out = tokio::process::Command::new(&rex_bin)
@@ -436,6 +454,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
             true,
             true,
             Some(&SessionId("w42".into())),
+            0,
         )
         .await
         .expect("RexBridge::start against real Rex server");
@@ -577,4 +596,505 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     io_task.abort();
     let _ = child.kill().await;
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn encode_terminal_input_wraps_multiline_in_bracketed_paste_and_preserves_single_line() {
+    // Single-line command stays plain (safe for POSIX shells) and always requests Enter on submit.
+    assert_eq!(encode_terminal_input("cargo test", true), ("cargo test".to_owned(), true));
+    // Trailing newline is stripped so TUI apps still receive an explicit `\r` submit.
+    assert_eq!(encode_terminal_input("cargo test\n", true), ("cargo test".to_owned(), true));
+    assert_eq!(encode_terminal_input("\n", true), (String::new(), true));
+
+    // Multiline prompts use bracketed paste, normalize CRLF, and strip embedded paste-end markers.
+    let (wire, enter) = encode_terminal_input("Line 1\r\nLine 2\x1b[201~!\n", true);
+    assert!(enter);
+    assert_eq!(wire, "\x1b[200~Line 1\nLine 2!\x1b[201~");
+
+    // Raw mode (`submit: false`) passes through untouched.
+    assert_eq!(encode_terminal_input("a\nb\r", false), ("a\nb\r".to_owned(), false));
+}
+
+#[test]
+fn format_inbound_and_outbound_rex_messages() {
+    let req = RexPerformRequest {
+        call_id: "c1".into(),
+        action: "alton.message_session".into(),
+        args: json!({}),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:9".into()),
+        requester_label: Some("devbox".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    let manual = format_inbound_rex_message("Linux", &req, "Check build", false);
+    assert!(manual.contains("To reply to that Rex pane, call `message_rex`"), "{manual}");
+
+    let auto = format_inbound_rex_message("Linux", &req, "Check build", true);
+    assert!(auto.contains("Your final reply will be delivered back to that Rex pane automatically"), "{auto}");
+
+    let out = format_outbound_rex_reply(Some("RockyMac"), "w42", "done", Some("Build passed."), "alton");
+    assert!(out.contains("[From Alton (RockyMac · session w42 · done)]"), "{out}");
+    assert!(out.contains("Build passed."), "{out}");
+    assert!(out.contains("reply_back=true"), "{out}");
+}
+
+#[tokio::test]
+async fn block_watch_inline_wait_and_fallback_async_wake_work_cleanly() {
+    let home = std::env::temp_dir().join(format!("alton-rex-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let pushes = Pushes::new(shared.clone(), None);
+    let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+    rex.attach_pushes(&pushes);
+
+    let woke = Arc::new(Mutex::new(Vec::<(SessionId, String)>::new()));
+    let woke_clone = woke.clone();
+    rex.attach_session_sender(Arc::new(move |said, _origin| {
+        let sid = said.session.clone().unwrap_or_else(|| SessionId("new".into()));
+        woke_clone.lock().unwrap().push((sid.clone(), said.text.clone()));
+        Ok(RexSessionDelivery { session: sid, turn: Some(1), held: None })
+    }));
+
+    let status = rex.add_host(Some("Linux".into()), "linux.tail1234.ts.net".into(), None).unwrap();
+    let alton_sid = SessionId("w77".into());
+
+    // 1. Inline waiter receives completion directly without double-waking the Alton session.
+    let (tx, rx) = oneshot::channel();
+    let watch_id = rex.arm_block_watch(
+        status.id.clone(),
+        "Linux".into(),
+        "session:1".into(),
+        "work".into(),
+        "block:1".into(),
+        "claude".into(),
+        Some(alton_sid.clone()),
+        true,
+        Some(tx),
+    );
+    assert!(watch_id > 0);
+    assert_eq!(rex.watches.lock().unwrap().len(), 1);
+
+    rex.handle_block_event(
+        &status.id,
+        RexBlockEvent {
+            session_id: "session:1".into(),
+            block_id: "block:1".into(),
+            kind: RexBlockEventKind::ProgramStatus {
+                state: "done".into(),
+                kind: None,
+                detail: Some("All green".into()),
+            },
+        },
+    );
+    let outcome = tokio::time::timeout(Duration::from_secs(2), rx).await.unwrap().unwrap();
+    assert_eq!(outcome.status, "done: All green");
+    assert_eq!(rex.watches.lock().unwrap().len(), 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(woke.lock().unwrap().is_empty(), "inline wait must not double-wake the session");
+
+    // 2. When inline waiter is dropped (e.g. timed out) and wake_on_done is true, completion falls back to waking the session.
+    let (tx2, rx2) = oneshot::channel();
+    drop(rx2);
+    rex.arm_block_watch(
+        status.id.clone(),
+        "Linux".into(),
+        "session:1".into(),
+        "work".into(),
+        "block:2".into(),
+        "codex".into(),
+        Some(alton_sid.clone()),
+        true,
+        Some(tx2),
+    );
+    rex.handle_block_event(
+        &status.id,
+        RexBlockEvent {
+            session_id: "session:1".into(),
+            block_id: "block:2".into(),
+            kind: RexBlockEventKind::ChildExited { exit_code: Some(0) },
+        },
+    );
+    let mut got_wake = false;
+    for _ in 0..20 {
+        if !woke.lock().unwrap().is_empty() {
+            got_wake = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(got_wake, "expected fallback async wake when inline waiter was already dropped");
+    assert_eq!(woke.lock().unwrap()[0].0, alton_sid);
+    assert!(woke.lock().unwrap()[0].1.contains("exited (code 0)"));
+
+    // 3. Clearing watches for a host on disconnect drops armed watches cleanly.
+    rex.arm_block_watch(
+        status.id.clone(),
+        "Linux".into(),
+        "session:2".into(),
+        "s2".into(),
+        "block:3".into(),
+        "b3".into(),
+        Some(alton_sid),
+        true,
+        None,
+    );
+    assert_eq!(rex.watches.lock().unwrap().len(), 1);
+    rex.clear_watches_for_host(&status.id);
+    assert_eq!(rex.watches.lock().unwrap().len(), 0);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn rex_actions_support_wait_session_start_wait_and_reply_back_validation() {
+    let home = std::env::temp_dir().join(format!("alton-rex-actions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+    let status = rex.add_host(Some("Linux".into()), "linux.tail1234.ts.net".into(), None).unwrap();
+
+    // Seed an Alton session in Done state with a message reply via Store APIs.
+    let done_sid = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+        let Event::Session { session, .. } = store.start("Test", "Working", &[], taken, None).unwrap() else {
+            panic!("expected session event");
+        };
+        let sid = session.id;
+        store.append_any(&sid, &Item::Message { text: "All checks passed.".into(), turn: 1 }).unwrap();
+        store.settle(&sid, SessionState::Done, "Finished").unwrap();
+        sid
+    };
+
+    // 1. `alton.wait_session` returns immediately for an already-done session.
+    let wait_req = RexPerformRequest {
+        call_id: "c1".into(),
+        action: "alton.wait_session".into(),
+        args: json!({ "session": done_sid.0, "wait_seconds": 5 }),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    let reply = rex.handle_perform(&status.id, "Linux", wait_req).await;
+    match reply {
+        RexPerformReply::Ok(val) => {
+            assert_eq!(val["completed"], json!(true));
+            assert_eq!(val["state"], json!("done"));
+            assert_eq!(val["reply"], json!("All checks passed."));
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+
+    // 2. `reply_back=true` without Rex pane context or `reply_session` returns bad_request.
+    let bad_reply_back = RexPerformRequest {
+        call_id: "c2".into(),
+        action: "alton.wait_session".into(),
+        args: json!({ "session": done_sid.0, "reply_back": true }),
+        session_id: None,
+        block_id: None,
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", bad_reply_back).await {
+        RexPerformReply::Err { code, message } => {
+            assert_eq!(code, "bad_request");
+            assert!(message.contains("reply_back"), "{message}");
+        }
+        RexPerformReply::Ok(val) => panic!("expected bad_request, got {val}"),
+    }
+
+    // 3. `alton.start_session` with `wait_seconds` returns inline reply once the turn finishes.
+    let shared_for_sender = shared.clone();
+    rex.attach_session_sender(Arc::new(move |said, _origin| {
+        assert!(said.text.contains("Run check"));
+        let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+        let Event::Session { session, .. } =
+            shared_for_sender.store().start("Check", "Working", &[], taken, None).unwrap()
+        else {
+            panic!("expected session event");
+        };
+        let sid = session.id;
+        let sh = shared_for_sender.clone();
+        let sid_bg = sid.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let (timed, _) = sh
+                .store()
+                .append_any(&sid_bg, &Item::Message { text: "Inline start reply!".into(), turn: 1 })
+                .unwrap()
+                .unwrap();
+            sh.tell(Change::Item { session: sid_bg.clone(), timed });
+            let ev = sh.store().settle(&sid_bg, SessionState::Done, "Done").unwrap().unwrap();
+            sh.tell(Change::Shell(ev));
+        });
+        Ok(RexSessionDelivery { session: sid, turn: Some(1), held: None })
+    }));
+
+    let start_req = RexPerformRequest {
+        call_id: "c3".into(),
+        action: "alton.start_session".into(),
+        args: json!({ "prompt": "Run check", "wait_seconds": 5 }),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", start_req).await {
+        RexPerformReply::Ok(val) => {
+            assert!(val["session"].as_str().is_some_and(|s| s.starts_with('w')), "raw: {val}");
+            assert_eq!(val["state"], json!("done"));
+            assert_eq!(val["reply"], json!("Inline start reply!"));
+            assert_eq!(val["reply_back"], json!(false));
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+
+    // 4. Outbound deduplication tracks sends by `(alton_session, host, session, block)`.
+    let before = Instant::now();
+    assert!(!rex.sent_outbound_since(&done_sid, &status.id, "session:1", "block:1", before));
+    rex.record_outbound_send(&done_sid, &status.id, "session:1", "block:1");
+    assert!(rex.sent_outbound_since(&done_sid, &status.id, "session:1", "block:1", before));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn rex_superpower_actions_cover_computers_consult_notify_hand_file_and_remote_job() {
+    let home = std::env::temp_dir().join(format!("alton-rex-superpowers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let pushes = Pushes::new(shared.clone(), None);
+    let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+    rex.attach_pushes(&pushes);
+    let status = rex.add_host(Some("Linux".into()), "linux.tail1234.ts.net".into(), None).unwrap();
+
+    // Seed a real session for `alton.hand_file` and `alton.notify`.
+    let sid = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+        let Event::Session { session, .. } = store.start("Work", "Working", &[], taken, None).unwrap() else {
+            panic!("expected session event");
+        };
+        session.id
+    };
+
+    // 1. `alton.list_computers` returns computer + providers + paired computers.
+    rex.attach_computers_provider(Arc::new(|| {
+        json!({
+            "computer": "RockyMac",
+            "system": "macOS",
+            "agents": [{ "id": "codex-acp", "name": "Codex", "handle": "codex" }],
+            "paired_computers": [{ "name": "StudioPC", "auto_allow": true }],
+        })
+    }));
+    let list_req = RexPerformRequest {
+        call_id: "s1".into(),
+        action: "alton.list_computers".into(),
+        args: json!({}),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", list_req).await {
+        RexPerformReply::Ok(val) => {
+            assert_eq!(val["computer"], "RockyMac");
+            assert_eq!(val["agents"][0]["handle"], "codex");
+            assert_eq!(val["paired_computers"][0]["name"], "StudioPC");
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+
+    // 2. `alton.consult` invokes sidecar handler and waits inline for its reply.
+    let shared_for_consult = shared.clone();
+    rex.attach_consult_handler(Arc::new(move |req| {
+        assert_eq!(req.agent, "codex");
+        assert!(req.text.contains("Review diff"));
+        let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+        let Event::Session { session, .. } =
+            shared_for_consult.store().start("Sidecar", "Thinking", &[], taken, None).unwrap()
+        else {
+            panic!("expected session");
+        };
+        let child = session.id;
+        let sh = shared_for_consult.clone();
+        let child_bg = child.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let (timed, _) = sh
+                .store()
+                .append_any(&child_bg, &Item::Message { text: "Looks solid!".into(), turn: 1 })
+                .unwrap()
+                .unwrap();
+            sh.tell(Change::Item { session: child_bg.clone(), timed });
+            let ev = sh.store().settle(&child_bg, SessionState::Done, "Done").unwrap().unwrap();
+            sh.tell(Change::Shell(ev));
+        });
+        Ok(json!({
+            "sidecar_invoked": {
+                "parent": "w1",
+                "child": child.0,
+                "agent": "codex-acp",
+                "handle": "codex",
+                "name": "Codex",
+                "model": "gpt-5.4",
+                "access": "read_only",
+            }
+        }))
+    }));
+    let consult_req = RexPerformRequest {
+        call_id: "s2".into(),
+        action: "alton.consult".into(),
+        args: json!({ "agent": "@codex", "request": "Review diff", "wait_seconds": 5 }),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", consult_req).await {
+        RexPerformReply::Ok(val) => {
+            assert_eq!(val["handle"], "codex");
+            assert_eq!(val["state"], "done");
+            assert_eq!(val["reply"], "Looks solid!");
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+
+    // 3. `alton.notify` validates input and dispatches a sealed notice.
+    let notify_req = RexPerformRequest {
+        call_id: "s3".into(),
+        action: "alton.notify".into(),
+        args: json!({ "title": "Build green", "body": "All 42 tests passed", "session": sid.0 }),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", notify_req).await {
+        RexPerformReply::Ok(val) => {
+            assert_eq!(val["sent"], json!(true));
+            assert_eq!(val["session"], json!(sid.0));
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+
+    // 4. `alton.hand_file` writes text + base64 + chunked append, refreshes handed, and rejects traversal.
+    let refreshed = Arc::new(Mutex::new(Vec::<SessionId>::new()));
+    let refreshed_clone = refreshed.clone();
+    rex.attach_handed_refresher(Arc::new(move |s| {
+        refreshed_clone.lock().unwrap().push(s.clone());
+        Ok(())
+    }));
+
+    let hand_text = RexPerformRequest {
+        call_id: "s4".into(),
+        action: "alton.hand_file".into(),
+        args: json!({ "session": sid.0, "filename": "report.txt", "content": "part1-" }),
+        session_id: None,
+        block_id: None,
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    assert!(matches!(rex.handle_perform(&status.id, "Linux", hand_text).await, RexPerformReply::Ok(_)));
+
+    // Append base64 ("part2") to the same file.
+    let hand_append = RexPerformRequest {
+        call_id: "s5".into(),
+        action: "alton.hand_file".into(),
+        args: json!({ "session": sid.0, "filename": "report.txt", "content_base64": "cGFydDI=", "append": true }),
+        session_id: None,
+        block_id: None,
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", hand_append).await {
+        RexPerformReply::Ok(val) => {
+            assert_eq!(val["total_bytes"], json!(11));
+            assert_eq!(val["append"], json!(true));
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+    let written = std::fs::read_to_string(home.join("handed").join(&sid.0).join("report.txt")).unwrap();
+    assert_eq!(written, "part1-part2");
+    assert_eq!(refreshed.lock().unwrap().len(), 2);
+
+    // Path traversal and dotfiles are rejected cleanly.
+    for bad in ["../escape.txt", "sub/file.txt", ".env", ""] {
+        let bad_req = RexPerformRequest {
+            call_id: "s6".into(),
+            action: "alton.hand_file".into(),
+            args: json!({ "session": sid.0, "filename": bad, "content": "x" }),
+            session_id: None,
+            block_id: None,
+            requester_label: Some("rex".into()),
+            requester_name: None,
+            requester_principal_kind: "tailscale".into(),
+        };
+        assert!(
+            matches!(rex.handle_perform(&status.id, "Linux", bad_req).await, RexPerformReply::Err { code, .. } if code == "bad_request"),
+            "expected bad_request for filename `{bad}`"
+        );
+    }
+
+    // 5. `alton.run_on_computer` and `alton.remote_job` dispatch through `RexJobRunner`.
+    rex.attach_job_runner(Arc::new(|req| {
+        Box::pin(async move {
+            match req {
+                RexJobRequest::Run { computer, command, .. } => Ok(
+                    json!({ "remote_job": { "id": "j7", "computer": computer, "command": command, "state": "done" } }),
+                ),
+                RexJobRequest::Wait { job, .. } => Ok(json!({ "remote_job": { "id": job, "state": "done" } })),
+                RexJobRequest::Stop { job } => Ok(json!({ "remote_job": { "id": job, "state": "stopped" } })),
+            }
+        })
+    }));
+    let run_req = RexPerformRequest {
+        call_id: "s7".into(),
+        action: "alton.run_on_computer".into(),
+        args: json!({ "computer": "StudioPC", "command": "cargo --version" }),
+        session_id: None,
+        block_id: None,
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", run_req).await {
+        RexPerformReply::Ok(val) => {
+            assert_eq!(val["remote_job"]["id"], "j7");
+            assert_eq!(val["remote_job"]["computer"], "StudioPC");
+        }
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+    let stop_req = RexPerformRequest {
+        call_id: "s8".into(),
+        action: "alton.remote_job".into(),
+        args: json!({ "job": "j7", "action": "stop" }),
+        session_id: None,
+        block_id: None,
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    match rex.handle_perform(&status.id, "Linux", stop_req).await {
+        RexPerformReply::Ok(val) => assert_eq!(val["remote_job"]["state"], "stopped"),
+        RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
 }

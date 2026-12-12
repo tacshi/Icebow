@@ -670,3 +670,53 @@ fn merged_watch_pr_and_remote_job_schemas_and_hints_match() {
     assert!(msg.contains("Call remote_job with job \"j9\""), "{msg}");
     assert!(msg.contains("action \"stop\""), "{msg}");
 }
+
+#[test]
+fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seconds() {
+    let listed_tools = tools();
+    let by_name = |wanted: &str| listed_tools.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
+    assert_eq!(by_name(MESSAGE_REX)["inputSchema"]["properties"]["seconds"]["type"], "integer");
+    assert_eq!(by_name(START_REX)["inputSchema"]["properties"]["seconds"]["type"], "integer");
+
+    let host = Described {
+        name: "RockyMac".into(),
+        here: true,
+        system: "macOS".into(),
+        rex_hosts: vec![
+            alton_proto::RexHostStatus {
+                id: "linux".into(),
+                label: "LinuxBox".into(),
+                host: "linux.tail.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: alton_proto::RexHostState::Connected,
+                client_label: Some("alton".into()),
+                client_id: None,
+                session_count: 2,
+                blocked_count: 1,
+                error: None,
+            },
+            alton_proto::RexHostStatus {
+                id: "gpu".into(),
+                label: "GpuBox".into(),
+                host: "gpu.tail.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: alton_proto::RexHostState::Connecting,
+                client_label: None,
+                client_id: None,
+                session_count: 0,
+                blocked_count: 0,
+                error: None,
+            },
+        ],
+        ..Described::default()
+    };
+    let text = listed(&[host]);
+    assert!(
+        text.contains("  Rex servers: LinuxBox (connected, 2 sessions, 1 blocked, rex -C alton), GpuBox (connecting) (list_rex / message_rex)"),
+        "{text}"
+    );
+}

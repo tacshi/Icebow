@@ -937,6 +937,8 @@ pub enum Call {
         include_reply_hint: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        wait_seconds: u64,
     },
     /// Reads screen/scrollback text and OSC 7501 status from a Rex terminal block.
     #[serde(rename = "rex.read")]
@@ -965,6 +967,8 @@ pub enum Call {
         include_reply_hint: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        wait_seconds: u64,
     },
     /// Starts or stops live streaming updates (`Frame::RexPane` + `Frame::RexOutput`) for one Rex terminal block.
     #[serde(rename = "rex.watch")]

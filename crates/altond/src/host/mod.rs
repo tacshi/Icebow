@@ -34,6 +34,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
+pub(crate) use devices::{RexJobRequest, alton_client_actions};
 use self::{
     activity::Activity,
     claims::Claims,
@@ -251,6 +252,7 @@ impl Host {
             pairing.set_extra_tsnet_targets(Arc::new(move || rex_targets.allowed_tsnet_targets()));
         }
         let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents), terminals.clone());
+        setup.attach_rex(rex.clone());
         let results = Results::new(shared.clone(), editors);
         let jobs = Jobs::new(shared.clone());
         let ci = CiWatch::new(shared.clone());
@@ -278,6 +280,68 @@ impl Host {
                 weak_sessions.upgrade().ok_or_else(|| anyhow::anyhow!("Alton host sessions are not ready."))?;
             let sent = sessions.send_from_plugin(said, origin)?;
             Ok(RexSessionDelivery { session: sent.session, turn: sent.turn, held: sent.held })
+        }));
+        let weak_sessions_consult = Arc::downgrade(&sessions);
+        rex.attach_consult_handler(Arc::new(move |req| {
+            let sessions =
+                weak_sessions_consult.upgrade().ok_or_else(|| anyhow::anyhow!("Alton host sessions are not ready."))?;
+            sessions.consult_sidecar(req, Screen::Elsewhere)
+        }));
+        let weak_results = Arc::downgrade(&results);
+        rex.attach_handed_refresher(Arc::new(move |session| {
+            if let Some(results) = weak_results.upgrade() {
+                let _ = results.look_handed(session);
+            }
+            Ok(())
+        }));
+        let weak_setup = Arc::downgrade(&setup);
+        let weak_pairing = Arc::downgrade(&pairing);
+        rex.attach_computers_provider(Arc::new(move || {
+            let Some(setup) = weak_setup.upgrade() else {
+                return json!({ "computer": alton_link::machine_name(), "agents": [], "paired_computers": [] });
+            };
+            let settings = setup.settings();
+            let enabled: Vec<_> = settings.agents.iter().filter(|a| a.found && !a.disabled).collect();
+            let handles = alton_proto::provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
+            let agents: Vec<Value> = enabled
+                .iter()
+                .zip(handles.iter())
+                .map(|(offer, h)| {
+                    json!({
+                        "id": offer.id,
+                        "name": offer.name,
+                        "handle": h.handle,
+                        "default": settings.taking.as_deref().is_some_and(|u| u == offer.name || u == offer.id),
+                        "default_model": alton_proto::OptionKind::Model.chosen_name(&offer.options),
+                        "signed_in": offer.signed_in,
+                    })
+                })
+                .collect();
+            let paired_computers: Vec<Value> = weak_pairing
+                .upgrade()
+                .map(|p| {
+                    p.computers()
+                        .into_iter()
+                        .map(|c| {
+                            let cached = p.cached_peer_info(&c.id);
+                            json!({
+                                "name": c.name,
+                                "auto_allow": c.unasked,
+                                "system": cached.as_ref().map(|i| i.system.as_str()),
+                                "capabilities": cached.as_ref().map(|i| &i.machine.capabilities),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "computer": if settings.name.is_empty() { alton_link::machine_name() } else { Some(settings.name) },
+                "system": settings.system,
+                "capabilities": settings.machine.capabilities,
+                "auto_allow_here": settings.unasked,
+                "agents": agents,
+                "paired_computers": paired_computers,
+            })
         }));
         let claims = Claims::new(shared.clone(), sessions.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
@@ -408,6 +472,10 @@ impl Host {
     }
 
     /// Returns true if `pid` belongs to an active plugin subprocess or its process group.
+    pub(crate) fn attach_rex_job_runner(&self, runner: devices::RexJobRunner) {
+        self.rex.attach_job_runner(runner);
+    }
+
     pub(crate) fn subscribe_rex_pane_events(&self) -> tokio::sync::broadcast::Receiver<(String, String, String)> {
         self.rex.subscribe_pane_events()
     }
@@ -901,6 +969,7 @@ impl Host {
                 notify_on_done,
                 include_reply_hint,
                 from_session,
+                wait_seconds,
             } => {
                 if let Some(ref sid) = from_session {
                     self.reject_if_read_only_role(sid, "message_rex")?;
@@ -915,13 +984,23 @@ impl Host {
                         notify_on_done,
                         include_reply_hint,
                         from_session.as_ref(),
+                        wait_seconds,
                     )
                     .await
             }
             Call::RexRead { host, session, block, lines } => {
                 self.rex.read(&host, &session, block.as_deref(), lines).await
             }
-            Call::RexStart { host, label, cwd, command, notify_on_done, include_reply_hint, from_session } => {
+            Call::RexStart {
+                host,
+                label,
+                cwd,
+                command,
+                notify_on_done,
+                include_reply_hint,
+                from_session,
+                wait_seconds,
+            } => {
                 if let Some(ref sid) = from_session {
                     self.reject_if_read_only_role(sid, "start_rex")?;
                 }
@@ -934,6 +1013,7 @@ impl Host {
                         notify_on_done,
                         include_reply_hint,
                         from_session.as_ref(),
+                        wait_seconds,
                     )
                     .await
             }

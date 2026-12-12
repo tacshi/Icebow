@@ -122,6 +122,7 @@ fn described(
             .map(|(_, session)| session)
             .collect(),
         jobs,
+        rex_hosts: settings.rex_hosts.iter().filter(|h| h.enabled).cloned().collect(),
     }
 }
 

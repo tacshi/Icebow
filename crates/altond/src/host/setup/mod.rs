@@ -125,6 +125,7 @@ pub(super) struct Setup {
     /// How far bringing sessions in from the agents' own apps has come, while it does.
     bringing: Mutex<Option<alton_proto::Bringing>>,
     plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
+    rex: std::sync::OnceLock<Arc<super::devices::RexBridge>>,
     /// Cached static hardware, OS, and coarse capability summary for this host.
     machine: Mutex<MachineInfo>,
 }
@@ -150,6 +151,7 @@ impl Setup {
             wake: WakeLock::new(),
             bringing: Mutex::new(None),
             plugins: std::sync::OnceLock::new(),
+            rex: std::sync::OnceLock::new(),
             machine: Mutex::new(fast_machine),
         });
         setup.sync_agent_prefs();
@@ -168,6 +170,10 @@ impl Setup {
 
     pub(super) fn attach_plugins(&self, plugins: Arc<super::plugins::PluginManager>) {
         let _ = self.plugins.set(plugins);
+    }
+
+    pub(super) fn attach_rex(&self, rex: Arc<super::devices::RexBridge>) {
+        let _ = self.rex.set(rex);
     }
 
     fn setting(&self, key: &str) -> Option<String> {
@@ -522,10 +528,8 @@ impl Setup {
             return String::new();
         }
         let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
-        let listed: Vec<String> = handles
-            .into_iter()
-            .map(|h| format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id))
-            .collect();
+        let listed: Vec<String> =
+            handles.into_iter().map(|h| format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id)).collect();
         format!(
             "{}. Call `list_agents` for models/effort/quotas, `consult` for a Right Stage sidecar, or \
              `start_session` for an independent session.",
@@ -759,9 +763,39 @@ impl Setup {
         self.machine_line_of(&self.machine())
     }
 
+    fn rex_line_of(hosts: &[alton_proto::RexHostStatus]) -> String {
+        let connected: Vec<String> = hosts
+            .iter()
+            .filter(|h| h.enabled && h.state == alton_proto::RexHostState::Connected)
+            .map(|h| {
+                let sessions = match h.session_count {
+                    0 => "no sessions".to_owned(),
+                    1 => "1 session".to_owned(),
+                    n => format!("{n} sessions"),
+                };
+                if h.blocked_count > 0 {
+                    format!("{} ({sessions}, {} blocked)", h.label, h.blocked_count)
+                } else {
+                    format!("{} ({sessions})", h.label)
+                }
+            })
+            .collect();
+        if connected.is_empty() {
+            return String::new();
+        }
+        format!(
+            "{}. Call `list_rex`, `start_rex`, `message_rex`, or `read_rex` to inspect or collaborate with Rex panes.",
+            connected.join(", ")
+        )
+    }
+
+    fn rex_line(&self) -> String {
+        self.rex.get().map(|r| Self::rex_line_of(&r.statuses())).unwrap_or_default()
+    }
+
     /// What Alton tells the agent of a session that `has` what it has, in the person's words.
     pub(super) fn told(&self, has: &Has) -> String {
-        self.theirs().told(has, &self.machine_line(), &self.providers_line())
+        self.theirs().told(has, &self.machine_line(), &self.providers_line(), &self.rex_line())
     }
 
     /// The person's words for what Alton tells the agents it starts here.
@@ -906,6 +940,7 @@ impl Setup {
         let mut all_agents: Vec<AgentOffer> = agents.collect();
         all_agents.extend(self.profile_offers());
         let providers_line = self.providers_line_of(&all_agents);
+        let rex_line = self.rex_line();
         HostSettings {
             name: Settings::host_name(&self.shared).unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -931,7 +966,7 @@ impl Setup {
             rex_hosts: Vec::new(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
-            instructions: theirs.listed(self.shared.home(), &machine_line, &providers_line),
+            instructions: theirs.listed(self.shared.home(), &machine_line, &providers_line, &rex_line),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
             keep_awake: self.keep_awake(),
@@ -1865,5 +1900,42 @@ mod tests {
         let full = merge_kept_options(existing, &[opt("model", "model", "orchestrator"), opt("mode", "mode", "auto")]);
         let ids: Vec<&str> = full.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(ids, vec!["model", "mode"]);
+    }
+
+    #[test]
+    fn rex_line_lists_only_connected_enabled_hosts() {
+        let host = |label: &str, enabled: bool, state: alton_proto::RexHostState, sessions: usize, blocked: usize| {
+            alton_proto::RexHostStatus {
+                id: label.to_ascii_lowercase(),
+                label: label.into(),
+                host: format!("{}.tail.ts.net", label.to_ascii_lowercase()),
+                port: 443,
+                enabled,
+                notify_blocked: true,
+                state,
+                client_label: Some("alton".into()),
+                client_id: None,
+                session_count: sessions,
+                blocked_count: blocked,
+                error: None,
+            }
+        };
+        assert_eq!(Setup::rex_line_of(&[]), "");
+        assert_eq!(
+            Setup::rex_line_of(&[
+                host("Paused", false, alton_proto::RexHostState::Connected, 2, 0),
+                host("Offline", true, alton_proto::RexHostState::Disconnected, 0, 0),
+            ]),
+            ""
+        );
+        let line = Setup::rex_line_of(&[
+            host("LinuxBox", true, alton_proto::RexHostState::Connected, 3, 1),
+            host("IdleBox", true, alton_proto::RexHostState::Connected, 0, 0),
+            host("Offline", true, alton_proto::RexHostState::Error, 0, 0),
+        ]);
+        assert!(line.contains("LinuxBox (3 sessions, 1 blocked)"), "{line}");
+        assert!(line.contains("IdleBox (no sessions)"), "{line}");
+        assert!(!line.contains("Offline"), "{line}");
+        assert!(line.contains("list_rex"), "{line}");
     }
 }

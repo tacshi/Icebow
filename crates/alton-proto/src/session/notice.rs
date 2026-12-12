@@ -316,6 +316,24 @@ pub fn rex_blocked(
     Notice { title, body, answers: None }
 }
 
+/// A custom sealed phone notification sent from a Rex agent or script via `alton.notify`.
+pub fn rex_notify(host_label: &str, title: &str, body: Option<&str>) -> Notice {
+    let host = host_label.trim();
+    let title = title.trim();
+    let heading = match (host.is_empty(), title.is_empty()) {
+        (false, false) => format!("Rex \u{00b7} {} \u{2014} {}", glance(host), glance(title)),
+        (true, false) => format!("Rex \u{00b7} {}", glance(title)),
+        (false, true) => format!("Rex \u{00b7} {}", glance(host)),
+        (true, true) => "Rex".to_owned(),
+    };
+    let text = body
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(glance)
+        .unwrap_or_else(|| if title.is_empty() { "Update from Rex.".to_owned() } else { glance(title) });
+    Notice { title: heading, body: text, answers: None }
+}
+
 /// `said` in one line of at most about [`GLANCE`] characters, cut at a pause where it can be.
 fn glance(said: &str) -> String {
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");

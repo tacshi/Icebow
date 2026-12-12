@@ -702,7 +702,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
 /// Client actions Alton advertises to Rex servers via `client.keymap`.
 /// Any Rex terminal, script, or coding agent can inspect them with `rex -C alton actions`
 /// and invoke them with `rex -C alton do <action> key=value --json`.
-pub(super) fn alton_client_actions() -> Value {
+pub(crate) fn alton_client_actions() -> Value {
     json!([
         {
             "name": "alton.list_sessions",
@@ -725,7 +725,7 @@ pub(super) fn alton_client_actions() -> Value {
             "name": "alton.message_session",
             "kind": "client",
             "title": "Message Alton Session",
-            "description": "Send a message to an existing Alton session (steers if running, or starts a new turn). Optionally waits up to 25 seconds for a reply.",
+            "description": "Send a message to an existing Alton session (steers if running, or starts a new turn). Optionally waits up to 25 seconds inline (pass `rex --timeout 30s` when waiting > 10s) or delivers the final reply back to this Rex pane automatically with `reply_back=true`.",
             "category": "Alton",
             "keywords": "alton message send chat reply",
             "args": {
@@ -741,7 +741,19 @@ pub(super) fn alton_client_actions() -> Value {
                     },
                     "wait_seconds": {
                         "type": "integer",
-                        "description": "Optional seconds to wait for the reply (0..=25; default 0 returns immediately after queueing)."
+                        "description": "Optional seconds to wait inline for the reply (0..=25; default 0 returns immediately after queueing)."
+                    },
+                    "reply_back": {
+                        "type": "boolean",
+                        "description": "When true, automatically deliver Alton's final reply back into this Rex pane when the turn completes (default false)."
+                    },
+                    "reply_session": {
+                        "type": "string",
+                        "description": "Optional Rex session ID or label for `reply_back` (defaults to the calling Rex session)."
+                    },
+                    "reply_block": {
+                        "type": "string",
+                        "description": "Optional Rex block ID or label for `reply_back` (defaults to the calling Rex block)."
                     }
                 },
                 "required": ["session", "message"]
@@ -751,7 +763,7 @@ pub(super) fn alton_client_actions() -> Value {
             "name": "alton.start_session",
             "kind": "client",
             "title": "Start Alton Session",
-            "description": "Start a new Alton session with a prompt in an optional registered project folder.",
+            "description": "Start a new Alton session with a prompt in an optional registered project folder. Supports optional inline `wait_seconds` (0..=25) or automatic `reply_back=true` to the calling Rex pane.",
             "category": "Alton",
             "keywords": "alton start new session prompt",
             "args": {
@@ -768,9 +780,59 @@ pub(super) fn alton_client_actions() -> Value {
                     "agent": {
                         "type": "string",
                         "description": "Optional agent provider name/ID."
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "Optional seconds to wait inline for the reply (0..=25; default 0 returns immediately)."
+                    },
+                    "reply_back": {
+                        "type": "boolean",
+                        "description": "When true, automatically deliver Alton's final reply back into this Rex pane when the turn completes (default false)."
+                    },
+                    "reply_session": {
+                        "type": "string",
+                        "description": "Optional Rex session ID or label for `reply_back` (defaults to the calling Rex session)."
+                    },
+                    "reply_block": {
+                        "type": "string",
+                        "description": "Optional Rex block ID or label for `reply_back` (defaults to the calling Rex block)."
                     }
                 },
                 "required": ["prompt"]
+            }
+        },
+        {
+            "name": "alton.wait_session",
+            "kind": "client",
+            "title": "Wait For Alton Session",
+            "description": "Wait up to 25 seconds for a running Alton session to finish its current turn (pass `rex --timeout 30s` when waiting > 10s), or arm `reply_back=true` to deliver the reply back to this Rex pane asynchronously.",
+            "category": "Alton",
+            "keywords": "alton wait poll reply session",
+            "args": {
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "Alton session ID (e.g. w1275)."
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "Seconds to wait inline for completion (0..=25; default 8 to fit inside rex CLI's 10s default timeout)."
+                    },
+                    "reply_back": {
+                        "type": "boolean",
+                        "description": "When true and the session is still running after `wait_seconds`, automatically deliver Alton's final reply back into this Rex pane."
+                    },
+                    "reply_session": {
+                        "type": "string",
+                        "description": "Optional Rex session ID or label for `reply_back` (defaults to the calling Rex session)."
+                    },
+                    "reply_block": {
+                        "type": "string",
+                        "description": "Optional Rex block ID or label for `reply_back` (defaults to the calling Rex block)."
+                    }
+                },
+                "required": ["session"]
             }
         },
         {
@@ -789,6 +851,211 @@ pub(super) fn alton_client_actions() -> Value {
                     }
                 },
                 "required": ["session"]
+            }
+        },
+        {
+            "name": "alton.list_computers",
+            "kind": "client",
+            "title": "List Alton Computers & Providers",
+            "description": "List this Alton computer, its enabled AI providers/handles (for alton.consult), and paired Alton computers (for alton.run_on_computer).",
+            "category": "Alton",
+            "keywords": "alton computers devices providers agents models",
+            "args": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "alton.consult",
+            "kind": "client",
+            "title": "Consult Another AI Provider",
+            "description": "Ask any enabled AI provider/model on the Alton host (e.g. codex, claude, agy) for a second opinion in a Right Stage sidecar (read-only by default). Supports inline `wait_seconds` (0..=25) or automatic `reply_back=true`.",
+            "category": "Alton",
+            "keywords": "alton consult sidecar review opinion codex claude gemini",
+            "args": {
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "Provider handle, ID, or name from alton.list_computers (e.g. codex, claude, agy)."
+                    },
+                    "request": {
+                        "type": "string",
+                        "description": "Question or review request for the sidecar provider."
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional existing Alton session ID to attach this sidecar to (omit to create a fresh draft thread)."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model ID or display name."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional reasoning/effort level (e.g. low, medium, high)."
+                    },
+                    "access": {
+                        "type": "string",
+                        "enum": ["read_only", "workspace"],
+                        "description": "Permission boundary (default read_only)."
+                    },
+                    "reset": {
+                        "type": "boolean",
+                        "description": "Start a fresh sidecar thread instead of reusing an existing one (default false)."
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "Optional seconds to wait inline for the sidecar reply (0..=25; default 0)."
+                    },
+                    "reply_back": {
+                        "type": "boolean",
+                        "description": "When true, automatically deliver the sidecar's final answer back into this Rex pane when it completes (default false)."
+                    },
+                    "reply_session": {
+                        "type": "string",
+                        "description": "Optional Rex session ID or label for `reply_back`."
+                    },
+                    "reply_block": {
+                        "type": "string",
+                        "description": "Optional Rex block ID or label for `reply_back`."
+                    }
+                },
+                "required": ["agent", "request"]
+            }
+        },
+        {
+            "name": "alton.notify",
+            "kind": "client",
+            "title": "Push Phone Notification",
+            "description": "Send an end-to-end encrypted push notification to the user's phone via Alton.",
+            "category": "Alton",
+            "keywords": "alton notify push alert phone",
+            "args": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Short notification title (up to 120 characters)."
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Optional notification body (up to 400 characters)."
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional Alton session ID to open when the user taps the notification."
+                    }
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "alton.hand_file",
+            "kind": "client",
+            "title": "Hand File To Alton Session",
+            "description": "Write a text or base64-encoded file into an Alton session's handed folder so it appears immediately on desktop and phone. Supports chunked `append=true` writes up to 4 MB.",
+            "category": "Alton",
+            "keywords": "alton file artifact hand upload screenshot report",
+            "args": {
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "Target Alton session ID (e.g. w1275)."
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "Safe basename for the file (no slashes or `..`, e.g. report.md or shot.png)."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "UTF-8 text content to write (mutually exclusive with `content_base64`)."
+                    },
+                    "content_base64": {
+                        "type": "string",
+                        "description": "Base64-encoded binary content to write (mutually exclusive with `content`)."
+                    },
+                    "append": {
+                        "type": "boolean",
+                        "description": "Append to an existing file for chunked transfers over Rex's 64 KB frame limit (default false overwrites)."
+                    }
+                },
+                "required": ["session", "filename"]
+            }
+        },
+        {
+            "name": "alton.run_on_computer",
+            "kind": "client",
+            "title": "Run Command On Alton Computer",
+            "description": "Run a shell command on this or a paired Alton computer (subject to Alton's normal auto-allow / approval rules). Pass an active `session` ID if the target computer requires interactive user approval.",
+            "category": "Alton",
+            "keywords": "alton run command remote job mac windows",
+            "args": {
+                "type": "object",
+                "properties": {
+                    "computer": {
+                        "type": "string",
+                        "description": "Computer name from alton.list_computers (or \"here\")."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to run."
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Short 2-6 word label shown in Alton's activity timeline."
+                    },
+                    "folder": {
+                        "type": "string",
+                        "description": "Optional working directory on the target computer."
+                    },
+                    "shell": {
+                        "type": "string",
+                        "enum": ["default", "powershell", "cmd", "sh"],
+                        "description": "Shell to use on the target computer (default: sh on Unix, PowerShell on Windows)."
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional active Alton session ID (required if the target computer asks for approval)."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": "Hard command timeout in seconds (default 1800, max 14400)."
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "Optional seconds to wait inline for output/exit code (0..=25; default 8)."
+                    }
+                },
+                "required": ["computer", "command"]
+            }
+        },
+        {
+            "name": "alton.remote_job",
+            "kind": "client",
+            "title": "Wait Or Stop Remote Job",
+            "description": "Wait for output/exit code or stop a remote job started with `alton.run_on_computer`.",
+            "category": "Alton",
+            "keywords": "alton job wait stop remote",
+            "args": {
+                "type": "object",
+                "properties": {
+                    "job": {
+                        "type": "string",
+                        "description": "Job ID returned by alton.run_on_computer (e.g. j1)."
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["wait", "stop"],
+                        "description": "'wait' (default) or 'stop'."
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "Seconds to wait inline when action is 'wait' (0..=25; default 8)."
+                    }
+                },
+                "required": ["job"]
             }
         }
     ])

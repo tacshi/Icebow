@@ -810,6 +810,50 @@ impl Errands {
         if !host.attended(session) {
             bail!("Only the agent of a session that is running can run a command on another computer.")
         }
+        self.spawn_job(host, session.clone(), asked)
+    }
+
+    /// Starts a remote command requested from a connected Rex bridge, honoring Alton's auto-allow
+    /// policy: if the target computer is pre-approved (`unasked`), it runs directly; otherwise it
+    /// requires an active Alton `session` so Alton can show a one-tap approval card to the user.
+    pub(crate) fn ask_job_from_rex(
+        &self,
+        host: &Arc<Host>,
+        session: Option<&SessionId>,
+        mut asked: AskedJob,
+    ) -> Result<String> {
+        if asked.command.trim().is_empty() {
+            bail!("There was no command to run.");
+        }
+        let own = host.name();
+        let target = place(own.as_deref(), host.computers(), &asked.computer)?;
+        let computer = match &target {
+            Place::Here => own.unwrap_or_else(|| "this computer".to_owned()),
+            Place::There(to) => to.name.clone(),
+        };
+        let rule = match &target {
+            Place::Here => HostId(THIS_COMPUTER.to_owned()),
+            Place::There(to) => to.id.clone(),
+        };
+        let owner = if host.unasked(&rule) {
+            if let Some(sid) = session.filter(|s| host.attended(s)) {
+                sid.clone()
+            } else {
+                asked.sync = false;
+                SessionId("rex".into())
+            }
+        } else {
+            let Some(sid) = session.filter(|s| host.attended(s)) else {
+                bail!(
+                    "{computer} requires approval before running commands. Pass an active Alton `session` ID (from alton.list_sessions) so Alton can prompt for approval, or enable auto-allow for {computer} in Alton Settings."
+                );
+            };
+            sid.clone()
+        };
+        self.spawn_job(host, owner, asked)
+    }
+
+    fn spawn_job(&self, host: &Arc<Host>, session: SessionId, asked: AskedJob) -> Result<String> {
         let own = host.name();
         let place = place(own.as_deref(), host.computers(), &asked.computer)?;
         let computer = match &place {
@@ -829,7 +873,7 @@ impl Errands {
             files: Vec::new(),
         };
         let entry = Arc::new(job::JobEntry {
-            session: session.clone(),
+            session,
             now: watch::channel(first).0,
             cancel: Notify::new(),
             cancelled: std::sync::atomic::AtomicBool::new(false),
