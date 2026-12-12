@@ -795,8 +795,26 @@ fn on_a_computer_the_full_height_sidebar_splits_the_top_bar_with_back_forward_an
     // Reopening restores the split bar cleanly.
     app.press("id:toggle-sessions")?;
     app.wait_for("id:inbox")?;
+    let reopened_toggle = app.screen().layout("id:toggle-sessions")?.ok_or("reopened toggle missing")?.bounds;
     let reopened_back = app.screen().layout("id:go-back")?.ok_or("reopened back missing")?.bounds;
+    assert!(
+        (reopened_toggle.origin.x.0 - toggle.origin.x.0).abs() < 1.0
+            && (reopened_toggle.origin.y.0 - toggle.origin.y.0).abs() < 1.0,
+        "sidebar toggle keeps its position when reopening: before={toggle:?}, after={reopened_toggle:?}"
+    );
     assert!(reopened_back.origin.x.0 >= 300.0, "Back returns right of the 300pt divider: {reopened_back:?}");
+
+    // Rapid close-then-reopen before the slide-out finishes must cancel the delayed hide and keep
+    // the inbox mounted after the animation duration elapses.
+    app.press("id:toggle-sessions")?;
+    app.press("id:toggle-sessions")?;
+    std::thread::sleep(Duration::from_millis(350));
+    app.wait_for("id:inbox")?;
+    let settled_toggle = app.screen().layout("id:toggle-sessions")?.ok_or("settled toggle missing")?.bounds;
+    assert!(
+        (settled_toggle.origin.x.0 - toggle.origin.x.0).abs() < 1.0,
+        "rapid toggling keeps sidebar toggle pinned: before={toggle:?}, after={settled_toggle:?}"
+    );
     Ok(())
 }
 

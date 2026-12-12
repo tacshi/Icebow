@@ -43,9 +43,9 @@ use crate::{
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, LineField, OpenLink, PaneSwipes, QuoteCover, Top, action_tooltip, away_mark,
-        bar, bindable, border_glow, for_form, frame, frame_with_swipes, leave_room_underneath, list_head, panes,
-        quick_bind_overlay, resolve_glow, side_bar, side_list, side_search, sidebar_icon_button, small_icon_button,
-        stack, stacked, steps_aside, toast, way_button,
+        bar, bar_row, bindable, border_glow, for_form, frame, frame_with_swipes, leave_room_underneath, list_head,
+        panes, quick_bind_overlay, resolve_glow, side_list, side_search, sidebar_icon_button, small_icon_button, stack,
+        stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -224,29 +224,31 @@ impl Ways {
     }
 }
 
-/// The sidebar controls: Sidebar toggle, Glance, and New session. Sits in the full-height sidebar
-/// header while the sidebar is visible, or in the detail header while the sidebar is collapsed.
-fn sidebar_controls(desk: Desk, field: LineField, composing: Signal<bool>, on_sidebar: bool) -> View {
+/// The sidebar controls: Sidebar toggle, Glance, and New session. Pinned once in the top-left of
+/// the window so toggling the sidebar never remounts or shifts them.
+fn sidebar_controls(
+    desk: Desk,
+    field: LineField,
+    composing: Signal<bool>,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let base =
         move || SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" });
     let name = action_tooltip(base, ActionId::NavSidebar);
-    let side_btn =
-        if on_sidebar { sidebar_icon_button(Icon::Sidebar, name) } else { small_icon_button(Icon::Sidebar, name) };
     let side = bindable(
         ActionId::NavSidebar,
-        side_btn
+        sidebar_icon_button(Icon::Sidebar, name, on_sidebar)
             .accessibility_label(move || Some(base()))
             .test_id("toggle-sessions")
             .on_press(move || glance::toggle_side(desk)),
     );
-    let group = view()
+    view()
         .flex_row()
         .items_center()
         .gap_0p5()
         .child(side)
         .child(glance::button(desk, on_sidebar))
-        .child(new_button(desk, field, composing, on_sidebar));
-    if on_sidebar { group } else { group.mr_2() }
+        .child(new_button(desk, field, composing, on_sidebar))
 }
 
 fn top(
@@ -256,7 +258,7 @@ fn top(
     ways: Ways,
     finder: ElementRef,
     terminal_host: Signal<Option<Host>>,
-    side_shown: impl Fn() -> bool + Copy + 'static,
+    split: bool,
 ) -> AnyElement {
     let host = move || desk.current();
     let title = move || match host().shown_session() {
@@ -265,8 +267,6 @@ fn top(
         Some(session) => bar_title(&session),
         None => BarTitle::plain("Alton"),
     };
-    let collapsed_toggle =
-        panes().then(|| when(move || !side_shown(), move || sidebar_controls(desk, field, ways.composing, false)));
     let way = move |go: Go, glyph: Icon, name: &'static str, key: &str, action: ActionId| {
         bindable(action, way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go)))
     };
@@ -293,7 +293,7 @@ fn top(
             .items_center()
             .gap_0p5()
             .ml_1()
-            .child(new_button(desk, field, ways.composing, false))
+            .child(new_button(desk, field, ways.composing, || false))
             .child(search)
     });
     let screen = looking::toolbar_button(desk);
@@ -323,8 +323,7 @@ fn top(
     });
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || view().ml_2().child(away_mark(away)));
-    let lead =
-        view().flex_row().items_center().min_w(px(0.0)).child(collapsed_toggle).child(arrows).child(starts).child(away);
+    let lead = view().flex_row().items_center().min_w(px(0.0)).child(arrows).child(starts).child(away);
     let tools = tools(desk, terminal_host, field);
     let results = tray::button(host, ways.gh);
     let live = activity::button(desk, move || !beside(desk) || desk.stage().is_full());
@@ -339,7 +338,8 @@ fn top(
         .child(screen)
         .child(tools)
         .child(gear);
-    bar(lead, title, move || host().shown_session().is_none() && !desk.glancing(), trail)
+    let quiet = move || host().shown_session().is_none() && !desk.glancing();
+    if split { bar_row(lead, title, quiet, trail).into_element() } else { bar(lead, title, quiet, trail) }
 }
 
 /// The tools that open the terminal and the simulator in the Right Stage.
@@ -360,19 +360,19 @@ fn tools(desk: Desk, terminal_host: Signal<Option<Host>>, field: LineField) -> i
 
 /// New session, on a computer: at the top of the list beside the open session, or in the bar of a
 /// window with no room for that list.
-fn new_button(desk: Desk, field: LineField, composing: Signal<bool>, on_sidebar: bool) -> impl IntoElement {
+fn new_button(
+    desk: Desk,
+    field: LineField,
+    composing: Signal<bool>,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     when(
         move || desk.current().has_host(),
         move || {
             let name = action_tooltip(|| "New session".into(), ActionId::SessionNew);
-            let button = if on_sidebar {
-                sidebar_icon_button(Icon::Compose, name)
-            } else {
-                small_icon_button(Icon::Compose, name)
-            };
             bindable(
                 ActionId::SessionNew,
-                button
+                sidebar_icon_button(Icon::Compose, name, on_sidebar)
                     .accessibility_label(|| Some("New session".into()))
                     .test_id("new-session")
                     .on_press(move || new_session(desk, field, composing)),
@@ -773,15 +773,15 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         frame_with_swipes(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover, swipes)
     } else if panes() {
         let side_shown = move || beside(desk) && !stage_full() && !ways.full_result();
-        let left_bar = side_bar(when(side_shown, move || sidebar_controls(desk, field, ways.composing, true)));
-        let right_bar = top(desk, field, open, ways, finder, terminal_host, side_shown);
+        let lead = sidebar_controls(desk, field, ways.composing, side_shown).into_element();
+        let right_bar = top(desk, field, open, ways, finder, terminal_host, true);
         let pane = glance::over(desk, pane(desk, field, ways.gh, composing, open));
         let (groups, folds) = inbox(desk);
         let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
         let line = steps_aside(move || desk.glancing(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame(
-            Top::Split { side: left_bar, pane: right_bar },
+            Top::Split { lead, pane: right_bar },
             side,
             pane,
             side_shown,
@@ -792,7 +792,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             cover,
         )
     } else if is_desktop() {
-        let bar = top(desk, field, open, ways, finder, terminal_host, || false);
+        let bar = top(desk, field, open, ways, finder, terminal_host, false);
         frame(
             Top::Own(bar),
             column(desk, field, finder, None, ways.gh, composing, open),
