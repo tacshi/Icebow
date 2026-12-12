@@ -1642,25 +1642,42 @@ impl Setup {
     }
 }
 
-/// Merges incoming ACP config options with previously cached options so a degraded cold-start
-/// payload that omits `Model` (e.g. a timed-out remote model-catalog fetch) does not wipe the
-/// host's cached model/effort catalog. When `incoming` does include a `Model` option, it replaces
-/// the cached list wholesale so model-dependent options (like `thought_level`) stay accurate.
+/// Merges incoming ACP config options with previously cached options so a degraded cold-start or
+/// network/region-blocked payload that omits `Model` does not wipe the host's cached model,
+/// effort, or tier-gated mode choices (such as Antigravity's `auto` mode). When `incoming` does
+/// include a `Model` option, it replaces the cached list wholesale so model-dependent options stay
+/// accurate.
 fn merge_kept_options(existing: Vec<AgentOption>, incoming: &[AgentOption]) -> Vec<AgentOption> {
     let incoming_has_model = incoming.iter().any(|opt| opt.kind() == Some(OptionKind::Model));
     if incoming_has_model {
         return incoming.to_vec();
     }
+    let existing_had_model = existing.iter().any(|opt| opt.kind() == Some(OptionKind::Model));
     let incoming_has_effort = incoming.iter().any(|opt| opt.kind() == Some(OptionKind::Effort));
     let mut merged: Vec<AgentOption> = existing
-        .into_iter()
+        .iter()
         .filter(|opt| {
             let keep = opt.kind() == Some(OptionKind::Model)
                 || (!incoming_has_effort && opt.kind() == Some(OptionKind::Effort));
             keep && !incoming.iter().any(|next| next.id == opt.id)
         })
+        .cloned()
         .collect();
-    merged.extend(incoming.iter().cloned());
+    for next in incoming {
+        if existing_had_model
+            && let Some(prev) = existing.iter().find(|opt| opt.id == next.id)
+            && prev.choices.len() > next.choices.len()
+            && next.choices.iter().all(|c| prev.choices.iter().any(|p| p.value == c.value))
+        {
+            let mut kept = prev.clone();
+            if !next.current.is_empty() && kept.choices.iter().any(|c| c.value == next.current) {
+                kept.current = next.current.clone();
+            }
+            merged.push(kept);
+        } else {
+            merged.push(next.clone());
+        }
+    }
     merged
 }
 
@@ -1864,6 +1881,30 @@ mod tests {
         let ids: Vec<&str> = partial.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(ids, vec!["model", "thought_level", "mode"]);
         assert_eq!(partial[2].current, "auto");
+
+        // A degraded model-less payload whose mode list dropped `auto` (e.g. region/network failure)
+        // preserves the fuller cached mode choices instead of removing `auto`.
+        let mode_opt = |values: &[&str], current: &str| AgentOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            about: String::new(),
+            category: "mode".into(),
+            choices: values
+                .iter()
+                .map(|v| alton_proto::OptionChoice { value: (*v).into(), name: (*v).into(), about: String::new() })
+                .collect(),
+            current: current.into(),
+            chosen: String::new(),
+        };
+        let with_auto = vec![
+            opt("model", "model", "gemini-4-neon"),
+            opt("thought_level", "thought_level", "high"),
+            mode_opt(&["default", "accept-edits", "auto", "plan"], "auto"),
+        ];
+        let degraded = merge_kept_options(with_auto, &[mode_opt(&["default", "accept-edits", "plan"], "default")]);
+        let mode_values: Vec<&str> = degraded[2].choices.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(mode_values, vec!["default", "accept-edits", "auto", "plan"]);
+        assert_eq!(degraded[2].current, "default");
 
         // A full payload that includes `model` replaces the list so model-specific options stay exact.
         let full = merge_kept_options(
