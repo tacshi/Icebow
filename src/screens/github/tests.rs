@@ -1,6 +1,5 @@
 use alton_proto::{
     CheckItem, GitHubKind, GitHubLink, IssueDetail, IssueSummary, PrOffer, Project, ProjectId, PullDetail, PullSummary,
-    SessionId, SessionSummary,
 };
 use nsh_core::prelude::*;
 
@@ -12,7 +11,6 @@ use super::{
         display_body, is_safe_markdown_link_url, issue_brainstorm_prompt, issue_work_prompt, pr_conflict_prompt,
         pr_review_prompt, sanitize_github_markdown,
     },
-    offer,
     state::{parse_github_repo_slug, resolve_link_project, resolve_project},
     surface::{stage_header_subtitle, stage_surface_title},
 };
@@ -266,96 +264,6 @@ fn windows_offer_card_buttons_fire_and_react_to_changing_pr_offers() {
     app.press("label:Ignore").unwrap();
     app.wait_for("text:acted:Fix CI;acted:Address comments;dismissed;").unwrap();
     app.wait_for_gone("id:pr-watch-offer", std::time::Duration::from_secs(2)).unwrap();
-}
-
-#[test]
-fn offered_ci_roles_filters_offer_mode_respects_mute_and_builds_prompts() {
-    use alton_proto::{RoleAccess, RoleHook, RoleHookEvent, RoleHookMode, RoleOffer, SessionRole, SessionState};
-
-    let base_session = || SessionSummary {
-        id: SessionId("w1".into()),
-        title: String::new(),
-        asked: None,
-        projects: Vec::new(),
-        state: SessionState::Done,
-        says: String::new(),
-        updated_ms: 0,
-        settled: false,
-        next: None,
-        request: None,
-        changes: None,
-        handed: None,
-        attached: None,
-        chosen: Vec::new(),
-        held: Vec::new(),
-        agent: String::new(),
-        agents: Vec::new(),
-        since_ms: 0,
-        turns: 0,
-        archived: false,
-        created_ms: 0,
-        tasks: Vec::new(),
-        ci: None,
-        forks: false,
-        worktree_branch: None,
-        claims: Vec::new(),
-        links: Vec::new(),
-        plugin_links: Vec::new(),
-        pr_watch: None,
-        paused: None,
-        from: None,
-        role: None,
-        role_hooks_muted: false,
-        pinned: false,
-        context_usage: None,
-    };
-
-    let role = |handle: &str, mode: RoleHookMode| RoleOffer {
-        handle: handle.into(),
-        label: handle.into(),
-        default_ask: format!("Check with {handle}."),
-        hooks: vec![RoleHook { event: RoleHookEvent::OnCiFail, mode, min_changed_lines: 0 }],
-        ..RoleOffer::default()
-    };
-    let all = vec![
-        role("debugger", RoleHookMode::Offer),
-        role("reviewer", RoleHookMode::Auto),
-        role("brainstormer", RoleHookMode::Off),
-        role("triage", RoleHookMode::Offer),
-    ];
-
-    let main = base_session();
-    let offered = offer::offered_ci_roles(&main, &all);
-    let handles: Vec<&str> = offered.iter().map(|r| r.handle.as_str()).collect();
-    assert_eq!(handles, vec!["debugger", "triage"]);
-
-    let muted = SessionSummary { role_hooks_muted: true, ..base_session() };
-    assert!(offer::offered_ci_roles(&muted, &all).is_empty());
-
-    let sidecar = SessionSummary {
-        role: Some(SessionRole {
-            handle: "debugger".into(),
-            label: "Debugger".into(),
-            parent: SessionId("w1".into()),
-            access: RoleAccess::ReadOnly,
-        }),
-        ..base_session()
-    };
-    assert!(offer::offered_ci_roles(&sidecar, &all).is_empty());
-
-    assert_eq!(offer::ci_role_button_label("debugger"), "Diagnose with @debugger");
-    assert_eq!(offer::ci_role_button_label("triage"), "Run @triage");
-
-    let prompt = offer::ci_role_prompt(
-        &offered[0],
-        146,
-        &["Check".into(), "Lint".into()],
-        "https://github.com/tacshi/Leaflet/pull/146",
-    );
-    assert!(prompt.contains("Check with debugger."));
-    assert!(prompt.contains("PR #146 (https://github.com/tacshi/Leaflet/pull/146)"));
-    assert!(prompt.contains("Failed checks: Check, Lint"));
-    assert!(prompt.contains("read_ci_logs"));
 }
 
 #[test]

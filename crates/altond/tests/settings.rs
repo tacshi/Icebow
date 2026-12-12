@@ -1279,19 +1279,18 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     assert_eq!(projects[0].name, "web");
 }
 
-/// `@role` sidecars: their settings, and invoking, reusing, resetting and reading them.
-mod roles {
+/// `@provider` sidecars: invoking, reusing, resetting, reading, model overrides, and mid-sentence hints.
+mod sidecars {
     use std::{path::Path, time::Duration};
 
     use super::common::{Person, connected, device, home, scripted_agent, sessions_when, until};
     use alton_client::{By, Update};
     use alton_proto::{
-        Call, HostSettings, InvokeRole, RoleAccess, RoleContextMode, RoleHookEvent, RoleHookMode, RoleSpec, Saying,
-        SessionState,
+        Call, ConsultSidecar, Quote, Saying, SessionState, SidecarAccess, SidecarContextMode,
     };
     use altond::{Config, KnownAgent, Running};
 
-    fn role_host(home: &Path) -> Running {
+    fn sidecar_host(home: &Path) -> Running {
         let builder = KnownAgent {
             id: "builder-acp".into(),
             name: "Builder".into(),
@@ -1299,9 +1298,9 @@ mod roles {
             found: true,
             listed: None,
         };
-        let reviewer = KnownAgent {
-            id: "reviewer-acp".into(),
-            name: "ReviewerAgent".into(),
+        let second = KnownAgent {
+            id: "second-acp".into(),
+            name: "Second".into(),
             command: scripted_agent(),
             found: true,
             listed: None,
@@ -1310,7 +1309,7 @@ mod roles {
             home: home.to_path_buf(),
             pace: Duration::from_millis(5),
             agent: None,
-            agents: vec![builder, reviewer],
+            agents: vec![builder, second],
             editors: Vec::new(),
             tool: None,
             link: false,
@@ -1319,79 +1318,12 @@ mod roles {
         .unwrap()
     }
 
-    fn next_settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
-        until(updates, |update| match update {
-            Update::Settings(settings) => Some((**settings).clone()),
-            _ => None,
-        })
-    }
-
     #[test]
-    fn roles_seed_configure_delete_and_restore_via_protocol() {
-        let home = home("roles-settings");
-        let _host = role_host(&home);
+    fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
+        let home = home("sidecars-lifecycle");
+        let _host = sidecar_host(&home);
         let (client, updates) = device(&home);
         connected(&updates);
-
-        assert!(client.does(Call::Settings {}));
-        let initial = next_settings(&updates);
-        assert!(initial.roles.iter().any(|r| r.handle == "reviewer" && !r.ready && r.agent.is_none()));
-        assert!(initial.roles.iter().any(|r| r.handle == "brainstormer" && !r.ready && r.agent.is_none()));
-        assert!(initial.roles.iter().any(|r| r.handle == "debugger" && !r.ready && r.agent.is_none()));
-
-        // Configure @reviewer to use reviewer-acp.
-        let mut rev = initial.roles.iter().find(|r| r.handle == "reviewer").unwrap().to_spec();
-        rev.agent = Some("reviewer-acp".into());
-        assert!(client.does(Call::SaveRole { handle: "reviewer".into(), role: Some(rev) }));
-        let configured = until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.ready) => Some((**s).clone()),
-            _ => None,
-        });
-        let r = configured.roles.iter().find(|r| r.handle == "reviewer").unwrap();
-        assert_eq!(r.agent_name, "ReviewerAgent");
-
-        // Delete built-in @brainstormer; it must stay deleted.
-        assert!(client.does(Call::SaveRole { handle: "brainstormer".into(), role: None }));
-        let after_del = until(&updates, |u| match u {
-            Update::Settings(s) if !s.roles.iter().any(|r| r.handle == "brainstormer") => Some((**s).clone()),
-            _ => None,
-        });
-        assert_eq!(after_del.roles.len(), 2);
-
-        // Restore defaults brings @brainstormer back while preserving @reviewer's configured agent.
-        assert!(client.does(Call::RestoreDefaultRoles {}));
-        let restored = until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "brainstormer") => Some((**s).clone()),
-            _ => None,
-        });
-        assert!(restored.roles.iter().any(|r| r.handle == "reviewer" && r.ready));
-        assert!(restored.roles.iter().any(|r| r.handle == "brainstormer"));
-    }
-
-    #[test]
-    fn invoke_reuse_reset_and_read_role_without_touching_main_session() {
-        let home = home("roles-lifecycle");
-        let _host = role_host(&home);
-        let (client, updates) = device(&home);
-        connected(&updates);
-
-        // Configure @reviewer with ReviewerAgent.
-        assert!(client.does(Call::SaveRole {
-            handle: "reviewer".into(),
-            role: Some(RoleSpec {
-                label: "Reviewer".into(),
-                agent: Some("reviewer-acp".into()),
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::DiffAndGoal,
-                system_prompt: "Check bugs.".into(),
-                default_ask: "Review changes.".into(),
-                ..RoleSpec::default()
-            }),
-        }));
-        until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.ready) => Some(()),
-            _ => None,
-        });
 
         // Start a normal main session with Builder.
         assert!(client.send("Implement feature X", &[], None, None));
@@ -1401,142 +1333,131 @@ mod roles {
         });
         sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
 
-        // Invoke @reviewer on the existing session (bare prompt -> uses default_ask).
-        assert!(client.does(Call::InvokeRole(InvokeRole {
+        // Consult @second directly by handle (no presets configured).
+        assert!(client.does(Call::Consult(ConsultSidecar {
             session: Some(parent.clone()),
-            role: "reviewer".into(),
-            text: String::new(),
-            ..InvokeRole::default()
+            agent: "second".into(),
+            text: "Check for edge cases".into(),
+            ..ConsultSidecar::default()
         })));
         let (inv_parent, child1) = until(&updates, |u| match u {
-            Update::RoleInvoked { parent: p, child, role } if role == "reviewer" => Some((p.clone(), child.clone())),
+            Update::SidecarInvoked { parent: p, child, handle, .. } if handle == "second" => {
+                Some((p.clone(), child.clone()))
+            }
             _ => None,
         });
         assert_eq!(inv_parent, parent);
 
-        // Wait for role child to finish, and verify parent turns/agent remained completely untouched.
+        // Wait for sidecar child to finish; parent turns & agent stay untouched.
         let list = sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.state == SessionState::Done));
         let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
         let child_sum = list.iter().find(|s| s.id == child1).unwrap();
-        assert_eq!(parent_sum.turns, 1, "invoking @reviewer must not wake or increment main session");
+        assert_eq!(parent_sum.turns, 1, "consulting @second must not wake or increment main session");
         assert_eq!(parent_sum.agent, "Builder");
-        assert_eq!(child_sum.agent, "ReviewerAgent");
-        assert_eq!(child_sum.role.as_ref().map(|r| r.handle.as_str()), Some("reviewer"));
+        assert_eq!(child_sum.agent, "Second");
+        assert_eq!(child_sum.role.as_ref().map(|r| r.handle.as_str()), Some("second"));
+        assert_eq!(child_sum.role.as_ref().map(|r| r.agent_id.as_str()), Some("second-acp"));
         assert_eq!(child_sum.role.as_ref().map(|r| &r.parent), Some(&parent));
-        assert_eq!(child_sum.role.as_ref().map(|r| r.access), Some(RoleAccess::ReadOnly));
+        assert_eq!(child_sum.role.as_ref().map(|r| r.access), Some(SidecarAccess::ReadOnly));
 
-        // A fresh watcher on parent replays the timeline and sees the durable By::Role card pointing at child1.
+        // A fresh watcher on parent sees the durable inline sidecar card pointing at child1.
         let (viewer, viewer_updates) = device(&home);
         connected(&viewer_updates);
         assert!(viewer.watch(&parent));
-        let has_role_step = until(&viewer_updates, |u| match u {
+        let has_card = until(&viewer_updates, |u| match u {
             Update::Steps { session, steps } if *session == parent => steps
                 .iter()
                 .find(|s| s.by == By::Role && s.role.as_ref().is_some_and(|r| r.child == child1))
                 .map(|_| true),
             _ => None,
         });
-        assert!(has_role_step);
+        assert!(has_card);
 
-        // MCP pull RPCs: list_roles & read_role_result.
-        let listed = alton_client::ask_once(&home, Call::ListRoles { session: parent.clone() }).unwrap();
-        assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
-        assert_eq!(listed["roles"][0]["handle"], "reviewer");
+        // MCP pull RPCs: list_sidecars & read_sidecar.
+        let listed = alton_client::ask_once(&home, Call::ListSidecars { session: parent.clone() }).unwrap();
+        assert_eq!(listed["sidecars"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["sidecars"][0]["handle"], "second");
+        assert_eq!(listed["sidecars"][0]["agent_id"], "second-acp");
 
         let read = alton_client::ask_once(
             &home,
-            Call::ReadRoleResult { session: parent.clone(), role: "reviewer".into(), include_history: true },
+            Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: true },
         )
         .unwrap();
         assert_eq!(read["found"], true);
         assert_eq!(read["child"], child1.0);
         assert!(!read["latest"].as_str().unwrap_or_default().is_empty());
 
-        // Second invocation reuses the same child session.
-        assert!(client.does(Call::InvokeRole(InvokeRole {
+        // Second consult reuses the same persistent sidecar child.
+        assert!(client.does(Call::Consult(ConsultSidecar {
             session: Some(parent.clone()),
-            role: "reviewer".into(),
+            agent: "second".into(),
             text: "Check error paths too".into(),
-            ..InvokeRole::default()
+            ..ConsultSidecar::default()
         })));
         let child2 = until(&updates, |u| match u {
-            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
             _ => None,
         });
-        assert_eq!(child2, child1, "second invoke must reuse existing bound role child");
+        assert_eq!(child2, child1, "second consult must reuse existing bound sidecar");
         sessions_when(&updates, |list| {
             list.iter().any(|s| s.id == child1 && s.turns == 2 && s.state == SessionState::Done)
         });
 
-        // Reset unbinds & archives child1, so next invoke spawns a brand-new child.
-        assert!(client.does(Call::ResetRole { session: parent.clone(), role: "reviewer".into() }));
+        // Reset unbinds & archives child1, so next consult spawns a fresh sidecar.
+        assert!(client.does(Call::ResetSidecar { session: parent.clone(), agent: "second".into() }));
         sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.archived));
 
-        assert!(client.does(Call::InvokeRole(InvokeRole {
+        assert!(client.does(Call::Consult(ConsultSidecar {
             session: Some(parent.clone()),
-            role: "reviewer".into(),
+            agent: "second-acp".into(),
             text: "Fresh eyes pass".into(),
-            ..InvokeRole::default()
+            ..ConsultSidecar::default()
         })));
         let child3 = until(&updates, |u| match u {
-            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
             _ => None,
         });
-        assert_ne!(child3, child1, "reset must spawn a fresh role session");
+        assert_ne!(child3, child1, "reset must spawn a fresh sidecar session");
         sessions_when(&updates, |list| list.iter().any(|s| s.id == child3 && s.state == SessionState::Done));
 
-        // Pointing @reviewer at another agent lets the old sidecar go: the next invoke starts afresh
-        // with the agent the role now names.
-        assert!(client.does(Call::SaveRole {
-            handle: "reviewer".into(),
-            role: Some(RoleSpec {
-                label: "Reviewer".into(),
-                agent: Some("builder-acp".into()),
-                context_mode: RoleContextMode::DiffAndGoal,
-                ..RoleSpec::default()
-            }),
-        }));
-        until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.agent_name == "Builder") => {
-                Some(())
-            }
-            _ => None,
-        });
-        assert!(client.does(Call::InvokeRole(InvokeRole {
+        // Escalating access from ReadOnly to Workspace replaces the read-only sidecar with a fresh Workspace one.
+        assert!(client.does(Call::Consult(ConsultSidecar {
             session: Some(parent.clone()),
-            role: "reviewer".into(),
-            text: "Another look".into(),
-            ..InvokeRole::default()
+            agent: "second".into(),
+            access: SidecarAccess::Workspace,
+            text: "Apply the patch directly".into(),
+            ..ConsultSidecar::default()
         })));
         let child4 = until(&updates, |u| match u {
-            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
+            Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
             _ => None,
         });
-        assert_ne!(child4, child3, "a sidecar on the old agent must not take the ask");
+        assert_ne!(child4, child3, "changing access level must spawn a fresh sidecar");
         let list = sessions_when(&updates, |list| {
             list.iter().any(|s| s.id == child3 && s.archived)
-                && list.iter().any(|s| s.id == child4 && s.agent == "Builder")
+                && list.iter().any(|s| s.id == child4 && s.state == SessionState::Done)
         });
-        assert!(list.iter().any(|s| s.id == child4));
+        let child4_sum = list.iter().find(|s| s.id == child4).unwrap();
+        assert_eq!(child4_sum.role.as_ref().map(|r| r.access), Some(SidecarAccess::Workspace));
     }
 
     #[test]
-    fn blank_new_session_brainstormer_creates_draft_parent_and_injects_into_first_main_turn() {
-        let home = home("roles-blank");
-        let _host = role_host(&home);
+    fn blank_new_session_consult_creates_draft_parent_and_injects_or_hints_main() {
+        let home = home("sidecars-blank");
+        let _host = sidecar_host(&home);
         let (client, updates) = device(&home);
         connected(&updates);
 
-        // Invoke @brainstormer from a blank New Session (session: None) with one-off agent override.
-        assert!(client.does(Call::InvokeRole(InvokeRole {
+        // Consult @second from a blank New Session (session: None).
+        assert!(client.does(Call::Consult(ConsultSidecar {
             session: None,
-            role: "brainstormer".into(),
-            text: "Compare SQLite vs JSON for role storage".into(),
-            agent: Some("reviewer-acp".into()),
-            ..InvokeRole::default()
+            agent: "second".into(),
+            text: "Compare SQLite vs JSON for storage".into(),
+            ..ConsultSidecar::default()
         })));
         let (parent, child) = until(&updates, |u| match u {
-            Update::RoleInvoked { parent, child, role } if role == "brainstormer" => {
+            Update::SidecarInvoked { parent, child, handle, .. } if handle == "second" => {
                 Some((parent.clone(), child.clone()))
             }
             _ => None,
@@ -1547,321 +1468,111 @@ mod roles {
         assert_eq!(parent_sum.turns, 0, "draft parent must start at 0 turns");
         assert_eq!(parent_sum.state, SessionState::Done);
 
-        // Now send Main's very first prompt referencing @brainstormer inline.
+        // Watch parent (wait for initial Steps snapshot so the watch is active before sending).
+        assert!(client.watch(&parent));
+        until(&updates, |u| match u {
+            Update::Steps { session, .. } if *session == parent => Some(()),
+            _ => None,
+        });
+
+        // Mid-sentence mention of @second (has sidecar -> injects output) and @builder (no sidecar -> consult hint).
         assert!(client.does(Call::Send(Saying {
             session: Some(parent.clone()),
-            text: "Implement based on @brainstormer".into(),
-            roles: vec!["brainstormer".into()],
+            text: "echo prompt: Implement based on @second and ask @builder if needed".into(),
+            providers: vec!["second".into(), "builder".into()],
             ..Saying::default()
         })));
-        let done = sessions_when(&updates, |list| {
-            list.iter().any(|s| s.id == parent && s.turns == 1 && s.state == SessionState::Done)
-        });
-        let parent_done = done.iter().find(|s| s.id == parent).unwrap();
-        assert_eq!(parent_done.turns, 1);
-        assert!(
-            parent_done.says.contains("Output from right-side role @brainstormer") || !parent_done.says.is_empty(),
-            "expected main turn to complete with injected role context: {}",
-            parent_done.says
-        );
-    }
-
-    fn tide_tables(home: &Path) -> std::path::PathBuf {
-        let repo = home.join("code").join("tide-tables");
-        std::fs::create_dir_all(&repo).unwrap();
-        std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
-        let git = |args: &[&str]| {
-            let done = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}");
-        };
-        git(&["init", "--quiet"]);
-        git(&["add", "--all"]);
-        git(&["commit", "--quiet", "-m", "first"]);
-        repo
-    }
-
-    fn offers(
-        updates: &std::sync::mpsc::Receiver<Update>,
-        session: &alton_proto::SessionId,
-        at_least: usize,
-    ) -> Vec<alton_client::Step> {
-        until(updates, |u| match u {
-            Update::Steps { session: of, steps } if of == session => {
-                let offers: Vec<_> = steps.iter().filter(|step| step.by == By::RoleOffer).cloned().collect();
-                (offers.len() >= at_least).then_some(offers)
-            }
+        let main_reply = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == parent => Some(text.clone()),
             _ => None,
-        })
+        });
+        assert!(main_reply.contains("Output from right-side sidecar @second"), "{main_reply}");
+        assert!(main_reply.contains("call `consult` with `agent: \"builder-acp\"`"), "{main_reply}");
     }
 
     #[test]
-    fn hooks_offer_after_changes_run_on_plans_and_pause_when_muted() {
-        let home = home("roles-hooks");
-        let _host = role_host(&home);
+    fn consult_wait_returns_reply_and_applies_model_override() {
+        let home = home("sidecars-consult-wait");
+        let _host = sidecar_host(&home);
         let (client, updates) = device(&home);
         connected(&updates);
 
-        let hooked = |label: &str, event, mode| {
-            let mut spec = RoleSpec {
-                label: label.into(),
-                agent: Some("reviewer-acp".into()),
-                context_mode: RoleContextMode::DiffAndGoal,
-                ..RoleSpec::default()
-            };
-            spec.set_hook(event, mode);
-            spec
-        };
-        let reviewer = hooked("Reviewer", RoleHookEvent::AfterTurnWithChanges, RoleHookMode::Offer);
-        let brainstormer = hooked("Brainstormer", RoleHookEvent::OnPlanProposal, RoleHookMode::Auto);
-        assert!(client.does(Call::SaveRole { handle: "reviewer".into(), role: Some(reviewer) }));
-        assert!(client.does(Call::SaveRole { handle: "brainstormer".into(), role: Some(brainstormer) }));
-        until(&updates, |u| match u {
-            Update::Settings(s)
-                if s.roles
-                    .iter()
-                    .filter(|r| matches!(r.handle.as_str(), "reviewer" | "brainstormer") && !r.hooks.is_empty())
-                    .count()
-                    == 2 =>
-            {
-                Some(())
-            }
-            _ => None,
-        });
-
-        let repo = tide_tables(&home);
-        client.add_project(repo.to_str().unwrap());
-        let project = until(&updates, |u| match u {
-            Update::Projects(projects) if projects.len() == 1 => Some(projects[0].id.clone()),
-            _ => None,
-        });
-
-        // A turn that changes nothing offers nothing.
-        assert!(client.send("Look around", std::slice::from_ref(&project), None, None));
-        let session = until(&updates, |u| match u {
+        assert!(client.send("Start main work", &[], None, None));
+        let parent = until(&updates, |u| match u {
             Update::Started(id) => Some(id.clone()),
             _ => None,
         });
-        sessions_when(&updates, |list| list.iter().any(|s| s.id == session && s.state == SessionState::Done));
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
 
-        // A turn that changes files offers @reviewer, with why and what it would be asked.
-        assert!(client.send("Please note it", &[], Some(&session), None));
-        sessions_when(&updates, |list| {
-            list.iter().any(|s| s.id == session && s.turns == 2 && s.state == SessionState::Done)
-        });
-        let (viewer, viewing) = device(&home);
-        connected(&viewing);
-        assert!(viewer.watch(&session));
-        let offered = offers(&viewing, &session, 1);
-        assert_eq!(offered.len(), 1, "only the turn that changed files offers");
-        let offer = offered[0].offer.as_ref().unwrap();
-        assert_eq!((offer.handle.as_str(), offer.event), ("reviewer", RoleHookEvent::AfterTurnWithChanges));
-        assert!(offer.why.starts_with("Turn 2 changed 2 files"), "{}", offer.why);
-        assert!(offered[0].text.contains("After turn 2"), "{}", offered[0].text);
+        // First synchronous consult primes Second's advertised model options and returns the finished reply.
+        let first = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "second".into(),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "First check".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(first["state"], "done");
+        assert!(first["reply"].as_str().unwrap_or_default().contains("First check"), "{first}");
 
-        // Paused, a turn that changes files offers nothing more.
-        assert!(client.does(Call::MuteRoleHooks { session: session.clone(), muted: true }));
-        sessions_when(&updates, |list| list.iter().any(|s| s.id == session && s.role_hooks_muted));
-        assert!(client.send("Please note it again", &[], Some(&session), None));
-        sessions_when(&updates, |list| {
-            list.iter().any(|s| s.id == session && s.turns == 3 && s.state == SessionState::Done)
-        });
-        std::thread::sleep(Duration::from_millis(400));
-        let (later, later_updates) = device(&home);
-        connected(&later_updates);
-        assert!(later.watch(&session));
-        assert_eq!(offers(&later_updates, &session, 1).len(), 1, "a paused session offers nothing");
-        assert!(client.does(Call::MuteRoleHooks { session: session.clone(), muted: false }));
-
-        // A plan put forward runs @brainstormer at once, in a sidecar of the session.
-        assert!(client.send("Please propose a plan", &[], Some(&session), None));
-        let list = sessions_when(&updates, |list| {
-            list.iter().any(|s| s.role.as_ref().is_some_and(|r| r.handle == "brainstormer" && r.parent == session))
-        });
-        let sidecar = list.iter().find(|s| s.role.as_ref().is_some_and(|r| r.handle == "brainstormer")).unwrap();
-        assert_eq!(sidecar.agent, "ReviewerAgent");
-        assert!(sidecar.title.contains("Brainstormer"), "{}", sidecar.title);
+        // Second synchronous consult applies model override `large`.
+        let second = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent),
+                agent: "second".into(),
+                model: Some("large".into()),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "Second check".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(second["state"], "done");
+        let reply = second["reply"].as_str().unwrap_or_default();
+        assert!(reply.contains("Set to: model large,"), "{reply}");
     }
 
     #[test]
-    fn sync_config_merges_roles_and_instructions_and_falls_back_when_pinned_provider_is_missing() {
+    fn sync_config_merges_instructions_and_own_words() {
         let mac_home = home("sync-mac");
         let pc_home = home("sync-pc");
-        let _mac = role_host(&mac_home);
-        let _pc = role_host(&pc_home);
+        let _mac = sidecar_host(&mac_home);
+        let _pc = sidecar_host(&pc_home);
         let (mac, mac_updates) = device(&mac_home);
         let (pc, pc_updates) = device(&pc_home);
         connected(&mac_updates);
         connected(&pc_updates);
 
-        // Mac edits @reviewer (pinning an agent not installed on PC), deletes @brainstormer,
-        // customizes an instruction, and sets own-words.
-        assert!(mac.does(Call::SaveRole {
-            handle: "reviewer".into(),
-            role: Some(RoleSpec {
-                label: "Cross-Device Reviewer".into(),
-                agent: Some("only-on-other-box-acp".into()),
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::DiffAndGoal,
-                ..RoleSpec::default()
-            }),
-        }));
-        assert!(mac.does(Call::SaveRole { handle: "brainstormer".into(), role: None }));
         assert!(mac.does(super::set("instruction:tidying", "Never delete branches.")));
         assert!(mac.does(super::set("instruction-off:pictures", "true")));
         assert!(mac.does(super::set("own-words", "Answer concisely.")));
 
         let mac_settings = super::settings_where(&mac_updates, |s| {
-            s.own_words == "Answer concisely."
-                && s.roles.iter().any(|r| r.handle == "reviewer" && r.label == "Cross-Device Reviewer")
-                && !s.roles.iter().any(|r| r.handle == "brainstormer")
-                && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
+            s.own_words == "Answer concisely." && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
         });
         let mac_cfg = mac_settings.shared_config.expect("host advertises shared_config");
 
-        // Push Mac's snapshot to PC via config.sync.
-        assert!(pc.does(Call::SyncConfig { config: mac_cfg.clone() }));
+        assert!(pc.does(Call::SyncConfig { config: mac_cfg }));
         let pc_settings = super::settings_where(&pc_updates, |s| {
             s.own_words == "Answer concisely."
-                && s.roles.iter().any(|r| r.handle == "reviewer" && r.label == "Cross-Device Reviewer")
-                && !s.roles.iter().any(|r| r.handle == "brainstormer")
                 && s.instructions
                     .iter()
                     .any(|p| p.id == "tidying" && p.yours.as_deref() == Some("Never delete branches."))
                 && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
         });
         assert!(pc_settings.shared_config.is_some());
-
-        // Invoking @reviewer on PC falls back cleanly to an installed agent even though
-        // `only-on-other-box-acp` is not installed on PC.
-        assert!(pc.does(Call::InvokeRole(InvokeRole {
-            role: "reviewer".into(),
-            text: "Inspect this".into(),
-            ..InvokeRole::default()
-        })));
-        let child = until(&pc_updates, |u| match u {
-            Update::RoleInvoked { child, role, .. } if role == "reviewer" => Some(child.clone()),
-            _ => None,
-        });
-        sessions_when(&pc_updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
     }
 
     #[test]
-    fn role_applies_pinned_model_override_and_reverts_to_default() {
-        let home = home("roles-model-override");
-        let _host = role_host(&home);
-        let (client, updates) = device(&home);
-        connected(&updates);
-
-        // Pin @reviewer to ReviewerAgent and run once so ReviewerAgent caches its advertised options.
-        assert!(client.does(Call::SaveRole {
-            handle: "reviewer".into(),
-            role: Some(RoleSpec {
-                label: "Reviewer".into(),
-                agent: Some("reviewer-acp".into()),
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::RepoOnly,
-                ..RoleSpec::default()
-            }),
-        }));
-        until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.ready) => Some(()),
-            _ => None,
-        });
-
-        assert!(client.does(Call::InvokeRole(InvokeRole {
-            role: "reviewer".into(),
-            text: "First check".into(),
-            ..InvokeRole::default()
-        })));
-        let (parent, child) = until(&updates, |u| match u {
-            Update::RoleInvoked { parent, child, role } if role == "reviewer" => Some((parent.clone(), child.clone())),
-            _ => None,
-        });
-        sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
-
-        // Now pin model = "large" on @reviewer and verify HostSettings advertises the resolved display name.
-        assert!(client.does(Call::SaveRole {
-            handle: "reviewer".into(),
-            role: Some(RoleSpec {
-                label: "Reviewer".into(),
-                agent: Some("reviewer-acp".into()),
-                model: Some("large".into()),
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::RepoOnly,
-                ..RoleSpec::default()
-            }),
-        }));
-        let with_model = until(&updates, |u| match u {
-            Update::Settings(s)
-                if s.roles.iter().any(|r| {
-                    r.handle == "reviewer" && r.model.as_deref() == Some("large") && r.model_name == "Large"
-                }) =>
-            {
-                Some((**s).clone())
-            }
-            _ => None,
-        });
-        assert!(with_model.roles.iter().any(|r| r.handle == "reviewer" && r.model_name == "Large"));
-
-        // Watch child and invoke @reviewer again: the bound sidecar switches to model `large`.
-        assert!(client.watch(&child));
-        assert!(client.does(Call::InvokeRole(InvokeRole {
-            session: Some(parent.clone()),
-            role: "reviewer".into(),
-            text: "Second check".into(),
-            ..InvokeRole::default()
-        })));
-        let second_reply = until(&updates, |u| match u {
-            Update::Message { session, text, .. } if *session == child && text.contains("Second check") => {
-                Some(text.clone())
-            }
-            _ => None,
-        });
-        assert!(second_reply.contains("Set to: model large,"), "{second_reply}");
-        sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
-
-        // Clear model back to Default (None) and invoke @reviewer again: reverts to model `default`.
-        assert!(client.does(Call::SaveRole {
-            handle: "reviewer".into(),
-            role: Some(RoleSpec {
-                label: "Reviewer".into(),
-                agent: Some("reviewer-acp".into()),
-                model: None,
-                access: RoleAccess::ReadOnly,
-                context_mode: RoleContextMode::RepoOnly,
-                ..RoleSpec::default()
-            }),
-        }));
-        until(&updates, |u| match u {
-            Update::Settings(s) if s.roles.iter().any(|r| r.handle == "reviewer" && r.model.is_none()) => Some(()),
-            _ => None,
-        });
-
-        assert!(client.does(Call::InvokeRole(InvokeRole {
-            session: Some(parent),
-            role: "reviewer".into(),
-            text: "Third check".into(),
-            ..InvokeRole::default()
-        })));
-        let third_reply = until(&updates, |u| match u {
-            Update::Message { session, text, .. } if *session == child && text.contains("Third check") => {
-                Some(text.clone())
-            }
-            _ => None,
-        });
-        // scripted_agent omits "Set to:" only when both model=="default" and mode=="ask".
-        assert!(!third_reply.contains("Set to:"), "{third_reply}");
-    }
-
-    #[test]
-    fn quoting_role_reply_with_multibyte_utf8_reaches_main_without_stalling() {
-        let home = home("roles-quote-utf8");
+    fn quoting_sidecar_reply_with_multibyte_utf8_reaches_main_without_stalling() {
+        let home = home("sidecars-quote-utf8");
         let plugin_dir = home.join("plugins").join("demo-src");
         std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
@@ -1869,7 +1580,7 @@ mod roles {
             r#"{"id":"demo-src","name":"Demo Source","version":"0.1.0","alton":">=0.1.0","tier":"subprocess","runtime":{"command":["sh","-c","exit 0"]},"inject":["sources"],"sources":[{"prefix":"demo","label":"Demo"}]}"#,
         )
         .unwrap();
-        let _host = role_host(&home);
+        let _host = sidecar_host(&home);
         let (client, updates) = device(&home);
         connected(&updates);
 
@@ -1882,10 +1593,8 @@ mod roles {
             list.iter().any(|s| s.id == parent && s.turns == 1 && s.state == SessionState::Done)
         });
 
-        // Bringing back a @reviewer reply containing multi-byte UTF-8 (e.g. em-dash '—') must not
-        // panic in context-source scanning or leave Main wedged in Running.
-        let quote = alton_proto::Quote::role(
-            "reviewer",
+        let quote = Quote::sidecar(
+            "codex",
             "Yes \u{2014} there are **4 design blockers** and \u{2018}edge cases\u{2019}.",
         );
         assert!(client.does(Call::Send(Saying {

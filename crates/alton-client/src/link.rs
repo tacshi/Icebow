@@ -40,15 +40,6 @@ pub struct RoleRef {
     pub child: SessionId,
 }
 
-/// A role's hook offering to run it: the step's text is what the role would be asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoleOfferRef {
-    pub handle: String,
-    pub label: String,
-    pub event: alton_proto::RoleHookEvent,
-    pub why: String,
-}
-
 /// A child session started from this session via `start_session`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedRef {
@@ -84,7 +75,6 @@ pub struct Step {
     pub plugin_card: Option<PluginCardRef>,
     pub role: Option<RoleRef>,
     pub spawned: Option<SpawnedRef>,
-    pub offer: Option<RoleOfferRef>,
     pub compacted: Option<CompactionRef>,
     pub detail: Option<alton_proto::StepDetail>,
     pub files: Vec<HandedFile>,
@@ -114,8 +104,6 @@ pub enum By {
     Role,
     /// A child session spawned via `start_session`.
     Spawned,
-    /// A role's hook offering to run it.
-    RoleOffer,
 }
 
 /// What the person said, given to the host with `Client::say`. What becomes of it is heard with
@@ -282,10 +270,11 @@ pub enum Update {
         query: String,
         items: Vec<PluginSourceItem>,
     },
-    RoleInvoked {
+    SidecarInvoked {
         parent: SessionId,
         child: SessionId,
-        role: String,
+        agent: String,
+        handle: String,
     },
     RexTailnetPeers(Vec<alton_proto::TailscalePeer>),
     RexList(Box<alton_proto::RexListSnapshot>),

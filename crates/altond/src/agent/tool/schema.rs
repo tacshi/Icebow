@@ -3,11 +3,10 @@
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONFIGURE_ROLE, DISABLED_TOOLS_ENV, DRAW,
-    GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_ROLE_CONFIGS, LIST_ROLES, LIST_TERMINALS, MESSAGE,
-    MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_REX, READ_ROLE_RESULT,
-    READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT,
-    WATCH_PR, plugin_mcp,
+    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
+    LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
+    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB,
+    RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -547,136 +546,84 @@ pub(super) fn tools() -> Value {
             }
         },
         {
-            "name": LIST_ROLES,
-            "description": "Lists `@role` sidecars bound to this session in Right Stage (provider, status, preview).",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": READ_ROLE_RESULT,
-            "description": "Reads the latest output (and optional history) from a right-side `@role` sidecar (e.g. \
-                            `reviewer`, `brainstormer`).",
+            "name": CONSULT,
+            "description": "Consults a provider/model (same or different provider) in a fresh Right Stage sidecar bound \
+                            to this session (read-only by default, reusing one persistent thread per provider until \
+                            `reset: true`). Useful both for cross-provider second opinions and for fresh-context or \
+                            different-model checks when only one provider is installed. Call `list_agents` first for \
+                            available providers, models, and effort levels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "role": {
+                    "agent": {
                         "type": "string",
-                        "description": "Role handle without `@`."
+                        "description": "Provider handle, ID, or name from `list_agents` (e.g. \"codex\", \"claude\", \"codex-acp\")."
+                    },
+                    "request": {
+                        "type": "string",
+                        "description": "Full question or task for the sidecar."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model ID or display name from `list_agents`; omit for provider default."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional reasoning/effort level from `list_agents`; omit for default."
+                    },
+                    "access": {
+                        "type": "string",
+                        "enum": ["read_only", "workspace"],
+                        "description": "Permission boundary (default \"read_only\")."
+                    },
+                    "context_mode": {
+                        "type": "string",
+                        "enum": ["auto", "diff_and_goal", "repo_only", "recent_summary"],
+                        "description": "Workspace context packed automatically (default \"auto\")."
+                    },
+                    "reset": {
+                        "type": "boolean",
+                        "description": "Start a fresh sidecar thread instead of continuing the existing one (default false)."
+                    },
+                    "seconds": seconds
+                },
+                "required": ["agent", "request"]
+            }
+        },
+        {
+            "name": LIST_SIDECARS,
+            "description": "Lists `@provider` sidecars bound to this session in Right Stage (provider, model, access, status, preview).",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": READ_SIDECAR,
+            "description": "Reads the latest output (and optional history) from a Right Stage provider sidecar (e.g. `codex`, `claude`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "Provider handle, ID, or name without `@`."
                     },
                     "include_history": {
                         "type": "boolean",
                         "description": "Include full thread history (default false)."
                     }
                 },
-                "required": ["role"]
+                "required": ["agent"]
             }
         }
     ]) {
         Value::Array(items) => items,
         _ => Vec::new(),
     };
-    list.extend(role_config_tools());
+    list.extend(rex_tools());
+    list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
 }
 
-fn role_config_tools() -> [Value; 7] {
+fn rex_tools() -> [Value; 4] {
     [
-        json!({
-            "name": LIST_ROLE_CONFIGS,
-            "description": "Lists configured `@role` definitions (roles.json) and enabled agent IDs. Call before `configure_role`.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "include_templates": {
-                        "type": "boolean",
-                        "description": "Include uninstalled built-in/optional templates (default false)."
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": CONFIGURE_ROLE,
-            "description": "Proposes saving or deleting a `@role` in roles.json via a one-tap approval card (omitted \
-                            fields stay unchanged on update).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["save", "delete"],
-                        "description": "'save' (create/update) or 'delete'."
-                    },
-                    "handle": {
-                        "type": "string",
-                        "description": "Role handle without '@' (1-32 chars: a-z, 0-9, -, _; starts with letter; not w12/all/main)."
-                    },
-                    "label": {
-                        "type": "string",
-                        "description": "Display label (defaults to capitalized handle on create)."
-                    },
-                    "agent": {
-                        "type": ["string", "null"],
-                        "description": "Agent ID from `list_role_configs`, or null/'auto' to pick another agent."
-                    },
-                    "model": {
-                        "type": ["string", "null"],
-                        "description": "Optional model value or name for the pinned agent, or null/'default' to follow the provider default."
-                    },
-                    "effort": {
-                        "type": ["string", "null"],
-                        "description": "Optional reasoning/effort level for the pinned agent, or null/'default' to follow the provider default."
-                    },
-                    "access": {
-                        "type": "string",
-                        "enum": ["read_only", "workspace"],
-                        "description": "Permission boundary (default 'read_only')."
-                    },
-                    "context_mode": {
-                        "type": "string",
-                        "enum": ["diff_and_goal", "repo_only", "recent_summary"],
-                        "description": "Context packed on invoke (default 'diff_and_goal')."
-                    },
-                    "system_prompt": {
-                        "type": "string",
-                        "description": "Role instructions."
-                    },
-                    "default_ask": {
-                        "type": "string",
-                        "description": "Prompt used on bare `@handle`."
-                    },
-                    "hooks": {
-                        "type": "array",
-                        "description": "Lifecycle hook overrides (omitted events stay unchanged, or off on create).",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "event": {
-                                    "type": "string",
-                                    "enum": ["after_turn_with_changes", "on_plan_proposal", "on_ci_fail"]
-                                },
-                                "mode": {
-                                    "type": "string",
-                                    "enum": ["off", "offer", "auto"]
-                                },
-                                "min_changed_lines": {
-                                    "type": "integer",
-                                    "minimum": 0
-                                }
-                            },
-                            "required": ["event", "mode"]
-                        }
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": "One-sentence summary shown on the approval card."
-                    },
-                    "seconds": {
-                        "type": "integer",
-                        "description": "Max wait in seconds (default 50, max 600)."
-                    }
-                },
-                "required": ["action", "handle"]
-            }
-        }),
         json!({
             "name": LIST_REX,
             "description": "Lists configured Rex servers connected over built-in Tailscale, along with their live \
@@ -798,7 +745,6 @@ fn role_config_tools() -> [Value; 7] {
                 }
             }
         }),
-        plugin_mcp::propose_plugin_schema(),
     ]
 }
 

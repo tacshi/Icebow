@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::roles::{RoleOffer, SharedConfig};
+use crate::sync::SharedConfig;
 
 pub const AGENT_AUTO: &str = "auto";
 pub const AGENT_CUSTOM: &str = "custom";
@@ -710,9 +710,6 @@ pub struct HostSettings {
     /// How far bringing sessions in from the agents' own apps has come, while it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bringing: Option<Bringing>,
-    /// Configured `@role` sidecars advertised by this host (seeded with Reviewer and Brainstormer).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<RoleOffer>,
     /// Whether this host supports the plugin system (`false` when talking to an older host).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_plugins: bool,

@@ -77,7 +77,6 @@ fn described_config(settings: &HostSettings, auto_allow: bool, local_defaults_on
         allow_tunnels: settings.allow_tunnels,
         guardian: settings.guardian,
         auto_failover: settings.auto_failover,
-        roles: settings.roles.iter().map(|r| r.handle.clone()).filter(|h| !h.is_empty()).collect(),
         plugins: settings
             .plugins
             .iter()
@@ -623,7 +622,6 @@ mod tests {
                 paused: None,
                 from: None,
                 role: None,
-                role_hooks_muted: false,
                 pinned: false,
                 context_usage: None,
             })
@@ -636,11 +634,6 @@ mod tests {
         settings.allow_tunnels = true;
         settings.guardian = true;
         settings.auto_failover = true;
-        settings.roles = vec![alton_proto::RoleOffer {
-            handle: "reviewer".into(),
-            label: "Reviewer".into(),
-            ..alton_proto::RoleOffer::default()
-        }];
         settings.plugins = vec![
             serde_json::from_value(json!({
                 "id": "linear",
@@ -672,7 +665,6 @@ mod tests {
         assert!(cfg.allow_tunnels);
         assert!(cfg.guardian);
         assert!(cfg.auto_failover);
-        assert_eq!(cfg.roles, vec!["reviewer"]);
         assert_eq!(cfg.plugins, vec!["Linear"]);
     }
 }

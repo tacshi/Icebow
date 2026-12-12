@@ -13,12 +13,11 @@ use tokio::sync::Notify;
 
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
-    KeepAwake, MachineInfo, OptionKind, ProxyMode, ProxySettings, RoleOffer, RoleSpec, SessionId, SessionState,
-    SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState,
+    KeepAwake, MachineInfo, OptionKind, ProxyMode, ProxySettings, SessionId, SessionState, SharedConfig, Shell,
+    SyncedPiece, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState, provider_handles,
 };
 use anyhow::{Result, bail};
 
-pub mod roles;
 mod told;
 
 pub(super) use told::Has;
@@ -87,9 +86,6 @@ fn bump_ms(prev: u64) -> u64 {
 /// Clamps any future-skewed LWW timestamps to `max_ms` so a misconfigured device clock cannot
 /// permanently freeze future edits on other devices.
 fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
-    for entry in config.roles.values_mut() {
-        entry.updated_ms = entry.updated_ms.min(max_ms);
-    }
     for piece in config.instructions.values_mut() {
         piece.updated_ms = piece.updated_ms.min(max_ms);
     }
@@ -413,34 +409,8 @@ impl Setup {
         self.agent_env_by(&self.choice_for(session))
     }
 
-    pub(super) fn role(&self, handle: &str) -> Result<Option<(String, RoleSpec)>> {
-        let key = handle.trim().to_ascii_lowercase();
-        let file = roles::load(self.shared.home())?;
-        Ok(file.roles.get(&key).cloned().map(|spec| (key, spec)))
-    }
-
-    pub(super) fn save_role(&self, handle: &str, role: Option<RoleSpec>) -> Result<()> {
-        match role {
-            Some(spec) => {
-                roles::upsert(self.shared.home(), handle, spec)?;
-            }
-            None => {
-                roles::remove(self.shared.home(), handle)?;
-            }
-        }
-        self.shared.tell(Change::Settings);
-        Ok(())
-    }
-
-    pub(super) fn restore_default_roles(&self) -> Result<()> {
-        roles::restore_defaults(self.shared.home())?;
-        self.shared.tell(Change::Settings);
-        Ok(())
-    }
-
-    /// Builds the full cross-device LWW snapshot for this host (roles + instructions).
+    /// Builds the full cross-device LWW snapshot for this host (instructions + own_words).
     pub(super) fn shared_config(&self) -> SharedConfig {
-        let roles = roles::to_sync_entries(self.shared.home()).unwrap_or_default();
         let (instructions, own_words) = Settings::read(&self.shared, |s| {
             let mut instructions = BTreeMap::new();
             for id in told::changeable_ids() {
@@ -472,10 +442,10 @@ impl Setup {
         })
         .unwrap_or_default();
 
-        SharedConfig { roles, instructions, own_words }
+        SharedConfig { instructions, own_words }
     }
 
-    /// Merges incoming portable cross-device config (roles + instructions) into this host via LWW.
+    /// Merges incoming portable cross-device config (instructions + own_words) into this host via LWW.
     pub(super) fn sync_config(&self, incoming: &SharedConfig) -> Result<()> {
         let max_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -490,9 +460,6 @@ impl Setup {
         }
 
         let mut any_applied = false;
-        if merged.roles != before.roles && roles::merge_sync(self.shared.home(), &merged.roles)? {
-            any_applied = true;
-        }
 
         if merged.instructions != before.instructions || merged.own_words != before.own_words {
             any_applied |= Settings::write(&self.shared, |s| {
@@ -549,53 +516,40 @@ impl Setup {
         Ok(())
     }
 
-    fn role_offers(&self, all_agents: &[AgentOffer]) -> Vec<RoleOffer> {
-        let Ok(file) = roles::load(self.shared.home()) else { return Vec::new() };
-        file.roles
+    fn providers_line_of(&self, all_agents: &[AgentOffer]) -> String {
+        let enabled: Vec<&AgentOffer> = all_agents.iter().filter(|a| a.found && !a.disabled).collect();
+        if enabled.is_empty() {
+            return String::new();
+        }
+        let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
+        let listed: Vec<String> = handles
             .into_iter()
-            .map(|(handle, spec)| {
-                let (agent_name, ready, model_name, effort_name) =
-                    match spec.agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-                        Some(choice) => {
-                            let matched = all_agents
-                                .iter()
-                                .find(|offer| offer.id == choice || offer.name.eq_ignore_ascii_case(choice));
-                            match matched {
-                                Some(offer) => (
-                                    offer.name.clone(),
-                                    offer.found && !offer.disabled,
-                                    OptionKind::Model.display_name(&offer.options, spec.model.as_deref()),
-                                    OptionKind::Effort.display_name(&offer.options, spec.effort.as_deref()),
-                                ),
-                                None => (
-                                    choice.to_owned(),
-                                    false,
-                                    spec.model.clone().unwrap_or_default(),
-                                    spec.effort.clone().unwrap_or_default(),
-                                ),
-                            }
-                        }
-                        None => (String::new(), false, String::new(), String::new()),
-                    };
-                RoleOffer {
-                    handle,
-                    label: spec.label,
-                    agent: spec.agent,
-                    agent_name,
-                    model: spec.model,
-                    model_name,
-                    effort: spec.effort,
-                    effort_name,
-                    ready,
-                    access: spec.access,
-                    context_mode: spec.context_mode,
-                    system_prompt: spec.system_prompt,
-                    default_ask: spec.default_ask,
-                    disabled_tools: spec.disabled_tools,
-                    hooks: spec.hooks,
-                }
-            })
-            .collect()
+            .map(|h| format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id))
+            .collect();
+        format!(
+            "{}. Call `list_agents` for models/effort/quotas, `consult` for a Right Stage sidecar, or \
+             `start_session` for an independent session.",
+            listed.join(", ")
+        )
+    }
+
+    /// Installed, enabled agent offers (built-in + custom profiles) with cached options, without
+    /// querying Tailscale, machine info, or plugin catalogs.
+    pub(super) fn enabled_agents(&self) -> Vec<AgentOffer> {
+        let disabled = self.disabled_agents();
+        let mut out: Vec<AgentOffer> = self
+            .agents
+            .offers()
+            .into_iter()
+            .filter(|offer| offer.found && !disabled.contains(&offer.id))
+            .map(|offer| AgentOffer { options: self.options_of(&offer.name), ..offer })
+            .collect();
+        out.extend(self.profile_offers().into_iter().filter(|offer| offer.found && !disabled.contains(&offer.id)));
+        out
+    }
+
+    fn providers_line(&self) -> String {
+        self.providers_line_of(&self.enabled_agents())
     }
 
     fn profile_offers(&self) -> Vec<AgentOffer> {
@@ -807,7 +761,7 @@ impl Setup {
 
     /// What Alton tells the agent of a session that `has` what it has, in the person's words.
     pub(super) fn told(&self, has: &Has) -> String {
-        self.theirs().told(has, &self.machine_line())
+        self.theirs().told(has, &self.machine_line(), &self.providers_line())
     }
 
     /// The person's words for what Alton tells the agents it starts here.
@@ -951,7 +905,7 @@ impl Setup {
         let taking = self.taking().map(|(name, _)| name);
         let mut all_agents: Vec<AgentOffer> = agents.collect();
         all_agents.extend(self.profile_offers());
-        let roles = self.role_offers(&all_agents);
+        let providers_line = self.providers_line_of(&all_agents);
         HostSettings {
             name: Settings::host_name(&self.shared).unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -977,7 +931,7 @@ impl Setup {
             rex_hosts: Vec::new(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
-            instructions: theirs.listed(self.shared.home(), &machine_line),
+            instructions: theirs.listed(self.shared.home(), &machine_line, &providers_line),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
             keep_awake: self.keep_awake(),
@@ -987,7 +941,6 @@ impl Setup {
             failover_order: self.failover_order(),
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
-            roles,
             github_disabled: !self.github(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),

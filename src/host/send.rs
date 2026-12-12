@@ -624,7 +624,6 @@ impl Host {
         now: u64,
     ) -> SessionSummary {
         SessionSummary {
-            role_hooks_muted: false,
             pinned: false,
             context_usage: None,
             id: SessionId(STARTING_ID.to_owned()),
@@ -732,7 +731,7 @@ impl Host {
     /// Sends `text` with what goes along with it in the Line, which is left empty, and what the
     /// sessions it names (`pointed`) are about. If the host does not take it, it all goes back in
     /// the Line it was said in.
-    pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>, roles: Vec<String>) {
+    pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>, providers: Vec<String>) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         if starts && untracked(|| self.start_unanswered()) {
@@ -762,7 +761,7 @@ impl Host {
                 about,
                 files,
                 mentions,
-                roles,
+                providers,
                 brought,
                 chosen: preferred,
                 agent,
@@ -1055,7 +1054,6 @@ mod tests {
             paused: None,
             from: None,
             role: None,
-            role_hooks_muted: false,
             pinned: false,
             context_usage: None,
         }

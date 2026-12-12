@@ -41,7 +41,7 @@ pub(crate) use layout::{
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter, ContextNudgeBar,
-    ContextSnapshot, Given, Line, LineField, Offer, Place, RoleAgentChoice, RoleRouteBar, Shown, Stop, Taker,
+    ContextSnapshot, Given, Line, LineField, Offer, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker,
     WherePicker, add_menu, along_row, context_nudge_reason, file_size, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};

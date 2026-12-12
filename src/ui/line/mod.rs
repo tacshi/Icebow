@@ -6,7 +6,7 @@ mod context;
 mod mention;
 mod menu;
 mod picker;
-mod role;
+mod sidecar;
 mod spell;
 
 pub use agent::{AgentMenu, Choosable, Taker};
@@ -16,7 +16,7 @@ pub use composer::LineField;
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use picker::{Computer, Place, WherePicker};
-pub use role::{RoleAgentChoice, RoleRouteBar};
+pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
 
 use std::{path::PathBuf, rc::Rc};
 
@@ -142,7 +142,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
             quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
         });
         let role = quote
-            .with_untracked(|quote| quote.quoted_role().map(|(handle, body)| (handle.to_owned(), body.to_owned())));
+            .with_untracked(|quote| quote.quoted_sidecar().map(|(handle, body)| (handle.to_owned(), body.to_owned())));
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
         let what = match (&picture, &role) {
             (Some((name, _)), _) if name.is_empty() => "a picture".to_owned(),
@@ -153,7 +153,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
         let said = move || match quote.with(|quote| {
             if let Some((name, _)) = quote.quoted_picture() {
                 (Some(name.to_owned()), None)
-            } else if let Some((_, body)) = quote.quoted_role() {
+            } else if let Some((_, body)) = quote.quoted_sidecar() {
                 (None, Some(flat(body)))
             } else {
                 (None, None)
@@ -306,7 +306,7 @@ where
         let least = tokens::control();
         let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
         let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
-        let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_role().is_some()));
+        let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_sidecar().is_some()));
         let empty =
             move || draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get();
         let send = move || {

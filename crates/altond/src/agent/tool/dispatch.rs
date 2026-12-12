@@ -3,18 +3,17 @@
 use std::path::Path;
 
 use alton_proto::{
-    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, Described, Errand, GitHubApproval, GitHubKind,
-    GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand, PreviewFocus, RemoteJob, ReviewVerdict,
-    RoleAccess, RoleAgentChoice, RoleConfigAction, RoleConfigProposal, RoleContextMode, RoleHook, RoleHookEvent,
-    RoleHookMode, RoleOptionChoice, SessionId, Shell, TerminalId, normalize_loopback_url,
+    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar, Described, Errand, GitHubApproval,
+    GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand, PreviewFocus, RemoteJob,
+    ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TerminalId, normalize_loopback_url,
 };
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONFIGURE_ROLE, DRAW, GH_APPROVAL, LINK_GITHUB,
-    LIST, LIST_AGENTS, LIST_REX, LIST_ROLE_CONFIGS, LIST_ROLES, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
-    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_REX, READ_ROLE_RESULT, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
+    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
+    LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
+    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB,
+    RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -276,116 +275,53 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
-        LIST_ROLES => {
-            let answer = alton_client::ask_once(home, Call::ListRoles { session: session.clone() })?;
+        CONSULT => {
+            let agent = text("agent")?.trim().trim_start_matches('@').to_owned();
+            let request = text("request")?;
+            let model = maybe("model");
+            let effort = maybe("effort");
+            let access = match maybe("access") {
+                None => SidecarAccess::ReadOnly,
+                Some(raw) => SidecarAccess::parse(&raw)
+                    .ok_or_else(|| format!("{name}: unknown access `{raw}` (use read_only or workspace)."))?,
+            };
+            let context_mode = match maybe("context_mode") {
+                None => SidecarContextMode::Auto,
+                Some(raw) => SidecarContextMode::parse(&raw).ok_or_else(|| {
+                    format!("{name}: unknown context_mode `{raw}` (use auto, diff_and_goal, repo_only, or recent_summary).")
+                })?,
+            };
+            let reset = given["reset"].as_bool().unwrap_or(false);
+            let wait_seconds = Some(given["seconds"].as_u64().unwrap_or(50).clamp(1, 600));
+            let answer = alton_client::ask_once(
+                home,
+                Call::Consult(ConsultSidecar {
+                    session: Some(session.clone()),
+                    agent,
+                    model,
+                    effort,
+                    access,
+                    context_mode,
+                    text: request,
+                    reset,
+                    wait_seconds,
+                    ..ConsultSidecar::default()
+                }),
+            )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
-        READ_ROLE_RESULT => {
-            let role = text("role")?.trim().trim_start_matches('@').to_ascii_lowercase();
+        LIST_SIDECARS => {
+            let answer = alton_client::ask_once(home, Call::ListSidecars { session: session.clone() })?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        READ_SIDECAR => {
+            let agent = text("agent")?.trim().trim_start_matches('@').to_owned();
             let include_history = given["include_history"].as_bool().unwrap_or(false);
-            let answer =
-                alton_client::ask_once(home, Call::ReadRoleResult { session: session.clone(), role, include_history })?;
+            let answer = alton_client::ask_once(
+                home,
+                Call::ReadSidecar { session: session.clone(), agent, include_history },
+            )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
-        }
-        LIST_ROLE_CONFIGS => {
-            let include_templates = given["include_templates"].as_bool().unwrap_or(false);
-            let answer = alton_client::ask_once(home, Call::ListRoleConfigs { include_templates })?;
-            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
-        }
-        CONFIGURE_ROLE => {
-            let action = match text("action")?.as_str() {
-                "save" => RoleConfigAction::Save,
-                "delete" => RoleConfigAction::Delete,
-                other => return Err(format!("{name}: unknown action `{other}` (use save or delete).")),
-            };
-            let handle = text("handle")?.trim().trim_start_matches('@').to_ascii_lowercase();
-            let obj = given.as_object();
-            let agent = match obj.and_then(|map| map.get("agent")) {
-                None => None,
-                Some(Value::Null) => Some(RoleAgentChoice::Auto),
-                Some(Value::String(s)) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-                        Some(RoleAgentChoice::Auto)
-                    } else {
-                        Some(RoleAgentChoice::Agent(trimmed.to_owned()))
-                    }
-                }
-                Some(_) => return Err(format!("{name}: `agent` must be a string or null.")),
-            };
-            let parse_opt_choice = |key: &str| -> Result<Option<RoleOptionChoice>, String> {
-                match obj.and_then(|map| map.get(key)) {
-                    None => Ok(None),
-                    Some(Value::Null) => Ok(Some(RoleOptionChoice::Default)),
-                    Some(Value::String(s)) => {
-                        let trimmed = s.trim();
-                        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-                            Ok(Some(RoleOptionChoice::Default))
-                        } else {
-                            Ok(Some(RoleOptionChoice::Value(trimmed.to_owned())))
-                        }
-                    }
-                    Some(_) => Err(format!("{name}: `{key}` must be a string or null.")),
-                }
-            };
-            let model = parse_opt_choice("model")?;
-            let effort = parse_opt_choice("effort")?;
-            let access = match obj.and_then(|map| map.get("access")) {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(
-                    RoleAccess::parse(s)
-                        .ok_or_else(|| format!("{name}: unknown access `{s}` (use read_only or workspace)."))?,
-                ),
-                Some(_) => return Err(format!("{name}: `access` must be a string.")),
-            };
-            let context_mode = match obj.and_then(|map| map.get("context_mode")) {
-                None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(RoleContextMode::parse(s).ok_or_else(|| {
-                    format!("{name}: unknown context_mode `{s}` (use diff_and_goal, repo_only, or recent_summary).")
-                })?),
-                Some(_) => return Err(format!("{name}: `context_mode` must be a string.")),
-            };
-            let hooks = match obj.and_then(|map| map.get("hooks")) {
-                None | Some(Value::Null) => None,
-                Some(Value::Array(items)) => {
-                    let mut parsed = Vec::with_capacity(items.len());
-                    for item in items {
-                        let event_raw =
-                            item["event"].as_str().ok_or_else(|| format!("{name}: each hook needs string `event`."))?;
-                        let event = RoleHookEvent::parse(event_raw)
-                            .ok_or_else(|| format!("{name}: unknown hook event `{event_raw}`."))?;
-                        let mode_raw =
-                            item["mode"].as_str().ok_or_else(|| format!("{name}: each hook needs string `mode`."))?;
-                        let mode = RoleHookMode::parse(mode_raw).ok_or_else(|| {
-                            format!("{name}: unknown hook mode `{mode_raw}` (use off, offer, or auto).")
-                        })?;
-                        let min_changed_lines =
-                            item["min_changed_lines"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
-                        parsed.push(RoleHook { event, mode, min_changed_lines });
-                    }
-                    Some(parsed)
-                }
-                Some(_) => return Err(format!("{name}: `hooks` must be an array.")),
-            };
-            let proposal = RoleConfigProposal {
-                action,
-                handle,
-                label: obj.and_then(|m| m.get("label")).and_then(Value::as_str).map(str::to_owned),
-                agent,
-                model,
-                effort,
-                access,
-                context_mode,
-                system_prompt: obj.and_then(|m| m.get("system_prompt")).and_then(Value::as_str).map(str::to_owned),
-                default_ask: obj.and_then(|m| m.get("default_ask")).and_then(Value::as_str).map(str::to_owned),
-                hooks,
-                summary: maybe("summary").unwrap_or_default(),
-            };
-            let wait = given["seconds"].as_u64().unwrap_or(0);
-            let answer =
-                alton_client::ask_once(home, Call::ConfigureRole { session: session.clone(), proposal, wait })?;
-            let told = answer["told"].as_str().unwrap_or("Done.").to_owned();
-            Ok((told, None))
         }
         PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),
         LINK_GITHUB => {

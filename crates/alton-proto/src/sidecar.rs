@@ -1,0 +1,301 @@
+//! `@provider` sidecar access, context packing modes, and deterministic provider handle derivation.
+
+use serde::{Deserialize, Serialize};
+
+/// Permission level enforced for a provider sidecar session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidecarAccess {
+    /// Deterministic read-only mode: file reads, search, and read-only git commands are allowed;
+    /// edits, file writes, and mutating commands are denied.
+    #[default]
+    ReadOnly,
+    /// Full workspace permissions matching a normal session.
+    Workspace,
+}
+
+impl SidecarAccess {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Read-only",
+            Self::Workspace => "Workspace",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "read-only" | "readonly" | "ro" => Some(Self::ReadOnly),
+            "workspace" | "rw" | "write" => Some(Self::Workspace),
+            _ => None,
+        }
+    }
+}
+
+/// Curated context packed for a sidecar when invoked from a parent session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidecarContextMode {
+    /// Smart default: `DiffAndGoal` when the repository has uncommitted or untracked changes,
+    /// `RepoOnly` when the repository is clean, and `RecentSummary` when there is no git repo.
+    #[default]
+    Auto,
+    /// Parent's opening/latest goal plus current git status and diff.
+    DiffAndGoal,
+    /// Project/worktree folders and the user's prompt only.
+    RepoOnly,
+    /// Bounded recent transcript summary from the parent session.
+    RecentSummary,
+}
+
+impl SidecarContextMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::DiffAndGoal => "diff_and_goal",
+            Self::RepoOnly => "repo_only",
+            Self::RecentSummary => "recent_summary",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::DiffAndGoal => "Diff + Goal",
+            Self::RepoOnly => "Repo only",
+            Self::RecentSummary => "Recent summary",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" | "smart" => Some(Self::Auto),
+            "diff_and_goal" | "diff-and-goal" | "diff" => Some(Self::DiffAndGoal),
+            "repo_only" | "repo-only" | "repo" => Some(Self::RepoOnly),
+            "recent_summary" | "recent-summary" | "summary" => Some(Self::RecentSummary),
+            _ => None,
+        }
+    }
+}
+
+fn is_reserved_or_session_handle(handle: &str) -> bool {
+    if matches!(handle, "all" | "here" | "main" | "auto" | "custom") {
+        return true;
+    }
+    handle.strip_prefix('w').is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Validates a `@handle` token: 1–32 lowercase ASCII chars starting with a letter, avoiding
+/// session-id collisions (`w12`) and reserved handles.
+pub fn valid_sidecar_handle(handle: &str) -> bool {
+    if handle.is_empty() || handle.len() > 32 {
+        return false;
+    }
+    let bytes = handle.as_bytes();
+    bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && !is_reserved_or_session_handle(handle)
+}
+
+/// Resolved `@handle` identity for one enabled provider/agent profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderHandle {
+    pub agent_id: String,
+    pub handle: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+}
+
+fn slugify(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            out.push(lower);
+            last_dash = false;
+        } else if (lower == '-' || lower == '_' || lower.is_whitespace() || lower == '.')
+            && !out.is_empty()
+            && !last_dash
+        {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() > 32 {
+        out.truncate(32);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    out
+}
+
+fn strip_adapter_suffix(raw: &str) -> &str {
+    for suffix in ["-agent-acp", "_agent_acp", "-acp", "_acp"] {
+        if let Some(base) = raw.strip_suffix(suffix)
+            && !base.is_empty()
+        {
+            return base;
+        }
+    }
+    raw
+}
+
+fn ensure_valid_handle(candidate: String) -> String {
+    if valid_sidecar_handle(&candidate) {
+        return candidate;
+    }
+    let prefixed = if candidate.is_empty() {
+        "agent".to_owned()
+    } else if !candidate.as_bytes()[0].is_ascii_lowercase() {
+        format!("agent-{candidate}")
+    } else {
+        format!("{candidate}-agent")
+    };
+    let mut trimmed = prefixed;
+    if trimmed.len() > 32 {
+        trimmed.truncate(32);
+        while trimmed.ends_with('-') {
+            trimmed.pop();
+        }
+    }
+    if valid_sidecar_handle(&trimmed) { trimmed } else { "agent".to_owned() }
+}
+
+/// Derives the canonical `@handle` (without leading `@`) for an agent provider.
+pub fn provider_handle(agent_id: &str, agent_name: &str) -> String {
+    let id_lower = agent_id.trim().to_ascii_lowercase();
+    match id_lower.as_str() {
+        "claude-agent-acp" | "claude-acp" | "claude" => return "claude".to_owned(),
+        "codex-acp" | "codex" => return "codex".to_owned(),
+        "agy" | "antigravity" => return "antigravity".to_owned(),
+        _ => {}
+    }
+    let stripped = slugify(strip_adapter_suffix(&id_lower));
+    if valid_sidecar_handle(&stripped) {
+        return stripped;
+    }
+    let from_name = slugify(agent_name);
+    ensure_valid_handle(if !from_name.is_empty() { from_name } else { stripped })
+}
+
+/// Builds deduplicated [`ProviderHandle`] entries for a list of `(agent_id, agent_name)` pairs.
+pub fn provider_handles<'a>(agents: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<ProviderHandle> {
+    let mut out: Vec<ProviderHandle> = Vec::new();
+    for (agent_id, agent_name) in agents {
+        let base = provider_handle(agent_id, agent_name);
+        let mut handle = base.clone();
+        let mut suffix = 2usize;
+        while out.iter().any(|existing| existing.handle == handle) {
+            let tag = format!("-{suffix}");
+            let mut prefix = base.clone();
+            if prefix.len() + tag.len() > 32 {
+                prefix.truncate(32 - tag.len());
+                while prefix.ends_with('-') {
+                    prefix.pop();
+                }
+            }
+            handle = format!("{prefix}{tag}");
+            suffix += 1;
+        }
+        let mut aliases = Vec::new();
+        let mut push_alias = |raw: &str| {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && trimmed != handle && !aliases.iter().any(|a| a == &trimmed) {
+                aliases.push(trimmed);
+            }
+        };
+        push_alias(agent_id);
+        let id_stripped = slugify(strip_adapter_suffix(&agent_id.trim().to_ascii_lowercase()));
+        push_alias(&id_stripped);
+        let name_slug = slugify(agent_name);
+        push_alias(&name_slug);
+        if handle == "antigravity" {
+            push_alias("agy");
+        }
+        out.push(ProviderHandle {
+            agent_id: agent_id.trim().to_owned(),
+            handle,
+            name: agent_name.trim().to_owned(),
+            aliases,
+        });
+    }
+    out
+}
+
+/// Resolves a user-supplied provider query (handle, `@handle`, alias, agent ID, or display name)
+/// against `handles`.
+pub fn resolve_provider_handle<'a>(query: &str, handles: &'a [ProviderHandle]) -> Option<&'a ProviderHandle> {
+    let q = query.trim().trim_start_matches('@').to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    handles
+        .iter()
+        .find(|h| h.handle == q || h.agent_id.eq_ignore_ascii_case(&q))
+        .or_else(|| handles.iter().find(|h| h.aliases.iter().any(|a| a == &q) || h.name.eq_ignore_ascii_case(&q)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derives_clean_provider_handles_for_builtin_and_custom_agents() {
+        assert_eq!(provider_handle("claude-agent-acp", "Claude Code"), "claude");
+        assert_eq!(provider_handle("codex-acp", "Codex"), "codex");
+        assert_eq!(provider_handle("agy", "Antigravity"), "antigravity");
+        assert_eq!(provider_handle("gemini-acp", "Gemini CLI"), "gemini");
+        assert_eq!(provider_handle("opencode", "OpenCode"), "opencode");
+        assert_eq!(provider_handle("w12", "Work Profile"), "work-profile");
+        assert_eq!(provider_handle("main", "My Custom"), "my-custom");
+        assert!(valid_sidecar_handle(&provider_handle("123", "456")));
+    }
+
+    #[test]
+    fn deduplicates_colliding_provider_handles_and_resolves_aliases() {
+        let handles = provider_handles([
+            ("claude-agent-acp", "Claude Code"),
+            ("codex-acp", "Codex"),
+            ("agy", "Antigravity"),
+            ("custom-codex", "Codex"),
+            ("codex", "Codex Local"),
+        ]);
+        assert_eq!(handles[0].handle, "claude");
+        assert_eq!(handles[1].handle, "codex");
+        assert_eq!(handles[2].handle, "antigravity");
+        assert_eq!(handles[3].handle, "custom-codex");
+        assert_eq!(handles[4].handle, "codex-2");
+
+        assert_eq!(resolve_provider_handle("@agy", &handles).map(|h| h.agent_id.as_str()), Some("agy"));
+        assert_eq!(resolve_provider_handle("antigravity", &handles).map(|h| h.agent_id.as_str()), Some("agy"));
+        assert_eq!(resolve_provider_handle("Claude Code", &handles).map(|h| h.agent_id.as_str()), Some("claude-agent-acp"));
+        assert_eq!(resolve_provider_handle("codex-acp", &handles).map(|h| h.agent_id.as_str()), Some("codex-acp"));
+        assert_eq!(resolve_provider_handle("@codex-2", &handles).map(|h| h.agent_id.as_str()), Some("codex"));
+        assert_eq!(resolve_provider_handle("", &handles), None);
+    }
+
+    #[test]
+    fn sidecar_access_and_context_mode_parse_round_trip() {
+        assert_eq!(SidecarAccess::default(), SidecarAccess::ReadOnly);
+        assert_eq!(SidecarAccess::parse("ro"), Some(SidecarAccess::ReadOnly));
+        assert_eq!(SidecarAccess::parse("workspace"), Some(SidecarAccess::Workspace));
+
+        assert_eq!(SidecarContextMode::default(), SidecarContextMode::Auto);
+        assert_eq!(SidecarContextMode::parse("auto"), Some(SidecarContextMode::Auto));
+        assert_eq!(SidecarContextMode::parse("diff"), Some(SidecarContextMode::DiffAndGoal));
+        assert_eq!(SidecarContextMode::parse("repo"), Some(SidecarContextMode::RepoOnly));
+        assert_eq!(SidecarContextMode::parse("summary"), Some(SidecarContextMode::RecentSummary));
+    }
+}

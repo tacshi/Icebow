@@ -253,16 +253,16 @@ fn a_quoted_picture_is_words_that_show_it() {
 }
 
 #[test]
-fn a_quoted_role_reply_round_trips_as_plain_quote_words() {
-    let quote = Quote::role("@reviewer", "  1. Race in hook\n2. Missing check  ");
-    assert_eq!(quote.words, "From @reviewer:\n1. Race in hook\n2. Missing check");
-    assert_eq!(quote.quoted_role(), Some(("reviewer", "1. Race in hook\n2. Missing check")));
+fn a_quoted_sidecar_reply_round_trips_as_plain_quote_words() {
+    let quote = Quote::sidecar("@codex", "  1. Race in hook\n2. Missing check  ");
+    assert_eq!(quote.words, "From @codex:\n1. Race in hook\n2. Missing check");
+    assert_eq!(quote.quoted_sidecar(), Some(("codex", "1. Race in hook\n2. Missing check")));
     let wire = serde_json::to_value(&quote).unwrap();
-    assert_eq!(wire, json!("From @reviewer:\n1. Race in hook\n2. Missing check"));
+    assert_eq!(wire, json!("From @codex:\n1. Race in hook\n2. Missing check"));
     assert_eq!(serde_json::from_value::<Quote>(wire).unwrap(), quote);
-    assert_eq!(Quote::from("at 02:14").quoted_role(), None);
-    assert_eq!(Quote::from("From @bad handle:\nhi").quoted_role(), None);
-    assert_eq!(Quote::from("From @reviewer:\n   ").quoted_role(), None);
+    assert_eq!(Quote::from("at 02:14").quoted_sidecar(), None);
+    assert_eq!(Quote::from("From @bad handle:\nhi").quoted_sidecar(), None);
+    assert_eq!(Quote::from("From @codex:\n   ").quoted_sidecar(), None);
 }
 
 #[test]

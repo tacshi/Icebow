@@ -5,9 +5,9 @@
 use std::rc::Rc;
 
 use alton_proto::{
-    AgentCommand, Base, Branching, Call, HandedFile, ProjectId, RoleAccess, RoleOffer, SessionId, SessionState,
+    AgentCommand, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState, SidecarAccess,
+    SidecarContextMode, active_option_name,
 };
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::super::{github, settings, tray};
@@ -17,15 +17,15 @@ use super::{
     inbox::when_line,
 };
 use crate::{
-    desk::{self, AttachKind, Desk, Offered},
+    desk::{self, AttachKind, Desk, Offered, ProviderOffer},
     host::Host,
     timeline::{self, is_picture, is_video, naming},
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
-        ContextNudgeBar, ContextSnapshot, Corner, FolderBrowser, Given, Icon, Line, LineField, Listing, Offer, Pick,
-        Place, RoleAgentChoice, RoleRouteBar, STRONG, Shown, Stop, Taker, Type, WherePicker, add_menu, along_row,
-        compact, context_nudge_reason, corner, fingers, label, offer_list, place_mark, quota_subtitle, quoted,
-        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Line, LineField, Listing, Offer, Pick, Place,
+        Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row, compact,
+        context_nudge_reason, fingers, offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card,
+        where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -35,30 +35,6 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    let paused = when(
-        move || desk.current().open_session().is_some_and(|s| s.role.is_none() && s.role_hooks_muted),
-        move || {
-            crate::ui::pressable()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(22.0))
-                .px_2()
-                .rounded(|| corner(Corner::Small))
-                .bg(|| theme().muted)
-                .text_color(|| theme().muted_foreground)
-                .hover(|s| s.bg(|| theme().border).text_color(|| theme().foreground))
-                .test_id("role-hooks-paused-chip")
-                .accessibility_label(|| Some(SharedString::from("Role hooks paused. Press to resume.")))
-                .on_press(move || {
-                    let host = desk.current();
-                    if let Some(session) = host.open_session() {
-                        host.ask(Call::MuteRoleHooks { session: session.id, muted: false });
-                    }
-                })
-                .child(label("Hooks paused", Type::Micro).font_weight(STRONG))
-        },
-    );
     view()
         .flex_row()
         .flex_wrap()
@@ -67,7 +43,6 @@ fn runs(desk: Desk) -> impl IntoElement {
         .items_center()
         .gap_1p5()
         .child(place_mark(move || other_computer(desk, desk.current()), names, move || desk.current().open_branch()))
-        .child(paused)
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {
@@ -445,7 +420,10 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         desk.current().show_pictures(all, first, None);
     };
     let known = |offered: &Offered| match offered {
-        Offered::Role(role) => format!("role {}", role.handle),
+        Offered::Provider(offer) => match &offer.preset_model {
+            Some((val, _)) => format!("provider {}:{}", offer.agent.id, val),
+            None => format!("provider {}", offer.agent.id),
+        },
         Offered::SourceTrigger(src) => format!("srctrig {}", src.prefix),
         Offered::SourceItem(item) => format!("srcitem {}:{}", item.prefix, item.id),
         Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
@@ -453,23 +431,42 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     };
     let offers = move || {
         let several = desk.several();
+        let now = desk.current().now_ms();
         let offer = |offered: Offered| {
             let key = known(&offered).into();
             match offered {
-                Offered::Role(role) => {
-                    let who = if role.ready && !role.agent_name.is_empty() {
-                        role.agent_name
-                    } else if role.agent.is_some() {
-                        format!("{} (unavailable)", role.agent_name)
+                Offered::Provider(p) => {
+                    let mut parts: Vec<String> = vec![p.agent.name.clone()];
+                    if let Some((_, ref matched_model)) = p.preset_model {
+                        parts.push(matched_model.clone());
                     } else {
-                        "Choose agent".to_owned()
-                    };
-                    let access = if role.access == RoleAccess::ReadOnly { "Read-only" } else { "Workspace" };
+                        if p.only_provider {
+                            parts.push("Fresh sidecar".to_owned());
+                        } else if p.is_main {
+                            parts.push("Main".to_owned());
+                        }
+                        if let Some(model_name) = p
+                            .agent
+                            .options
+                            .iter()
+                            .find(|o| o.kind() == Some(OptionKind::Model))
+                            .map(|o| active_option_name(o, &[]))
+                            .filter(|name| !name.is_empty())
+                        {
+                            parts.push(model_name);
+                        }
+                    }
+                    if let Some(ref quota) = p.agent.quota {
+                        let note = quota_subtitle(quota, now);
+                        if !note.is_empty() {
+                            parts.push(note);
+                        }
+                    }
                     Offer {
                         key,
-                        glyph: Icon::At,
-                        title: role.handle.into(),
-                        under: format!("{} \u{00b7} {who} \u{00b7} {access}", role.label).into(),
+                        glyph: Icon::of_agent(&p.agent.name),
+                        title: format!("@{}", p.handle).into(),
+                        under: parts.join(" \u{00b7} ").into(),
                     }
                 }
                 Offered::SourceTrigger(src) => {
@@ -693,9 +690,9 @@ fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'stati
         (false, true, true) if short => "Say what to do next\u{2026}",
         (false, true, true) => "Say what to do next. It hears you while it works",
         (false, true, false) if short => "Say more\u{2026}",
-        (false, true, false) => "Say more. @ another session, / the agent\u{2019}s commands, or drop in files",
+        (false, true, false) => "Say more. @ a provider, session, or file, / commands, or drop in files",
         (false, false, _) if short => "Say what you want\u{2026}",
-        (false, false, _) => "Say what you want. @ another session, / the agent\u{2019}s commands, or drop in files",
+        (false, false, _) => "Say what you want. @ a provider, session, or file, / commands, or drop in files",
     }
 }
 
@@ -723,7 +720,13 @@ fn dock(desk: Desk) -> impl IntoElement {
 
 fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     let inserted = match offered {
-        Offered::Role(role) => field.insert_role(&role.handle),
+        Offered::Provider(offer) => {
+            if let Some((model_val, _)) = &offer.preset_model {
+                let val = model_val.clone();
+                desk.update_sidecar_draft(&offer.agent.id, |d| d.model = Some(val));
+            }
+            field.insert_role(&offer.handle)
+        }
         Offered::SourceTrigger(src) => field.insert_source_prefix(&src.prefix),
         Offered::SourceItem(item) => field.insert_source(&item.prefix, &item.id),
         Offered::Session(listed) => {
@@ -737,78 +740,143 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     }
 }
 
-/// Leading `@role` currently typed in the draft (used to display the inline role switcher).
-fn leading_role_in_draft(desk: Desk) -> Option<RoleOffer> {
+/// Leading `@provider` currently typed in the draft (used to display the minimal sidecar route bar).
+fn leading_provider_in_draft(desk: Desk) -> Option<ProviderOffer> {
     let draft = desk.drafts().draft().get();
-    let roles = desk.current().roles();
-    let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
-    let handle = naming::leading_role(&draft, &handles)?.0.to_owned();
-    roles.into_iter().find(|r| r.handle == handle)
+    let providers = desk.providers();
+    let mut tokens: Vec<&str> = Vec::new();
+    for p in &providers {
+        tokens.push(p.handle.as_str());
+        for alias in &p.aliases {
+            if !tokens.contains(&alias.as_str()) {
+                tokens.push(alias.as_str());
+            }
+        }
+    }
+    let matched = naming::leading_role(&draft, &tokens)?.0.to_owned();
+    Desk::match_provider(&matched, &providers).cloned()
 }
 
-/// Quiet inline routing bar shown above the Line when the draft begins with `@role`, showing which
-/// agent will run the right-side role (auto-picking another installed agent when none is pinned)
-/// and letting the person switch it right there before sending.
-fn role_route_pill(desk: Desk) -> impl IntoElement {
-    let route = computed(move || {
-        let role = leading_role_in_draft(desk)?;
-        let resolved = desk.resolved_role_agent(&role).map(|(agent, is_auto)| (agent.id, agent.name, is_auto));
-        Some((role.handle, resolved))
+fn sidecar_option_choices(
+    options: &[alton_proto::AgentOption],
+    kind: OptionKind,
+    selected: Option<&str>,
+) -> Vec<SidecarOptionChoice> {
+    let Some(opt) = options.iter().find(|o| o.kind() == Some(kind) && !o.choices.is_empty()) else {
+        return Vec::new();
+    };
+    let default_name = active_option_name(opt, &[]);
+    let mut out = Vec::with_capacity(opt.choices.len() + 1);
+    out.push(SidecarOptionChoice {
+        key: SharedString::default(),
+        name: SharedString::from("Default"),
+        about: SharedString::from(default_name),
+        chosen: selected.is_none(),
     });
+    for c in &opt.choices {
+        let is_chosen = selected.is_some_and(|s| s == c.value || s.eq_ignore_ascii_case(&c.name));
+        out.push(SidecarOptionChoice {
+            key: SharedString::from(c.value.clone()),
+            name: SharedString::from(c.name.clone()),
+            about: SharedString::from(c.about.clone()),
+            chosen: is_chosen,
+        });
+    }
+    out
+}
+
+/// Quiet minimal 2-chip inline routing bar shown above the Line when the draft begins with
+/// `@provider` (`Model` w/ Effort popover + `Read-only` w/ Context popover).
+fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
+    let active = computed(move || leading_provider_in_draft(desk));
     when(
-        move || route.with(Option::is_some),
+        move || active.with(Option::is_some),
         move || {
-            let handle =
-                move || route.with(|r| r.as_ref().map(|(h, _)| SharedString::from(h.clone())).unwrap_or_default());
-            let agent = move || {
-                route.with(|r| {
-                    r.as_ref().and_then(|(_, a)| a.as_ref().map(|(_, name, _)| SharedString::from(name.clone())))
+            let handle = move || {
+                active.with(|p| p.as_ref().map(|p| SharedString::from(p.handle.clone())).unwrap_or_default())
+            };
+            let agent_name = move || {
+                active.with(|p| p.as_ref().map(|p| SharedString::from(p.agent.name.clone())).unwrap_or_default())
+            };
+            let agent_id = move || active.with(|p| p.as_ref().map(|p| p.agent.id.clone()).unwrap_or_default());
+            let draft_cfg = computed(move || desk.sidecar_draft_for(&agent_id()));
+            let models = computed(move || {
+                let selected = draft_cfg.with(|d| d.model.clone());
+                active.with(|p| {
+                    p.as_ref()
+                        .map(|p| sidecar_option_choices(&p.agent.options, OptionKind::Model, selected.as_deref()))
+                        .unwrap_or_default()
+                })
+            });
+            let efforts = computed(move || {
+                let selected = draft_cfg.with(|d| d.effort.clone());
+                active.with(|p| {
+                    p.as_ref()
+                        .map(|p| sidecar_option_choices(&p.agent.options, OptionKind::Effort, selected.as_deref()))
+                        .unwrap_or_default()
+                })
+            });
+            let model_label = move || {
+                let (sel_model, sel_effort) = draft_cfg.with(|d| (d.model.clone(), d.effort.clone()));
+                active.with(|p| {
+                    let Some(p) = p.as_ref() else { return SharedString::from("Default") };
+                    let model_name = match sel_model.as_deref() {
+                        Some(m) => OptionKind::Model.display_name(&p.agent.options, Some(m)),
+                        None => p
+                            .agent
+                            .options
+                            .iter()
+                            .find(|o| o.kind() == Some(OptionKind::Model))
+                            .map(|o| active_option_name(o, &[]))
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| "Default".to_owned()),
+                    };
+                    match sel_effort.as_deref() {
+                        Some(e) => {
+                            let effort_name = OptionKind::Effort.display_name(&p.agent.options, Some(e));
+                            SharedString::from(format!("{model_name} \u{00b7} {effort_name}"))
+                        }
+                        None => SharedString::from(model_name),
+                    }
                 })
             };
-            let is_auto = move || {
-                route.with(|r| r.as_ref().and_then(|(_, a)| a.as_ref().map(|(_, _, auto)| *auto)).unwrap_or(false))
-            };
-            let choices = computed(move || {
-                let host = desk.current();
-                let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
-                let (chosen_id, auto) = route.with(|r| {
-                    r.as_ref()
-                        .and_then(|(_, a)| a.as_ref().map(|(id, _, auto)| (id.clone(), *auto)))
-                        .unwrap_or_default()
-                });
-                host.agents()
-                    .into_iter()
-                    .filter(|a| a.found && !a.disabled)
-                    .map(|a| {
-                        let chosen = a.id == chosen_id;
-                        let note = if chosen && auto {
-                            SharedString::from("Auto")
-                        } else if !main_agent.is_empty() && a.name == main_agent {
-                            SharedString::from("Main")
-                        } else {
-                            SharedString::default()
-                        };
-                        RoleAgentChoice {
-                            key: SharedString::from(a.id),
-                            name: SharedString::from(a.name),
-                            note,
-                            chosen,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            });
-            RoleRouteBar {
+            let access = move || draft_cfg.with(|d| d.access);
+            let context_mode = move || draft_cfg.with(|d| d.context_mode);
+
+            SidecarRouteBar {
                 handle,
-                agent,
-                is_auto,
-                choices: move || choices.get(),
-                on_pick: move |value: &SharedString| {
-                    let h = untracked(handle);
-                    if !h.is_empty() {
-                        desk.set_role_agent_override(&h, Some(value));
+                agent_name,
+                model_label,
+                models: move || models.get(),
+                efforts: move || efforts.get(),
+                access,
+                context_mode,
+                on_pick_model: move |val: Option<&str>| {
+                    let id = untracked(agent_id);
+                    if !id.is_empty() {
+                        let next = val.map(str::to_owned);
+                        desk.update_sidecar_draft(&id, |d| d.model = next);
                     }
                 },
-                on_open_settings: move || desk.request_settings(Some("agents")),
+                on_pick_effort: move |val: Option<&str>| {
+                    let id = untracked(agent_id);
+                    if !id.is_empty() {
+                        let next = val.map(str::to_owned);
+                        desk.update_sidecar_draft(&id, |d| d.effort = next);
+                    }
+                },
+                on_pick_access: move |next: SidecarAccess| {
+                    let id = untracked(agent_id);
+                    if !id.is_empty() {
+                        desk.update_sidecar_draft(&id, |d| d.access = next);
+                    }
+                },
+                on_pick_context: move |next: SidecarContextMode| {
+                    let id = untracked(agent_id);
+                    if !id.is_empty() {
+                        desk.update_sidecar_draft(&id, |d| d.context_mode = next);
+                    }
+                },
             }
             .build()
         },
@@ -1011,7 +1079,7 @@ pub(super) fn bar(
                 view()
                     .gap_1()
                     .child(context_nudge_pill(desk))
-                    .child(role_route_pill(desk))
+                    .child(sidecar_route_pill(desk))
                     .child(editing(desk))
                     .child(goes_along(desk, field))
                     .into_element(),

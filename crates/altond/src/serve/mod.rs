@@ -654,7 +654,7 @@ impl Connection {
                 | Call::Send(_)
                 | Call::Branches { .. }
                 | Call::OpenPr { .. }
-                | Call::InvokeRole(_)
+                | Call::Consult(_)
                 | Call::ProbeAgents {}
                 | Call::Kept { .. }
                 | Call::Find { .. }
@@ -688,7 +688,6 @@ impl Connection {
                 | Call::GitHubCiLogs { .. }
                 | Call::GitHubRequestApproval { .. }
                 | Call::StartDevServer { .. }
-                | Call::ConfigureRole { .. }
                 | Call::ProposePlugin { .. }
                 | Call::AddPlugin { .. }
                 | Call::InstallBuiltInPlugin { .. }

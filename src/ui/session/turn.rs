@@ -12,10 +12,7 @@ use super::{
     asking::plan_tile,
     compaction::compaction_divider,
     drawing::{WIDE, drawn, flowchart, flowcharts},
-    notice::{
-        AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, role_offer_notice,
-        spawned_notice,
-    },
+    notice::{AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, spawned_notice},
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
     step::{
@@ -731,7 +728,6 @@ enum Shape {
     PluginCard,
     Role,
     Spawned,
-    RoleOffer,
     Compacted,
 }
 
@@ -755,7 +751,6 @@ fn shape(block: &Block) -> Shape {
         Block::PluginCard(_) => Shape::PluginCard,
         Block::Role(_) => Shape::Role,
         Block::Spawned(_) => Shape::Spawned,
-        Block::RoleOffer(_) => Shape::RoleOffer,
         Block::Compacted(_) => Shape::Compacted,
     }
 }
@@ -782,12 +777,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
             }
             Block::Answer(answer) => all.extend(words::pictures_in(&answer.text)),
             Block::Visual(visual) => all.push(super::drawing::shot(visual)),
-            Block::Canvas(_)
-            | Block::PluginCard(_)
-            | Block::Role(_)
-            | Block::Spawned(_)
-            | Block::RoleOffer(_)
-            | Block::Compacted(_) => {}
+            Block::Canvas(_) | Block::PluginCard(_) | Block::Role(_) | Block::Spawned(_) | Block::Compacted(_) => {}
         }
     }
     all
@@ -953,31 +943,6 @@ pub fn history(
                     })
                 });
                 automated_card(notice, on_ask, view(), signal(false), open).into_element()
-            }
-            Shape::RoleOffer => {
-                let shown = move || {
-                    block.with(|(_, block)| match block {
-                        Block::RoleOffer(card) => Some(card.clone()),
-                        _ => None,
-                    })
-                };
-                let kept = stored(use_context::<RoleCards>());
-                let ran = move || {
-                    let card = shown()?;
-                    kept.get().and_then(|roles| (roles.ran_since)(&card.handle, card.at))
-                };
-                let notice = move || match shown() {
-                    Some(card) => role_offer_notice(&card, ran().is_some()),
-                    None => AutomatedNotice::new(Tone::Quiet),
-                };
-                let press: Rc<dyn Fn()> = Rc::new(move || {
-                    let (Some(roles), Some(card)) = (kept.get(), untracked(shown)) else { return };
-                    match untracked(ran) {
-                        Some(child) => (roles.open)(&child),
-                        None => (roles.run)(&card.handle, &card.ask),
-                    }
-                });
-                automated_card(notice, on_ask, view(), signal(false), Some(press)).into_element()
             }
             Shape::Compacted => {
                 let shown = move || {
@@ -1258,7 +1223,7 @@ fn sent_quote(
     });
     let role = quote.with_untracked(|(_, quote)| {
         quote
-            .quoted_role()
+            .quoted_sidecar()
             .map(|(handle, body)| (SharedString::from(format!("@{handle}")), SharedString::from(body.to_owned())))
     });
     let shown = match (picture, role) {

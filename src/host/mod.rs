@@ -4,10 +4,10 @@ use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
-    Chosen, Computer, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
-    HostActivity, HostId, HostSettings, InvokeRole, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary,
-    SharedConfig, ShownFile,
+    Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
+    HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -1271,10 +1271,6 @@ impl Host {
         self.role_invoked.get()
     }
 
-    pub(crate) fn roles(&self) -> Vec<RoleOffer> {
-        self.settings.with(|settings| settings.as_ref().map(|s| s.roles.clone()).unwrap_or_default())
-    }
-
     pub(crate) fn shared_config(&self) -> Option<SharedConfig> {
         self.settings.with(|settings| settings.as_ref().and_then(|s| s.shared_config.clone()))
     }
@@ -1289,23 +1285,36 @@ impl Host {
         })
     }
 
-    /// Invokes a `@role` sidecar bound to the open session, or creates a new draft session with the
-    /// role sidecar when called from the blank New Session composer.
-    pub(crate) fn invoke_role(&self, handle: &str, body: String, agent_override: Option<String>) {
+    /// Invokes a `@provider` sidecar bound to the open session, or creates a new draft session
+    /// with the sidecar when called from the blank New Session composer.
+    pub(crate) fn consult_sidecar(
+        &self,
+        agent: &str,
+        body: String,
+        model: Option<String>,
+        effort: Option<String>,
+        access: SidecarAccess,
+        context_mode: SidecarContextMode,
+    ) {
         let open = self.open.get_untracked();
         let starts = open.is_none();
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let Unsent { draft: text, attached: files, .. } = self.take_role_draft(body, starts);
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let main_agent = if starts { self.agent.get_untracked() } else { None };
-        let role = handle.to_owned();
+        let agent = agent.to_owned();
         let make_call = move |files: Vec<String>| {
-            Call::InvokeRole(InvokeRole {
+            Call::Consult(ConsultSidecar {
                 session: open.clone(),
-                role,
+                agent,
+                model,
+                effort,
+                access,
+                context_mode,
                 text,
                 files,
-                agent: agent_override,
+                reset: false,
+                wait_seconds: None,
                 projects,
                 folders: Vec::new(),
                 branching,

@@ -51,10 +51,9 @@ const READ_REX: &str = "read_rex";
 const START_REX: &str = "start_rex";
 const START_DEV_SERVER: &str = "start_dev_server";
 const STOP_DEV_SERVER: &str = "stop_dev_server";
-const LIST_ROLES: &str = "list_roles";
-const READ_ROLE_RESULT: &str = "read_role_result";
-const LIST_ROLE_CONFIGS: &str = "list_role_configs";
-const CONFIGURE_ROLE: &str = "configure_role";
+const CONSULT: &str = "consult";
+const LIST_SIDECARS: &str = "list_sidecars";
+const READ_SIDECAR: &str = "read_sidecar";
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
@@ -62,7 +61,7 @@ pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 
 const MCP: &str = "2025-06-18";
 
-const BUSY: [(&str, &str); 35] = [
+const BUSY: [(&str, &str); 34] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -93,10 +92,9 @@ const BUSY: [(&str, &str); 35] = [
     (START_REX, "Starting Rex pane\u{2026}"),
     (START_DEV_SERVER, "Starting dev server\u{2026}"),
     (STOP_DEV_SERVER, "Stopping dev server\u{2026}"),
-    (LIST_ROLES, "Checking right-side roles\u{2026}"),
-    (READ_ROLE_RESULT, "Reading role result\u{2026}"),
-    (LIST_ROLE_CONFIGS, "Reading role configurations\u{2026}"),
-    (CONFIGURE_ROLE, "Asking to configure a role\u{2026}"),
+    (CONSULT, "Consulting another provider\u{2026}"),
+    (LIST_SIDECARS, "Checking right-side sidecars\u{2026}"),
+    (READ_SIDECAR, "Reading sidecar output\u{2026}"),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
 ];
 
@@ -118,9 +116,8 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | LIST_REX
             | READ_REX
             | CI_LOGS
-            | LIST_ROLES
-            | READ_ROLE_RESULT
-            | LIST_ROLE_CONFIGS
+            | LIST_SIDECARS
+            | READ_SIDECAR
             | CANVAS_READ
             | PREVIEW_INSPECT
             | PREVIEW_CONSOLE

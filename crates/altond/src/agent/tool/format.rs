@@ -372,10 +372,6 @@ pub(super) fn listed_with_options(
             }
             if let Some(config) = &computer.config {
                 told.push(format!("  Config: {}", described_config_line(config)));
-                if !config.roles.is_empty() {
-                    let roles: Vec<String> = config.roles.iter().map(|r| format!("@{r}")).collect();
-                    told.push(format!("  Roles: {}", roles.join(", ")));
-                }
                 if !config.plugins.is_empty() {
                     told.push(format!("  Plugins: {}", config.plugins.join(", ")));
                 }

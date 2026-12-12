@@ -109,7 +109,6 @@ mod tests {
             paused: None,
             from: None,
             role: None,
-            role_hooks_muted: false,
             pinned: false,
             context_usage: None,
         }

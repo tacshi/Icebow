@@ -1,12 +1,9 @@
 //! PR Watch session offer banner and offer-action handlers (Fix CI, Resolve conflicts, Address
-//! review comments, Checks awaiting approval, Ready to merge, and offered `@role` diagnostics).
+//! review comments, Checks awaiting approval, and Ready to merge).
 
 use std::rc::Rc;
 
-use alton_proto::{
-    Call, GitHubKind, GitHubLink, InvokeRole, PrOffer, RoleHookEvent, RoleHookMode, RoleOffer, SessionId,
-    SessionSummary,
-};
+use alton_proto::{GitHubKind, GitHubLink, PrOffer, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -87,37 +84,6 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
     }
 }
 
-pub(super) fn offered_ci_roles(session: &SessionSummary, roles: &[RoleOffer]) -> Vec<RoleOffer> {
-    if session.role.is_some() || session.role_hooks_muted {
-        return Vec::new();
-    }
-    roles
-        .iter()
-        .filter(|role| {
-            role.hooks.iter().any(|hook| hook.event == RoleHookEvent::OnCiFail && hook.mode == RoleHookMode::Offer)
-        })
-        .cloned()
-        .collect()
-}
-
-pub(super) fn ci_role_button_label(handle: &str) -> String {
-    if handle == "debugger" { "Diagnose with @debugger".to_owned() } else { format!("Run @{handle}") }
-}
-
-pub(super) fn ci_role_prompt(role: &RoleOffer, pr_num: u64, failed: &[String], url: &str) -> String {
-    let asked = role.default_ask.trim();
-    let asked = if asked.is_empty() { "Diagnose the failing CI check and identify the root cause." } else { asked };
-    let mut out = format!("{asked}\n\nPR #{pr_num}");
-    if !url.is_empty() {
-        out.push_str(&format!(" ({url})"));
-    }
-    if !failed.is_empty() {
-        out.push_str(&format!("\nFailed checks: {}", failed.join(", ")));
-    }
-    out.push_str("\nUse `read_ci_logs` to inspect the failing check logs.");
-    out
-}
-
 pub(in crate::screens) fn offer_banner(
     host: Host,
     gh: Open,
@@ -127,24 +93,18 @@ pub(in crate::screens) fn offer_banner(
         let session = of();
         let watch = session.pr_watch.as_ref()?;
         let offer = watch.pending_offer.clone().filter(|offer| !matches!(offer, PrOffer::ResolveConflicts { .. }))?;
-        let roles =
-            if matches!(offer, PrOffer::FixCi { .. }) { offered_ci_roles(&session, &host.roles()) } else { Vec::new() };
-        Some((watch.number, offer, roles))
+        Some((watch.number, offer))
     });
     when(
         move || watch_offer.with(Option::is_some),
         move || {
             dynamic(move || {
-                let Some((pr_num, offer, ci_roles)) = watch_offer.get() else { return view().into_element() };
+                let Some((pr_num, offer)) = watch_offer.get() else { return view().into_element() };
                 let (title, detail, what, primary_label) = match &offer {
                     PrOffer::FixCi { failed, .. } => (
                         format!("CI failed on PR #{pr_num}"),
                         if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
-                        if ci_roles.is_empty() {
-                            "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned()
-                        } else {
-                            "Ask the agent to fix and push, or run a sidecar diagnosis first.".to_owned()
-                        },
+                        "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
                         "Fix CI",
                     ),
                     PrOffer::AddressComments { count, preview } => (
@@ -179,65 +139,30 @@ pub(in crate::screens) fn offer_banner(
                     act_on_offer(host, gh, &session, &act_offer);
                     true
                 });
-                let mut handlers = CardHandlers {
+                let do_dismiss = Rc::new(move || {
+                    let session = untracked(of);
+                    dismiss_offer(host, &session.id);
+                    true
+                });
+                let handlers = CardHandlers {
                     primary: Some(do_primary.clone()),
+                    reject: Some(do_dismiss.clone()),
                     choices: vec![do_primary.clone()],
                     ..CardHandlers::default()
                 };
-                let mut buttons: Vec<AnyElement> = vec![bindable(
+                let primary_btn = bindable(
                     ActionId::CardPrimary,
                     action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active).on_press(
                         move || {
                             let _ = do_primary();
                         },
                     ),
-                )];
-                if let PrOffer::FixCi { failed, url } = &offer {
-                    for (idx, role) in ci_roles.into_iter().enumerate() {
-                        let label = ci_role_button_label(&role.handle);
-                        let test_id = format!("pr-watch-offer-role-{}", role.handle);
-                        let handle = role.handle.clone();
-                        let prompt = ci_role_prompt(&role, pr_num, failed, url);
-                        let slot = if idx == 0 {
-                            ActionId::CardSecondary
-                        } else {
-                            ActionId::card_choice(idx + 1).unwrap_or(ActionId::CardSecondary)
-                        };
-                        let do_role = Rc::new(move || {
-                            let session = untracked(of);
-                            host.command(Call::InvokeRole(InvokeRole {
-                                session: Some(session.id),
-                                role: handle.clone(),
-                                text: prompt.clone(),
-                                ..InvokeRole::default()
-                            }));
-                            true
-                        });
-                        handlers.choices.push(do_role.clone());
-                        if idx == 0 {
-                            handlers.secondary = Some(do_role.clone());
-                        }
-                        buttons.push(bindable(
-                            slot,
-                            action_button(Variant::Default, Size::Sm, label, slot, active).test_id(&test_id).on_press(
-                                move || {
-                                    let _ = do_role();
-                                },
-                            ),
-                        ));
-                    }
-                }
-                let do_dismiss = Rc::new(move || {
-                    let session = untracked(of);
-                    dismiss_offer(host, &session.id);
-                    true
-                });
-                handlers.reject = Some(do_dismiss.clone());
+                );
                 if let Some(kb) = current_keybindings() {
                     let card_id = kb.register_card(CardPriority::Offer, handlers);
                     effect(move || active_sig.set(kb.is_active_card(card_id)));
                 }
-                offer_card(title, detail, what, buttons, move || {
+                offer_card(title, detail, what, primary_btn, move || {
                     let _ = do_dismiss();
                 })
                 .test_id("pr-watch-offer")

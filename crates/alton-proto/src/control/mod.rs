@@ -129,54 +129,27 @@ pub enum Call {
     Watch { session: SessionId, cursor: Option<Seq> },
     #[serde(rename = "sessions.send")]
     Send(Saying),
-    /// Invokes a configured `@role` sidecar bound to an existing session, or starts a new draft
-    /// session with the role sidecar active when `session` is `None`.
-    #[serde(rename = "sessions.invokeRole")]
-    InvokeRole(InvokeRole),
-    /// Unbinds and archives the active sidecar for `(session, role)` so the next invocation starts fresh.
-    #[serde(rename = "sessions.resetRole")]
-    ResetRole { session: SessionId, role: String },
-    /// Lists bound roles and their current status for `session` (also used by Alton MCP tools).
-    #[serde(rename = "sessions.listRoles")]
-    ListRoles { session: SessionId },
-    /// Reads the latest output (and optional history) of a bound `@role` sidecar for `session`.
-    #[serde(rename = "sessions.readRole")]
-    ReadRoleResult {
+    /// Invokes a `@provider` sidecar bound to an existing session, or starts a new draft session
+    /// with the sidecar active when `session` is `None`.
+    #[serde(rename = "sessions.consult")]
+    Consult(ConsultSidecar),
+    /// Unbinds and archives the active sidecar for `(session, agent)` so the next invocation starts fresh.
+    #[serde(rename = "sessions.resetSidecar")]
+    ResetSidecar { session: SessionId, agent: String },
+    /// Lists bound provider sidecars and their current status for `session`.
+    #[serde(rename = "sessions.listSidecars")]
+    ListSidecars { session: SessionId },
+    /// Reads the latest output (and optional history) of a bound provider sidecar for `session`.
+    #[serde(rename = "sessions.readSidecar")]
+    ReadSidecar {
         session: SessionId,
-        role: String,
+        agent: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_history: bool,
     },
-    /// Pauses (or resumes) every role hook in `session`, for scratch work.
-    #[serde(rename = "sessions.muteRoleHooks")]
-    MuteRoleHooks { session: SessionId, muted: bool },
-    /// Saves or deletes (`role: None`) a `@role` in `<ALTON_HOME>/roles.json`.
-    #[serde(rename = "roles.save")]
-    SaveRole {
-        handle: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        role: Option<crate::RoleSpec>,
-    },
-    /// Restores built-in role templates into `<ALTON_HOME>/roles.json` (adding any missing defaults).
-    #[serde(rename = "roles.restoreDefaults")]
-    RestoreDefaultRoles {},
-    /// Merges portable cross-device config (roles and instructions) into this host using LWW timestamps.
+    /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]
     SyncConfig { config: crate::SharedConfig },
-    /// Lists configured `@role` definitions and installed agents on this host (for MCP tools).
-    #[serde(rename = "roles.listConfigs")]
-    ListRoleConfigs {
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        include_templates: bool,
-    },
-    /// Proposes creating, updating, or deleting a `@role` via a confirmation card in `session`.
-    #[serde(rename = "roles.configure")]
-    ConfigureRole {
-        session: SessionId,
-        proposal: crate::RoleConfigProposal,
-        #[serde(default)]
-        wait: u64,
-    },
     #[serde(rename = "sessions.option")]
     Prefer { session: SessionId, option: String, value: String },
     /// Goes on with another of the host's agents in a session that is not working: it is told
@@ -1022,15 +995,15 @@ impl Quote {
         Self::from(format!("![{}](<{address}>)", name.trim()).as_str())
     }
 
-    /// A quote of a `@role` sidecar's reply, attributed to `handle` so Main's composer and sent
-    /// bubble show where it came from without changing the wire format.
-    pub fn role(handle: &str, body: &str) -> Self {
+    /// A quote of a `@provider` (or legacy `@role`) sidecar's reply, attributed to `handle` so
+    /// Main's composer and sent bubble show where it came from without changing the wire format.
+    pub fn sidecar(handle: &str, body: &str) -> Self {
         let handle = handle.trim().trim_start_matches('@');
         Self::from(format!("From @{handle}:\n{}", body.trim()).as_str())
     }
 
-    /// The role handle and quoted body when this quote came from [`Self::role`].
-    pub fn quoted_role(&self) -> Option<(&str, &str)> {
+    /// The sidecar handle and quoted body when this quote came from [`Self::sidecar`].
+    pub fn quoted_sidecar(&self) -> Option<(&str, &str)> {
         let rest = self.words.strip_prefix("From @")?;
         let (handle, body) = rest.split_once(":\n")?;
         let valid = !handle.is_empty() && handle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
@@ -1132,9 +1105,10 @@ pub struct Saying {
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<SessionId>,
-    /// Bound `@role` handles referenced inline in this message (their latest outputs are injected).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<String>,
+    /// `@provider` agent IDs/handles referenced mid-sentence in this message (injects latest
+    /// sidecar reply when present, or hints Main to call `consult`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "roles")]
+    pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<Brought>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1155,22 +1129,38 @@ pub struct Saying {
     pub links: Vec<GitHubLink>,
 }
 
-/// Request payload for `sessions.invokeRole`.
+/// Request payload for `sessions.consult`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InvokeRole {
+pub struct ConsultSidecar {
     /// Existing parent session, or `None` when invoked from a blank New Session composer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
-    /// Role handle (e.g. `"reviewer"`, `"brainstormer"`).
-    pub role: String,
-    /// Prompt text after the leading `@role` (empty falls back to the role's `default_ask`).
+    /// Provider handle, agent ID, or display name (e.g. `"codex"`, `"codex-acp"`, `"Codex"`).
+    pub agent: String,
+    /// Optional model override (option choice `value` or display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning/effort override (option choice `value` or display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Permission boundary enforced by Alton's ACP guard (defaults to `ReadOnly`).
+    #[serde(default)]
+    pub access: crate::SidecarAccess,
+    /// Context automatically packed from the parent session (defaults to `Auto`).
+    #[serde(default)]
+    pub context_mode: crate::SidecarContextMode,
+    /// Prompt text to send to the sidecar.
     #[serde(default)]
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
-    /// Optional one-off agent override when invoking an unconfigured role (or alongside saving).
+    /// When true, resets any existing sidecar thread for `(session, agent)` before asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    /// Optional wait duration in seconds (used by MCP `consult` to block until the sidecar finishes;
+    /// `None` returns immediately after dispatching so the UI opens Right Stage live).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
+    pub wait_seconds: Option<u64>,
     /// Target projects when `session` is `None` (blank New Session).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<ProjectId>,
@@ -1419,7 +1409,7 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<crate::PluginCardAction>,
     },
-    /// Compact inline card linking to a bound `@role` sidecar session in the Right Stage.
+    /// Compact inline card linking to a bound `@provider` sidecar session in the Right Stage.
     Role {
         handle: String,
         label: String,
@@ -1446,15 +1436,6 @@ pub enum Item {
         swapped_from: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         asked: String,
-    },
-    /// A role's hook offering to run it, for the person to take with one tap: `why` it is
-    /// offered, and what the role would be `ask`ed.
-    RoleOffer {
-        handle: String,
-        label: String,
-        event: crate::RoleHookEvent,
-        why: String,
-        ask: String,
     },
     Picture {
         file: HandedFile,

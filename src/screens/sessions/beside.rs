@@ -4,7 +4,7 @@
 //! opened via "Open beside") alongside the primary conversation, with inline approvals/requests,
 //! a compact reply bar, and a one-click swap to the main pane.
 
-use alton_proto::{Call, RoleAccess, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, SessionId, SessionState, SessionSummary, SidecarAccess};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -64,12 +64,18 @@ fn origin_subtitle(desk: Desk, host: Host, session: &SessionSummary) -> SharedSt
 }
 
 fn format_origin_subtitle(session: &SessionSummary, computer: Option<SharedString>) -> SharedString {
-    if let Some(role) = &session.role {
+    if let Some(sidecar) = &session.role {
         let mut parts: Vec<String> = Vec::new();
-        if !session.agent.trim().is_empty() {
+        if let Some(model) = sidecar.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            parts.push(model.to_owned());
+        } else if !session.agent.trim().is_empty() && !session.agent.eq_ignore_ascii_case(sidecar.label.trim()) {
             parts.push(session.agent.clone());
         }
-        parts.push(if role.access == RoleAccess::ReadOnly { "Read-only".to_owned() } else { "Workspace".to_owned() });
+        parts.push(if sidecar.access == SidecarAccess::ReadOnly {
+            "Read-only".to_owned()
+        } else {
+            "Workspace".to_owned()
+        });
         if let Some(computer) = computer
             && !computer.is_empty()
         {
@@ -185,9 +191,9 @@ impl Surface for SessionSurface {
         let is_role = computed(move || beside_summary(desk).and_then(|(h, s)| s.role.map(|r| (h, r))));
         Some(
             dynamic(move || {
-                if let Some((host, role)) = is_role.get() {
-                    let parent = role.parent.clone();
-                    let handle = role.handle.clone();
+                if let Some((host, sidecar)) = is_role.get() {
+                    let parent = sidecar.parent.clone();
+                    let agent = if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id };
                     crate::ui::pressable()
                         .flex_row()
                         .items_center()
@@ -201,9 +207,9 @@ impl Surface for SessionSurface {
                         .text_color(|| theme().foreground)
                         .hover(|s| s.bg(|| theme().muted))
                         .test_id("stage-role-reset")
-                        .accessibility_label(|| Some(SharedString::from("Reset role for a fresh start")))
+                        .accessibility_label(|| Some(SharedString::from("Reset sidecar for a fresh start")))
                         .on_press(move || {
-                            host.ask(Call::ResetRole { session: parent.clone(), role: handle.clone() });
+                            host.ask(Call::ResetSidecar { session: parent.clone(), agent: agent.clone() });
                             stage.close();
                         })
                         .child(label("Reset", Type::Meta).font_weight(STRONG))
@@ -244,17 +250,118 @@ impl Surface for SessionSurface {
             };
             untracked(|| {
                 let role_meta = host.session(&id).and_then(|s| s.role);
+                let switcher = role_meta
+                    .as_ref()
+                    .map(|sidecar| sidecar_switcher(desk, host, sidecar.parent.clone(), id.clone()));
                 let feed = opened_feed(desk, host, id.clone(), field, gh, true);
                 let reply_placeholder = role_meta
                     .as_ref()
-                    .map(|role| format!("Reply to @{}\u{2026}", role.handle))
+                    .map(|sidecar| format!("Reply to @{}\u{2026}", sidecar.handle))
                     .unwrap_or_else(|| format!("Message {}\u{2026}", id.0));
                 let reply = compact_reply_bar(host, id, reply_placeholder);
-                view().flex_1().min_h(px(0.0)).test_id("stage-session-body").child(feed).child(reply).into_element()
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .test_id("stage-session-body")
+                    .child(switcher)
+                    .child(feed)
+                    .child(reply)
+                    .into_element()
             })
         })
         .into_element()
     }
+}
+
+/// Quiet horizontal pill switcher shown above the Right Stage feed only when the parent session
+/// has more than one active bound provider sidecar.
+fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId) -> impl IntoElement {
+    let parent = stored(parent);
+    let active = stored(active);
+    let siblings = computed(move || {
+        let parent_id = parent.get();
+        let mut list: Vec<(SessionId, String, String, SessionState)> = host
+            .sessions()
+            .into_iter()
+            .filter_map(|s| {
+                if s.archived {
+                    return None;
+                }
+                let sidecar = s.role.as_ref()?;
+                if sidecar.parent != parent_id {
+                    return None;
+                }
+                let state = shown_state(&s);
+                let agent = if s.agent.is_empty() { sidecar.label.clone() } else { s.agent.clone() };
+                Some((s.id, sidecar.handle.clone(), agent, state))
+            })
+            .collect();
+        list.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.0.cmp(&b.0.0)));
+        list
+    });
+    when(
+        move || siblings.with(|list| list.len() > 1),
+        move || {
+            let pills = each(
+                move || siblings.get(),
+                |(id, _, _, _): &(SessionId, String, String, SessionState)| id.0.clone(),
+                move |item, _| {
+                    let (id, handle, agent) = item.with_untracked(|(id, h, a, _)| (id.clone(), h.clone(), a.clone()));
+                    let is_active = id == active.get();
+                    let state = move || item.with(|(_, _, _, st)| *st);
+                    let id_press = id.clone();
+                    let label_text = SharedString::from(format!("@{handle}"));
+                    let spoken = SharedString::from(format!("Switch sidecar to @{handle}"));
+                    crate::ui::pressable()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .h(px(24.0))
+                        .px_2()
+                        .flex_shrink_0()
+                        .rounded(|| corner(Corner::Small))
+                        .transition_colors()
+                        .duration(INSTANT)
+                        .style_when(
+                            move || is_active,
+                            |s| s.bg(|| theme().muted).text_color(|| theme().foreground),
+                        )
+                        .style_when(
+                            move || !is_active,
+                            |s| s.bg(|| theme().background).text_color(|| theme().muted_foreground),
+                        )
+                        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                        .selected(move || is_active)
+                        .test_id(&format!("stage-sidecar-tab-{handle}"))
+                        .accessibility_label(move || Some(spoken.clone()))
+                        .on_press(move || {
+                            if !is_active {
+                                desk.stage().open_beside(untracked(|| desk.current()), &host, &id_press);
+                            }
+                        })
+                        .child(view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || state_dot_color(state())))
+                        .child(icon_of(move || Icon::of_agent(&agent), 12.0))
+                        .child(
+                            label(label_text, Type::Micro)
+                                .font_weight(if is_active { STRONG } else { FontWeight::MEDIUM })
+                                .number_of_lines(1_u32),
+                        )
+                },
+            );
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2p5()
+                .py_1p5()
+                .flex_shrink_0()
+                .border_b(px(1.0))
+                .border_color(|| theme().border.opacity(0.6))
+                .bg(|| theme().background)
+                .test_id("stage-sidecar-switcher")
+                .child(pills)
+        },
+    )
 }
 
 /// Compact reply bar docked at the bottom of the Right Stage Session surface.
@@ -388,5 +495,28 @@ mod tests {
             format_origin_subtitle(&session, Some("Mac Studio".into())),
             "w72 \u{00b7} \u{2190} w67 \u{00b7} Mac Studio"
         );
+    }
+
+    #[test]
+    fn origin_subtitle_formats_sidecar_model_access_and_computer_without_duplicating_provider() {
+        let mut sidecar = gone(&SessionId("w9".into()));
+        sidecar.agent = "Codex".into();
+        sidecar.role = Some(alton_proto::SessionSidecar {
+            agent_id: "codex-acp".into(),
+            handle: "codex".into(),
+            label: "Codex".into(),
+            parent: SessionId("w1".into()),
+            access: SidecarAccess::ReadOnly,
+            model: Some("o3".into()),
+        });
+        assert_eq!(format_origin_subtitle(&sidecar, None), "o3 \u{00b7} Read-only");
+        assert_eq!(
+            format_origin_subtitle(&sidecar, Some("Mac Studio".into())),
+            "o3 \u{00b7} Read-only \u{00b7} Mac Studio"
+        );
+
+        sidecar.role.as_mut().unwrap().model = None;
+        sidecar.role.as_mut().unwrap().access = SidecarAccess::Workspace;
+        assert_eq!(format_origin_subtitle(&sidecar, None), "Workspace");
     }
 }

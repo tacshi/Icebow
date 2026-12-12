@@ -77,7 +77,6 @@ fn pending_start(seq: u64, shown: bool) -> PendingStart {
         seq,
         session: None,
         summary: SessionSummary {
-            role_hooks_muted: false,
             pinned: false,
             context_usage: None,
             id: SessionId(STARTING_ID.to_owned()),

@@ -345,14 +345,6 @@ impl Host {
                         &failure.url,
                         &failure.head_sha,
                     );
-                    sessions.role_hooks_ci_failed(
-                        failure.session,
-                        failure.pr,
-                        failure.failed,
-                        failure.url,
-                        failure.head_sha,
-                        failure.folder,
-                    );
                 }
             },
         );
@@ -461,25 +453,23 @@ impl Host {
                 let sessions = sessions.clone();
                 Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
             }
-            Call::InvokeRole(req) => {
-                let sessions = sessions.clone();
-                tokio::task::spawn_blocking(move || sessions.invoke_role(&req, screen)).await?
+            Call::Consult(req) => {
+                if let Some(ref parent) = req.session {
+                    self.reject_if_sidecar(parent, "consult")?;
+                }
+                if let Some(wait_secs) = req.wait_seconds {
+                    sessions.consult_sidecar_wait(&req, screen, wait_secs).await
+                } else {
+                    let sessions = sessions.clone();
+                    tokio::task::spawn_blocking(move || sessions.consult_sidecar(&req, screen)).await?
+                }
             }
-            Call::ResetRole { session, role } => sessions.reset_role(&session, &role).map(done),
-            Call::MuteRoleHooks { session, muted } => sessions.mute_role_hooks(&session, muted).map(done),
-            Call::ListRoles { session } => sessions.list_roles(&session),
-            Call::ReadRoleResult { session, role, include_history } => {
-                sessions.read_role_result(&session, &role, include_history)
+            Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
+            Call::ListSidecars { session } => sessions.list_sidecars(&session),
+            Call::ReadSidecar { session, agent, include_history } => {
+                sessions.read_sidecar(&session, &agent, include_history)
             }
-            Call::SaveRole { handle, role } => setup.save_role(&handle, role).map(done),
-            Call::RestoreDefaultRoles {} => setup.restore_default_roles().map(done),
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
-            Call::ListRoleConfigs { include_templates } => sessions.list_role_configs(include_templates),
-            Call::ConfigureRole { session, proposal, wait } => {
-                self.reject_if_read_only_role(&session, "configure_role")?;
-                let told = sessions.configure_role(&session, proposal, wait).await?;
-                Ok(json!({ "told": told }))
-            }
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
             Call::SwitchAgent { session, agent, resume } => sessions.switch_agent(&session, &agent, resume).map(done),
@@ -1172,12 +1162,21 @@ impl Host {
         self.sessions.expire_approval(session, request)
     }
 
+    pub(crate) fn reject_if_sidecar(&self, session: &SessionId, tool: &str) -> Result<()> {
+        if let Some(summary) = self.sessions.summary(session)?
+            && let Some(sidecar) = summary.role
+        {
+            bail!("Sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
+        }
+        Ok(())
+    }
+
     pub(crate) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
         if let Some(summary) = self.sessions.summary(session)?
-            && let Some(role) = summary.role
-            && role.access == alton_proto::RoleAccess::ReadOnly
+            && let Some(sidecar) = summary.role
+            && sidecar.access == alton_proto::SidecarAccess::ReadOnly
         {
-            bail!("Read-only role `@{}` cannot call `{tool}`.", role.handle);
+            bail!("Read-only sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
         }
         Ok(())
     }
