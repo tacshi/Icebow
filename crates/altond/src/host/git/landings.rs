@@ -141,7 +141,7 @@ impl Landings {
         let mut settled_now = Vec::new();
         let mut waiting = Vec::new();
         for (session, left, folders) in candidates {
-            if left.is_empty() && self.shared.store().all_pull_links_merged(&session) {
+            if left.is_empty() && self.shared.store().unsettled_pull_links_merged(&session) {
                 settled_now.push(session);
                 continue;
             }
@@ -297,5 +297,112 @@ mod tests {
         assert_eq!(watched.due(start + 2 * SECOND, true), None, "asked moments ago");
         assert_eq!(watched.due(start + LOOKED_EVERY, true), Some(true));
         assert_eq!(watched.due(start + LOOKED_EVERY, false), None);
+    }
+
+    #[test]
+    fn continuing_a_settled_session_stays_done_in_landings_until_new_work_lands() {
+        use alton_proto::{Event, GitHubLink, Item, SessionState};
+
+        use crate::store::{Kept, Left, Taken};
+
+        let home = std::env::temp_dir().join(format!("alton-landings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let landings = Landings::new(shared.clone());
+
+        let taken = Taken { agent: "claude", choice: "auto", hops: 0 };
+        let Event::Session { session, .. } =
+            shared.store().start("Ship feature", "Starting", &[], taken, None).unwrap()
+        else {
+            panic!("expected session");
+        };
+        let id = session.id;
+        let kept = Kept {
+            position: 0,
+            name: "web".into(),
+            path: "/code/web".into(),
+            before: "b".into(),
+            after: None,
+            files: 0,
+        };
+        {
+            let mut store = shared.store();
+            store.keep_before(&id, 1, &kept).unwrap();
+            store
+                .keep_after(
+                    &id,
+                    1,
+                    0,
+                    &Left { after: "a".into(), files: 2, branch: Some("w1".into()), head: Some("c1".into()) },
+                )
+                .unwrap();
+            store
+                .link_github_item(
+                    &id,
+                    &GitHubLink {
+                        kind: GitHubKind::PullRequest,
+                        repo: "ada/web".into(),
+                        number: 1,
+                        title: "Ship feature".into(),
+                        url: "https://github.com/ada/web/pull/1".into(),
+                        state: "merged".into(),
+                        head_sha: Some("c1".into()),
+                        draft: false,
+                    },
+                )
+                .unwrap();
+            store.settle(&id, SessionState::Done, "Done.").unwrap();
+            store.settled(&id).unwrap();
+        }
+
+        // Continue the settled session and edit files on trunk (no branch of its own).
+        {
+            let mut store = shared.store();
+            let said = Item::Said {
+                delivery: None,
+                text: "Quick follow-up".into(),
+                about: Vec::new(),
+                from: None,
+                files: Vec::new(),
+            };
+            store.again(&id, said, "Starting", taken, None).unwrap();
+            let turn = store.turn(&id).unwrap();
+            store.keep_before(&id, turn, &kept).unwrap();
+            store.keep_after(&id, turn, 0, &Left { after: "a2".into(), files: 1, branch: None, head: None }).unwrap();
+            store.settle(&id, SessionState::Done, "Follow-up done.").unwrap();
+        }
+        let (settled_now, waiting) = landings.waiting();
+        assert!(settled_now.is_empty(), "continued settled session must stay Done, not re-settle");
+        assert!(waiting.is_empty(), "trunk follow-up has no new branch or PR waiting to land");
+
+        // Linking a brand-new PR on this follow-up turn waits until that new PR merges.
+        shared
+            .store()
+            .link_github_item(
+                &id,
+                &GitHubLink {
+                    kind: GitHubKind::PullRequest,
+                    repo: "ada/web".into(),
+                    number: 2,
+                    title: "Follow-up".into(),
+                    url: "https://github.com/ada/web/pull/2".into(),
+                    state: "open".into(),
+                    head_sha: Some("c2".into()),
+                    draft: false,
+                },
+            )
+            .unwrap();
+        let (settled_now, waiting) = landings.waiting();
+        assert!(settled_now.is_empty());
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].open_pulls, vec![("ada/web".to_owned(), 2)]);
+
+        shared.store().update_github_link_state("ada/web", GitHubKind::PullRequest, 2, "merged", Some("c2")).unwrap();
+        let (settled_now, waiting) = landings.waiting();
+        assert_eq!(settled_now, vec![id]);
+        assert!(waiting.is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
