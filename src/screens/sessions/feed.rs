@@ -122,13 +122,21 @@ impl Known {
         Self { desk, said_in: Some((host, Rc::new(id))) }
     }
 
-    /// The computer called `on`, or the words' own.
-    fn on(&self, on: Option<&str>) -> Option<Host> {
-        match (on, &self.said_in) {
-            (Some(on), _) => self.desk.hosts().into_iter().find(|host| host.answers_to(on)),
-            (None, Some((host, _))) => Some(*host),
-            (None, None) => Some(self.desk.current()),
-        }
+    /// Resolves `id` (with optional explicit computer `on`) in this view's host context, returning
+    /// the matched host, its session summary, and whether that host differs from the words' own.
+    fn resolve(&self, id: &str, on: Option<&str>) -> Option<(Host, alton_proto::SessionSummary, bool)> {
+        let own = match &self.said_in {
+            Some((host, _)) => *host,
+            None => self.desk.current(),
+        };
+        let self_session = match &self.said_in {
+            Some((_, current)) => Some(current()),
+            None => own.open_session().map(|session| session.id),
+        };
+        let (host, session) =
+            self.desk.resolve_session(&SessionId(id.to_owned()), on, own, self_session.as_ref())?;
+        let elsewhere = host.place().home() != own.place().home();
+        Some((host, session, elsewhere))
     }
 }
 
@@ -138,16 +146,19 @@ impl Mentions for Known {
     }
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
-        let session = self.on(on)?.session(&SessionId(id.to_owned()))?;
+        let (host, session, elsewhere) = self.resolve(id, on)?;
+        let resolved_on = (on.is_none() && elsewhere && (!host.elsewhere() || host.host_name().is_some()))
+            .then(|| host.called());
         Some(Named {
             title: session.title.clone().into(),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             state: shown_state(&session),
+            on: resolved_on,
         })
     }
 
     fn open(&self, id: &str, on: Option<&str>) {
-        if let Some(host) = self.on(on) {
+        if let Some((host, ..)) = untracked(|| self.resolve(id, on)) {
             let target = SessionId(id.to_owned());
             if panes() && untracked(|| self.desk.current().open_session().is_some()) {
                 self.desk.stage().open_beside(untracked(|| self.desk.current()), &host, &target);

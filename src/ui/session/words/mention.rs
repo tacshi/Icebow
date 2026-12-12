@@ -23,9 +23,9 @@ pub(super) fn may_name(words: &str) -> bool {
     names::may_name(words) || names::may_link(words)
 }
 
-/// What reads the names of the sessions on the computers `naming` knows as [`SESSION`] nodes.
-pub(super) fn extension(naming: &Naming) -> MarkdownExtension {
-    MarkdownExtension::pattern(SESSION, names::pattern(&naming.computers()))
+/// What reads the names of the sessions on `computers` as [`SESSION`] nodes.
+pub(super) fn extension_for(computers: &[SharedString]) -> MarkdownExtension {
+    MarkdownExtension::pattern(SESSION, names::pattern(computers))
 }
 
 /// `document` with the sessions it names that `known` knows, and the files its links name, as
