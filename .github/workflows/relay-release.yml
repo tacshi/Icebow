@@ -1,0 +1,150 @@
+name: Release alton-relay
+
+on:
+  push:
+    tags:
+      - "relay-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version tag (e.g. relay-v0.1.0); leave blank to update relay-latest only"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: alton-relay-${{ matrix.target }}
+
+      - name: Build static alton-relay (${{ matrix.arch }})
+        run: |
+          cargo build --release -p alton-relay --target "${{ matrix.target }}" --locked
+          strip "target/${{ matrix.target }}/release/alton-relay"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/alton-relay" "dist/alton-relay-linux-${{ matrix.arch }}"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alton-relay-linux-${{ matrix.arch }}
+          path: dist/alton-relay-linux-${{ matrix.arch }}
+
+  publish-release:
+    needs: build-binaries
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          chmod +x alton-relay-linux-amd64 alton-relay-linux-arm64
+          sha256sum alton-relay-linux-amd64 alton-relay-linux-arm64 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish versioned GitHub Release
+        if: startsWith(github.ref, 'refs/tags/relay-v') || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS \
+            --title "alton-relay $TAG" \
+            --notes "Static Linux binaries for \`alton-relay\` (amd64 and arm64)." \
+            --latest=false \
+          || gh release upload "$TAG" dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS --clobber
+
+      - name: Update rolling relay-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view relay-latest >/dev/null 2>&1; then
+            gh release upload relay-latest dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS --clobber
+          else
+            gh release create relay-latest dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS \
+              --title "alton-relay (latest)" \
+              --notes "Latest static Linux binaries for \`alton-relay\`, used by \`scripts/install-relay.sh\`." \
+              --prerelease=false \
+              --latest=false
+          fi
+
+  publish-docker:
+    needs: build-binaries
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          OWNER_LOWER="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/alton-relay"
+          TAGS="${IMAGE}:latest"
+          VERSION_TAG="${{ inputs.tag != '' && inputs.tag || (startsWith(github.ref, 'refs/tags/relay-v') && github.ref_name || '') }}"
+          if [ -n "$VERSION_TAG" ]; then
+            CLEAN_VER="${VERSION_TAG#relay-v}"
+            TAGS="${TAGS},${IMAGE}:${CLEAN_VER}"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/relay/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

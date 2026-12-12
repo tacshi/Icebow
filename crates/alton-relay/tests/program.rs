@@ -41,3 +41,32 @@ fn the_program_says_what_a_host_is_to_be_told_and_ends_well_when_asked() {
     assert!(ended.success(), "{ended}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn print_address_prints_url_and_honors_env_token() {
+    let home = std::env::temp_dir().join(format!("mf-relay-print-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+
+    let env_out = Command::new(env!("CARGO_BIN_EXE_alton-relay"))
+        .args(["--print-address", "relay.example.com"])
+        .env("ALTON_RELAY_HOME", &home)
+        .env("ALTON_RELAY_TOKEN", "fixedtoken123456")
+        .output()
+        .unwrap();
+    assert!(env_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&env_out.stdout).trim(), "https://fixedtoken123456@relay.example.com");
+    assert!(!home.join("token").exists());
+
+    let disk_out = Command::new(env!("CARGO_BIN_EXE_alton-relay"))
+        .args(["--print-address", "relay.example.com"])
+        .env("ALTON_RELAY_HOME", &home)
+        .env_remove("ALTON_RELAY_TOKEN")
+        .output()
+        .unwrap();
+    assert!(disk_out.status.success());
+    let printed = String::from_utf8_lossy(&disk_out.stdout).trim().to_owned();
+    let kept = std::fs::read_to_string(home.join("token")).unwrap();
+    assert_eq!(printed, format!("https://{kept}@relay.example.com"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}

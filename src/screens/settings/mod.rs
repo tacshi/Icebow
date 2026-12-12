@@ -2,6 +2,7 @@ mod agents;
 mod archived;
 mod general;
 mod network;
+mod own_relay;
 mod paired;
 mod plugins;
 mod roles;

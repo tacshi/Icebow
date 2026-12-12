@@ -13,8 +13,7 @@ mod proxy;
 mod relays;
 mod tailscale;
 
-pub use carrier::{Hears, Local, Says};
-pub use carrier::{Transport, valid_host};
+pub use carrier::{Hears, Local, RelayProbe, Says, Transport, probe_relay, probe_relay_async, valid_host};
 pub use dial::{DialError, dial, dial_via_local_daemon};
 pub use doors::{Doors, PortProbe, Way, probe_local, probe_local_async};
 pub use kept::{

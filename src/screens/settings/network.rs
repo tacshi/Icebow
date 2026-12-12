@@ -13,9 +13,10 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::Host,
+    screens::settings::own_relay::own_relay_panel,
     ui::{
-        Corner, STRONG, SegmentedStyle, Size, Type, Variant, Way, button, corner, group_of, is_safe_http_url,
-        kept_field, label, note, row_button, rule, segmented, setting, setting_with_status, spaced, toggle, ways,
+        Corner, STRONG, SegmentedStyle, Size, Type, Variant, Way, button, corner, group_of, is_safe_http_url, label,
+        note, row_button, rule, segmented, setting, setting_with_status, spaced, toggle, ways,
     },
 };
 
@@ -669,7 +670,7 @@ fn reachability_group(own: Host) -> impl IntoElement {
             let kept = move || {
                 SharedString::from(Some(relays()).filter(|relays| relays.starts_with("http")).unwrap_or_default())
             };
-            kept_field("Relay address", kept, "https://relay.example.com", true, move |address| {
+            own_relay_panel(kept, move |address| {
                 owning.set(false);
                 own.set("relays", &address);
             })
