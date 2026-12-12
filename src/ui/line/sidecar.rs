@@ -1,0 +1,514 @@
+//! Quiet minimal 2-chip inline route bar shown at the top of the Line when a draft starts with
+//! `@provider`: `[Model ▾]` (with Effort tucked inside its popover) and `[Read-only ▾]` (with
+//! Context mode tucked inside its popover).
+
+use alton_proto::{SidecarAccess, SidecarContextMode};
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_core::prelude::*;
+
+use super::menu::{card, heading, row, tick};
+use crate::ui::{
+    button::system_menu,
+    chip::sidecar_option_chip,
+    icons::{Icon, icon, icon_of},
+    text::{STRONG, Type, label},
+    tokens,
+};
+
+const CARD_W: f32 = 248.0;
+const LIST_MAX_H: f32 = 280.0;
+
+/// One selectable model or effort option inside the `@provider` Model popover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarOptionChoice {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub about: SharedString,
+    pub chosen: bool,
+}
+
+const ACCESS_ITEMS: [(SidecarAccess, &str, &str); 2] = [
+    (SidecarAccess::ReadOnly, "Read-only", "Inspect files and diffs only"),
+    (SidecarAccess::Workspace, "Workspace", "Can edit files and run commands"),
+];
+
+const CONTEXT_ITEMS: [(SidecarContextMode, &str, &str); 4] = [
+    (SidecarContextMode::Auto, "Auto", "Diff when dirty, repo when clean"),
+    (SidecarContextMode::DiffAndGoal, "Diff + Goal", "Git diff and session goal"),
+    (SidecarContextMode::RepoOnly, "Repo only", "Workspace folders only"),
+    (SidecarContextMode::RecentSummary, "Recent summary", "Bounded parent chat recap"),
+];
+
+/// Quiet 2-chip inline routing bar shown at the top of the Line when a draft starts with
+/// `@provider`.
+pub struct SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext> {
+    pub handle: Handle,
+    pub agent_name: Agent,
+    pub model_label: ModelLabel,
+    pub models: Models,
+    pub efforts: Efforts,
+    pub access: Access,
+    pub context_mode: Context,
+    pub on_pick_model: PickModel,
+    pub on_pick_effort: PickEffort,
+    pub on_pick_access: PickAccess,
+    pub on_pick_context: PickContext,
+}
+
+impl<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext>
+    SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext>
+where
+    Handle: Fn() -> SharedString + Copy + 'static,
+    Agent: Fn() -> SharedString + Copy + 'static,
+    ModelLabel: Fn() -> SharedString + Copy + 'static,
+    Models: Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
+    Efforts: Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
+    Access: Fn() -> SidecarAccess + Copy + 'static,
+    Context: Fn() -> SidecarContextMode + Copy + 'static,
+    PickModel: Fn(Option<&str>) + Copy + 'static,
+    PickEffort: Fn(Option<&str>) + Copy + 'static,
+    PickAccess: Fn(SidecarAccess) + Copy + 'static,
+    PickContext: Fn(SidecarContextMode) + Copy + 'static,
+{
+    pub fn build(self) -> AnyElement {
+        let Self {
+            handle,
+            agent_name,
+            model_label,
+            models,
+            efforts,
+            access,
+            context_mode,
+            on_pick_model,
+            on_pick_effort,
+            on_pick_access,
+            on_pick_context,
+        } = self;
+
+        let prefix = view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(
+                view()
+                    .size(px(16.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_color(|| theme().foreground)
+                    .child(icon_of(move || Icon::of_agent(&agent_name()), 14.0)),
+            )
+            .child(
+                label(move || SharedString::from(format!("@{}", handle())), Type::Meta)
+                    .font_weight(STRONG)
+                    .text_color(|| theme().foreground),
+            );
+
+        let has_model_menu = computed(move || !models().is_empty() || !efforts().is_empty());
+        let model_picker = when(
+            move || has_model_menu.get(),
+            move || {
+                build_model_picker(
+                    handle,
+                    model_label,
+                    models,
+                    efforts,
+                    on_pick_model,
+                    on_pick_effort,
+                )
+            },
+        );
+
+        let access_picker = build_access_picker(handle, access, context_mode, on_pick_access, on_pick_context);
+
+        let destination = view()
+            .flex_row()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .items_center()
+            .gap_1()
+            .child(dot())
+            .child(
+                label("Right pane", Type::Meta)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(|| theme().muted_foreground),
+            );
+
+        view()
+            .gap_1p5()
+            .test_id("sidecar-route-pill")
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .px_3()
+                    .min_w(px(0.0))
+                    .child(prefix)
+                    .child(when(move || has_model_menu.get(), dot))
+                    .child(model_picker)
+                    .child(dot())
+                    .child(access_picker)
+                    .child(destination),
+            )
+            .child(hairline())
+            .into_element()
+    }
+}
+
+fn dot() -> View {
+    view()
+        .flex_shrink_0()
+        .px_0p5()
+        .child(label("\u{00b7}", Type::Meta).text_color(|| theme().muted_foreground.opacity(0.65)))
+}
+
+fn hairline() -> View {
+    view().mx_3().h(px(1.0)).bg(|| theme().border.opacity(0.55))
+}
+
+fn section_rule() -> View {
+    view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border.opacity(0.55))
+}
+
+fn access_chip_text(access: SidecarAccess, context: SidecarContextMode) -> SharedString {
+    match context {
+        SidecarContextMode::Auto => SharedString::from(access.label()),
+        SidecarContextMode::DiffAndGoal => SharedString::from(format!("{} \u{00b7} Diff", access.label())),
+        SidecarContextMode::RepoOnly => SharedString::from(format!("{} \u{00b7} Repo", access.label())),
+        SidecarContextMode::RecentSummary => SharedString::from(format!("{} \u{00b7} Summary", access.label())),
+    }
+}
+
+fn build_model_picker(
+    handle: impl Fn() -> SharedString + Copy + 'static,
+    model_label: impl Fn() -> SharedString + Copy + 'static,
+    models: impl Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
+    efforts: impl Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
+    on_pick_model: impl Fn(Option<&str>) + Copy + 'static,
+    on_pick_effort: impl Fn(Option<&str>) + Copy + 'static,
+) -> AnyElement {
+    let spoken = move || SharedString::from(format!("Model for @{}: {}", handle(), model_label()));
+    if !is_desktop() {
+        let chip = sidecar_option_chip(model_label, spoken, || false).test_id("sidecar-model-chip");
+        let items = move || model_menu_items(&models(), &efforts());
+        let take = move |id: &str| {
+            if let Some(val) = id.strip_prefix("model:") {
+                on_pick_model((!val.is_empty()).then_some(val));
+            } else if let Some(val) = id.strip_prefix("effort:") {
+                on_pick_effort((!val.is_empty()).then_some(val));
+            }
+        };
+        return system_menu(spoken, items, take, chip).flex_shrink(1.0).min_w(px(0.0)).into_element();
+    }
+
+    let listed = signal(false);
+    let chip = sidecar_option_chip(model_label, spoken, move || listed.get()).test_id("sidecar-model-chip");
+    let option_row = move |choice: ReadSignal<SidecarOptionChoice>, is_effort: bool| {
+        let key = choice.with_untracked(|c| c.key.clone());
+        let chosen = move || choice.with(|c| c.chosen);
+        let name = move || choice.with(|c| c.name.clone());
+        let about = move || choice.with(|c| c.about.clone());
+        let spoken_row = move || {
+            let (n, is_chosen) = choice.with(|c| (c.name.clone(), c.chosen));
+            Some(if is_chosen { SharedString::from(format!("{n}, chosen")) } else { n })
+        };
+        row()
+            .selected(chosen)
+            .style_when(chosen, |s| s.bg(|| theme().muted))
+            .active(|s| s.bg(|| theme().border.opacity(0.45)))
+            .accessibility_label(spoken_row)
+            .on_press(move || {
+                listed.set(false);
+                let picked = (!key.is_empty()).then_some(key.as_str());
+                if is_effort {
+                    on_pick_effort(picked);
+                } else {
+                    on_pick_model(picked);
+                }
+            })
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(label(name, Type::Step).number_of_lines(1).style_with(move |s| {
+                        if chosen() {
+                            s.font_weight(STRONG).text_color(|| theme().foreground)
+                        } else {
+                            s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                        }
+                    }))
+                    .child(when(
+                        move || !about().is_empty(),
+                        move || {
+                            label(about, Type::Micro)
+                                .number_of_lines(1)
+                                .text_color(|| theme().muted_foreground)
+                        },
+                    )),
+            )
+            .child(tick(15.0, chosen))
+    };
+
+    let list = move || {
+        let has_models = !models().is_empty();
+        let has_efforts = !efforts().is_empty();
+        let body = view()
+            .gap_0p5()
+            .child(when(
+                move || has_models,
+                move || {
+                    view()
+                        .gap_0p5()
+                        .child(heading("Model"))
+                        .child(each(models, |c: &SidecarOptionChoice| c.key.clone(), move |c, _| option_row(c, false)))
+                },
+            ))
+            .child(when(move || has_models && has_efforts, section_rule))
+            .child(when(
+                move || has_efforts,
+                move || {
+                    view()
+                        .gap_0p5()
+                        .child(heading("Reasoning effort"))
+                        .child(each(efforts, |c: &SidecarOptionChoice| c.key.clone(), move |c, _| option_row(c, true)))
+                },
+            ));
+        let scrolled = scroll().max_h(px(LIST_MAX_H)).label("Model and effort").child(body);
+        card(CARD_W).test_id("sidecar-model-picker").child(scrolled)
+    };
+
+    super::motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(8.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(chip)
+            .child(dynamic(list)),
+        Placement::Top,
+        Align::Start,
+    )
+    .into_element()
+}
+
+fn build_access_picker(
+    handle: impl Fn() -> SharedString + Copy + 'static,
+    access: impl Fn() -> SidecarAccess + Copy + 'static,
+    context_mode: impl Fn() -> SidecarContextMode + Copy + 'static,
+    on_pick_access: impl Fn(SidecarAccess) + Copy + 'static,
+    on_pick_context: impl Fn(SidecarContextMode) + Copy + 'static,
+) -> AnyElement {
+    let text = move || access_chip_text(access(), context_mode());
+    let spoken = move || {
+        SharedString::from(format!(
+            "Permissions and context for @{}: {}, {}",
+            handle(),
+            access().label(),
+            context_mode().label()
+        ))
+    };
+    if !is_desktop() {
+        let chip = sidecar_option_chip(text, spoken, || false).test_id("sidecar-access-chip");
+        let items = move || access_menu_items(access(), context_mode());
+        let take = move |id: &str| {
+            if let Some(raw) = id.strip_prefix("access:")
+                && let Some(parsed) = SidecarAccess::parse(raw)
+            {
+                on_pick_access(parsed);
+            } else if let Some(raw) = id.strip_prefix("context:")
+                && let Some(parsed) = SidecarContextMode::parse(raw)
+            {
+                on_pick_context(parsed);
+            }
+        };
+        return system_menu(spoken, items, take, chip).flex_shrink(1.0).min_w(px(0.0)).into_element();
+    }
+
+    let listed = signal(false);
+    let chip = sidecar_option_chip(text, spoken, move || listed.get()).test_id("sidecar-access-chip");
+    let list = move || {
+        let access_rows = ACCESS_ITEMS.into_iter().map(move |(mode, title, about)| {
+            let chosen = move || access() == mode;
+            let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
+            row()
+                .selected(chosen)
+                .style_when(chosen, |s| s.bg(|| theme().muted))
+                .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                .accessibility_label(move || {
+                    Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
+                })
+                .on_press(move || {
+                    listed.set(false);
+                    on_pick_access(mode);
+                })
+                .child(
+                    view()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon(glyph, 13.0)),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(label(title, Type::Step).number_of_lines(1).style_with(move |s| {
+                            if chosen() {
+                                s.font_weight(STRONG).text_color(|| theme().foreground)
+                            } else {
+                                s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                            }
+                        }))
+                        .child(label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                )
+                .child(tick(15.0, chosen))
+        });
+
+        let context_rows = CONTEXT_ITEMS.into_iter().map(move |(mode, title, about)| {
+            let chosen = move || context_mode() == mode;
+            row()
+                .selected(chosen)
+                .style_when(chosen, |s| s.bg(|| theme().muted))
+                .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                .accessibility_label(move || {
+                    Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
+                })
+                .on_press(move || {
+                    listed.set(false);
+                    on_pick_context(mode);
+                })
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(label(title, Type::Step).number_of_lines(1).style_with(move |s| {
+                            if chosen() {
+                                s.font_weight(STRONG).text_color(|| theme().foreground)
+                            } else {
+                                s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                            }
+                        }))
+                        .child(label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                )
+                .child(tick(15.0, chosen))
+        });
+
+        let body = view()
+            .gap_0p5()
+            .child(heading("Access"))
+            .children(access_rows)
+            .child(section_rule())
+            .child(heading("Context packed"))
+            .children(context_rows);
+
+        card(CARD_W)
+            .test_id("sidecar-access-picker")
+            .child(scroll().max_h(px(LIST_MAX_H)).label("Access and context").child(body))
+    };
+
+    super::motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(8.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(chip)
+            .child(dynamic(list)),
+        Placement::Top,
+        Align::Start,
+    )
+    .into_element()
+}
+
+fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoice]) -> Vec<MenuButtonItem> {
+    let mut sections = Vec::new();
+    if !models.is_empty() {
+        sections.push(
+            MenuButtonItem::section(
+                "Model",
+                models.iter().map(|c| {
+                    let item = MenuButtonItem::new(format!("model:{}", c.key), c.name.clone()).checked(c.chosen);
+                    if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
+                }),
+            )
+            .single_selection(true),
+        );
+    }
+    if !efforts.is_empty() {
+        sections.push(
+            MenuButtonItem::section(
+                "Reasoning effort",
+                efforts.iter().map(|c| {
+                    let item = MenuButtonItem::new(format!("effort:{}", c.key), c.name.clone()).checked(c.chosen);
+                    if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
+                }),
+            )
+            .single_selection(true),
+        );
+    }
+    sections
+}
+
+fn access_menu_items(access: SidecarAccess, context: SidecarContextMode) -> Vec<MenuButtonItem> {
+    vec![
+        MenuButtonItem::section(
+            "Access",
+            ACCESS_ITEMS.into_iter().map(|(mode, title, about)| {
+                MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
+            }),
+        )
+        .single_selection(true),
+        MenuButtonItem::section(
+            "Context packed",
+            CONTEXT_ITEMS.into_iter().map(|(mode, title, about)| {
+                MenuButtonItem::new(format!("context:{}", mode.as_str()), title)
+                    .subtitle(about)
+                    .checked(context == mode)
+            }),
+        )
+        .single_selection(true),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_and_access_system_menus_group_sections_cleanly() {
+        let models = [
+            SidecarOptionChoice { key: "".into(), name: "Default".into(), about: "GPT-5.4".into(), chosen: true },
+            SidecarOptionChoice { key: "o3".into(), name: "o3".into(), about: SharedString::default(), chosen: false },
+        ];
+        let efforts = [
+            SidecarOptionChoice { key: "".into(), name: "Default".into(), about: SharedString::default(), chosen: false },
+            SidecarOptionChoice { key: "high".into(), name: "High".into(), about: SharedString::default(), chosen: true },
+        ];
+        let model_sections = model_menu_items(&models, &efforts);
+        assert_eq!(model_sections.len(), 2);
+
+        let access_sections = access_menu_items(SidecarAccess::ReadOnly, SidecarContextMode::Auto);
+        assert_eq!(access_sections.len(), 2);
+
+        assert_eq!(access_chip_text(SidecarAccess::ReadOnly, SidecarContextMode::Auto), "Read-only");
+        assert_eq!(access_chip_text(SidecarAccess::Workspace, SidecarContextMode::RepoOnly), "Workspace \u{00b7} Repo");
+    }
+}

@@ -547,9 +547,11 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": CONSULT,
-            "description": "Consults another provider/model in a Right Stage sidecar bound to this session (read-only \
-                            by default, reusing one persistent thread per provider until `reset: true`). Call \
-                            `list_agents` first to see available providers, models, and effort levels.",
+            "description": "Consults a provider/model (same or different provider) in a fresh Right Stage sidecar bound \
+                            to this session (read-only by default, reusing one persistent thread per provider until \
+                            `reset: true`). Useful both for cross-provider second opinions and for fresh-context or \
+                            different-model checks when only one provider is installed. Call `list_agents` first for \
+                            available providers, models, and effort levels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

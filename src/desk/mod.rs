@@ -13,7 +13,7 @@ use alton_client::Link;
 use alton_proto::{Call, HostId, Project, ProjectId, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
 
-pub(crate) use self::composer::{Along, AttachKind, Offered};
+pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) use self::hosts::home_of;
 use self::{
@@ -154,7 +154,7 @@ pub(crate) struct Desk {
     prefs: Prefs,
     keybindings: Keybindings,
     stage: Stage,
-    role_agent_override: Signal<Option<(String, String)>>,
+    sidecar_draft: Signal<Option<SidecarDraft>>,
     asked: Signal<Option<String>>,
     offered: Signal<usize>,
     pending_request: Signal<Option<DeskRequest>>,
@@ -199,7 +199,7 @@ impl Desk {
             prefs,
             keybindings,
             stage,
-            role_agent_override: signal(None),
+            sidecar_draft: signal(None),
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),

@@ -6,7 +6,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use alton_proto::{AgentCommand, FoundFile, RoleOffer, SessionId, SessionSummary};
+use alton_proto::{
+    AgentCommand, AgentOffer, FoundFile, OptionKind, SessionId, SessionSummary, SidecarAccess, SidecarContextMode,
+    provider_handles,
+};
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
@@ -331,34 +334,80 @@ pub(super) fn without_active_at_query(draft: &str, typed: &str) -> String {
     out
 }
 
-/// Projects as their computers list them, put in the order they were added, the first first. Those
-/// added before hosts kept when come before the rest, as listed: computer by computer, each in the
+/// One enabled provider offered in `@` autocomplete (optionally pre-selecting a matched model).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderOffer {
+    pub agent: AgentOffer,
+    pub handle: String,
+    pub aliases: Vec<String>,
+    pub is_main: bool,
+    pub only_provider: bool,
+    /// Set when the user matched a specific cached model choice (e.g. `@opus` -> `(value, name)`).
+    pub preset_model: Option<(String, String)>,
+}
+
+/// Per-draft sidecar routing overrides selected via the inline route bar above the Line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SidecarDraft {
+    pub agent_id: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub access: SidecarAccess,
+    pub context_mode: SidecarContextMode,
+}
+
+impl SidecarDraft {
+    pub(crate) fn for_agent(agent_id: &str) -> Self {
+        Self {
+            agent_id: agent_id.to_owned(),
+            model: None,
+            effort: None,
+            access: SidecarAccess::ReadOnly,
+            context_mode: SidecarContextMode::Auto,
+        }
+    }
+}
+
 pub(crate) enum Offered {
-    Role(RoleOffer),
+    Provider(ProviderOffer),
     SourceTrigger(alton_proto::PluginSourceSpec),
     SourceItem(alton_proto::PluginSourceItem),
     Session(Box<Listed>),
     File(FoundFile),
 }
 
-/// Picks the best available agent for a role in Auto mode, preferring a signed-in agent different
-/// from `main_agent` with healthy remaining quota.
-pub(super) fn auto_pick_role_agent(
-    available: &[alton_proto::AgentOffer],
-    main_agent: &str,
-) -> Option<alton_proto::AgentOffer> {
-    let mut ranked: Vec<&alton_proto::AgentOffer> = available.iter().collect();
-    ranked.sort_by_key(|a| {
-        let signed_out = usize::from(a.signed_in == Some(false));
-        let same_as_main = usize::from(
-            !main_agent.is_empty()
-                && (a.name.eq_ignore_ascii_case(main_agent) || a.id.eq_ignore_ascii_case(main_agent)),
-        );
-        let spent = usize::from(a.quota.as_ref().is_some_and(|q| q.is_spent()));
-        let used_pct = a.quota.as_ref().and_then(|q| q.binding_window().map(|w| 100 - w.remaining_pct)).unwrap_or(50);
-        (signed_out, same_as_main, spent, used_pct)
-    });
-    ranked.into_iter().next().cloned()
+pub(super) fn provider_offer_rank(offer: &ProviderOffer, asked: &str) -> Option<(u8, Option<(String, String)>)> {
+    if asked.is_empty() {
+        return Some((1, None));
+    }
+    if offer.handle.starts_with(asked) || offer.aliases.iter().any(|a| a.starts_with(asked)) {
+        return Some((0, None));
+    }
+    if offer.handle.contains(asked)
+        || offer.agent.name.to_lowercase().contains(asked)
+        || offer.aliases.iter().any(|a| a.contains(asked))
+    {
+        return Some((1, None));
+    }
+    // Single-provider & power-user shortcut: allow typing a cached model name (e.g. `@opus`, `@o3`)
+    // to match that provider and pre-select the model in the route bar.
+    if let Some(opt) = offer.agent.options.iter().find(|o| o.kind() == Some(OptionKind::Model)) {
+        if let Some(choice) = opt
+            .choices
+            .iter()
+            .find(|c| c.value.to_lowercase().starts_with(asked) || c.name.to_lowercase().starts_with(asked))
+        {
+            return Some((0, Some((choice.value.clone(), choice.name.clone()))));
+        }
+        if let Some(choice) = opt
+            .choices
+            .iter()
+            .find(|c| c.value.to_lowercase().contains(asked) || c.name.to_lowercase().contains(asked))
+        {
+            return Some((1, Some((choice.value.clone(), choice.name.clone()))));
+        }
+    }
+    None
 }
 
 /// Kind of attachment picker to open for the composer Line.
@@ -405,58 +454,116 @@ impl Desk {
         pointed
     }
 
-    /// Sends what the Line says to the computer it speaks to, routing leading `@role` directly to
-    /// its Right Stage sidecar (auto-picking another installed agent when the role has none pinned)
-    /// and injecting inline `@role` references into Main.
+    /// Enabled providers on the active computer with derived `@handle`s, ranked with non-Main
+    /// providers first when more than one provider is available.
+    pub(crate) fn providers(&self) -> Vec<ProviderOffer> {
+        let host = self.current();
+        let enabled: Vec<AgentOffer> = host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
+        if enabled.is_empty() {
+            return Vec::new();
+        }
+        let main_agent = host
+            .open_session()
+            .map(|s| s.agent)
+            .filter(|a| !a.is_empty())
+            .or_else(|| host.settings().and_then(|s| s.taking))
+            .unwrap_or_default();
+        let only_provider = enabled.len() == 1;
+        let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
+        let mut offers: Vec<ProviderOffer> = enabled
+            .into_iter()
+            .zip(handles)
+            .map(|(agent, h)| {
+                let is_main = !main_agent.is_empty()
+                    && (agent.name.eq_ignore_ascii_case(&main_agent) || agent.id.eq_ignore_ascii_case(&main_agent));
+                ProviderOffer {
+                    agent,
+                    handle: h.handle,
+                    aliases: h.aliases,
+                    is_main,
+                    only_provider,
+                    preset_model: None,
+                }
+            })
+            .collect();
+        if !only_provider {
+            offers.sort_by_key(|p| {
+                let signed_out = usize::from(p.agent.signed_in == Some(false));
+                let same_as_main = usize::from(p.is_main);
+                (signed_out, same_as_main)
+            });
+        }
+        offers
+    }
+
+    /// Resolves a `@token` (canonical handle or alias) against `providers`.
+    pub(crate) fn match_provider<'a>(token: &str, providers: &'a [ProviderOffer]) -> Option<&'a ProviderOffer> {
+        let t = token.trim().trim_start_matches('@').to_ascii_lowercase();
+        providers
+            .iter()
+            .find(|p| p.handle == t || p.agent.id.eq_ignore_ascii_case(&t) || p.aliases.iter().any(|a| a == &t))
+    }
+
+    fn provider_tokens(providers: &[ProviderOffer]) -> Vec<&str> {
+        let mut tokens: Vec<&str> = Vec::new();
+        for p in providers {
+            tokens.push(p.handle.as_str());
+            for alias in &p.aliases {
+                if !tokens.contains(&alias.as_str()) {
+                    tokens.push(alias.as_str());
+                }
+            }
+        }
+        tokens
+    }
+
+    /// Sends what the Line says to the computer it speaks to, routing leading `@provider` directly
+    /// to its Right Stage sidecar and forwarding mid-sentence `@provider` mentions to Main.
     pub(crate) fn send(&self, text: String) {
         let host = self.current();
-        let roles = untracked(|| host.roles());
-        let handles: Vec<&str> = roles.iter().map(|r| r.handle.as_str()).collect();
-        if let Some((handle, body)) = naming::leading_role(&text, &handles)
-            && let Some(offer) = roles.iter().find(|r| r.handle == handle).cloned()
+        let providers = untracked(|| self.providers());
+        let tokens = Self::provider_tokens(&providers);
+        if let Some((matched_token, body)) = naming::leading_role(&text, &tokens)
+            && let Some(offer) = Self::match_provider(matched_token, &providers)
         {
-            let chosen = untracked(|| self.resolved_role_agent(&offer)).map(|(agent, _)| agent.id);
-            self.role_agent_override.set(None);
-            host.invoke_role(&offer.handle, body.to_owned(), chosen);
+            let draft = untracked(|| self.sidecar_draft_for(&offer.agent.id));
+            self.sidecar_draft.set(None);
+            host.consult_sidecar(
+                &offer.agent.id,
+                body.to_owned(),
+                draft.model,
+                draft.effort,
+                draft.access,
+                draft.context_mode,
+            );
             return;
         }
-        let inline = naming::inline_roles(&text, &handles);
+        let mut mentioned_ids: Vec<String> = Vec::new();
+        for token in naming::inline_roles(&text, &tokens) {
+            if let Some(offer) = Self::match_provider(&token, &providers)
+                && !mentioned_ids.contains(&offer.agent.id)
+            {
+                mentioned_ids.push(offer.agent.id.clone());
+            }
+        }
         let pointed = untracked(|| self.pointed_in(&text, host));
-        host.send(text, pointed, inline);
+        host.send(text, pointed, mentioned_ids);
     }
 
-    /// Overrides the agent for the leading `@role` in the current draft (or clears back to its
-    /// configured/auto provider when `agent_id` is `None`).
-    pub(crate) fn set_role_agent_override(&self, handle: &str, agent_id: Option<&str>) {
-        match agent_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => self.role_agent_override.set(Some((handle.to_owned(), id.to_owned()))),
-            None => self.role_agent_override.set(None),
-        }
+    /// Current inline sidecar overrides for `agent_id` (falling back to defaults when unset or
+    /// belonging to another provider).
+    pub(crate) fn sidecar_draft_for(&self, agent_id: &str) -> SidecarDraft {
+        self.sidecar_draft
+            .get()
+            .filter(|d| d.agent_id == agent_id)
+            .unwrap_or_else(|| SidecarDraft::for_agent(agent_id))
     }
 
-    /// Resolves which installed agent will power `role` right now, returning `(agent, is_auto)`.
-    /// Prefers an explicit composer override, then the role's configured agent, then auto-picks a
-    /// different signed-in agent than the main session for a second opinion.
-    pub(crate) fn resolved_role_agent(&self, role: &RoleOffer) -> Option<(alton_proto::AgentOffer, bool)> {
-        let host = self.current();
-        let available: Vec<alton_proto::AgentOffer> =
-            host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
-        if available.is_empty() {
-            return None;
-        }
-        if let Some((h, id)) = self.role_agent_override.get()
-            && h == role.handle
-            && let Some(agent) = available.iter().find(|a| a.id == id)
-        {
-            return Some((agent.clone(), false));
-        }
-        if let Some(id) = role.agent.as_deref().map(str::trim).filter(|id| !id.is_empty())
-            && let Some(agent) = available.iter().find(|a| a.id == id)
-        {
-            return Some((agent.clone(), false));
-        }
-        let main_agent = host.open_session().map(|s| s.agent).unwrap_or_default();
-        auto_pick_role_agent(&available, &main_agent).map(|agent| (agent, true))
+    /// Updates inline sidecar overrides for `agent_id` from the route bar or `@model` completion.
+    pub(crate) fn update_sidecar_draft(&self, agent_id: &str, update: impl FnOnce(&mut SidecarDraft)) {
+        let mut next = untracked(|| self.sidecar_draft_for(agent_id));
+        update(&mut next);
+        self.sidecar_draft.set(Some(next));
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {
@@ -565,11 +672,11 @@ impl Desk {
         }
         let draft = self.drafts.draft().get();
         let asked = typed.to_lowercase();
-        let roles = self
-            .current()
-            .roles()
-            .into_iter()
-            .filter_map(|role| Some((named_offer_rank(&role.handle, &role.label, &asked)?, Offered::Role(role))));
+        let providers = self.providers().into_iter().filter_map(|mut offer| {
+            let (rank, preset_model) = provider_offer_rank(&offer, &asked)?;
+            offer.preset_model = preset_model;
+            Some((rank, Offered::Provider(offer)))
+        });
         let source_triggers = self
             .current()
             .settings()
@@ -578,7 +685,7 @@ impl Desk {
             .filter(|p| p.enabled)
             .flat_map(|p| p.sources)
             .filter_map(|src| Some((named_offer_rank(&src.prefix, &src.label, &asked)?, Offered::SourceTrigger(src))));
-        let extras: Vec<(u8, Offered)> = roles.chain(source_triggers).collect();
+        let extras: Vec<(u8, Offered)> = providers.chain(source_triggers).collect();
         let current_home = self.current().place().home().clone();
         let committed_draft = without_active_at_query(&draft, &typed);
         let pointed = self.pointed_in(&committed_draft, self.current());
@@ -617,7 +724,13 @@ impl Desk {
 
     pub(crate) fn take(&self, offered: &Offered) {
         match offered {
-            Offered::Role(role) => self.write_in(&naming::role_written(&role.handle)),
+            Offered::Provider(offer) => {
+                if let Some((model_val, _)) = &offer.preset_model {
+                    let val = model_val.clone();
+                    self.update_sidecar_draft(&offer.agent.id, |d| d.model = Some(val));
+                }
+                self.write_in(&naming::role_written(&offer.handle));
+            }
             Offered::SourceTrigger(src) => self.write_in(&format!("@{}:", src.prefix)),
             Offered::SourceItem(item) => self.write_in(&naming::source_written(&item.prefix, &item.id)),
             Offered::Session(listed) => self.point_at(listed),

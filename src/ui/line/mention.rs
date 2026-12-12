@@ -153,13 +153,17 @@ pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>)
         )
 }
 
-/// Role `@handle` as an inline chip inside the Line or conversation.
+/// Provider `@handle` as an inline chip inside the Line or conversation.
 pub fn role_chip(handle: &str, fill: Fill) -> View {
     let written = SharedString::from(format!("@{handle}"));
-    let spoken = SharedString::from(format!("Role {handle}"));
+    let spoken = SharedString::from(format!("Provider {handle}"));
+    let glyph = match Icon::of_agent(handle) {
+        Icon::Agent => Icon::At,
+        brand => brand,
+    };
     chip(fill, move || spoken.clone(), None)
         .copy_text(written.clone())
-        .child(view().text_color(|| theme().primary).child(icon(Icon::At, GLYPH)))
+        .child(view().text_color(|| theme().primary).child(icon(glyph, GLYPH)))
         .child(
             label(SharedString::from(handle.to_owned()), Type::Step)
                 .font_weight(STRONG)

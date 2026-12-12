@@ -5,9 +5,9 @@ use alton_proto::{AgentCommand, Project, ProjectId};
 use super::{
     about,
     composer::{
-        asked_for, auto_pick_role_agent, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
-        pasted_name, pick_empty_offers, picked_name, session_mention_rank, session_offer_tier, without_active_at_query,
-        written_in,
+        ProviderOffer, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
+        pasted_name, pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier,
+        without_active_at_query, written_in,
     },
     found_in,
     hosts::{
@@ -419,36 +419,60 @@ fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
 }
 
 #[test]
-fn auto_pick_role_agent_prefers_different_signed_in_agent_with_quota() {
-    let make = |id: &str, name: &str, signed_in: Option<bool>, remaining: u8| alton_proto::AgentOffer {
-        id: id.into(),
-        name: name.into(),
-        found: true,
-        signed_in,
-        quota: Some(alton_proto::AgentQuota {
-            windows: vec![alton_proto::QuotaWindow {
-                id: "5h".into(),
-                label: "5-hour".into(),
-                remaining_pct: remaining,
-                window_mins: 300,
-                ..Default::default()
+fn provider_offer_rank_matches_handle_alias_and_cached_model_names() {
+    let claude = ProviderOffer {
+        agent: alton_proto::AgentOffer {
+            id: "claude-agent-acp".into(),
+            name: "Claude Code".into(),
+            found: true,
+            options: vec![alton_proto::AgentOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                choices: vec![
+                    alton_proto::OptionChoice {
+                        value: "sonnet-4-6".into(),
+                        name: "Sonnet 4.6".into(),
+                        about: String::new(),
+                    },
+                    alton_proto::OptionChoice {
+                        value: "opus-4-6".into(),
+                        name: "Opus 4.6".into(),
+                        about: String::new(),
+                    },
+                ],
+                ..alton_proto::AgentOption::default()
             }],
-            spent: remaining == 0,
-            ..Default::default()
-        }),
-        ..Default::default()
+            ..alton_proto::AgentOffer::default()
+        },
+        handle: "claude".into(),
+        aliases: vec!["claude-agent-acp".into(), "claude-code".into()],
+        is_main: true,
+        only_provider: true,
+        preset_model: None,
     };
-    let agents = vec![
-        make("agy", "Antigravity", Some(true), 80),
-        make("claude-agent-acp", "Claude Code", Some(true), 25),
-        make("codex-acp", "Codex", Some(true), 70),
-    ];
-    // Main session is Antigravity -> picks Codex (different provider, healthier quota than Claude).
-    assert_eq!(auto_pick_role_agent(&agents, "Antigravity").unwrap().id, "codex-acp");
-    // Main session is Codex -> picks Antigravity.
-    assert_eq!(auto_pick_role_agent(&agents, "Codex").unwrap().id, "agy");
-    // Only one agent -> falls back to it.
-    assert_eq!(auto_pick_role_agent(&agents[..1], "Antigravity").unwrap().id, "agy");
+    let agy = ProviderOffer {
+        agent: alton_proto::AgentOffer {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            found: true,
+            ..alton_proto::AgentOffer::default()
+        },
+        handle: "antigravity".into(),
+        aliases: vec!["agy".into()],
+        is_main: false,
+        only_provider: false,
+        preset_model: None,
+    };
+
+    assert_eq!(provider_offer_rank(&claude, ""), Some((1, None)));
+    assert_eq!(provider_offer_rank(&claude, "cl"), Some((0, None)));
+    assert_eq!(provider_offer_rank(&agy, "agy"), Some((0, None)));
+    assert_eq!(
+        provider_offer_rank(&claude, "opus"),
+        Some((0, Some(("opus-4-6".into(), "Opus 4.6".into()))))
+    );
+    assert_eq!(provider_offer_rank(&claude, "gpt"), None);
 }
 
 #[test]
