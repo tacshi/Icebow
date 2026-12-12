@@ -881,7 +881,6 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         keys::bar_for(
             move |bytes| send(bytes),
             move || term_ref.api::<TerminalApi>().is_some_and(|api| api.application_cursor()),
-            focus_terminal,
             modifiers,
         )
     });
@@ -1116,22 +1115,26 @@ fn detail_context_strip(
 
     let continue_target = target.clone();
     let continue_snap = snapshot;
-    let continue_btn = button(Variant::Soft, Size::Sm, "Continue in Alton")
+    let continue_btn = button(Variant::Soft, Size::Sm, if is_desktop() { "Continue in Alton" } else { "Continue" })
+        .accessibility_label(|| Some("Continue in Alton".into()))
         .test_id("rex-continue-alton")
         .on_press(move || continue_in_alton(desk, host, open, &continue_target, continue_snap.as_ref()));
 
     let refresh_target = target.clone();
-    let refresh_btn = small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
-        .test_id("rex-refresh-pane")
-        .disabled(move || loading)
-        .on_press(move || {
-            host.rex_refresh_stream(
-                refresh_target.host_id.clone(),
-                refresh_target.session_id.clone(),
-                refresh_target.block_id.clone(),
-                Some(DEFAULT_READ_LINES),
-            );
-        });
+    let reconnect = move || {
+        host.rex_refresh_stream(
+            refresh_target.host_id.clone(),
+            refresh_target.session_id.clone(),
+            refresh_target.block_id.clone(),
+            Some(DEFAULT_READ_LINES),
+        );
+    };
+    let refresh_btn = is_desktop().then(|| {
+        small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
+            .test_id("rex-refresh-pane")
+            .disabled(move || loading)
+            .on_press(reconnect.clone())
+    });
 
     let mobile_panes_menu = (!is_desktop()).then(move || {
         let active_block = target.block_id.clone();
@@ -1161,6 +1164,7 @@ fn detail_context_strip(
                     "Actions",
                     vec![
                         MenuButtonItem::new("act:add", "New pane"),
+                        MenuButtonItem::new("act:reconnect", "Reconnect terminal stream").disabled(loading),
                         MenuButtonItem::new("act:close", "Close this pane").destructive(true),
                     ],
                 ));
@@ -1174,6 +1178,8 @@ fn detail_context_strip(
                     open.pick(desk, host, pane.target);
                 } else if picked == "act:add" {
                     on_add();
+                } else if picked == "act:reconnect" {
+                    reconnect();
                 } else if picked == "act:close" {
                     on_close(close_target.clone());
                 }
@@ -1202,6 +1208,7 @@ fn detail_context_strip(
                 .gap_2()
                 .flex_1()
                 .min_w(px(0.0))
+                .overflow_hidden()
                 .child(status_pill)
                 .child(live_chip)
                 .child(pwd_el),

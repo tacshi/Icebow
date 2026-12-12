@@ -227,12 +227,12 @@ pub(super) fn column(
     #[allow(clippy::large_enum_variant)]
     enum Page {
         Opened(Host, ShownPage),
-        Rex(rex::ActiveRex),
+        Rex(String),
         Composing,
     }
     let page = computed(move || {
         if let Some(active) = active_rex.get() {
-            return Some(Page::Rex(active));
+            return Some(Page::Rex(active.page_key()));
         }
         match open.get() {
             Some(shown) => Some(Page::Opened(host.get(), shown)),
@@ -262,9 +262,8 @@ pub(super) fn column(
                         .on_back_press(collapse_sheet),
                 )
             }
-            Some(Page::Rex(active)) => {
-                let key = active.key();
-                let bar = bars.map(|bars| bars.rex_page(active.page_title()));
+            Some(Page::Rex(key)) => {
+                let bar = bars.map(Bars::rex_page);
                 Some(
                     stacked(
                         key,

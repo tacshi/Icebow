@@ -1285,18 +1285,12 @@ pub fn key_bar_divider() -> View {
     view().w(px(1.0)).h(px(16.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.75))
 }
 
-/// Circular floating glass/frosted thumbstick well for the mobile terminal Direction Wheel.
-///
-/// Draws four subtle resting directional chevrons around the rim and a movable circular puck
-/// bound to `thumb_x`/`thumb_y` that highlights with the theme's primary accent while dragged.
 pub fn key_direction_wheel(
-    active_glyph: impl Fn() -> Option<Icon> + Copy + 'static,
     engaged: impl Fn() -> bool + Copy + 'static,
     thumb_x: &AnimatedValue,
     thumb_y: &AnimatedValue,
 ) -> View {
     let side = tokens::touch_target();
-    let puck_size = 24.0;
     let rim_chevron =
         |glyph: Icon| {
             view()
@@ -1307,9 +1301,8 @@ pub fn key_direction_wheel(
                 .child(icon(glyph, 9.0))
         };
 
-    let puck_glyph = move || active_glyph().unwrap_or(Icon::Crosshair);
     let puck = view()
-        .size(px(puck_size))
+        .size(px(9.0))
         .rounded_full()
         .items_center()
         .justify_center()
@@ -1319,9 +1312,7 @@ pub fn key_direction_wheel(
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .bg(move || if engaged() { theme().primary } else { theme().muted.opacity(0.9) })
-        .text_color(move || if engaged() { theme().primary_foreground } else { theme().foreground })
-        .child(icon_of(puck_glyph, 13.0));
+        .bg(move || if engaged() { theme().primary } else { theme().foreground });
 
     let inner = view()
         .relative()
@@ -1349,11 +1340,15 @@ pub fn key_direction_wheel(
             .test_id("terminal-direction-wheel")
             .child(inner),
     )
+    .transition_all()
+    .duration(motion::INSTANT)
+    .ease_out()
+    .scale(move || if engaged() && !reduce_motion() { 1.3_f32 } else { 1.0 })
 }
 
 /// Floating Liquid Glass / frosted accessory bar sitting above the mobile software keyboard:
 /// a horizontally scrollable key pill on the left, the circular direction wheel beside it, and a
-/// circular keyboard toggle button on the trailing edge.
+/// circular keyboard dismiss button on the trailing edge.
 pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>, trailing: impl IntoChild<T>) -> View {
     let side = tokens::touch_target();
     let rail = scroll()
@@ -1363,7 +1358,7 @@ pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>,
         .h_full()
         .keyboard_taps(KeyboardTaps::Always)
         .label("Terminal keys")
-        .child(view().flex_row().items_center().gap_0p5().px_1p5().h_full().child(keys));
+        .child(view().flex_row().items_center().gap_0p5().pl_1p5().pr_5().h_full().child(keys));
     let pill = frosted(
         view()
             .flex_row()
@@ -1373,7 +1368,17 @@ pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>,
             .items_center()
             .rounded_full()
             .overflow_hidden()
-            .child(rail),
+            .child(rail)
+            .child(
+                view()
+                    .absolute()
+                    .right_0()
+                    .h_full()
+                    .w(px(20.0))
+                    .pointer_events(PointerEvents::None)
+                    .backdrop_blur(px(6.0))
+                    .mask_linear(deg(90.0), [transparent_black(), black()]),
+            ),
     );
     view()
         .flex_row()

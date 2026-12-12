@@ -193,10 +193,10 @@ pub(in crate::screens) enum ActiveRex {
 }
 
 impl ActiveRex {
-    pub(in crate::screens) fn key(&self) -> String {
+    pub(in crate::screens) fn page_key(&self) -> String {
         match self {
             Self::Pane { host, target } => {
-                format!("rex:{}:{}:{}:{}", host.key(), target.host_id, target.session_id, target.block_id)
+                format!("rex:{}:{}:{}", host.key(), target.host_id, target.session_id)
             }
             Self::Creating { host } => format!("rex-new:{}", host.key()),
         }
