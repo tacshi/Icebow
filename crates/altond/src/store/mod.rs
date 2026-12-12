@@ -640,8 +640,8 @@ impl Store {
         self.open_session(opening, &chosen_places(projects))
     }
 
-    /// Creates a `@role` sidecar session working in `places`, its parent's own folders (`made = 0`,
-    /// so the parent alone clears its worktree); `host::sessions::roles` binds it to the parent.
+    /// Creates a `@provider` sidecar session working in `places`, its parent's own folders (`made = 0`,
+    /// so the parent alone clears its worktree); `host::sessions::sidecars` binds it to the parent.
     pub(crate) fn begin_role(
         &mut self,
         title: &str,

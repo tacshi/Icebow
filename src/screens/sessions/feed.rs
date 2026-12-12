@@ -1,5 +1,5 @@
 //! Open session conversation feed: timeline rendering, `@mention` resolution, inline CI/PR/failover
-//! offers, `@role` card callbacks, queued messages, and session link routing.
+//! offers, sidecar card callbacks, queued messages, and session link routing.
 
 use std::rc::Rc;
 

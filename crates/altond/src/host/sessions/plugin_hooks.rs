@@ -108,7 +108,7 @@ impl Sessions {
     }
 
     /// Applies `/spell`, `@prefix:id`, and `session.turn.before` context blocks to `text` under a
-    /// bounded deadline (skipping `@role` sidecars and internal conflict wakes).
+    /// bounded deadline (skipping `@provider` sidecars and internal conflict wakes).
     pub(super) async fn plugin_before_turn(
         &self,
         session: &SessionId,
@@ -125,7 +125,7 @@ impl Sessions {
         self.plugins.prepare_turn_prompt(session, turn, text, &folders, origin_plugin).await
     }
 
-    /// Runs `session.compact.before` interceptors under a bounded deadline (skipping `@role`
+    /// Runs `session.compact.before` interceptors under a bounded deadline (skipping `@provider`
     /// sidecars), allowing plugins such as `repo-memory` to checkpoint state or append
     /// must-preserve instructions before compaction starts.
     pub(super) async fn plugin_before_compact(

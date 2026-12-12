@@ -1316,7 +1316,7 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<crate::PluginCardAction>,
     },
-    /// Compact inline card linking to a bound `@role` sidecar session in the Right Stage.
+    /// Compact inline card linking to a bound `@provider` sidecar session in the Right Stage.
     Role {
         handle: String,
         label: String,

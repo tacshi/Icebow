@@ -1,5 +1,5 @@
 //! Composer attachments, pasted files, file/photo pickers, @-mentions, / commands, and
-//! sending messages with @role routing.
+//! sending messages with `@provider` sidecar routing.
 
 use std::{
     path::{Path, PathBuf},
@@ -198,8 +198,8 @@ pub(super) fn session_offer_tier(session: &SessionSummary) -> u8 {
     }
 }
 
-/// Match rank for a `@role` handle or `@prefix:` plugin source against `asked`: prefix matches rank
-/// ahead of substring/label matches.
+/// Match rank for a `@prefix:` plugin source against `asked`: prefix matches rank ahead of
+/// substring/label matches.
 pub(super) fn named_offer_rank(primary: &str, label: &str, asked: &str) -> Option<u8> {
     if asked.is_empty() {
         return Some(1);
@@ -369,7 +369,7 @@ impl SidecarDraft {
 }
 
 pub(crate) enum Offered {
-    Provider(ProviderOffer),
+    Provider(Box<ProviderOffer>),
     SourceTrigger(alton_proto::PluginSourceSpec),
     SourceItem(alton_proto::PluginSourceItem),
     Session(Box<Listed>),
@@ -675,7 +675,7 @@ impl Desk {
         let providers = self.providers().into_iter().filter_map(|mut offer| {
             let (rank, preset_model) = provider_offer_rank(&offer, &asked)?;
             offer.preset_model = preset_model;
-            Some((rank, Offered::Provider(offer)))
+            Some((rank, Offered::Provider(Box::new(offer))))
         });
         let source_triggers = self
             .current()
