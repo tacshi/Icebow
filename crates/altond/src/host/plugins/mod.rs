@@ -1970,7 +1970,7 @@ impl PluginManager {
 
 #[cfg(test)]
 pub(crate) fn allow_unsandboxed_plugins_on_unsupported_os() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| unsafe {

@@ -18,6 +18,11 @@ mod windows {
     unsafe impl Sync for Tree {}
 
     impl Tree {
+        /// Takes ownership of an already-configured Windows Job Object handle.
+        pub(crate) unsafe fn from_raw_job(job: HANDLE) -> Self {
+            Self(job)
+        }
+
         pub(crate) fn of(process: Option<u32>) -> Option<Tree> {
             let process = process?;
             unsafe {

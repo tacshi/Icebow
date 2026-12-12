@@ -20,7 +20,7 @@ fn repo_plugin_dir(name: &str) -> PathBuf {
 
 #[test]
 fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     unsafe {
         std::env::set_var("ALTON_PLUGIN_SANDBOX", "off");
     }
@@ -241,6 +241,8 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     let summaries: Vec<PluginSummary> = serde_json::from_value(listed_plugins["plugins"].clone()).unwrap();
     let live_mem = summaries.iter().find(|p| p.id == "repo-memory").unwrap();
     assert!(live_mem.running);
+    #[cfg(target_os = "windows")]
+    assert!(live_mem.sandboxed, "Windows plugins must run inside the native OS sandbox");
     assert!(live_mem.trouble.is_empty(), "unexpected plugin trouble: {}", live_mem.trouble);
     assert!(!live_mem.scorecard.breaker_open);
     assert!(live_mem.scorecard.calls_ok >= 2);
@@ -643,6 +645,83 @@ rl.on("line", (line) => {
         assert_eq!(
             probe_ans["result"]["connected"], false,
             "sandboxed plugin must be refused when dialing live altond.sock: {probe_ans}"
+        );
+    }
+
+    // Verify in the live Windows daemon that a sandboxed plugin attempting to read `altond.local`,
+    // `state.sqlite`, or `plugins/secrets` (even with `filesystem: "host"` and `network: true`) is
+    // refused by the Windows Low-IL sandbox + mandatory label sealing.
+    #[cfg(target_os = "windows")]
+    {
+        let local_probe_dir = ext_dir.join("local-probe");
+        std::fs::create_dir_all(&local_probe_dir).unwrap();
+        std::fs::write(
+            local_probe_dir.join("alton-plugin.json"),
+            r#"{
+                "id": "local-probe",
+                "name": "Local Probe",
+                "tier": "subprocess",
+                "runtime": { "command": ["node", "probe.mjs"] },
+                "permissions": { "filesystem": "host", "network": true }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            local_probe_dir.join("probe.mjs"),
+            r#"import fs from "node:fs";
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "plugin.initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "alton-plugin/1" } }) + "\n");
+  } else if (msg.method === "plugin.call") {
+    const out = {};
+    for (const [k, target] of Object.entries(msg.params.params.targets)) {
+      try {
+        fs.readFileSync(target, "utf8");
+        out[k] = { readable: true };
+      } catch (err) {
+        out[k] = { readable: false, code: err.code || String(err) };
+      }
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: out }) + "\n");
+  }
+});
+"#,
+        )
+        .unwrap();
+        alton_client::ask_once(&home, Call::AddPlugin { path: local_probe_dir.to_string_lossy().into_owned() })
+            .unwrap();
+        let probe_ans = alton_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "local-probe".into(),
+                session: None,
+                canvas: None,
+                call_id: "wp1".into(),
+                method: "probe".into(),
+                params: json!({
+                    "targets": {
+                        "local": home.join("altond.local").to_string_lossy(),
+                        "sqlite": home.join("state.sqlite").to_string_lossy(),
+                        "secret": home.join("plugins").join("secrets").join("linear.vault.json").to_string_lossy(),
+                    }
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            probe_ans["result"]["local"]["readable"], false,
+            "sandboxed plugin must be refused reading live altond.local: {probe_ans}"
+        );
+        assert_eq!(
+            probe_ans["result"]["sqlite"]["readable"], false,
+            "sandboxed plugin must be refused reading live state.sqlite: {probe_ans}"
+        );
+        assert_eq!(
+            probe_ans["result"]["secret"]["readable"], false,
+            "sandboxed plugin must be refused reading live plugins/secrets: {probe_ans}"
         );
     }
 

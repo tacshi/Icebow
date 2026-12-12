@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,13 +18,12 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    process::Command,
     sync::{mpsc, oneshot},
 };
 
 use super::{
     manifest::PermissionsSpec,
-    sandbox::{self, SandboxPaths},
+    sandbox::{self, SandboxPaths, SpawnConfig},
     scope::{EffectScope, PluginStorage},
     secrets::SecretVault,
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
@@ -39,21 +37,6 @@ pub(super) const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 const HOST_REQ_QUEUE_CAP: usize = 64;
-
-const PASSTHROUGH_OS_ENV: &[&str] = &[
-    "PATH",
-    "HOME",
-    "LANG",
-    "LC_ALL",
-    "TMPDIR",
-    "SYSTEMROOT",
-    "COMSPEC",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "TEMP",
-    "TMP",
-];
 
 #[derive(Debug, Clone)]
 pub(super) enum RpcCallError {
@@ -131,25 +114,6 @@ impl Drop for PendingRpcGuard<'_> {
             self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         }
     }
-}
-
-/// Clears `altond`'s own environment and passes only minimal OS runtime paths plus declared vars.
-pub(super) fn configure_clean_child_env(
-    cmd: &mut Command,
-    declared_env: &BTreeMap<String, String>,
-    workspace_roots: &[PathBuf],
-) {
-    cmd.env_clear();
-    for key in PASSTHROUGH_OS_ENV {
-        if let Some(val) = std::env::var_os(key) {
-            cmd.env(key, val);
-        }
-    }
-    let roots_str: Vec<String> = workspace_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    if let Ok(roots_json) = serde_json::to_string(&roots_str) {
-        cmd.env("ALTON_WORKSPACE_ROOTS", roots_json);
-    }
-    cmd.envs(declared_env);
 }
 
 /// Reads a single `\n`-terminated frame into `buf` up to `max_bytes`, draining oversized frames
@@ -325,42 +289,32 @@ impl PluginProcess {
         };
         let roots = ctx.bridge.workspace_roots();
         let sbx_paths = SandboxPaths { alton_home, plugin_dir, data_dir: ctx.storage.dir(), workspace_roots: &roots };
-        let wrapped = sandbox::wrap_command(program, args, permissions, &sbx_paths)
-            .map_err(|e| RpcCallError::Transport(format!("{e:#}")))?;
-
-        let mut cmd = Command::new(&wrapped.program);
-        configure_clean_child_env(&mut cmd, env, &roots);
-        cmd.args(&wrapped.args)
-            .current_dir(plugin_dir)
-            .env("ALTON_PLUGIN_ID", &ctx.plugin_id)
-            .env("ALTON_PLUGIN_DATA_DIR", ctx.storage.dir())
-            .env("ALTON_PLUGIN_PROTOCOL", PROTOCOL_VERSION)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        #[cfg(unix)]
-        cmd.process_group(0);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            RpcCallError::Transport(format!("could not spawn plugin `{}` (`{program}`): {e}", ctx.plugin_id))
+        let extra_env = [
+            ("ALTON_PLUGIN_ID", ctx.plugin_id.clone()),
+            ("ALTON_PLUGIN_DATA_DIR", ctx.storage.dir().to_string_lossy().into_owned()),
+            ("ALTON_PLUGIN_PROTOCOL", PROTOCOL_VERSION.to_owned()),
+        ];
+        let spawned = sandbox::spawn_child(&SpawnConfig {
+            program,
+            args,
+            current_dir: plugin_dir,
+            env,
+            extra_env: &extra_env,
+            permissions,
+            paths: &sbx_paths,
+        })
+        .map_err(|e| {
+            RpcCallError::Transport(format!("could not spawn plugin `{}` (`{program}`): {e:#}", ctx.plugin_id))
         })?;
-        let child_pid = child.id();
+
+        let child_pid = spawned.pid;
+        let sandboxed = spawned.sandboxed;
         register_pgid(&ctx.pgids, child_pid);
-        let tree = Arc::new(Tree::of(child_pid));
-        let Some(stdin) = child.stdin.take() else {
-            unregister_pgid(&ctx.pgids, child_pid);
-            return Err(RpcCallError::Transport("missing plugin stdin".into()));
-        };
-        let Some(stdout) = child.stdout.take() else {
-            unregister_pgid(&ctx.pgids, child_pid);
-            return Err(RpcCallError::Transport("missing plugin stdout".into()));
-        };
-        let Some(stderr) = child.stderr.take() else {
-            unregister_pgid(&ctx.pgids, child_pid);
-            return Err(RpcCallError::Transport("missing plugin stderr".into()));
-        };
+        let tree = Arc::new(spawned.tree);
+        let stdin = spawned.stdin;
+        let stdout = spawned.stdout;
+        let stderr = spawned.stderr;
+        let mut child_handle = spawned.handle;
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let alive = Arc::new(AtomicBool::new(true));
@@ -463,8 +417,7 @@ impl PluginProcess {
             if let Some(t) = read_tree.as_ref() {
                 t.end();
             }
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            child_handle.kill_and_wait().await;
             unregister_pgid(&read_pgids, child_pid);
             let _ = exit_tx.send(true);
             let drained: Vec<_> = read_pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
@@ -478,7 +431,7 @@ impl PluginProcess {
             child_pid,
             pgids: ctx.pgids.clone(),
             tree,
-            sandboxed: wrapped.sandboxed,
+            sandboxed,
             alive,
             exited,
             next_id: AtomicU64::new(1),
@@ -490,7 +443,7 @@ impl PluginProcess {
             "protocol": PROTOCOL_VERSION,
             "pluginId": ctx.plugin_id,
             "dataDir": ctx.storage.dir().to_string_lossy(),
-            "sandboxed": wrapped.sandboxed,
+            "sandboxed": sandboxed,
             "config": ctx.storage.resolved_config(&ctx.config_schema),
         });
         if let Err(why) = proc.request("plugin.initialize", init_params, INIT_TIMEOUT).await {
