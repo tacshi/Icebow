@@ -104,7 +104,13 @@ impl Host {
             self.rex.update(|r| {
                 r.pane_live = false;
             });
-            let _ = self.ask(Call::RexWatch { host: None, session: None, block: None, lines: None });
+            let _ = self.ask(Call::RexWatch {
+                host: None,
+                session: None,
+                block: None,
+                lines: None,
+                vt_only: false,
+            });
             return;
         };
         let key = (host.clone(), session.clone(), block.clone());
@@ -124,12 +130,18 @@ impl Host {
 
     fn start_rex_watch(&self, host: String, session: String, block: String, lines: Option<usize>) {
         let key = (host.clone(), session.clone(), block.clone());
-        let switched_feed = self.rex_feed.with(|feed| feed.set_target(Some(key.clone())));
+        let (switched_feed, known_viewport) = self.rex_feed.with(|feed| {
+            let switched = feed.set_target(Some(key.clone()));
+            let viewport = feed.viewport_size_for_target();
+            (switched, viewport)
+        });
         if switched_feed {
             self.rex_stream_ready.set(false);
             self.rex_stream_unsupported.set(false);
             self.rex_server_size.set(None);
-            self.rex_viewport_size.set(None);
+            self.rex_viewport_size.set(known_viewport);
+        } else if self.rex_viewport_size.get_untracked() != known_viewport {
+            self.rex_viewport_size.set(known_viewport);
         }
         self.rex.update(|r| {
             let switched = r.pane_target.as_ref() != Some(&key);
@@ -141,7 +153,14 @@ impl Host {
             r.pane_error = None;
             r.pane_live = true;
         });
-        if !self.ask(Call::RexWatch { host: Some(host), session: Some(session), block: Some(block), lines }) {
+        let vt_only = !crate::screens::terminal_supports_snapshot();
+        if !self.ask(Call::RexWatch {
+            host: Some(host),
+            session: Some(session),
+            block: Some(block),
+            lines,
+            vt_only,
+        }) {
             self.rex.update(|r| {
                 r.pane_live = false;
                 r.pane_loading = false;
@@ -159,19 +178,21 @@ impl Host {
         }
     }
 
-    pub(crate) fn rex_mount_terminal(&self, key: (String, String, String), view: ComponentRef<nsh_base::Terminal>) {
-        self.rex_feed.with(|feed| feed.mount(key, view));
+    pub(crate) fn rex_mount_terminal(&self, key: (String, String, String), view: ComponentRef<nsh_base::Terminal>) -> u64 {
+        let mount_id = self.rex_feed.with(|feed| feed.mount(key, view));
         self.rex_viewport_size.set(None);
+        mount_id
     }
 
-    pub(crate) fn rex_unmount_terminal(&self, key: &(String, String, String)) {
-        self.rex_feed.with(|feed| feed.unmount(key));
-        self.rex_viewport_size.set(None);
+    pub(crate) fn rex_unmount_terminal(&self, mount_id: u64) {
+        if self.rex_feed.with(|feed| feed.unmount(mount_id)) {
+            self.rex_viewport_size.set(None);
+        }
     }
 
-    pub(crate) fn rex_terminal_sized(&self, key: &(String, String, String), cols: u16, rows: u16) {
+    pub(crate) fn rex_terminal_sized(&self, mount_id: u64, key: &(String, String, String), cols: u16, rows: u16) {
         let signals = self.rex_feed_signals();
-        let resized = self.rex_feed.with(|feed| feed.sized(key, cols, rows, signals));
+        let resized = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows, signals));
         if resized {
             self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
         }

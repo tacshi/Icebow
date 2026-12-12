@@ -31,13 +31,34 @@ pub(super) struct FolderChoice {
     pub display: String,
 }
 
+#[derive(Clone, PartialEq)]
+enum MainViewKey {
+    Pane { host: Host, host_id: String, session_id: String, block_id: String },
+    Creating { host: Host },
+    None,
+}
+
 /// Renders the active Rex pane or **New Rex pane** form inside Alton's main view.
 pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement {
-    let active = computed(move || open.active());
-    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(dynamic(move || match active.get() {
-        Some(ActiveRex::Pane { host, target }) => untracked(|| detail_pane(desk, host, open, target)).into_element(),
-        Some(ActiveRex::Creating { host }) => untracked(|| new_pane_view(desk, host, open)).into_element(),
-        None => view().flex_1().into_element(),
+    // Key by pane identity rather than mutable display labels so renaming a session or block
+    // updates headers without tearing down and blanking the live mounted terminal.
+    let view_key = computed(move || match open.active() {
+        Some(ActiveRex::Pane { host, target }) => MainViewKey::Pane {
+            host,
+            host_id: target.host_id,
+            session_id: target.session_id,
+            block_id: target.block_id,
+        },
+        Some(ActiveRex::Creating { host }) => MainViewKey::Creating { host },
+        None => MainViewKey::None,
+    });
+    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(dynamic(move || match view_key.get() {
+        MainViewKey::Pane { .. } => untracked(|| match open.picked() {
+            Some((host, target)) => detail_pane(desk, host, open, target).into_element(),
+            None => view().flex_1().into_element(),
+        }),
+        MainViewKey::Creating { host } => untracked(|| new_pane_view(desk, host, open)).into_element(),
+        MainViewKey::None => view().flex_1().into_element(),
     }))
 }
 
@@ -412,10 +433,9 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let term_ref = component_ref::<nsh_base::Terminal>();
     let target_key = target.key();
 
-    host.rex_mount_terminal(target_key.clone(), term_ref);
-    let unmount_key = target_key.clone();
+    let mount_id = host.rex_mount_terminal(target_key.clone(), term_ref);
     cleanup(move || {
-        host.rex_unmount_terminal(&unmount_key);
+        host.rex_unmount_terminal(mount_id);
     });
 
     let snap_target = target.clone();
@@ -646,13 +666,14 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
             let cols = (*cols).min(u16::MAX as u32) as u16;
             let rows = (*rows).min(u16::MAX as u32) as u16;
             if cols > 0 && rows > 0 {
-                host.rex_terminal_sized(&resize_key, cols, rows);
+                host.rex_terminal_sized(mount_id, &resize_key, cols, rows);
                 if first_size.replace(false) && is_desktop() {
                     focus_terminal();
                 }
             }
         });
 
+    let retry_target = target.clone();
     let status_overlay = dynamic(move || {
         if host.rex_stream_ready() {
             return None;
@@ -662,6 +683,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         if let Some(err) = pane_error.filter(|e| !e.trim().is_empty())
             && snapshot.is_none()
         {
+            let retry_target = retry_target.clone();
             return Some(
                 view()
                     .absolute()
@@ -669,7 +691,14 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                     .items_center()
                     .justify_center()
                     .bg(|| theme().background)
-                    .child(empty_message(err)),
+                    .child(empty_state_with_action(err, "Reconnect", move || {
+                        host.rex_refresh_stream(
+                            retry_target.host_id.clone(),
+                            retry_target.session_id.clone(),
+                            retry_target.block_id.clone(),
+                            Some(DEFAULT_READ_LINES),
+                        );
+                    })),
             );
         }
         if cache.with(|c| c.pane_loading) && snapshot.is_none() {
@@ -686,6 +715,51 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
             );
         }
         None
+    });
+
+    let banner_retry_target = target.clone();
+    let stream_error_strip = dynamic(move || {
+        let err = cache.with(|c| c.pane_error.clone()).filter(|e| !e.trim().is_empty())?;
+        if !host.rex_stream_ready() && snapshot_memo.with(Option::is_none) {
+            // Already rendered in the centered `status_overlay`.
+            return None;
+        }
+        let retry_target = banner_retry_target.clone();
+        let pad_x = if is_desktop() { 18.0 } else { 12.0 };
+        let msg = SharedString::from(err);
+        Some(
+            view()
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(pad_x))
+                .py_1p5()
+                .border_b_1()
+                .border_color(|| theme().destructive.opacity(0.35))
+                .bg(|| ink(Ink::DangerWash))
+                .test_id("rex-stream-error")
+                .child(
+                    label(move || msg.clone(), Type::Micro)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .number_of_lines(2_u32)
+                        .text_color(|| theme().destructive),
+                )
+                .child(
+                    button(Variant::Default, Size::Sm, "Reconnect")
+                        .test_id("rex-stream-reconnect")
+                        .on_press(move || {
+                            host.rex_refresh_stream(
+                                retry_target.host_id.clone(),
+                                retry_target.session_id.clone(),
+                                retry_target.block_id.clone(),
+                                Some(DEFAULT_READ_LINES),
+                            );
+                        }),
+                ),
+        )
     });
 
     let active_block_for_dock = target.block_id.clone();
@@ -892,6 +966,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .bg(|| theme().background)
         .child(pane_tabs)
         .child(context_strip)
+        .child(stream_error_strip)
         .child(attention_strip)
         .child(terminal_surface)
         .child(mobile_dock)
@@ -1118,7 +1193,13 @@ fn detail_context_strip(
     let continue_btn = button(Variant::Soft, Size::Sm, if is_desktop() { "Continue in Alton" } else { "Continue" })
         .accessibility_label(|| Some("Continue in Alton".into()))
         .test_id("rex-continue-alton")
-        .on_press(move || continue_in_alton(desk, host, open, &continue_target, continue_snap.as_ref()));
+        .on_press(move || {
+            let latest_target = untracked(|| open.picked())
+                .filter(|(h, t)| *h == host && t.key() == continue_target.key())
+                .map(|(_, t)| t)
+                .unwrap_or_else(|| continue_target.clone());
+            continue_in_alton(desk, host, open, &latest_target, continue_snap.as_ref());
+        });
 
     let refresh_target = target.clone();
     let reconnect = move || {
@@ -1294,20 +1375,6 @@ pub(super) fn blocked_attention_banner(
                         .on_press(move || ctrl_c_write("\u{0003}")),
                 ),
         )
-}
-
-fn empty_message(says: impl Into<SharedString>) -> AnyElement {
-    let says: SharedString = says.into();
-    view()
-        .flex_1()
-        .py_8()
-        .px_6()
-        .items_center()
-        .justify_center()
-        .child(
-            label(move || says.clone(), Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground),
-        )
-        .into_element()
 }
 
 fn empty_state_with_action(

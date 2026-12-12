@@ -80,6 +80,9 @@ impl Host {
             Update::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
                 self.hear_rex_output(host_id, session_id, block_id, data, fresh, nonce);
             }
+            Update::RexError { host_id, session_id, block_id, error } => {
+                self.hear_rex_error(host_id, session_id, block_id, error);
+            }
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
@@ -179,6 +182,9 @@ impl Host {
         }
         self.ask(Call::Settings {});
         self.ask(Call::Computers {});
+        if self.rex_shown() || self.rex.with_untracked(|r| r.list.is_some() || r.list_error.is_some()) {
+            self.rex_refresh_list(None);
+        }
         if let Some(session) = self.open.get_untracked()
             && self.sent_along.with_untracked(|all| all.contains_key(&session))
         {
@@ -663,12 +669,26 @@ impl Host {
         self.rex_feed.with(|feed| {
             feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, signals);
         });
-        if self.rex.with_untracked(|r| r.pane_loading) {
+        if self.rex.with_untracked(|r| r.pane_loading || r.pane_error.is_some()) {
             self.rex.update(|r| {
                 r.pane_loading = false;
                 r.pane_error = None;
             });
         }
+    }
+
+    fn hear_rex_error(&self, host_id: String, session_id: String, block_id: String, error: String) {
+        self.rex.update(|r| {
+            let matches = r.pane_target.as_ref().is_none_or(|(host, sess, blk)| {
+                (*host == host_id || host.eq_ignore_ascii_case(&host_id))
+                    && *sess == session_id
+                    && (block_id.is_empty() || *blk == block_id)
+            });
+            if matches {
+                r.pane_loading = false;
+                r.pane_error = Some(error);
+            }
+        });
     }
 
     fn hear_rex_started(&self, started: alton_proto::RexStartOutcome) {

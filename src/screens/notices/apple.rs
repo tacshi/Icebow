@@ -139,6 +139,7 @@ impl ForeignNotificationHandler for Hears {
         let heard = match (Opens::read(&notification.user_info), answers_of(notification)) {
             (Some(Opens::Session { host, session, .. }), _) => Heard::Open { of: Of::Host(host), session },
             (Some(Opens::Screen { host }), _) => Heard::Look { of: Of::Host(host) },
+            (Some(Opens::Rex { host }), _) => Heard::Rex { of: Of::Host(host) },
             (None, Some(answers)) => Heard::Open { of: Of::Home(answers.home), session: answers.session },
             (None, None) => return,
         };

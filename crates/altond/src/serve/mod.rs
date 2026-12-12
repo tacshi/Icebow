@@ -169,6 +169,7 @@ impl Following {
         session: String,
         block: Option<String>,
         lines: Option<usize>,
+        vt_only: bool,
     ) {
         self.unwatch_rex();
         let output = self.output.clone();
@@ -191,8 +192,116 @@ impl Following {
             let _stream_guard = AbortOnDrop(tokio::spawn(async move {
                 const CHUNK_CAP: usize = 64 * 1024;
                 let mut backoff = std::time::Duration::from_secs(1);
-                let mut resume_state: Option<(String, String, String, String, u16, [u8; 16], u64)> = None;
                 let mut last_vt_fallback: Option<Vec<u8>> = None;
+                let mut last_error: Option<String> = None;
+
+                if vt_only {
+                    const VT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+                    const VT_EVENT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(60);
+                    let mut vt_events = host.subscribe_rex_pane_events();
+                    let mut resolved_key: Option<(String, String, String)> = None;
+
+                    loop {
+                        let ok = match host.rex_read_vt_fallback(&rex_host, &session, block.as_deref()).await {
+                            Ok((h_id, s_id, b_id, vt)) => {
+                                backoff = std::time::Duration::from_secs(1);
+                                last_error = None;
+                                resolved_key = Some((h_id.clone(), s_id.clone(), b_id.clone()));
+                                if last_vt_fallback.as_ref() != Some(&vt) {
+                                    last_vt_fallback = Some(vt.clone());
+                                    let mut first = true;
+                                    for part in vt.chunks(CHUNK_CAP) {
+                                        let fresh = first;
+                                        first = false;
+                                        if output
+                                            .send(Frame::RexOutput {
+                                                host_id: h_id.clone(),
+                                                session_id: s_id.clone(),
+                                                block_id: b_id.clone(),
+                                                data: Bytes(part.to_vec()),
+                                                fresh,
+                                                nonce: None,
+                                            })
+                                            .await
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                    if vt.is_empty()
+                                        && output
+                                            .send(Frame::RexOutput {
+                                                host_id: h_id,
+                                                session_id: s_id,
+                                                block_id: b_id,
+                                                data: Bytes(Vec::new()),
+                                                fresh: true,
+                                                nonce: None,
+                                            })
+                                            .await
+                                            .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                                true
+                            }
+                            Err(err) => {
+                                let msg = format!("{err:#}");
+                                if last_error.as_deref() != Some(msg.as_str()) {
+                                    last_error = Some(msg.clone());
+                                    if output
+                                        .send(Frame::RexError {
+                                            host_id: rex_host.clone(),
+                                            session_id: session.clone(),
+                                            block_id: block.clone().unwrap_or_default(),
+                                            error: msg,
+                                        })
+                                        .await
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                                false
+                            }
+                        };
+
+                        if !ok {
+                            tokio::time::sleep(backoff).await;
+                            backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
+                            continue;
+                        }
+
+                        loop {
+                            let triggered = tokio::select! {
+                                _ = tokio::time::sleep(VT_POLL) => true,
+                                ev = vt_events.recv() => match ev {
+                                    Ok((ev_host, ev_session, ev_block)) => {
+                                        let matches = match &resolved_key {
+                                            Some((h, s, b)) => ev_host == *h && ev_session == *s && ev_block == *b,
+                                            None => ev_session == session && block.as_deref().is_none_or(|b| b == ev_block),
+                                        };
+                                        if matches {
+                                            tokio::time::sleep(VT_EVENT_DEBOUNCE).await;
+                                            while vt_events.try_recv().is_ok() {}
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Err(RecvError::Lagged(_)) => true,
+                                    Err(RecvError::Closed) => return,
+                                }
+                            };
+                            if triggered {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let mut resume_state: Option<(String, String, String, String, u16, [u8; 16], u64)> = None;
 
                 loop {
                     let opened = if let Some((h_id, s_id, b_id, dial_host, port, token, offset)) = resume_state.take() {
@@ -211,6 +320,7 @@ impl Following {
                         Ok((mut live, mut first_frame)) => {
                             stream_healthy.store(true, std::sync::atomic::Ordering::Relaxed);
                             last_vt_fallback = None;
+                            last_error = None;
                             backoff = std::time::Duration::from_secs(1);
                             let nonce = live.channel_nonce();
                             let h_id = live.host_id.clone();
@@ -263,30 +373,50 @@ impl Following {
                             }
                             stream_healthy.store(false, std::sync::atomic::Ordering::Relaxed);
                         }
-                        Err(_) => {
+                        Err(stream_err) => {
                             stream_healthy.store(false, std::sync::atomic::Ordering::Relaxed);
-                            if let Ok((h_id, s_id, b_id, vt)) =
-                                host.rex_read_vt_fallback(&rex_host, &session, block.as_deref()).await
-                                && last_vt_fallback.as_ref() != Some(&vt)
-                            {
-                                last_vt_fallback = Some(vt.clone());
-                                let mut first = true;
-                                for part in vt.chunks(CHUNK_CAP) {
-                                    let fresh = first;
-                                    first = false;
-                                    if output
-                                        .send(Frame::RexOutput {
-                                            host_id: h_id.clone(),
-                                            session_id: s_id.clone(),
-                                            block_id: b_id.clone(),
-                                            data: Bytes(part.to_vec()),
-                                            fresh,
-                                            nonce: None,
-                                        })
-                                        .await
-                                        .is_err()
-                                    {
-                                        return;
+                            match host.rex_read_vt_fallback(&rex_host, &session, block.as_deref()).await {
+                                Ok((h_id, s_id, b_id, vt)) => {
+                                    last_error = None;
+                                    if last_vt_fallback.as_ref() != Some(&vt) {
+                                        last_vt_fallback = Some(vt.clone());
+                                        let mut first = true;
+                                        for part in vt.chunks(CHUNK_CAP) {
+                                            let fresh = first;
+                                            first = false;
+                                            if output
+                                                .send(Frame::RexOutput {
+                                                    host_id: h_id.clone(),
+                                                    session_id: s_id.clone(),
+                                                    block_id: b_id.clone(),
+                                                    data: Bytes(part.to_vec()),
+                                                    fresh,
+                                                    nonce: None,
+                                                })
+                                                .await
+                                                .is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    let msg = format!("{stream_err:#}");
+                                    if last_error.as_deref() != Some(msg.as_str()) {
+                                        last_error = Some(msg.clone());
+                                        if output
+                                            .send(Frame::RexError {
+                                                host_id: rex_host.clone(),
+                                                session_id: session.clone(),
+                                                block_id: block.clone().unwrap_or_default(),
+                                                error: msg,
+                                            })
+                                            .await
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
                                     }
                                 }
                             }
@@ -1101,10 +1231,10 @@ impl Connection {
                 self.following.stop(&terminal);
                 self.terminals.close(&terminal).map(|()| Value::Null)
             }
-            Call::RexWatch { host, session, block, lines } => {
+            Call::RexWatch { host, session, block, lines, vt_only } => {
                 match (host, session) {
                     (Some(rex_host), Some(session)) if !session.trim().is_empty() => {
-                        self.following.watch_rex(self.host.clone(), rex_host, session, block, lines);
+                        self.following.watch_rex(self.host.clone(), rex_host, session, block, lines, vt_only);
                     }
                     _ => {
                         self.following.unwatch_rex();

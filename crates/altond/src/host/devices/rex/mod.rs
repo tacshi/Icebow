@@ -1080,7 +1080,7 @@ impl RexBridge {
         if data.is_empty() {
             return Ok(());
         }
-        let (_cfg, client) = self.connected_client(host)?;
+        let (cfg, client) = self.connected_client(host)?;
         let text = String::from_utf8_lossy(data);
         client.fire(
             "com.superlogical.terminal.write",
@@ -1089,7 +1089,9 @@ impl RexBridge {
                 "block_id": block_id,
                 "args": { "data": text },
             }),
-        )
+        )?;
+        let _ = self.pane_events.send((cfg.id, session_id.to_owned(), block_id.to_owned()));
+        Ok(())
     }
 
     /// Requests a new column/row size for a Rex terminal block on the live control WebSocket.
@@ -1104,7 +1106,7 @@ impl RexBridge {
         if cols == 0 || rows == 0 {
             return Ok(());
         }
-        let (_cfg, client) = self.connected_client(host)?;
+        let (cfg, client) = self.connected_client(host)?;
         client.fire(
             "com.superlogical.terminal.resize",
             json!({
@@ -1115,7 +1117,9 @@ impl RexBridge {
                     "rows": rows,
                 },
             }),
-        )
+        )?;
+        let _ = self.pane_events.send((cfg.id, session_id.to_owned(), block_id.to_owned()));
+        Ok(())
     }
 
     /// Opens a real-time `rex.data.terminal.v1` binary stream (`/api/data`) for one Rex terminal block.

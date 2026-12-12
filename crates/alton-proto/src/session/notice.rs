@@ -350,7 +350,7 @@ fn glance(said: &str) -> String {
 }
 
 /// What a pushed notice opens when it is pressed, beside its words: a session of the host it came
-/// from, with the answers its buttons give, or that host's screen.
+/// from, with the answers its buttons give, that host's screen, or its Rex terminal inspector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "opens", rename_all = "snake_case")]
 pub enum Opens {
@@ -361,6 +361,9 @@ pub enum Opens {
         answers: Option<Answers>,
     },
     Screen {
+        host: HostId,
+    },
+    Rex {
         host: HostId,
     },
 }
@@ -730,7 +733,11 @@ mod tests {
             (Some("r1"), Some("once"), Some("no"))
         );
         assert_eq!(Opens::read(&wire), Some(asks));
-        assert_eq!(Opens::read(&json!({"opens": "screen", "host": "h1", "aps": {}})), Some(Opens::Screen { host }));
+        assert_eq!(
+            Opens::read(&json!({"opens": "screen", "host": "h1", "aps": {}})),
+            Some(Opens::Screen { host: host.clone() })
+        );
+        assert_eq!(Opens::read(&json!({"opens": "rex", "host": "h1", "aps": {}})), Some(Opens::Rex { host }));
         assert_eq!(Opens::read(&json!({"home": "/Users/ada/.alton", "session": "w1"})), None, "shown here");
 
         let blocked = rex_blocked(

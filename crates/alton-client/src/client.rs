@@ -957,6 +957,9 @@ impl Keeper {
                 Frame::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
                     emit(&self.hear, Update::RexOutput { host_id, session_id, block_id, data: data.0, fresh, nonce })
                 }
+                Frame::RexError { host_id, session_id, block_id, error } => {
+                    emit(&self.hear, Update::RexError { host_id, session_id, block_id, error })
+                }
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

@@ -150,7 +150,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "Network",
         Icon::Globe,
         system,
-        "network reachability relay tailscale tailnet tsnet headscale built-in away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom",
+        "network reachability relay tailscale tailnet tsnet headscale built-in away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom rex terminal",
     ));
     parts.push(part(ABOUT, "About", Icon::About, system, "version host build folder diagnostics logs debug copy"));
     parts
@@ -194,7 +194,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (SESSIONS, _) => sessions_page(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
-        (NETWORK, own) => network(desk, own).into_element(),
+        (NETWORK, own) => network(desk, own, open).into_element(),
         (ABOUT, _) => about(desk).into_element(),
         _ => appearance(desk).into_element(),
     }

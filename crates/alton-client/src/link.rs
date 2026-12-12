@@ -288,6 +288,12 @@ pub enum Update {
         fresh: bool,
         nonce: Option<u64>,
     },
+    RexError {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        error: String,
+    },
     RexSent(Box<alton_proto::RexSendOutcome>),
     RexStarted(Box<alton_proto::RexStartOutcome>),
     RexPaneAdded(Box<alton_proto::RexStartOutcome>),

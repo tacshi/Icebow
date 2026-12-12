@@ -1318,6 +1318,11 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let draft_port = signal(String::new());
     let form_error = signal(Option::<String>::None);
 
+    let remote_host = own.elsewhere();
+    if remote_host && untracked(|| own.connected() && own.settings().is_none()) {
+        own.look_settings();
+    }
+
     let tsnet_running = move || {
         own.settings()
             .and_then(|s| s.tailscale.embedded)
@@ -1365,10 +1370,21 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
 
     let header_status = move || {
         let hosts = rex_hosts();
+        if remote_host && !own.connected() {
+            let computer = own.computer_name();
+            return (false, format!("{computer} is offline \u{00b7} Reconnect to manage Rex servers."));
+        }
         let ts_on = tsnet_running();
         let connected = hosts.iter().filter(|h| h.enabled && h.state == RexHostState::Connected).count();
         if !ts_on {
-            if hosts.is_empty() {
+            if remote_host {
+                let computer = own.computer_name();
+                if hosts.is_empty() {
+                    (false, format!("Enable built-in Tailscale on {computer} to connect to Rex."))
+                } else {
+                    (false, format!("{} configured \u{00b7} Waiting for built-in Tailscale on {computer}", hosts.len()))
+                }
+            } else if hosts.is_empty() {
                 (false, "Sign in to built-in Tailscale above to connect to Rex.".to_owned())
             } else {
                 (false, format!("{} configured \u{00b7} Waiting for built-in Tailscale", hosts.len()))
@@ -1386,6 +1402,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         let stacked = crate::ui::compact();
         let add_btn = row_button(move || SharedString::from(if show_add.get() { "Close" } else { "+ Add" }), false)
             .test_id("rex-add-server")
+            .disabled(move || remote_host && !own.connected())
             .accessibility_label(|| Some("Add a Rex server over built-in Tailscale".into()))
             .on_press(move || {
                 if show_add.get_untracked() {
@@ -1404,14 +1421,24 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             move || {
                 row_button("Open Rex", false)
                     .test_id("rex-settings-open")
+                    .disabled(move || remote_host && !own.connected())
                     .accessibility_label(|| Some("Open Rex pane inspector".into()))
-                    .on_press(move || desk.request_rex())
+                    .on_press(move || {
+                        if untracked(|| desk.current()) != own {
+                            desk.show(&own);
+                        }
+                        desk.request_rex();
+                    })
             },
         );
         let controls = view().flex_row().flex_wrap().items_center().gap_2().child(open_rex_btn).child(add_btn);
         setting_with_status(
             "Rex servers",
-            "Connect over built-in Tailscale for two-way Alton \u{2194} Rex messaging.",
+            if remote_host {
+                "Connect through this computer\u{2019}s built-in Tailscale for two-way Alton \u{2194} Rex messaging."
+            } else {
+                "Connect over built-in Tailscale for two-way Alton \u{2194} Rex messaging."
+            },
             move || header_status().0,
             move || SharedString::from(header_status().1),
             controls,
@@ -1686,15 +1713,32 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         col
     });
 
-    group_of("Rex", view().child(header_row).child(add_editor).child(host_list))
+    let group_title = move || -> SharedString {
+        if remote_host {
+            SharedString::from(format!("Rex \u{00b7} {}", own.computer_name()))
+        } else {
+            SharedString::from("Rex")
+        }
+    };
+    group_of(group_title, view().child(header_row).child(add_editor).child(host_list))
 }
 
-pub(super) fn network(desk: Desk, own: Option<Host>) -> impl IntoElement {
+pub(super) fn network(desk: Desk, own: Option<Host>, open: super::Open) -> impl IntoElement {
     let client_ts = own.is_none().then(|| client_tailscale_group(desk));
+    let rex_section = match own {
+        Some(own) => rex_group(desk, own).into_element(),
+        None => {
+            let has_paired = move || desk.hosts().iter().any(Host::has_host);
+            when(has_paired, move || {
+                super::workspace::per_computer(desk, open, move |host, _| rex_group(desk, host).into_element())
+            })
+            .into_element()
+        }
+    };
     view()
         .child(own.map(reachability_group))
-        .child(own.map(|own| rex_group(desk, own)))
         .child(client_ts)
+        .child(rex_section)
         .child(previews_group(desk, own))
         .child(proxy_group(desk))
 }
