@@ -46,7 +46,6 @@ pub(in crate::host) struct CiFailure {
     pub failed: Vec<String>,
     pub url: String,
     pub head_sha: String,
-    pub folder: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -896,7 +895,6 @@ impl CiWatch {
                 failed: failed.clone(),
                 url: url.clone(),
                 head_sha: snap.head_sha.clone(),
-                folder: previous.folder.clone(),
             });
         }
     }

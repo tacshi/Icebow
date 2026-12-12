@@ -1122,6 +1122,10 @@ pub struct ConsultSidecar {
     /// When true, resets any existing sidecar thread for `(session, agent)` before asking.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,
+    /// Optional wait duration in seconds (used by MCP `consult` to block until the sidecar finishes;
+    /// `None` returns immediately after dispatching so the UI opens Right Stage live).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_seconds: Option<u64>,
     /// Target projects when `session` is `None` (blank New Session).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<ProjectId>,

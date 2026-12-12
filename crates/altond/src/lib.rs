@@ -35,7 +35,6 @@ macro_rules! host_log {
 use anyhow::Result;
 
 pub use agent::{KnownAgent, Listing, profiles, serve_tools};
-pub use host::setup::roles;
 use machine::terminals::Terminals;
 pub use machine::{
     editors::Editor,

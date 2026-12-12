@@ -432,10 +432,11 @@ impl Store {
         Ok(Some(event))
     }
 
-    pub(crate) fn set_role_hooks_muted(&mut self, session: &SessionId, muted: bool) -> Result<Event> {
+    pub(crate) fn set_sidecar_meta(&mut self, session: &SessionId, meta: &alton_proto::SessionSidecar) -> Result<Event> {
         let id = row(session)?;
+        let encoded = serde_json::to_string(meta)?;
         self.write(|tx| {
-            tx.execute("UPDATE sessions SET role_hooks_muted = ?2 WHERE id = ?1", params![id, muted])?;
+            tx.execute("UPDATE sessions SET role_meta = ?2 WHERE id = ?1", params![id, encoded])?;
             changed(tx, id)
         })
     }

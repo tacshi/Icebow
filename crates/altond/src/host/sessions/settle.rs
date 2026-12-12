@@ -73,8 +73,8 @@ impl Sessions {
             self.plugins.emit_hook("session.settled", Some(session), json!({ "session": session.0 }));
         }
         if should_clear {
-            // Its role sidecars work in its worktree: they stop before the worktree goes.
-            self.settle_role_children(session);
+            // Its sidecars work in its worktree: they stop before the worktree goes.
+            self.settle_sidecar_children(session);
             self.clear_worktrees(session);
             self.cascade_settle_children(session);
         }
@@ -99,7 +99,7 @@ impl Sessions {
             }
         }
         if should_clear {
-            self.settle_role_children(session);
+            self.settle_sidecar_children(session);
             self.clear_worktrees(session);
             self.cascade_settle_children(session);
         }

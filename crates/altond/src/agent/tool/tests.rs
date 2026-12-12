@@ -66,10 +66,9 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             READ_TERMINAL,
             START_DEV_SERVER,
             STOP_DEV_SERVER,
-            LIST_ROLES,
-            READ_ROLE_RESULT,
-            LIST_ROLE_CONFIGS,
-            CONFIGURE_ROLE,
+            CONSULT,
+            LIST_SIDECARS,
+            READ_SIDECAR,
             PROPOSE_PLUGIN,
         ]
     );

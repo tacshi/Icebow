@@ -13,9 +13,8 @@ mod exit_tests;
 mod handover;
 mod plugin_hooks;
 mod recap;
-mod role_hooks;
-mod roles;
 mod settle;
+mod sidecars;
 mod tidy;
 mod waiting;
 
@@ -495,6 +494,7 @@ impl Sessions {
             && !has_files
             && said.mentions.is_empty()
             && said.roles.is_empty()
+            && said.providers.is_empty()
             && said.brought.is_empty()
             && said.ran.is_none()
             && let Some(session) = &said.session
@@ -623,9 +623,11 @@ impl Sessions {
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
-        if !said.roles.is_empty() {
-            for role_output in self.role_context_for_main(&session, &said.roles).map_err(fail_back)? {
-                asked = format!("{asked}\n\n{role_output}");
+        if !said.providers.is_empty() || !said.roles.is_empty() {
+            let mut tokens = said.providers.clone();
+            tokens.extend(said.roles.iter().cloned());
+            for provider_output in self.provider_context_for_main(&session, &tokens).map_err(fail_back)? {
+                asked = format!("{asked}\n\n{provider_output}");
             }
         }
         for other in &said.brought {
@@ -929,10 +931,10 @@ impl Sessions {
             }
             disabled_tools = p.disabled_tools;
         }
-        if let Some(role) = &role_meta {
-            let (role_extra, role_disabled) = self.role_system_prompt(role);
-            told.push_str(&role_extra);
-            for name in role_disabled {
+        if let Some(sidecar) = &role_meta {
+            let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
+            told.push_str(&sidecar_extra);
+            for name in sidecar_disabled {
                 if !disabled_tools.contains(&name) {
                     disabled_tools.push(name);
                 }
@@ -1039,10 +1041,10 @@ impl Sessions {
         let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
         start.told = self.setup.told(&has);
         let mut disabled_tools = self.setup.profile_for(session).map(|p| p.disabled_tools).unwrap_or_default();
-        if let Some(role) = summary.as_ref().and_then(|s| s.role.as_ref()) {
-            let (role_extra, role_disabled) = self.role_system_prompt(role);
-            start.told.push_str(&role_extra);
-            for name in role_disabled {
+        if let Some(sidecar) = summary.as_ref().and_then(|s| s.role.as_ref()) {
+            let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
+            start.told.push_str(&sidecar_extra);
+            for name in sidecar_disabled {
                 if !disabled_tools.contains(&name) {
                     disabled_tools.push(name);
                 }
@@ -1234,9 +1236,6 @@ impl Sessions {
                             self.ci.turn_ended(session, pushes);
                             self.landings.turn_ended();
                             self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
-                            if finished {
-                                self.role_hooks_turn_ended(session, turn);
-                            }
                         }
                     }
                     None => break,
@@ -1367,14 +1366,8 @@ impl Sessions {
                 }
             }
             Did::Todos(items) => self.record(session, Item::Todos { items }, None),
-            Did::Proposal(text) => {
-                self.role_hooks_planned(session, &text);
-                self.record(session, Item::Proposal { text }, None)
-            }
-            Did::Planned { request, option } => {
-                self.role_hooks_planned(session, request.plan.as_deref().unwrap_or_default());
-                self.put_plan(session, request, option)
-            }
+            Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
+            Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
             Did::ApprovedPreviewEval => {
@@ -1420,11 +1413,6 @@ impl Sessions {
                 })
             }
             Did::Asked(request) => {
-                // A plan put to the person for approval (as Claude Code's leaving plan mode) is a plan
-                // put forward, for the roles hooked to plans.
-                if let Some(plan) = &request.plan {
-                    self.role_hooks_planned(session, plan);
-                }
                 self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
                     if !asked {
                         self.decline(session, &request);

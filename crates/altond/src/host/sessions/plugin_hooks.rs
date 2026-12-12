@@ -88,6 +88,25 @@ impl Sessions {
         }
     }
 
+    /// Whether the latest turn in `session` was an internal PR Watch conflict-merge wake.
+    pub(super) fn woken_by_alton(&self, session: &SessionId) -> Result<bool> {
+        let store = self.store();
+        let conversation = store.conversation(session)?;
+        let latest = conversation
+            .iter()
+            .rev()
+            .find_map(|timed| match &timed.item {
+                alton_proto::Item::Said { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .map(str::to_owned);
+        let text = match latest {
+            Some(text) => text,
+            None => store.opening(session).map(|(text, _)| text).unwrap_or_default(),
+        };
+        Ok(text.starts_with("(Alton PR Watch)\nPR #"))
+    }
+
     /// Applies `/spell`, `@prefix:id`, and `session.turn.before` context blocks to `text` under a
     /// bounded deadline (skipping `@role` sidecars and internal conflict wakes).
     pub(super) async fn plugin_before_turn(
