@@ -946,6 +946,10 @@ impl Host {
                 self.rex.resize(&host, &session, &block, cols, rows)?;
                 Ok(Value::Null)
             }
+            Call::RexAddPane { host, session, anchor_block, cwd } => {
+                self.rex.add_pane(&host, &session, anchor_block.as_deref(), cwd.as_deref()).await
+            }
+            Call::RexClosePane { host, session, block } => self.rex.close_pane(&host, &session, &block).await,
             Call::RexTailnetPeers {} => {
                 let peers = self.rex.tailnet_peers().await?;
                 Ok(json!({ "peers": peers }))

@@ -1,0 +1,177 @@
+//! Read-only Rex session/block discovery and metadata resolution over `rex.control.v1`.
+
+use std::time::Duration;
+
+use alton_proto::{RexBlockInfo, RexSessionInfo};
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+
+use super::{REX_RPC_TIMEOUT, client::RexClient};
+
+pub(super) struct ResolvedBlock {
+    pub(super) session_id: String,
+    pub(super) session_label: String,
+    pub(super) block_id: String,
+    pub(super) block_label: String,
+}
+
+pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSessionInfo>> {
+    let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
+    let raw_sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
+    let mut out = Vec::with_capacity(raw_sessions.len());
+
+    for raw in raw_sessions {
+        let Some(session_id) = raw["session_id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let label = raw["label"].as_str().unwrap_or_default().to_owned();
+        let blocks_val = client
+            .call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT)
+            .await
+            .unwrap_or_else(|_| json!({ "blocks": [] }));
+
+        let mut blocks = Vec::new();
+        for blk in blocks_val["blocks"].as_array().into_iter().flatten() {
+            let Some(block_id) = blk["block_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let block_label = blk["label"].as_str().unwrap_or_default().to_owned();
+            let creator_name = blk["creator_name"].as_str().unwrap_or_default().to_owned();
+            let (title, pwd, program_state, program_kind, program_detail) =
+                if creator_name == "com.superlogical.terminal" {
+                    fetch_terminal_meta(client, &session_id, &block_id).await
+                } else {
+                    (None, None, None, None, None)
+                };
+            blocks.push(RexBlockInfo {
+                block_id,
+                label: block_label,
+                creator_name,
+                title,
+                pwd,
+                program_state,
+                program_kind,
+                program_detail,
+            });
+        }
+
+        out.push(RexSessionInfo { session_id, label, blocks });
+    }
+    Ok(out)
+}
+
+pub(super) async fn fetch_terminal_meta(
+    client: &RexClient,
+    session_id: &str,
+    block_id: &str,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) {
+    let meta_timeout = Duration::from_secs(5);
+    let base_req = || json!({ "session_id": session_id, "block_id": block_id, "args": {} });
+
+    let (title_res, pwd_res, status_res) = tokio::join!(
+        client.call("com.superlogical.terminal.title", base_req(), meta_timeout),
+        client.call("com.superlogical.terminal.pwd", base_req(), meta_timeout),
+        client.call("com.superlogical.terminal.program_status", base_req(), meta_timeout),
+    );
+
+    let title = title_res
+        .ok()
+        .and_then(|v| v["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
+    let pwd = pwd_res.ok().and_then(|v| v["pwd"].as_str().map(alton_proto::clean_rex_pwd).filter(|s| !s.is_empty()));
+
+    let (program_state, program_kind, program_detail) = status_res
+        .ok()
+        .and_then(|v| {
+            let records = v["records"].as_array()?;
+            let chosen = records
+                .iter()
+                .find(|r| r["state"].as_str() == Some("blocked"))
+                .or_else(|| records.iter().find(|r| r["state"].as_str() == Some("working")))
+                .or_else(|| records.iter().find(|r| r.get("id").is_none()))
+                .or_else(|| records.first())?;
+            let state = chosen["state"].as_str().map(str::to_owned);
+            let kind = chosen["kind"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            let detail = chosen["detail"]
+                .as_str()
+                .or_else(|| chosen["message"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Some((state, kind, detail))
+        })
+        .unwrap_or((None, None, None));
+
+    (title, pwd, program_state, program_kind, program_detail)
+}
+
+pub(super) async fn resolve_rex_block(
+    client: &RexClient,
+    session_query: &str,
+    block_query: Option<&str>,
+) -> Result<ResolvedBlock> {
+    let sq = session_query.trim();
+    let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
+    let sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
+
+    let matched_session = if sq.is_empty() && sessions.len() == 1 {
+        sessions.first()
+    } else {
+        sessions.iter().find(|s| {
+            s["session_id"].as_str() == Some(sq)
+                || s["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(sq))
+                || s["session_id"].as_str().is_some_and(|id| id.starts_with(sq))
+        })
+    };
+    let Some(sess) = matched_session else {
+        bail!("Rex session `{sq}` not found. Call list_rex to see available sessions.");
+    };
+    let session_id = sess["session_id"].as_str().unwrap_or_default().to_owned();
+    let session_label = sess["label"].as_str().unwrap_or_default().to_owned();
+
+    let blocks_val = client.call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT).await?;
+    let blocks = blocks_val["blocks"].as_array().cloned().unwrap_or_default();
+    let terminals: Vec<&Value> =
+        blocks.iter().filter(|b| b["creator_name"].as_str() == Some("com.superlogical.terminal")).collect();
+    if terminals.is_empty() {
+        bail!(
+            "Rex session `{}` has no terminal blocks.",
+            if session_label.is_empty() { &session_id } else { &session_label }
+        );
+    }
+
+    let bq = block_query.map(str::trim).filter(|s| !s.is_empty());
+    let chosen = if let Some(bq) = bq {
+        terminals
+            .iter()
+            .copied()
+            .find(|b| {
+                b["block_id"].as_str() == Some(bq)
+                    || b["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(bq))
+                    || b["block_id"].as_str().is_some_and(|id| id.starts_with(bq))
+            })
+            .ok_or_else(|| anyhow::anyhow!("Rex terminal block `{bq}` not found in session `{sq}`."))?
+    } else {
+        // Default to the active window's focused block from `session.view`, falling back to the first terminal.
+        let focused_id =
+            client.call("session.view", json!({ "session_id": session_id }), REX_RPC_TIMEOUT).await.ok().and_then(
+                |view| {
+                    let active_win = view["active_window_id"].as_str();
+                    let windows = view["windows"].as_array()?;
+                    let win = active_win
+                        .and_then(|aid| windows.iter().find(|w| w["window_id"].as_str() == Some(aid)))
+                        .or_else(|| windows.first())?;
+                    win["focused_block_id"].as_str().map(str::to_owned)
+                },
+            );
+        focused_id
+            .as_deref()
+            .and_then(|fid| terminals.iter().copied().find(|b| b["block_id"].as_str() == Some(fid)))
+            .unwrap_or(terminals[0])
+    };
+
+    Ok(ResolvedBlock {
+        session_id,
+        session_label,
+        block_id: chosen["block_id"].as_str().unwrap_or_default().to_owned(),
+        block_label: chosen["label"].as_str().unwrap_or_default().to_owned(),
+    })
+}

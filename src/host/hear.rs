@@ -82,6 +82,8 @@ impl Host {
             }
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
+            Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
+            Update::RexPaneClosed { .. } => self.rex_refresh_list(None),
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -680,6 +682,15 @@ impl Host {
         self.rex_refresh_list(None);
     }
 
+    fn hear_rex_pane_added(&self, added: alton_proto::RexStartOutcome) {
+        self.rex.update(|r| {
+            r.adding_pane = false;
+            r.added_seq = r.added_seq.saturating_add(1);
+            r.last_added = Some(added);
+        });
+        self.rex_refresh_list(None);
+    }
+
     fn hear_rex_sent(&self, sent: alton_proto::RexSendOutcome) {
         let host_key = if sent.host_id.is_empty() { sent.host.clone() } else { sent.host_id.clone() };
         let session_id = sent.session_id.clone();
@@ -721,6 +732,7 @@ impl Host {
             r.pane_loading = false;
             r.sending = false;
             r.starting = false;
+            r.adding_pane = false;
         });
     }
 

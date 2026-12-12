@@ -520,6 +520,30 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     }
     assert!(saw_live_echo, "expected live PTY echo over rex.data.terminal.v1 stream");
 
+    // Verify `add_pane` creates a second terminal block in the same session and `close_pane` removes it.
+    let added = bridge
+        .add_pane(&host_status.id, &started_sid, Some(&started_bid), work_dir.to_str())
+        .await
+        .expect("RexBridge::add_pane against real Rex server");
+    let added_bid = added["block_id"].as_str().expect("added block_id").to_owned();
+    assert_ne!(added_bid, started_bid);
+
+    let after_add = fetch_rex_sessions(&client).await.expect("list sessions after add_pane");
+    let sess_after_add = after_add.iter().find(|s| s.session_id == started_sid).expect("session after add");
+    assert!(
+        sess_after_add.blocks.iter().any(|b| b.block_id == added_bid),
+        "expected added pane in session blocks: {:?}",
+        sess_after_add.blocks
+    );
+
+    bridge.close_pane(&host_status.id, &started_sid, &added_bid).await.expect("RexBridge::close_pane");
+    let after_close = fetch_rex_sessions(&client).await.expect("list sessions after close_pane");
+    let sess_after_close = after_close.iter().find(|s| s.session_id == started_sid).expect("session after close");
+    assert!(
+        !sess_after_close.blocks.iter().any(|b| b.block_id == added_bid),
+        "expected closed pane to be removed from session blocks"
+    );
+
     client.close();
     io_task.abort();
     let _ = child.kill().await;

@@ -981,6 +981,19 @@ pub enum Call {
     /// Requests a new column/row size for a Rex terminal block.
     #[serde(rename = "rex.resize")]
     RexResize { host: String, session: String, block: String, cols: u16, rows: u16 },
+    /// Creates a new shell terminal pane inside an existing Rex session.
+    #[serde(rename = "rex.add_pane")]
+    RexAddPane {
+        host: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor_block: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// Closes one terminal block inside a Rex session.
+    #[serde(rename = "rex.close_pane")]
+    RexClosePane { host: String, session: String, block: String },
     /// Lists peers currently visible on Alton's built-in Tailscale tailnet.
     #[serde(rename = "rex.tailnet_peers")]
     RexTailnetPeers {},

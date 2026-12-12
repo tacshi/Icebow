@@ -849,6 +849,8 @@ impl Connection {
                 | Call::RexSend { .. }
                 | Call::RexRead { .. }
                 | Call::RexStart { .. }
+                | Call::RexAddPane { .. }
+                | Call::RexClosePane { .. }
                 | Call::RexTailnetPeers {}
         ) || matches!(
             call,

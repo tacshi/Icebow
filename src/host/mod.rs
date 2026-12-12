@@ -370,6 +370,9 @@ pub(crate) struct RexCache {
     pub start_error: Option<String>,
     pub last_started: Option<alton_proto::RexStartOutcome>,
     pub start_seq: u64,
+    pub adding_pane: bool,
+    pub last_added: Option<alton_proto::RexStartOutcome>,
+    pub added_seq: u64,
 }
 
 impl RexCache {
@@ -379,6 +382,7 @@ impl RexCache {
         self.pane_live = false;
         self.sending = false;
         self.starting = false;
+        self.adding_pane = false;
     }
 }
 
@@ -1631,6 +1635,39 @@ impl Host {
             return;
         }
         let _ = self.ask(Call::RexResize { host, session, block, cols, rows });
+    }
+
+    pub(crate) fn rex_add_pane(
+        &self,
+        host: String,
+        session: String,
+        anchor_block: Option<String>,
+        cwd: Option<String>,
+    ) {
+        self.rex.update(|r| r.adding_pane = true);
+        if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd }) {
+            self.rex.update(|r| r.adding_pane = false);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_close_pane(&self, host: String, session: String, block: String) {
+        // Optimistically remove the block from cached list so the tab closes immediately.
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                s.blocks.retain(|b| b.block_id != block);
+                if s.blocks.is_empty() {
+                    h.sessions.retain(|s| s.session_id != session);
+                }
+            }
+        });
+        if !self.ask(Call::RexClosePane { host, session, block }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
     }
 
     pub(crate) fn rex_start_pane(

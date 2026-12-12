@@ -479,6 +479,53 @@ pub(in crate::screens) fn sync(desk: Desk, open: Open) {
         });
     });
 
+    // 3b. Auto-select a freshly added pane when `+` is pressed inside the active Rex session.
+    let seen_added_seq: Stored<Option<(Host, u64)>> = stored(None);
+    effect(move || {
+        let cur_pane = open.active.with(|cur| match cur {
+            Some(ActiveRex::Pane { host, target }) => Some((*host, target.host_id.clone(), target.session_id.clone())),
+            _ => None,
+        });
+        let Some((host, active_host_id, active_session_id)) = cur_pane else {
+            untracked(|| {
+                let _ = seen_added_seq.replace(None);
+            });
+            return;
+        };
+        let (seq, added) = host.rex_cache().with(|r| (r.added_seq, r.last_added.clone()));
+        untracked(|| {
+            let prev = seen_added_seq.get();
+            match prev {
+                Some((prev_host, prev_seq)) if prev_host == host => {
+                    if seq > prev_seq {
+                        let _ = seen_added_seq.replace(Some((host, seq)));
+                        if let Some(added) = added
+                            && added.session_id == active_session_id
+                            && (added.host_id == active_host_id || added.host.eq_ignore_ascii_case(&active_host_id))
+                        {
+                            let target = RexTarget {
+                                host_id: if added.host_id.is_empty() {
+                                    added.host.clone()
+                                } else {
+                                    added.host_id.clone()
+                                },
+                                host_label: added.host,
+                                session_id: added.session_id,
+                                session_label: added.session_label,
+                                block_id: added.block_id,
+                                block_label: added.block_label,
+                            };
+                            open.pick(desk, host, target);
+                        }
+                    }
+                }
+                _ => {
+                    let _ = seen_added_seq.replace(Some((host, seq)));
+                }
+            }
+        });
+    });
+
     // 4. Resolve deferred `open_default` once the Rex list arrives.
     effect(move || {
         let Some((host, jump_to_blocked)) = open.prefer_blocked.get() else { return };

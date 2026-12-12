@@ -123,6 +123,8 @@ enum Asking {
     RexRead,
     RexSend,
     RexStart,
+    RexAddPane,
+    RexClosePane,
     PluginCall {
         scope: CanvasScope,
         plugin: String,
@@ -177,6 +179,8 @@ impl Shared {
             Call::RexRead { .. } => Asking::RexRead,
             Call::RexSend { .. } => Asking::RexSend,
             Call::RexStart { .. } => Asking::RexStart,
+            Call::RexAddPane { .. } => Asking::RexAddPane,
+            Call::RexClosePane { .. } => Asking::RexClosePane,
             Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
                 Asking::PluginCall {
                     scope: match session {
@@ -1116,6 +1120,19 @@ impl Keeper {
                     && let Ok(started) = serde_json::from_value(value.clone())
                 {
                     emit(&self.hear, Update::RexStarted(Box::new(started)));
+                }
+                if matches!(asked.asking, Asking::RexAddPane)
+                    && let Ok(added) = serde_json::from_value(value.clone())
+                {
+                    emit(&self.hear, Update::RexPaneAdded(Box::new(added)));
+                }
+                if matches!(asked.asking, Asking::RexClosePane) {
+                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
+                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    let block_id = value["block_id"].as_str().unwrap_or_default().to_owned();
+                    if !session_id.is_empty() && !block_id.is_empty() {
+                        emit(&self.hear, Update::RexPaneClosed { host_id, session_id, block_id });
+                    }
                 }
                 if let Some(peers) = value.get("peers")
                     && let Ok(peers) = serde_json::from_value(peers.clone())

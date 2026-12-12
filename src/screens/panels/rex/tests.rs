@@ -317,25 +317,48 @@ fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
 }
 
 #[test]
-fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_panes() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::{Arc, Mutex, OnceLock};
+fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_adds_and_closes_panes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use nsh_core::geometry::Points;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
     static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static CLOSED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
     let picked = PICKED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let closed = CLOSED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
     picked.lock().unwrap().clear();
+    closed.lock().unwrap().clear();
+    added.store(0, Ordering::Relaxed);
 
     #[component]
     fn TabsBench() -> impl IntoElement {
-        let log = PICKED.get().unwrap().clone();
+        let pick_log = PICKED.get().unwrap().clone();
+        let close_log = CLOSED.get().unwrap().clone();
+        let add_count = ADDED.get().unwrap().clone();
         let sessions = group_sessions(&sample_snapshot());
         let panes = sessions[0].panes.clone();
-        view().w(px(390.0)).child(pane_tabs_bar(panes, "block:idle".into(), move |target| {
-            log.lock().unwrap().push(target.block_id);
-        }))
+        view().w(px(390.0)).child(pane_tabs_bar(
+            panes,
+            "block:idle".into(),
+            || false,
+            move |target| {
+                pick_log.lock().unwrap().push(target.block_id);
+            },
+            move || {
+                add_count.fetch_add(1, Ordering::Relaxed);
+            },
+            move |target| {
+                close_log.lock().unwrap().push(target.block_id);
+            },
+        ))
     }
 
     let mut config = EngineConfig::new(Root::of::<TabsBench>());
@@ -346,12 +369,17 @@ fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_panes() -> Result<(
     let t1 = app.screen().layout("id:rex-pane-tab-block:idle")?.ok_or("missing tab 1")?.bounds;
     let t2 = app.screen().layout("id:rex-pane-tab-block:blocked")?.ok_or("missing tab 2")?.bounds;
     let t3 = app.screen().layout("id:rex-pane-tab-block:working")?.ok_or("missing tab 3")?.bounds;
+    let add = app.screen().layout("id:rex-pane-add")?.ok_or("missing add")?.bounds;
     assert!(t1.origin.x.0 + t1.size.width.0 <= t2.origin.x.0 + 0.5, "Tab 1 and 2 overlap: {t1:?}, {t2:?}");
     assert!(t2.origin.x.0 + t2.size.width.0 <= t3.origin.x.0 + 0.5, "Tab 2 and 3 overlap: {t2:?}, {t3:?}");
+    assert!(t3.origin.x.0 + t3.size.width.0 <= add.origin.x.0 + 0.5, "Tab 3 and + overlap: {t3:?}, {add:?}");
 
     app.press("id:rex-pane-tab-block:blocked")?;
-    app.press("id:rex-pane-tab-block:working")?;
+    app.press("id:rex-pane-add")?;
+    app.press("id:rex-pane-close-block:working")?;
 
-    assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned(), "block:working".to_owned()]);
+    assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned()]);
+    assert_eq!(added.load(Ordering::Relaxed), 1);
+    assert_eq!(closed.lock().unwrap().clone(), vec!["block:working".to_owned()]);
     Ok(())
 }

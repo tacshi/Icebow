@@ -495,4 +495,25 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     let encoded = wire(&resize);
     assert_eq!(encoded["method"], "rex.resize");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), resize);
+
+    let add_pane = Frame::Req {
+        id: 54,
+        call: Call::RexAddPane {
+            host: "studio".into(),
+            session: "session:1".into(),
+            anchor_block: Some("block:1".into()),
+            cwd: Some("/Users/dev".into()),
+        },
+    };
+    let encoded = wire(&add_pane);
+    assert_eq!(encoded["method"], "rex.add_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), add_pane);
+
+    let close_pane = Frame::Req {
+        id: 55,
+        call: Call::RexClosePane { host: "studio".into(), session: "session:1".into(), block: "block:1".into() },
+    };
+    let encoded = wire(&close_pane);
+    assert_eq!(encoded["method"], "rex.close_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), close_pane);
 }
