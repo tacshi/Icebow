@@ -337,8 +337,8 @@ impl Pushes {
     }
 
     /// Pushes a phone notification for a blocked Rex pane. When `linked_session` is present,
-    /// tapping opens that Alton session; otherwise it uses `Opens::Screen` so existing iOS
-    /// notification extensions decrypt the sealed alert without needing a schema upgrade.
+    /// tapping opens that Alton session; otherwise it uses `Opens::Rex` so tapping opens the Rex
+    /// inspector directly even on iOS cold launch before host settings load.
     pub(in crate::host) fn push_rex_blocked(
         self: &Arc<Self>,
         notice: Notice,
@@ -349,7 +349,7 @@ impl Pushes {
             notice,
             move |host| match linked_session {
                 Some(session) => Opens::Session { host, session, answers: None },
-                None => Opens::Screen { host },
+                None => Opens::Rex { host },
             },
             collapse_key,
         );
@@ -455,6 +455,7 @@ fn aad_of(opens: &Opens) -> String {
     match opens {
         Opens::Session { host, session, .. } => format!("session:{}:{}", host.0, session.0),
         Opens::Screen { host } => format!("screen:{}", host.0),
+        Opens::Rex { host } => format!("rex:{}", host.0),
     }
 }
 
@@ -510,11 +511,12 @@ fn collapse(opens: &Opens) -> String {
     format!("{of}@{host}").chars().take(64).collect()
 }
 
-/// The host a push opens, and what of it: a session, or its screen.
+/// The host a push opens, and what of it: a session, its screen, or its Rex inspector.
 fn of(opens: &Opens) -> (&HostId, &str) {
     match opens {
         Opens::Session { host, session, .. } => (host, session.0.as_str()),
         Opens::Screen { host } => (host, "screen"),
+        Opens::Rex { host } => (host, "rex"),
     }
 }
 
@@ -1143,7 +1145,7 @@ mod tests {
         let pushes = Pushes::new(shared.clone(), Some(url));
         assert!(pushes.keep(&phone, &"cd".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
 
-        // Standalone blocked Rex pane -> Opens::Screen + custom per-block collapse key.
+        // Standalone blocked Rex pane -> Opens::Rex + custom per-block collapse key.
         let standalone = notice::rex_blocked(
             "Linux Box",
             Some("backend"),
@@ -1158,7 +1160,7 @@ mod tests {
             .expect("timed out waiting for standalone rex push")
             .unwrap();
         assert!(msg["collapse"].as_str().unwrap().starts_with("rex-blk-1@"));
-        assert_eq!(Opens::read(&msg["payload"]), Some(Opens::Screen { host: alton_link::own_host(&home).unwrap() }));
+        assert_eq!(Opens::read(&msg["payload"]), Some(Opens::Rex { host: alton_link::own_host(&home).unwrap() }));
         assert_eq!(
             opened(&KEY, &msg["payload"]),
             json!({

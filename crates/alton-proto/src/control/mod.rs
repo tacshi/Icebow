@@ -122,6 +122,14 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nonce: Option<u64>,
     },
+    /// Stream or snapshot error pushed when `Call::RexWatch` cannot connect to or read a watched
+    /// Rex pane.
+    RexError {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        error: String,
+    },
     Bye {
         reason: String,
     },
@@ -981,6 +989,10 @@ pub enum Call {
         block: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lines: Option<usize>,
+        /// Request ANSI/VT stream snapshots instead of `GHOSTSNP` binary snapshots (for clients
+        /// without `libghostty-vt`, such as Android and Linux).
+        #[serde(default, skip_serializing_if = "is_false")]
+        vt_only: bool,
     },
     /// Writes raw interactive keystrokes/bytes directly to a Rex terminal block.
     #[serde(rename = "rex.write")]

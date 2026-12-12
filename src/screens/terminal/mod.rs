@@ -27,6 +27,11 @@ pub(crate) fn emulators() {
     provide_context(ghostty::factory());
 }
 
+/// Whether this build links `libghostty-vt` and can decode binary `GHOSTSNP` Rex snapshots.
+pub(crate) const fn supports_snapshot() -> bool {
+    cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows"))
+}
+
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
 const GUTTER: f32 = 6.0;

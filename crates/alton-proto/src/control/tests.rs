@@ -434,11 +434,27 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             session: Some("session:1".into()),
             block: Some("block:1".into()),
             lines: Some(120),
+            vt_only: false,
         },
     };
     let encoded = wire(&watch);
     assert_eq!(encoded["method"], "rex.watch");
+    assert!(encoded["params"].get("vt_only").is_none());
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), watch);
+
+    let watch_vt = Frame::Req {
+        id: 510,
+        call: Call::RexWatch {
+            host: Some("studio".into()),
+            session: Some("session:1".into()),
+            block: Some("block:1".into()),
+            lines: Some(120),
+            vt_only: true,
+        },
+    };
+    let encoded = wire(&watch_vt);
+    assert_eq!(encoded["params"]["vt_only"], true);
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), watch_vt);
 
     let pane = Frame::RexPane(Box::new(RexPaneSnapshot {
         host_id: "studio".into(),
@@ -469,6 +485,16 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     let encoded = wire(&out);
     assert_eq!(encoded["frame"], "rex_output");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), out);
+
+    let rex_err = Frame::RexError {
+        host_id: "studio".into(),
+        session_id: "session:1".into(),
+        block_id: "block:1".into(),
+        error: "Rex host is not connected".into(),
+    };
+    let encoded = wire(&rex_err);
+    assert_eq!(encoded["frame"], "rex_error");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), rex_err);
 
     let write = Frame::Req {
         id: 52,

@@ -71,6 +71,8 @@ enum Heard {
     Open { of: Of, session: SessionId },
     Choose { of: Of, session: SessionId, request: String, choice: String },
     Look { of: Of },
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    Rex { of: Of },
 }
 
 const ALLOW: &str = "Allow once";
@@ -142,6 +144,13 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
                 } else {
                     super::looking::look_at(desk, host);
                 }
+                reveal();
+            }
+        }
+        Heard::Rex { of } => {
+            if let Some(host) = of.host(desk) {
+                desk.show(&host);
+                desk.request_rex();
                 reveal();
             }
         }

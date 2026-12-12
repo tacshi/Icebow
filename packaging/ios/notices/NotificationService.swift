@@ -123,6 +123,8 @@ final class NotificationService: UNNotificationServiceExtension {
             return Data("session:\(host):\(session)".utf8)
         case "screen":
             return Data("screen:\(host)".utf8)
+        case "rex":
+            return Data("rex:\(host)".utf8)
         default:
             return nil
         }
