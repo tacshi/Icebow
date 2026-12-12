@@ -68,7 +68,7 @@ pub use settings::{
     KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits,
     QuotaWindow, ResetTicket, ResetTickets, RexBlockInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus,
     RexListSnapshot, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexStartOutcome, SignIn, TailscaleLoginRequest,
-    TailscalePeer, TailscaleStatus, active_option_name, match_option_choice,
+    TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd, match_option_choice,
 };
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
 pub use wire::{

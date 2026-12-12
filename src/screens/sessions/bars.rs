@@ -204,13 +204,13 @@ impl Bars {
                 SharedString::from("Rex")
             }
         };
-        BarButton::new("open-rex", Icon::Terminal, "apple.terminal", name, move || {
+        BarButton::new("open-rex", Icon::Rex, "hexagon", name, move || {
             let host = desk.current();
             let has_blocked = untracked(|| host.rex_blocked_count() > 0);
             rex::open_default(host, rex_open, has_blocked);
         })
         .shown_when(move || desk.current().rex_shown())
-        .waiting(move || desk.current().rex_blocked_count() > 0, "terminal.fill")
+        .waiting(move || desk.current().rex_blocked_count() > 0, "hexagon.fill")
     }
 
     fn quota(self) -> BarButton {

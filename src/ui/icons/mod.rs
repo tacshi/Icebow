@@ -108,6 +108,8 @@ pub enum Icon {
     Lightbulb,
     Plug,
     MessageForward,
+    Rex,
+    More,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -375,6 +377,12 @@ impl Icon {
             }
             Icon::MessageForward => {
                 r#"<path d="M21 12v3a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7"/><path d="M15 3h6v6"/><path d="m13 11 8-8"/>"#
+            }
+            Icon::Rex => {
+                r#"<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m9 10 2.5 2L9 14"/><line x1="13" x2="16" y1="14" y2="14"/>"#
+            }
+            Icon::More => {
+                r#"<circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/>"#
             }
         }
     }

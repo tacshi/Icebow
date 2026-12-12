@@ -414,7 +414,7 @@ fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
     hint_on(name, Placement::Bottom)
 }
 
-pub(in crate::ui) fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
+pub fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
     let says = view()
         .px_2()
         .py_1()

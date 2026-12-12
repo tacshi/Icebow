@@ -42,10 +42,11 @@ use crate::{
     keybindings::ActionId,
     stage::SurfaceId,
     ui::{
-        BarTitle, HostGlowInput, Icon, LineField, OpenLink, PaneSwipes, QuoteCover, Top, action_tooltip, away_mark,
-        bar, bar_row, bindable, border_glow, for_form, frame, frame_with_swipes, leave_room_underneath, list_head,
-        panes, quick_bind_overlay, resolve_glow, side_list, side_search, sidebar_icon_button, small_icon_button, stack,
-        stacked, steps_aside, toast, waiting_icon_button, way_button,
+        BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
+        action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form, frame, frame_with_swipes, hint_on,
+        ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay, resolve_glow, side_list,
+        side_search, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, waiting_icon_button,
+        way_button,
     },
 };
 
@@ -327,21 +328,25 @@ fn top(
             .child(when(
                 move || desk.current().rex_shown(),
                 move || {
-                    let tip = move || {
+                    let base = move || {
                         let blocked = desk.current().rex_blocked_count();
                         if blocked > 0 {
                             SharedString::from(format!("Rex \u{00b7} {blocked} needs attention"))
                         } else {
-                            SharedString::from("Rex")
+                            SharedString::from("Open Rex")
                         }
                     };
-                    waiting_icon_button(Icon::Terminal, tip, move || desk.current().rex_blocked_count() > 0)
-                        .test_id("open-rex")
-                        .on_press(move || {
-                            let host = desk.current();
-                            let has_blocked = untracked(|| host.rex_blocked_count() > 0);
-                            rex::open_default(host, ways.rex, has_blocked);
-                        })
+                    let tip = action_tooltip(base, ActionId::NavRex);
+                    bindable(
+                        ActionId::NavRex,
+                        waiting_icon_button(Icon::Rex, tip, move || desk.current().rex_blocked_count() > 0)
+                            .test_id("open-rex")
+                            .on_press(move || {
+                                let host = desk.current();
+                                let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                                rex::open_default(host, ways.rex, has_blocked);
+                            }),
+                    )
                 },
             ))
     });
@@ -350,12 +355,14 @@ fn top(
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(arrows).child(starts).child(away);
     let tools = tools(desk, terminal_host, field);
     let results = tray::button(host, ways.gh);
+    let rex_alert = rex_blocked_pill(desk, ways.rex);
     let live = activity::button(desk, move || !beside(desk) || desk.stage().is_full());
     let cmd = palette::button(ways.palette);
     let trail = view()
         .flex_row()
         .items_center()
         .gap_0p5()
+        .child(rex_alert)
         .child(live)
         .child(results)
         .child(cmd)
@@ -679,6 +686,28 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 false
             }
         });
+        kb.register_action(ActionId::NavRex, move || {
+            let host = untracked(|| {
+                desk.hosts()
+                    .into_iter()
+                    .find(|h| h.rex_blocked_count() > 0)
+                    .or_else(|| {
+                        let cur = desk.current();
+                        cur.rex_shown().then_some(cur)
+                    })
+                    .or_else(|| desk.hosts().into_iter().find(Host::rex_shown))
+            });
+            if let Some(host) = host {
+                if untracked(|| desk.current()) != host {
+                    desk.show(&host);
+                }
+                let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                rex::open_default(host, ways.rex, has_blocked);
+                true
+            } else {
+                false
+            }
+        });
         kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting());
         kb.register_action(ActionId::SessionNext, move || desk.step_session(1));
         kb.register_action(ActionId::SessionPrev, move || desk.step_session(-1));
@@ -931,6 +960,50 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         move |home, id| desk.open(&home, &id),
     );
     whole.child(kb.keyboard_host()).child(for_form(move || screen(desk, open, ways))).child(glow)
+}
+
+/// Compact top-bar attention pill shown right beside Activity whenever any connected Rex pane is
+/// blocked waiting for user approval.
+fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    let blocked_total = computed(move || desk.hosts().into_iter().map(|h| h.rex_blocked_count()).sum::<usize>());
+    when(
+        move || blocked_total.get() > 0,
+        move || {
+            let caption = move || SharedString::from(format!("{} Rex blocked", blocked_total.get()));
+            let tip = action_tooltip(|| "Open blocked Rex pane".into(), ActionId::NavRex);
+            let pill = pressable()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .h(px(24.0))
+                .px_2p5()
+                .rounded_full()
+                .border_1()
+                .border_color(|| ink(Ink::Attention).opacity(0.4))
+                .bg(|| ink(Ink::AttentionWash))
+                .hover(|s| s.bg(|| ink(Ink::Attention).opacity(0.2)))
+                .test_id("rex-blocked-pill")
+                .accessibility_label(move || Some(caption()))
+                .on_press(move || {
+                    let target_host = untracked(|| {
+                        desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())
+                    });
+                    if untracked(|| desk.current()) != target_host {
+                        desk.show(&target_host);
+                    }
+                    rex::open_default(target_host, rex_open, true);
+                })
+                .child(hint_on(tip, Placement::Bottom))
+                .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))
+                .child(
+                    label(caption, Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG)
+                        .text_color(|| ink(Ink::AttentionText)),
+                );
+            bindable(ActionId::NavRex, pill)
+        },
+    )
 }
 
 #[cfg(test)]

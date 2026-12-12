@@ -144,6 +144,7 @@ pub(crate) enum ActionId {
     NavPaletteSessions,
     NavSettings,
     NavGitHub,
+    NavRex,
     FeedScrollUp,
     FeedScrollDown,
 
@@ -166,7 +167,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 50] = [
+    pub(crate) const ALL: [Self; 51] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -204,6 +205,7 @@ impl ActionId {
         Self::NavPaletteSessions,
         Self::NavSettings,
         Self::NavGitHub,
+        Self::NavRex,
         Self::FeedScrollUp,
         Self::FeedScrollDown,
         // Composer & voice
@@ -271,6 +273,7 @@ impl ActionId {
             Self::NavPaletteSessions => "nav.palette_sessions",
             Self::NavSettings => "nav.settings",
             Self::NavGitHub => "nav.github",
+            Self::NavRex => "nav.rex",
             Self::FeedScrollUp => "feed.scroll_up",
             Self::FeedScrollDown => "feed.scroll_down",
             Self::ComposerFocus => "composer.focus",
@@ -331,6 +334,7 @@ impl ActionId {
             Self::NavPaletteSessions => "Quick switcher",
             Self::NavSettings => "Open Settings",
             Self::NavGitHub => "Open GitHub",
+            Self::NavRex => "Open Rex",
             Self::FeedScrollUp => "Scroll conversation up",
             Self::FeedScrollDown => "Scroll conversation down",
             Self::ComposerFocus => "Focus / blur composer",
@@ -386,6 +390,7 @@ impl ActionId {
             Self::NavPaletteSessions => "Open the quick session switcher.",
             Self::NavSettings => "Open Alton Settings.",
             Self::NavGitHub => "Browse pull requests and issues.",
+            Self::NavRex => "Inspect Rex panes and reply to blocked prompts.",
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
             Self::ComposerFocus => "Move keyboard focus into or out of the Line composer.",
@@ -442,6 +447,7 @@ impl ActionId {
             | Self::NavPaletteSessions
             | Self::NavSettings
             | Self::NavGitHub
+            | Self::NavRex
             | Self::FeedScrollUp
             | Self::FeedScrollDown => ActionGroup::Sessions,
 
@@ -616,6 +622,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavPaletteSessions => vec![k("mod+k")],
         ActionId::NavSettings => vec![k("mod+,")],
         ActionId::NavGitHub => Vec::new(),
+        ActionId::NavRex => Vec::new(),
         ActionId::FeedScrollUp => vec![k("pageup")],
         ActionId::FeedScrollDown => vec![k("pagedown")],
 

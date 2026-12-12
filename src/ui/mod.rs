@@ -15,7 +15,7 @@ mod widgets;
 
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip, away_glyph, bindable,
-    button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile, icon_button,
+    button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile, hint_on, icon_button,
     icon_text_button, key_bar_divider, key_bar_frame, key_button, key_icon_button, key_toggle_button, picked_tile_row,
     picker_button, pressable, sidebar_icon_button, small_icon_button, small_icon_button_of, system_menu, tile_row,
     tool_button, update_button, waiting_icon_button, way_button,

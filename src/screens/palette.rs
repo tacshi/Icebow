@@ -304,7 +304,7 @@ fn rex_entry(item: &RexPaletteRow) -> Entry {
         title,
         subtitle,
         shortcut: "",
-        glyph: Icon::Terminal,
+        glyph: Icon::Rex,
         kind: EntryKind::RexPane { host_idx: item.host_idx, target: item.row.target.clone(), blocked, working },
     }
 }
@@ -394,6 +394,7 @@ fn command_action(cmd: CommandId) -> Option<ActionId> {
         CommandId::ZoomTerminalPane => Some(ActionId::StageZoomTerminal),
         CommandId::ToggleGlance => Some(ActionId::NavGlance),
         CommandId::OpenGitHub => Some(ActionId::NavGitHub),
+        CommandId::OpenRex => Some(ActionId::NavRex),
         CommandId::OpenSettings => Some(ActionId::NavSettings),
         CommandId::OpenChanges => Some(ActionId::SessionChanges),
         CommandId::OpenPullRequest => Some(ActionId::SessionPr),
@@ -401,7 +402,6 @@ fn command_action(cmd: CommandId) -> Option<ActionId> {
         CommandId::TogglePin => Some(ActionId::SessionPin),
         CommandId::ToggleMute => Some(ActionId::SessionMute),
         CommandId::OpenDevPreview
-        | CommandId::OpenRex
         | CommandId::OpenShortcuts
         | CommandId::OpenDiagnostics
         | CommandId::OpenBackground
@@ -478,7 +478,7 @@ fn build_commands(
             "Open Rex",
             "Inspect Rex panes and reply to blocked prompts",
             "",
-            Icon::Terminal,
+            Icon::Rex,
             CommandId::OpenRex,
         ));
     }

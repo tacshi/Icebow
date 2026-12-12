@@ -1669,8 +1669,7 @@ async fn fetch_terminal_meta(
     let title = title_res
         .ok()
         .and_then(|v| v["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
-    let pwd =
-        pwd_res.ok().and_then(|v| v["pwd"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
+    let pwd = pwd_res.ok().and_then(|v| v["pwd"].as_str().map(alton_proto::clean_rex_pwd).filter(|s| !s.is_empty()));
 
     let (program_state, program_kind, program_detail) = status_res
         .ok()
