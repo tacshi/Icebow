@@ -1,6 +1,6 @@
-use std::f32::consts::TAU;
+use std::{cell::Cell, f32::consts::TAU};
 
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time::unix_ms};
 
 pub const INSTANT: f32 = 120.0;
 pub const BASE: f32 = 260.0;
@@ -132,16 +132,6 @@ pub fn panel_leaves() -> MotionSpec {
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.94])
         .values(MotionChannel::TranslateY, [0.0, -PANEL_TRAVEL])
-}
-
-/// The Stage docked beside the conversation sliding in by `travel` points from the window's edge.
-pub fn stage_slides_in(travel: f32) -> MotionSpec {
-    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::TranslateX, [travel, 0.0])
-}
-
-/// The docked Stage sliding `travel` points out past the window's edge.
-pub fn stage_slides_out(travel: f32) -> MotionSpec {
-    MotionSpec::new(KeyframeTiming::new(SINK).easing(IN)).values(MotionChannel::TranslateX, [0.0, travel])
 }
 
 pub fn along_arrives() -> MotionSpec {
@@ -531,6 +521,28 @@ pub fn words_rise() -> MotionSpec {
 const GLIDE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
 const SIDEBAR: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), BASE);
 
+thread_local! {
+    /// Wall-clock deadline (`unix_ms`) while a docked side pane (sessions sidebar or Right Stage)
+    /// is mid-slide, so pinned conversation feeds glide their scroll offset along with the resize
+    /// instead of jumping ahead of animated row frames.
+    static PANE_ANIMATING_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+}
+
+fn mark_pane_animating() {
+    let until = unix_ms() + f64::from(BASE) + 60.0;
+    PANE_ANIMATING_UNTIL.with(|deadline| {
+        if until > deadline.get() {
+            deadline.set(until);
+        }
+    });
+}
+
+/// Whether a docked side pane (sessions sidebar or Right Stage) is currently running its layout
+/// slide animation.
+pub(super) fn pane_animating() -> bool {
+    !reduce_motion() && PANE_ANIMATING_UNTIL.with(|deadline| unix_ms() < deadline.get())
+}
+
 /// The frames the next change of layout moves glide there, easing in and out: for a change the
 /// person made, like the list of sessions coming or going.
 pub fn glides() {
@@ -542,6 +554,15 @@ pub fn glides() {
 /// The sessions sidebar sliding open or shut while its top-left controls stay put.
 pub fn sidebar_moves(slot: ElementRef) {
     if !reduce_motion() {
+        mark_pane_animating();
+        slot.animate_layout(SIDEBAR);
+    }
+}
+
+/// The docked Right Stage sliding open or shut in lockstep with the conversation beside it.
+pub fn stage_moves(slot: ElementRef) {
+    if !reduce_motion() {
+        mark_pane_animating();
         slot.animate_layout(SIDEBAR);
     }
 }
