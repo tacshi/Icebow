@@ -851,6 +851,7 @@ impl Connection {
                 | Call::RexStart { .. }
                 | Call::RexAddPane { .. }
                 | Call::RexClosePane { .. }
+                | Call::RexRenameSession { .. }
                 | Call::RexTailnetPeers {}
         ) || matches!(
             call,
@@ -1177,6 +1178,11 @@ impl Connection {
             Change::PreviewCommand { request_id, session, command } => {
                 if self.shell.is_some() {
                     self.send(&Frame::PreviewCommand { request_id, session, command }).await?;
+                }
+            }
+            Change::RexList(list) => {
+                if self.shell.is_some() {
+                    self.send(&Frame::RexList(list)).await?;
                 }
             }
         }

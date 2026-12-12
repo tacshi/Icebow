@@ -83,7 +83,7 @@ impl Host {
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
-            Update::RexPaneClosed { .. } => self.rex_refresh_list(None),
+            Update::RexPaneClosed { .. } | Update::RexSessionRenamed { .. } => self.rex_refresh_list(None),
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -659,10 +659,9 @@ impl Host {
         fresh: bool,
         nonce: Option<u64>,
     ) {
-        let ready = self.rex_stream_ready;
-        let unsupported = self.rex_stream_unsupported;
+        let signals = self.rex_feed_signals();
         self.rex_feed.with(|feed| {
-            feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, ready, unsupported);
+            feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, signals);
         });
         if self.rex.with_untracked(|r| r.pane_loading) {
             self.rex.update(|r| {

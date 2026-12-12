@@ -23,8 +23,8 @@ use std::{
 
 use alton_link::{TsnetStream, TsnetSupervisor};
 use alton_proto::{
-    DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, RexHostConfig, RexHostState, RexHostStatus, RexPaneSnapshot,
-    RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
+    DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus,
+    RexListSnapshot, RexPaneSnapshot, RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -32,8 +32,8 @@ use tokio::sync::{Notify, broadcast};
 
 use self::{
     client::{
-        BlockEventCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient, RexPerformReply,
-        RexPerformRequest,
+        BlockEventCallback, ListChangedCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient,
+        RexPerformReply, RexPerformRequest,
     },
     config::{
         active_magic_dns_suffix, format_inbound_rex_message, load_configs, make_rex_id, matches_host,
@@ -84,6 +84,8 @@ const REX_SUBMIT_PAUSE: Duration = Duration::from_millis(40);
 const REX_WATCH_TTL: Duration = Duration::from_secs(15 * 60);
 const REX_WATCH_TAIL_LINES: usize = 80;
 const REX_BLOCKED_PUSH_COOLDOWN: Duration = Duration::from_secs(10);
+const REX_LIST_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
+const MAX_REX_SESSION_LABEL_CHARS: usize = 128;
 
 #[derive(Debug, Clone)]
 struct BlockWatch {
@@ -132,6 +134,7 @@ pub(in crate::host) struct RexBridge {
     blocked_pushed: Mutex<HashMap<(String, String, String), (Instant, String)>>,
     pane_events: broadcast::Sender<(String, String, String)>,
     config_notify: Arc<Notify>,
+    list_refresh: Arc<Notify>,
     allow_anonymous_requesters: bool,
 }
 
@@ -156,8 +159,14 @@ impl RexBridge {
             blocked_pushed: Mutex::new(HashMap::new()),
             pane_events,
             config_notify: Arc::new(Notify::new()),
+            list_refresh: Arc::new(Notify::new()),
             allow_anonymous_requesters: false,
         })
+    }
+
+    /// Triggers a coalesced Rex session/pane list refresh broadcast to all connected Alton clients.
+    pub(in crate::host) fn schedule_list_refresh(&self) {
+        self.list_refresh.notify_one();
     }
 
     /// Subscribes to live `(host_id, session_id, block_id)` change notifications fired whenever a
@@ -199,6 +208,19 @@ impl RexBridge {
                         }
                     }
                     _ = this.config_notify.notified() => {}
+                }
+            }
+        });
+
+        // Coalesce Rex session/pane/label change events into a single fresh `RexListSnapshot`
+        // broadcast so all connected Alton clients (desktop + mobile) stay in sync live.
+        let refresh_this = self.clone();
+        handle.spawn(async move {
+            loop {
+                refresh_this.list_refresh.notified().await;
+                tokio::time::sleep(REX_LIST_REFRESH_DEBOUNCE).await;
+                if let Ok(snap) = refresh_this.list_snapshot(None).await {
+                    refresh_this.shared.tell(Change::RexList(Box::new(snap)));
                 }
             }
         });
@@ -315,6 +337,7 @@ impl RexBridge {
         self.pairing.sync_allowed_tsnet_targets();
         self.config_notify.notify_one();
         self.shared.tell(Change::Settings);
+        self.schedule_list_refresh();
         Ok(())
     }
 
@@ -380,8 +403,8 @@ impl RexBridge {
     }
 
     /// Lists configured Rex hosts and, for every connected host, its live sessions and terminal
-    /// blocks (including title, pwd, and OSC 7501 program status).
-    pub(in crate::host) async fn list(self: &Arc<Self>, host_filter: Option<&str>) -> Result<Value> {
+    /// blocks (including title, pwd, and OSC 7501 program status) as a typed [`RexListSnapshot`].
+    pub(in crate::host) async fn list_snapshot(self: &Arc<Self>, host_filter: Option<&str>) -> Result<RexListSnapshot> {
         let filter = host_filter.map(str::trim).filter(|s| !s.is_empty());
         let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let matched: Vec<RexHostConfig> =
@@ -430,25 +453,35 @@ impl RexBridge {
                     Err(err) => query_error = Some(err.to_string()),
                 }
             }
-            hosts_out.push(json!({
-                "id": status.id,
-                "label": status.label,
-                "host": status.host,
-                "port": status.port,
-                "enabled": status.enabled,
-                "notify_blocked": status.notify_blocked,
-                "state": status.state,
-                "client_label": status.client_label,
-                "error": query_error.or(status.error),
-                "sessions": sessions,
-            }));
+            hosts_out.push(RexHostDetail {
+                id: status.id,
+                label: status.label,
+                host: status.host,
+                port: status.port,
+                enabled: status.enabled,
+                notify_blocked: status.notify_blocked,
+                state: status.state,
+                client_label: status.client_label,
+                error: query_error.or(status.error),
+                sessions,
+            });
         }
 
-        let sample_label = hosts_out.iter().find_map(|h| h["client_label"].as_str()).unwrap_or(REX_CLIENT_LABEL);
-        Ok(json!({
-            "hosts": hosts_out,
-            "rex_reply_hint": format!("From any Rex pane, call `rex -C {sample_label} actions` or `rex -C {sample_label} do alton.message_session session=<id> message=... --json`."),
-        }))
+        let sample_label =
+            hosts_out.iter().find_map(|h| h.client_label.as_deref()).unwrap_or(REX_CLIENT_LABEL).to_owned();
+        Ok(RexListSnapshot {
+            hosts: hosts_out,
+            rex_reply_hint: format!(
+                "From any Rex pane, call `rex -C {sample_label} actions` or `rex -C {sample_label} do alton.message_session session=<id> message=... --json`."
+            ),
+        })
+    }
+
+    /// Lists configured Rex hosts and, for every connected host, its live sessions and terminal
+    /// blocks (including title, pwd, and OSC 7501 program status).
+    pub(in crate::host) async fn list(self: &Arc<Self>, host_filter: Option<&str>) -> Result<Value> {
+        let snap = self.list_snapshot(host_filter).await?;
+        Ok(serde_json::to_value(snap)?)
     }
 
     /// Sends text/instructions to a Rex terminal block, optionally pressing Enter (`\r`) to submit,
@@ -669,6 +702,7 @@ impl RexBridge {
         }
 
         let _ = self.pane_events.send((cfg.id.clone(), session_id.clone(), block_id.clone()));
+        self.schedule_list_refresh();
 
         Ok(json!({
             "host_id": cfg.id,
@@ -753,6 +787,7 @@ impl RexBridge {
             .unwrap_or_else(|| session.to_owned());
 
         let _ = self.pane_events.send((cfg.id.clone(), session.to_owned(), block_id.clone()));
+        self.schedule_list_refresh();
 
         Ok(json!({
             "host_id": cfg.id,
@@ -790,11 +825,48 @@ impl RexBridge {
         if removed_blocked {
             self.shared.tell(Change::Settings);
         }
+        self.schedule_list_refresh();
 
         Ok(json!({
             "host_id": cfg.id,
             "session_id": session,
             "block_id": block,
+        }))
+    }
+
+    /// Renames a Rex session via `session.set_label`. An empty label clears the custom name so
+    /// the Rex server assigns its default generated name.
+    pub(in crate::host) async fn rename_session(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        label: &str,
+    ) -> Result<Value> {
+        let trimmed = label.trim();
+        if trimmed.chars().count() > MAX_REX_SESSION_LABEL_CHARS {
+            bail!("Rex session name must be {MAX_REX_SESSION_LABEL_CHARS} characters or fewer.");
+        }
+        if trimmed.chars().any(char::is_control) {
+            bail!("Rex session name cannot contain control characters.");
+        }
+        let (cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.set_label",
+                json!({
+                    "session_id": session,
+                    "label": trimmed,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("rename Rex session")?;
+        self.schedule_list_refresh();
+
+        Ok(json!({
+            "host_id": cfg.id,
+            "session_id": session,
+            "label": trimmed,
         }))
     }
 
@@ -1095,6 +1167,7 @@ impl RexBridge {
         }
         if changed {
             self.shared.tell(Change::Settings);
+            self.schedule_list_refresh();
         }
     }
 
@@ -1145,6 +1218,10 @@ impl RexBridge {
 
                 let on_perform = this.make_perform_handler(cfg.id.clone(), cfg.label.clone());
                 let on_block_event = this.make_block_event_handler(cfg.id.clone());
+                let on_list_changed: ListChangedCallback = {
+                    let bridge = this.clone();
+                    Arc::new(move || bridge.schedule_list_refresh())
+                };
                 let fallback_label = machine_client_label();
                 let on_sessions = {
                     let bridge = this.clone();
@@ -1173,6 +1250,7 @@ impl RexBridge {
                     on_perform,
                     Some(on_sessions),
                     Some(on_block_event),
+                    Some(on_list_changed),
                 )
                 .await
                 {
@@ -1237,6 +1315,7 @@ impl RexBridge {
         rt.error = error;
         drop(runtimes);
         self.shared.tell(Change::Settings);
+        self.schedule_list_refresh();
     }
 
     fn make_perform_handler(self: &Arc<Self>, host_id: String, host_label: String) -> PerformHandler {
@@ -1691,6 +1770,7 @@ impl RexBridge {
         };
         if changed {
             self.shared.tell(Change::Settings);
+            self.schedule_list_refresh();
         }
     }
 
@@ -1722,6 +1802,7 @@ impl RexBridge {
         };
         if changed {
             self.shared.tell(Change::Settings);
+            self.schedule_list_refresh();
         }
     }
 

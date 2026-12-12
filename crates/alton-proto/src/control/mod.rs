@@ -13,7 +13,7 @@ use crate::{
     plugin::PluginProposal,
     preview::PreviewCommand,
     session::{Asker, Event},
-    settings::{Chosen, HostSettings, RexPaneSnapshot},
+    settings::{Chosen, HostSettings, RexListSnapshot, RexPaneSnapshot},
     terminal::{Cells, Ran, Shell, TerminalId},
     wire::{Bytes, Hello},
 };
@@ -105,6 +105,9 @@ pub enum Frame {
         session: SessionId,
         command: PreviewCommand,
     },
+    /// Live Rex sessions/blocks snapshot pushed when any client creates, closes, or renames
+    /// a Rex session or pane.
+    RexList(Box<RexListSnapshot>),
     /// Live terminal output & OSC 7501 metadata pushed for a watched Rex pane.
     RexPane(Box<RexPaneSnapshot>),
     /// Live binary stream chunk (`rex.data.terminal.v1` snapshot + raw PTY bytes, or VT fallback)
@@ -994,6 +997,9 @@ pub enum Call {
     /// Closes one terminal block inside a Rex session.
     #[serde(rename = "rex.close_pane")]
     RexClosePane { host: String, session: String, block: String },
+    /// Renames a Rex session's label (`session.set_label`).
+    #[serde(rename = "rex.rename_session")]
+    RexRenameSession { host: String, session: String, label: String },
     /// Lists peers currently visible on Alton's built-in Tailscale tailnet.
     #[serde(rename = "rex.tailnet_peers")]
     RexTailnetPeers {},

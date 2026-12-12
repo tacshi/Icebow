@@ -44,6 +44,9 @@ struct Underneath {
     kept: Stored<Vec<ElementRef>>,
     /// How far above the bottom a home page holds the Line, in its middle: 0 at the bottom.
     lift: Signal<f32>,
+    /// True while the bottom composer has stepped aside (e.g. Glance or Rex is active), so the
+    /// touch-screen fade veil does not paint over the active page's own bottom controls.
+    aside: Signal<bool>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -79,13 +82,20 @@ pub fn leave_room_underneath() {
         scrolls: signal(Vec::new()),
         kept: stored(Vec::new()),
         lift: signal(0.0),
+        aside: signal(false),
     });
     provide_context(Overhead(signal(0.0)));
 }
 
+/// Signal tracking whether the bottom composer (`Line`) has stepped aside (e.g. for Glance or Rex)
+/// so the frame's touch fade veil hides instead of covering the active page's bottom toolbar.
+pub(crate) fn foot_aside_signal() -> Option<Signal<bool>> {
+    use_context::<Underneath>().map(|room| room.aside)
+}
+
 pub fn room_below() -> impl Fn() -> f32 + Copy {
     let room = use_context::<Underneath>();
-    move || room.map_or(0.0, |room| room.room.get())
+    move || room.map_or(0.0, |room| if room.aside.get() { 0.0 } else { room.room.get() })
 }
 
 /// How far the system's bar reaches into what covers the pages, whose top is the safe area's: a
@@ -276,15 +286,8 @@ pub fn group_with_action<A, M>(
                     .text_color(|| theme().muted_foreground)
             },
         ));
-    let head = view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_3p5()
-        .py_1()
-        .child(head_left)
-        .child(action);
+    let head =
+        view().flex_row().items_center().justify_between().gap_2().px_3p5().py_1().child(head_left).child(action);
     let none = empty.map(|words| {
         when(
             move || count() == 0,
@@ -370,12 +373,12 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
     let paint = status::project_ink();
     let project = computed(move || title.with(|title| title.project.clone()));
     let is_rex = computed(move || title.with(|title| title.rex));
-    let prefix = text(move || project.get().unwrap_or_default()).style_with(move |s| match (is_rex.get(), project.get())
-    {
-        (true, Some(_)) => s.font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground),
-        (false, Some(project)) => s.text_color(paint(&project)),
-        (_, None) => s,
-    });
+    let prefix =
+        text(move || project.get().unwrap_or_default()).style_with(move |s| match (is_rex.get(), project.get()) {
+            (true, Some(_)) => s.font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground),
+            (false, Some(project)) => s.text_color(paint(&project)),
+            (_, None) => s,
+        });
     let slash =
         text(move || if project.with(Option::is_some) { " / " } else { "" }).text_color(|| theme().muted_foreground);
     let rest = text(move || title.with(|title| title.text.clone()));
@@ -848,7 +851,10 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
     let room = use_context::<Underneath>();
     let over =
         column(view().relative().child(view().absolute().left_0().right_0().bottom(px(0.0)).child(over))).h(px(0.0));
-    let edge = move || room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied()));
+    let foot_aside = move || room.is_some_and(|room| room.aside.get());
+    let edge = move || {
+        if foot_aside() { None } else { room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied())) }
+    };
     let foot = column(foot)
         .pt_2()
         .pb(px(inset))
@@ -859,7 +865,7 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
                 room.room.set(bounds.size.height.0);
             }
         });
-    let fade = touch_line_fade();
+    let fade = touch_line_fade().map(|v| v.test_id("touch-line-fade").style_when(foot_aside, |s| s.hidden()));
     let lifted = element_ref();
     if let Some(room) = room {
         let was = std::cell::Cell::new(false);

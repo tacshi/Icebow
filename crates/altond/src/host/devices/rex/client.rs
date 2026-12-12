@@ -100,6 +100,7 @@ pub(super) type PerformHandler = Arc<
 
 pub(super) type SessionCountCallback = Arc<dyn Fn(usize) + Send + Sync>;
 pub(super) type BlockEventCallback = Arc<dyn Fn(RexBlockEvent) + Send + Sync>;
+pub(super) type ListChangedCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// Live handle to one connected Rex control WebSocket.
 #[derive(Clone)]
@@ -125,6 +126,7 @@ impl RexClient {
         on_perform: PerformHandler,
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
+        on_list_changed: Option<ListChangedCallback>,
     ) -> Result<(Self, tokio::task::JoinHandle<()>)>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -141,6 +143,7 @@ impl RexClient {
             on_perform,
             on_sessions,
             on_block_event,
+            on_list_changed,
         )
         .await
     }
@@ -158,6 +161,7 @@ impl RexClient {
         on_perform: PerformHandler,
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
+        on_list_changed: Option<ListChangedCallback>,
     ) -> Result<(Self, tokio::task::JoinHandle<()>)>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -172,6 +176,7 @@ impl RexClient {
             on_perform,
             on_sessions,
             on_block_event,
+            on_list_changed,
         )
         .await
     }
@@ -186,6 +191,7 @@ impl RexClient {
         on_perform: PerformHandler,
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
+        on_list_changed: Option<ListChangedCallback>,
     ) -> Result<(Self, tokio::task::JoinHandle<()>)>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -293,6 +299,7 @@ impl RexClient {
         let tracked_sessions = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
         let loop_sessions = tracked_sessions.clone();
         let loop_on_sessions = on_sessions.clone();
+        let loop_on_list_changed = on_list_changed.clone();
 
         let task = tokio::spawn(async move {
             let mut ping_tick = tokio::time::interval(PING_INTERVAL);
@@ -399,6 +406,9 @@ impl RexClient {
                                                         cb(len);
                                                     }
                                                 }
+                                                if let Some(cb) = &loop_on_list_changed {
+                                                    cb();
+                                                }
                                             }
                                             "session_destroyed" => {
                                                 if let Some(sid) = ev["payload"]["session_id"].as_str() {
@@ -412,12 +422,25 @@ impl RexClient {
                                                         cb(len);
                                                     }
                                                 }
+                                                if let Some(cb) = &loop_on_list_changed {
+                                                    cb();
+                                                }
+                                            }
+                                            "session_label_changed" | "session_view_changed" => {
+                                                if let Some(cb) = &loop_on_list_changed {
+                                                    cb();
+                                                }
                                             }
                                             "session_event" => {
                                                 if let Some(cb) = &on_block_event
                                                     && let Some(block_ev) = parse_block_event(&ev["payload"])
                                                 {
                                                     cb(block_ev);
+                                                }
+                                                if let Some(cb) = &loop_on_list_changed
+                                                    && session_event_affects_list(&ev["payload"])
+                                                {
+                                                    cb();
                                                 }
                                             }
                                             _ => {}
@@ -648,6 +671,20 @@ fn parse_block_event(session_ev: &Value) -> Option<RexBlockEvent> {
         _ => return None,
     };
     Some(RexBlockEvent { session_id, block_id, kind })
+}
+
+fn session_event_affects_list(session_ev: &Value) -> bool {
+    let inner = &session_ev["event"];
+    match inner["type"].as_str() {
+        Some("block_event") => matches!(
+            inner["payload"]["name"].as_str(),
+            Some(
+                "program_status_changed" | "program_status_removed" | "child_exited" | "title_changed" | "pwd_changed"
+            )
+        ),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {

@@ -296,6 +296,11 @@ pub enum Update {
         session_id: String,
         block_id: String,
     },
+    RexSessionRenamed {
+        host_id: String,
+        session_id: String,
+        label: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3,11 +3,11 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
-    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Bytes, Call, Canvas, CanvasFocus,
-    CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail,
-    GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions,
-    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
+    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
+    Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
+    HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -629,6 +629,8 @@ pub(crate) struct Host {
     rex_feed: Stored<rex_feed::RexTerminalFeed>,
     rex_stream_ready: Signal<bool>,
     rex_stream_unsupported: Signal<bool>,
+    rex_server_size: Signal<Option<(u16, u16)>>,
+    rex_viewport_size: Signal<Option<(u16, u16)>>,
     /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
     kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
@@ -759,6 +761,8 @@ impl Host {
                 rex_feed: stored(rex_feed::RexTerminalFeed::default()),
                 rex_stream_ready: signal(false),
                 rex_stream_unsupported: signal(false),
+                rex_server_size: signal(None),
+                rex_viewport_size: signal(None),
                 kept: signal(None),
                 found: signal(None),
                 patched: signal(None),
@@ -1452,252 +1456,6 @@ impl Host {
         }
     }
 
-    pub(crate) fn rex_add_host(&self, label: Option<String>, host: String, port: Option<u16>) {
-        if !self.ask(Call::RexAddHost { label, host, port }) {
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn rex_remove_host(&self, id: &str) {
-        if !self.ask(Call::RexRemoveHost { id: id.to_owned() }) {
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn rex_set_enabled(&self, id: &str, enabled: bool) {
-        if !self.ask(Call::RexSetEnabled { id: id.to_owned(), enabled }) {
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn rex_set_notify_blocked(&self, id: &str, notify_blocked: bool) {
-        if !self.ask(Call::RexSetNotifyBlocked { id: id.to_owned(), notify_blocked }) {
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn rex_tailnet_peers(&self) -> Vec<alton_proto::TailscalePeer> {
-        self.rex_peers.get()
-    }
-
-    pub(crate) fn rex_peers_loading(&self) -> bool {
-        self.rex_peers_loading.get()
-    }
-
-    pub(crate) fn refresh_rex_tailnet_peers(&self) {
-        self.rex_peers_loading.set(true);
-        if !self.ask(Call::RexTailnetPeers {}) {
-            self.rex_peers_loading.set(false);
-        }
-    }
-
-    pub(crate) fn rex_shown(&self) -> bool {
-        self.settings.with(|s| s.as_ref().is_some_and(|st| !st.rex_hosts.is_empty()))
-    }
-
-    pub(crate) fn rex_blocked_count(&self) -> usize {
-        self.settings.with(|s| {
-            s.as_ref().map_or(0, |st| st.rex_hosts.iter().filter(|h| h.enabled).map(|h| h.blocked_count).sum())
-        })
-    }
-
-    pub(crate) fn rex_cache(&self) -> Signal<RexCache> {
-        self.rex
-    }
-
-    pub(crate) fn rex_refresh_list(&self, host: Option<String>) {
-        self.rex.update(|r| {
-            r.list_loading = true;
-            r.list_error = None;
-        });
-        if !self.ask(Call::RexList { host }) {
-            self.rex.update(|r| {
-                r.list_loading = false;
-                r.list_error = Some("The host did not hear that.".to_owned());
-            });
-        }
-    }
-
-    pub(crate) fn rex_read_pane(&self, host: String, session: String, block: String, lines: Option<usize>) {
-        let key = (host.clone(), session.clone(), block.clone());
-        self.rex.update(|r| {
-            if r.pane_target.as_ref() != Some(&key) {
-                r.pane = None;
-            }
-            r.pane_target = Some(key);
-            r.pane_loading = true;
-            r.pane_error = None;
-        });
-        if !self.ask(Call::RexRead { host, session, block: Some(block), lines }) {
-            self.rex.update(|r| {
-                r.pane_loading = false;
-                r.pane_error = Some("The host did not hear that.".to_owned());
-            });
-        }
-    }
-
-    pub(crate) fn rex_watch(&self, target: Option<(String, String, String, Option<usize>)>) {
-        let Some((host, session, block, lines)) = target else {
-            let was_live = self.rex.with_untracked(|r| r.pane_live);
-            self.rex_feed.with(|feed| {
-                feed.set_target(None);
-            });
-            self.rex_stream_ready.set(false);
-            self.rex_stream_unsupported.set(false);
-            if !was_live {
-                return;
-            }
-            self.rex.update(|r| {
-                r.pane_live = false;
-            });
-            let _ = self.ask(Call::RexWatch { host: None, session: None, block: None, lines: None });
-            return;
-        };
-        let key = (host.clone(), session.clone(), block.clone());
-        let already_live = self.rex.with_untracked(|r| r.pane_live && r.pane_target.as_ref() == Some(&key));
-        if already_live {
-            return;
-        }
-        self.start_rex_watch(host, session, block, lines);
-    }
-
-    /// Forces a fresh `rex.watch` stream + metadata read for the active Rex pane (e.g. Refresh button).
-    pub(crate) fn rex_refresh_stream(&self, host: String, session: String, block: String, lines: Option<usize>) {
-        self.rex_stream_ready.set(false);
-        self.rex_stream_unsupported.set(false);
-        self.start_rex_watch(host, session, block, lines);
-    }
-
-    fn start_rex_watch(&self, host: String, session: String, block: String, lines: Option<usize>) {
-        let key = (host.clone(), session.clone(), block.clone());
-        let switched_feed = self.rex_feed.with(|feed| feed.set_target(Some(key.clone())));
-        if switched_feed {
-            self.rex_stream_ready.set(false);
-            self.rex_stream_unsupported.set(false);
-        }
-        self.rex.update(|r| {
-            let switched = r.pane_target.as_ref() != Some(&key);
-            if switched {
-                r.pane = None;
-            }
-            r.pane_target = Some(key);
-            r.pane_loading = switched || r.pane.is_none();
-            r.pane_error = None;
-            r.pane_live = true;
-        });
-        if !self.ask(Call::RexWatch { host: Some(host), session: Some(session), block: Some(block), lines }) {
-            self.rex.update(|r| {
-                r.pane_live = false;
-                r.pane_loading = false;
-                r.pane_error = Some("The host did not hear that.".to_owned());
-            });
-        }
-    }
-
-    pub(crate) fn rex_mount_terminal(&self, key: (String, String, String), view: ComponentRef<nsh_base::Terminal>) {
-        self.rex_feed.with(|feed| feed.mount(key, view));
-    }
-
-    pub(crate) fn rex_unmount_terminal(&self, key: &(String, String, String)) {
-        self.rex_feed.with(|feed| feed.unmount(key));
-    }
-
-    pub(crate) fn rex_terminal_sized(&self, key: &(String, String, String), cols: u16, rows: u16) {
-        let ready = self.rex_stream_ready;
-        let unsupported = self.rex_stream_unsupported;
-        let resized = self.rex_feed.with(|feed| feed.sized(key, cols, rows, ready, unsupported));
-        if resized {
-            self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
-        }
-    }
-
-    pub(crate) fn rex_stream_ready(&self) -> bool {
-        self.rex_stream_ready.get()
-    }
-
-    pub(crate) fn rex_stream_unsupported(&self) -> bool {
-        self.rex_stream_unsupported.get()
-    }
-
-    pub(crate) fn rex_terminal_text(&self) -> Option<String> {
-        self.rex_feed.with(|feed| feed.terminal_text())
-    }
-
-    pub(crate) fn rex_write(&self, host: String, session: String, block: String, data: Vec<u8>) {
-        if data.is_empty() {
-            return;
-        }
-        let _ = self.ask(Call::RexWrite { host, session, block, data: Bytes(data) });
-    }
-
-    pub(crate) fn rex_resize(&self, host: String, session: String, block: String, cols: u16, rows: u16) {
-        if cols == 0 || rows == 0 {
-            return;
-        }
-        let _ = self.ask(Call::RexResize { host, session, block, cols, rows });
-    }
-
-    pub(crate) fn rex_add_pane(
-        &self,
-        host: String,
-        session: String,
-        anchor_block: Option<String>,
-        cwd: Option<String>,
-    ) {
-        self.rex.update(|r| r.adding_pane = true);
-        if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd }) {
-            self.rex.update(|r| r.adding_pane = false);
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn rex_close_pane(&self, host: String, session: String, block: String) {
-        // Optimistically remove the block from cached list so the tab closes immediately.
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
-                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
-                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
-            {
-                s.blocks.retain(|b| b.block_id != block);
-                if s.blocks.is_empty() {
-                    h.sessions.retain(|s| s.session_id != session);
-                }
-            }
-        });
-        if !self.ask(Call::RexClosePane { host, session, block }) {
-            self.say("The host did not hear that.");
-            self.rex_refresh_list(None);
-        }
-    }
-
-    pub(crate) fn rex_start_pane(
-        &self,
-        host: String,
-        label: Option<String>,
-        cwd: Option<String>,
-        command: Option<String>,
-    ) {
-        self.rex.update(|r| {
-            r.starting = true;
-            r.start_error = None;
-        });
-        let sent = self.ask(Call::RexStart {
-            host,
-            label,
-            cwd,
-            command,
-            notify_on_done: false,
-            include_reply_hint: false,
-            from_session: None,
-        });
-        if !sent {
-            self.rex.update(|r| {
-                r.starting = false;
-                r.start_error = Some("The host did not hear that.".to_owned());
-            });
-        }
-    }
-
     pub(crate) fn permissions(&self) -> Option<Permissions> {
         self.permissions.get()
     }
@@ -1952,6 +1710,7 @@ pub(crate) struct IncomingPreviewCommand {
 
 mod hear;
 mod pictures;
+mod rex;
 mod rex_feed;
 mod send;
 use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};

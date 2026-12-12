@@ -125,6 +125,7 @@ enum Asking {
     RexStart,
     RexAddPane,
     RexClosePane,
+    RexRenameSession,
     PluginCall {
         scope: CanvasScope,
         plugin: String,
@@ -181,6 +182,7 @@ impl Shared {
             Call::RexStart { .. } => Asking::RexStart,
             Call::RexAddPane { .. } => Asking::RexAddPane,
             Call::RexClosePane { .. } => Asking::RexClosePane,
+            Call::RexRenameSession { .. } => Asking::RexRenameSession,
             Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
                 Asking::PluginCall {
                     scope: match session {
@@ -950,6 +952,7 @@ impl Keeper {
                 Frame::PreviewCommand { request_id, session, command } => {
                     emit(&self.hear, Update::PreviewCommand { request_id, session, command })
                 }
+                Frame::RexList(list) => emit(&self.hear, Update::RexList(list)),
                 Frame::RexPane(pane) => emit(&self.hear, Update::RexPane(pane)),
                 Frame::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
                     emit(&self.hear, Update::RexOutput { host_id, session_id, block_id, data: data.0, fresh, nonce })
@@ -1132,6 +1135,14 @@ impl Keeper {
                     let block_id = value["block_id"].as_str().unwrap_or_default().to_owned();
                     if !session_id.is_empty() && !block_id.is_empty() {
                         emit(&self.hear, Update::RexPaneClosed { host_id, session_id, block_id });
+                    }
+                }
+                if matches!(asked.asking, Asking::RexRenameSession) {
+                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
+                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    let label = value["label"].as_str().unwrap_or_default().to_owned();
+                    if !session_id.is_empty() {
+                        emit(&self.hear, Update::RexSessionRenamed { host_id, session_id, label });
                     }
                 }
                 if let Some(peers) = value.get("peers")

@@ -4,11 +4,16 @@ use nsh_core::prelude::*;
 
 use crate::{
     terminal::Shells,
-    ui::{Icon, key_bar_divider, key_bar_frame, key_button, key_icon_button, key_toggle_button},
+    ui::{Icon, key_bar_divider, key_bar_frame, key_button, key_circle_button, key_direction_wheel, key_toggle_button},
 };
 
-const REPEAT_INITIAL: Duration = Duration::from_millis(320);
-const REPEAT_INTERVAL: Duration = Duration::from_millis(75);
+const WHEEL_DEADZONE: f32 = 7.0;
+const WHEEL_MAX_TRAVEL: f32 = 12.0;
+const WHEEL_FULL_PULL: f32 = 24.0;
+const WHEEL_TAP_INNER: f32 = 5.0;
+const WHEEL_INITIAL_REPEAT_MS: u64 = 210;
+const WHEEL_SLOW_REPEAT_MS: u64 = 155;
+const WHEEL_FAST_REPEAT_MS: u64 = 55;
 
 /// Sticky one-shot modifiers armed from the mobile terminal key bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,6 +49,88 @@ pub(super) enum ToolKey {
     PageUp,
     PageDown,
     Char(char),
+}
+
+/// Cardinal directions produced by dragging or tapping the circular direction wheel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WheelDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl WheelDir {
+    fn tool_key(self) -> ToolKey {
+        match self {
+            Self::Up => ToolKey::Up,
+            Self::Down => ToolKey::Down,
+            Self::Left => ToolKey::Left,
+            Self::Right => ToolKey::Right,
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Up => Icon::ArrowUp,
+            Self::Down => Icon::ArrowDown,
+            Self::Left => Icon::ArrowLeft,
+            Self::Right => Icon::ArrowRight,
+        }
+    }
+}
+
+/// Result of sampling a touch drag `(dx, dy)` relative to the direction wheel's touch-down point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct WheelSample {
+    pub thumb_x: f32,
+    pub thumb_y: f32,
+    pub direction: Option<WheelDir>,
+    pub repeat_ms: u64,
+}
+
+/// Computes circularly clamped puck translation, active cardinal direction, and deflection-scaled
+/// repeat cadence from a drag delta `(dx, dy)` in points.
+pub(super) fn wheel_sample(dx: f32, dy: f32) -> WheelSample {
+    let dist = dx.hypot(dy);
+    let (thumb_x, thumb_y) = if dist > WHEEL_MAX_TRAVEL {
+        let scale = WHEEL_MAX_TRAVEL / dist;
+        (dx * scale, dy * scale)
+    } else {
+        (dx, dy)
+    };
+    if dist < WHEEL_DEADZONE {
+        return WheelSample { thumb_x, thumb_y, direction: None, repeat_ms: WHEEL_SLOW_REPEAT_MS };
+    }
+    let direction = if dx.abs() >= dy.abs() {
+        if dx < 0.0 { WheelDir::Left } else { WheelDir::Right }
+    } else if dy < 0.0 {
+        WheelDir::Up
+    } else {
+        WheelDir::Down
+    };
+    let pull = ((dist - WHEEL_DEADZONE) / (WHEEL_FULL_PULL - WHEEL_DEADZONE)).clamp(0.0, 1.0);
+    let span = (WHEEL_SLOW_REPEAT_MS - WHEEL_FAST_REPEAT_MS) as f32;
+    let repeat_ms = WHEEL_SLOW_REPEAT_MS - (span * pull).round() as u64;
+    WheelSample { thumb_x, thumb_y, direction: Some(direction), repeat_ms }
+}
+
+/// Resolves a quick tap inside the direction wheel (without dragging past the deadzone) into a
+/// single cardinal arrow step when tapped outside the center hub.
+pub(super) fn wheel_tap_direction(loc_x: f32, loc_y: f32, side: f32) -> Option<WheelDir> {
+    let center = side * 0.5;
+    let dx = loc_x - center;
+    let dy = loc_y - center;
+    if dx.hypot(dy) < WHEEL_TAP_INNER {
+        return None;
+    }
+    Some(if dx.abs() >= dy.abs() {
+        if dx < 0.0 { WheelDir::Left } else { WheelDir::Right }
+    } else if dy < 0.0 {
+        WheelDir::Up
+    } else {
+        WheelDir::Down
+    })
 }
 
 fn encode_cursor(code: char, mods: Modifiers, application_cursor: bool) -> String {
@@ -172,24 +259,6 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
     }
 }
 
-fn schedule_repeat(
-    token: u64,
-    delay: Duration,
-    alive: Rc<Cell<bool>>,
-    hold: Rc<Cell<u64>>,
-    repeated: Rc<Cell<bool>>,
-    fire: Rc<dyn Fn()>,
-) {
-    set_timeout(delay, move || {
-        if !alive.get() || hold.get() != token {
-            return;
-        }
-        repeated.set(true);
-        fire();
-        schedule_repeat(token, REPEAT_INTERVAL, alive, hold, repeated, fire);
-    });
-}
-
 #[derive(Clone)]
 struct KeySink {
     send: Rc<dyn Fn(&str)>,
@@ -206,54 +275,146 @@ fn send_tool_key(sink: &KeySink, modifiers: Signal<Modifiers>, key: ToolKey) {
     (sink.send)(&encoded);
 }
 
-fn arrow_key(
-    sink: KeySink,
-    modifiers: Signal<Modifiers>,
-    key: ToolKey,
-    glyph: Icon,
-    name: &'static str,
-) -> impl IntoElement {
-    let alive = Rc::new(Cell::new(true));
-    let hold = Rc::new(Cell::new(0_u64));
-    let repeated = Rc::new(Cell::new(false));
-    let fire: Rc<dyn Fn()> = Rc::new(move || send_tool_key(&sink, modifiers, key));
+fn schedule_wheel_repeat(
+    token: u64,
+    delay: Duration,
+    alive: Rc<Cell<bool>>,
+    hold: Rc<Cell<u64>>,
+    interval_ms: Rc<Cell<u64>>,
+    fire: Rc<dyn Fn()>,
+) {
+    set_timeout(delay, move || {
+        if !alive.get() || hold.get() != token {
+            return;
+        }
+        fire();
+        let next = Duration::from_millis(interval_ms.get().clamp(WHEEL_FAST_REPEAT_MS, WHEEL_SLOW_REPEAT_MS));
+        schedule_wheel_repeat(token, next, alive, hold, interval_ms, fire);
+    });
+}
 
-    let end_alive = alive.clone();
-    let end_hold = hold.clone();
+/// Interactive circular Direction Wheel inspired by Rex mobile: tracks the finger 1:1 on a
+/// circular thumbstick, fires cursor arrows immediately on drag or quadrant tap, accelerates
+/// repeat cadence with pull distance, and springs cleanly back to center on release.
+fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
+    let thumb_x = animated_value(0.0);
+    let thumb_y = animated_value(0.0);
+    let active_dir = signal(Option::<WheelDir>::None);
+    let engaged = signal(false);
+
+    let alive = Rc::new(Cell::new(true));
+    let hold_token = Rc::new(Cell::new(0_u64));
+    let repeat_ms = Rc::new(Cell::new(WHEEL_SLOW_REPEAT_MS));
+    let moved_past_deadzone = Rc::new(Cell::new(false));
+    let grant_loc = Rc::new(Cell::new(Point { x: Points(0.0), y: Points(0.0) }));
+    let wheel_side = Rc::new(Cell::new(44.0_f32));
+
+    let cleanup_alive = alive.clone();
+    let cleanup_hold = hold_token.clone();
     cleanup(move || {
-        end_alive.set(false);
-        end_hold.set(end_hold.get().wrapping_add(1));
+        cleanup_alive.set(false);
+        cleanup_hold.set(cleanup_hold.get().wrapping_add(1));
     });
 
-    let down_alive = alive.clone();
-    let down_hold = hold.clone();
-    let down_repeated = repeated.clone();
-    let down_fire = fire.clone();
-    let up_hold = hold.clone();
+    let spring_home = move || {
+        if reduce_motion() {
+            thumb_x.set(0.0);
+            thumb_y.set(0.0);
+        } else {
+            let _ = thumb_x.spring(0.0, Spring::default());
+            let _ = thumb_y.spring(0.0, Spring::default());
+        }
+    };
 
-    key_icon_button(move || glyph, move || name.into())
-        .on_press_down(move || {
-            let token = down_hold.get().wrapping_add(1);
-            down_hold.set(token);
-            down_repeated.set(false);
-            schedule_repeat(
-                token,
-                REPEAT_INITIAL,
-                down_alive.clone(),
-                down_hold.clone(),
-                down_repeated.clone(),
-                down_fire.clone(),
-            );
-        })
-        .on_press_up(move || {
-            up_hold.set(up_hold.get().wrapping_add(1));
-        })
-        .on_press(move || {
-            hold.set(hold.get().wrapping_add(1));
-            if !repeated.replace(false) {
+    let grant_moved = moved_past_deadzone.clone();
+    let grant_point = grant_loc.clone();
+    let grant_hold = hold_token.clone();
+
+    let move_tx = thumb_x;
+    let move_ty = thumb_y;
+    let move_alive = alive.clone();
+    let move_hold = hold_token.clone();
+    let move_ms = repeat_ms.clone();
+    let move_past = moved_past_deadzone.clone();
+    let move_sink = sink.clone();
+
+    let release_hold = hold_token.clone();
+    let release_past = moved_past_deadzone.clone();
+    let release_point = grant_loc.clone();
+    let release_side = wheel_side.clone();
+    let release_home = spring_home;
+    let release_sink = sink;
+
+    let cancel_hold = hold_token.clone();
+    let cancel_home = spring_home;
+
+    let layout_side = wheel_side;
+
+    key_direction_wheel(
+        move || active_dir.get().map(WheelDir::icon),
+        move || engaged.get() || active_dir.with(Option::is_some),
+        &thumb_x,
+        &thumb_y,
+    )
+    .on_layout(move |bounds: &Bounds<Points>| {
+        if bounds.size.width.0 > 0.0 {
+            layout_side.set(bounds.size.width.0);
+        }
+    })
+    .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
+    .keep_touches(true)
+    .on_responder_grant(move |event: &ResponderEvent| {
+        grant_hold.set(grant_hold.get().wrapping_add(1));
+        grant_moved.set(false);
+        grant_point.set(event.location);
+        engaged.set(true);
+    })
+    .on_responder_move(move |event: &ResponderEvent| {
+        let sample = wheel_sample(event.gesture.delta.x.0, event.gesture.delta.y.0);
+        move_tx.set(sample.thumb_x);
+        move_ty.set(sample.thumb_y);
+        move_ms.set(sample.repeat_ms);
+
+        let prev = active_dir.get_untracked();
+        if sample.direction != prev {
+            active_dir.set(sample.direction);
+            let next_token = move_hold.get().wrapping_add(1);
+            move_hold.set(next_token);
+            if let Some(dir) = sample.direction {
+                move_past.set(true);
+                let fire_sink = move_sink.clone();
+                let fire: Rc<dyn Fn()> = Rc::new(move || send_tool_key(&fire_sink, modifiers, dir.tool_key()));
                 fire();
+                let initial = Duration::from_millis(WHEEL_INITIAL_REPEAT_MS.min(sample.repeat_ms.saturating_mul(2)));
+                schedule_wheel_repeat(
+                    next_token,
+                    initial,
+                    move_alive.clone(),
+                    move_hold.clone(),
+                    move_ms.clone(),
+                    fire,
+                );
             }
-        })
+        }
+    })
+    .on_responder_release(move |_: &ResponderEvent| {
+        release_hold.set(release_hold.get().wrapping_add(1));
+        engaged.set(false);
+        active_dir.set(None);
+        if !release_past.replace(false) {
+            let loc = release_point.get();
+            if let Some(dir) = wheel_tap_direction(loc.x.0, loc.y.0, release_side.get()) {
+                send_tool_key(&release_sink, modifiers, dir.tool_key());
+            }
+        }
+        release_home();
+    })
+    .on_responder_terminate(move |_: &ResponderEvent| {
+        cancel_hold.set(cancel_hold.get().wrapping_add(1));
+        engaged.set(false);
+        active_dir.set(None);
+        cancel_home();
+    })
 }
 
 fn action_key(
@@ -268,8 +429,8 @@ fn action_key(
 }
 
 /// Mobile terminal accessory bar sitting above the software keyboard with keys mobile keyboards
-/// omit: Esc, Tab, sticky Ctrl/Shift/Alt modifiers, four-way arrows (with hold-to-repeat),
-/// navigation keys, common shell symbols, and a keyboard hide/show toggle.
+/// omit: floating glass pill (`Esc`, `Tab`, sticky `Ctrl`/`Alt`/`Shift`, navigation, shell
+/// symbols), Rex-style circular Direction Wheel, and floating keyboard hide/show toggle.
 pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElement {
     bar_for(
         move |bytes| shells.send_to_focused(bytes),
@@ -289,41 +450,37 @@ pub(crate) fn bar_for(
     let sink = KeySink { send: Rc::new(send), app_cursor: Rc::new(app_cursor), refocus: Rc::new(refocus) };
     let keyboard_up = move || keyboard_height().0 > 0.0;
     let refocus_kb = sink.refocus.clone();
-    let toggle_keyboard = key_icon_button(
+    let toggle_keyboard = key_circle_button(
         move || if keyboard_up() { Icon::ChevronDown } else { Icon::Keyboard },
         move || if keyboard_up() { "Hide keyboard".into() } else { "Show keyboard".into() },
-    )
-    .on_press(move || {
-        if untracked(keyboard_up) {
-            dismiss_keyboard();
-        } else {
-            refocus_kb();
-        }
-    });
+        move || {
+            if untracked(keyboard_up) {
+                dismiss_keyboard();
+            } else {
+                refocus_kb();
+            }
+        },
+    );
 
     let ctrl = key_toggle_button("Ctrl", "Control", move || modifiers.get().ctrl)
         .on_press(move || modifiers.update(|m| m.ctrl = !m.ctrl));
-    let shift = key_toggle_button("Shift", "Shift", move || modifiers.get().shift)
-        .on_press(move || modifiers.update(|m| m.shift = !m.shift));
     let alt = key_toggle_button("Alt", "Alt", move || modifiers.get().alt)
         .on_press(move || modifiers.update(|m| m.alt = !m.alt));
+    let shift = key_toggle_button("Shift", "Shift", move || modifiers.get().shift)
+        .on_press(move || modifiers.update(|m| m.shift = !m.shift));
 
     let keys = view()
         .flex_row()
         .items_center()
-        .gap_1()
-        // Core keys sized to stay visible without scrolling on narrow phones.
+        .gap_0p5()
+        // Core terminal keys immediately visible in the pill without scrolling.
         .child(action_key(sink.clone(), modifiers, "Esc", "Escape", ToolKey::Escape, false))
         .child(action_key(sink.clone(), modifiers, "Tab", "Tab", ToolKey::Tab, false))
         .child(ctrl)
-        .child(shift)
-        .child(arrow_key(sink.clone(), modifiers, ToolKey::Left, Icon::ArrowLeft, "Left arrow"))
-        .child(arrow_key(sink.clone(), modifiers, ToolKey::Up, Icon::ArrowUp, "Up arrow"))
-        .child(arrow_key(sink.clone(), modifiers, ToolKey::Down, Icon::ArrowDown, "Down arrow"))
-        .child(arrow_key(sink.clone(), modifiers, ToolKey::Right, Icon::ArrowRight, "Right arrow"))
-        // Secondary modifiers and navigation keys reachable with a short horizontal swipe.
-        .child(key_bar_divider())
         .child(alt)
+        .child(shift)
+        // Navigation keys reachable with a short swipe inside the pill.
+        .child(key_bar_divider())
         .child(action_key(sink.clone(), modifiers, "Home", "Home", ToolKey::Home, false))
         .child(action_key(sink.clone(), modifiers, "End", "End", ToolKey::End, false))
         .child(action_key(sink.clone(), modifiers, "PgUp", "Page Up", ToolKey::PageUp, false))
@@ -333,9 +490,11 @@ pub(crate) fn bar_for(
         .child(action_key(sink.clone(), modifiers, "/", "Slash", ToolKey::Char('/'), true))
         .child(action_key(sink.clone(), modifiers, "-", "Hyphen", ToolKey::Char('-'), true))
         .child(action_key(sink.clone(), modifiers, "|", "Pipe", ToolKey::Char('|'), true))
-        .child(action_key(sink, modifiers, "~", "Tilde", ToolKey::Char('~'), true));
+        .child(action_key(sink.clone(), modifiers, "~", "Tilde", ToolKey::Char('~'), true));
 
-    key_bar_frame(keys, toggle_keyboard)
+    let wheel = direction_wheel(sink, modifiers);
+
+    key_bar_frame(keys, wheel, toggle_keyboard)
 }
 
 #[cfg(test)]
@@ -412,5 +571,37 @@ mod tests {
         assert_eq!(apply_modifiers("git status", CTRL), "git status");
         // Hardware arrow combined with a touch modifier re-encodes with xterm modifiers.
         assert_eq!(apply_modifiers("\x1b[A", SHIFT), "\x1b[1;2A");
+    }
+
+    #[test]
+    fn direction_wheel_respects_deadzone_clamps_travel_and_scales_repeat_speed() {
+        // Inside deadzone: no direction emitted, thumb tracks 1:1.
+        let rest = wheel_sample(3.0, -2.0);
+        assert_eq!(rest.direction, None);
+        assert_eq!((rest.thumb_x, rest.thumb_y), (3.0, -2.0));
+
+        // Gentle left pull: Left direction at slower repeat cadence.
+        let gentle = wheel_sample(-9.0, 2.0);
+        assert_eq!(gentle.direction, Some(WheelDir::Left));
+        assert!(gentle.repeat_ms > 120);
+
+        // Full right pull: clamped to circular radius and hits fastest repeat cadence.
+        let hard = wheel_sample(40.0, 0.0);
+        assert_eq!(hard.direction, Some(WheelDir::Right));
+        assert!((hard.thumb_x - WHEEL_MAX_TRAVEL).abs() < 0.01);
+        assert_eq!(hard.repeat_ms, WHEEL_FAST_REPEAT_MS);
+
+        // Vertical axis dominance picks Up/Down cleanly.
+        assert_eq!(wheel_sample(4.0, -18.0).direction, Some(WheelDir::Up));
+        assert_eq!(wheel_sample(-3.0, 20.0).direction, Some(WheelDir::Down));
+    }
+
+    #[test]
+    fn direction_wheel_quadrant_tap_handles_center_and_edges() {
+        assert_eq!(wheel_tap_direction(22.0, 22.0, 44.0), None);
+        assert_eq!(wheel_tap_direction(6.0, 22.0, 44.0), Some(WheelDir::Left));
+        assert_eq!(wheel_tap_direction(38.0, 22.0, 44.0), Some(WheelDir::Right));
+        assert_eq!(wheel_tap_direction(22.0, 6.0, 44.0), Some(WheelDir::Up));
+        assert_eq!(wheel_tap_direction(22.0, 38.0, 44.0), Some(WheelDir::Down));
     }
 }

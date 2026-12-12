@@ -15,7 +15,7 @@ use crate::{
     timeline::{self, brief},
     ui::{
         Act, Corner, Face, INSTANT, Icon, Ink, Origin, RowSwipes, SessionRow, Size, SwipeAct, SwipeTone, Tone, Type,
-        Variant, button, corner, fold, group, group_with_action, icon, ink, label, offering, panes,
+        Variant, button, corner, fold, group, group_with_action, hint_on, icon, ink, label, offering, panes,
     },
 };
 
@@ -170,7 +170,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             .style_when(creating, move |s| s.bg(wash))
             .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
             .test_id("new-rex-pane")
-            .accessibility_label(|| Some("New Rex pane".into()))
+            .accessibility_label(|| Some("New Rex session".into()))
             .on_press(move || {
                 let target_host = untracked(|| {
                     desk.hosts()
@@ -187,6 +187,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 });
                 rex_open.start_creating(desk, target_host);
             })
+            .child(hint_on(|| SharedString::from("New Rex session"), Placement::Bottom))
             .child(icon(Icon::Plus, 13.0))
     };
     let groups = view()

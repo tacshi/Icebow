@@ -90,6 +90,14 @@ pub struct TerminalProps {
     /// send those letters and erase them.
     #[prop(default)]
     pub send_composing: Prop<bool>,
+    /// Resizes the local emulator whenever the view's layout changes (default
+    /// true). Turn off when a remote multiplexer owns the authoritative PTY
+    /// grid (e.g. Rex): layout changes still emit `Resize(cols, rows)` so the
+    /// caller knows the viewport capacity, while [`TerminalApi::set_grid_size`]
+    /// and [`TerminalApi::restore_snapshot`] drive the emulator grid in lockstep
+    /// with the server stream.
+    #[prop(default = true)]
+    pub auto_resize: Prop<bool>,
 }
 
 /// The events of a [`Terminal`].
@@ -132,6 +140,18 @@ impl TerminalApi {
     /// bytes are needed, or `Err(())` when unsupported or malformed.
     pub fn restore_snapshot(&self, data: &[u8]) -> Result<Option<usize>, ()> {
         self.term.restore_snapshot(data)
+    }
+
+    /// Sets the emulator's authoritative grid size in cells (used when
+    /// `auto_resize` is false and an in-band server resize arrives).
+    pub fn set_grid_size(&self, cols: u16, rows: u16) {
+        self.term.set_grid_size(TerminalSize::new(cols, rows));
+    }
+
+    /// The emulator's current grid size `(cols, rows)`.
+    pub fn grid_size(&self) -> (u16, u16) {
+        let size = self.term.emu.borrow().size();
+        (size.cols, size.rows)
     }
 
     /// Whether the program currently wants application cursor keys (DECCKM).
@@ -179,6 +199,8 @@ struct Term {
     emu: Rc<RefCell<Box<dyn TerminalEmulator>>>,
     /// The emulator's answers go to the program ([`TerminalProps::answers`]).
     answers: Prop<bool>,
+    /// Whether layout changes resize the local emulator ([`TerminalProps::auto_resize`]).
+    auto_resize: Prop<bool>,
     /// The size in cells the emulator has, `None` before the first layout.
     size: Rc<Cell<Option<TerminalSize>>>,
     /// The size the latest layout gave while it waits to be applied, and
@@ -422,6 +444,14 @@ impl Term {
         });
     }
 
+    fn set_grid_size(&self, size: TerminalSize) {
+        if self.emu.borrow().size() == size {
+            return;
+        }
+        self.emu.borrow_mut().resize(size);
+        self.rev.update(|r| *r += 1);
+    }
+
     fn apply_size(&self, size: TerminalSize) {
         // The first layout reports its size even when it is the one the
         // emulator starts at.
@@ -429,8 +459,10 @@ impl Term {
             return;
         }
         self.size.set(Some(size));
-        self.emu.borrow_mut().resize(size);
-        self.rev.update(|r| *r += 1);
+        if self.auto_resize.get_untracked() {
+            self.emu.borrow_mut().resize(size);
+            self.rev.update(|r| *r += 1);
+        }
         self.cx
             .emit(TerminalEvent::Resize(size.cols as u32, size.rows as u32));
     }
@@ -606,6 +638,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     let term = Term {
         emu: Rc::new(RefCell::new(emu)),
         answers: props.answers,
+        auto_resize: props.auto_resize,
         size: Rc::new(Cell::new(None)),
         pending: Rc::new(Cell::new(None)),
         hidden: Rc::new(Cell::new(false)),
@@ -713,7 +746,7 @@ fn row(
             let emu = term.emu.borrow();
             let first_screen = emu
                 .line_count()
-                .checked_sub(term.size.get().unwrap_or_default().rows as usize)?;
+                .checked_sub(emu.size().rows as usize)?;
             let at_cursor = emu.cursor_position();
             (at.index() == first_screen + at_cursor.row as usize).then_some(at_cursor.col)
         })
@@ -732,7 +765,7 @@ fn row(
         }
         term.rev.get();
         let emu = term.emu.borrow();
-        let rows = term.size.get().unwrap_or_default().rows;
+        let rows = emu.size().rows;
         let first_screen = emu.line_count().checked_sub(rows as usize)?;
         let cursor = emu.cursor()?;
         (at.index() == first_screen + cursor.row as usize).then_some(cursor.col)
@@ -1149,7 +1182,7 @@ fn sink(
             let at = emu.cursor_position();
             let frame = term.rows_frame.get();
             let lh = lh.get();
-            let rows = term.size.get().unwrap_or_default().rows as f32;
+            let rows = emu.size().rows as f32;
             let total = lh * emu.line_count() as f32;
             let above = if total > frame.size.height {
                 (frame.size.height - lh * rows).max(Points(0.0))
