@@ -35,7 +35,7 @@ pub(crate) use guardian::{
     AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict, is_safe_dev_server_command,
 };
 pub(crate) use out::Out;
-pub(crate) use shape::{ALLOW_WHILE_PLANNING, cap_step_output, opening};
+pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, cap_step_output, opening, split_directives};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS, sync_plugin_tool_policies};
@@ -88,30 +88,89 @@ pub(crate) struct Before {
     pub files: Vec<PathBuf>,
 }
 
+#[derive(Debug, Default)]
+struct WordsInner {
+    text: String,
+    /// Candidate inline directive prefix held across chunks so it never flashes in live prose,
+    /// yet is always flushed back into `text` if the turn is interrupted, steered, or ended.
+    pending: String,
+    generation: u64,
+}
+
 /// Words the agent has streamed in its current turn and not yet committed as a note or answer.
 /// Shared with the session host so a mid-turn message can commit those words before itself.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Words(Arc<Mutex<String>>);
+pub(crate) struct Words(Arc<Mutex<WordsInner>>);
 
 impl Words {
     pub(crate) fn push(&self, text: &str) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push_str(text);
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).text.push_str(text);
     }
 
-    pub(crate) fn take(&self) -> Option<String> {
-        let said = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+    /// Takes the currently buffered partial directive prefix along with `(generation, ends_non_ws)`
+    /// so the streaming scanner stays synchronized even if the host externally took or cleared `Words`.
+    pub(crate) fn begin_chunk(&self) -> (String, u64, bool) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = std::mem::take(&mut guard.pending);
+        let ends_non_ws = guard.text.chars().next_back().is_some_and(|c| !c.is_whitespace());
+        (pending, guard.generation, ends_non_ws)
+    }
+
+    pub(crate) fn set_pending(&self, pending: String) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pending = pending;
+    }
+
+    pub(crate) fn pending_starts_with(&self, prefix: &str) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pending.starts_with(prefix)
+    }
+
+    /// Commits and clears only the confirmed prose before an inline directive step, preserving any
+    /// remaining candidate prefix state in the caller.
+    pub(crate) fn take_committed(&self) -> Option<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let said = std::mem::take(&mut guard.text);
         let trimmed = said.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
+    /// Flushes any pending candidate prefix back into the committed prose and takes the whole
+    /// message, ensuring no text is ever dropped on a tool call, mid-turn steer, or turn end.
+    pub(crate) fn take(&self) -> Option<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = std::mem::take(&mut guard.pending);
+        let mut said = std::mem::take(&mut guard.text);
+        said.push_str(&pending);
+        guard.generation = guard.generation.wrapping_add(1);
+        let trimmed = said.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// Confirmed prose for live streaming (`Did::Saying`), excluding any incomplete directive prefix.
     pub(crate) fn snapshot(&self) -> Option<String> {
         let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let trimmed = guard.trim();
+        let trimmed = guard.text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// Full accumulated text including any pending incomplete prefix (for end-of-turn checks).
+    pub(crate) fn snapshot_all(&self) -> Option<String> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.pending.is_empty() {
+            let trimmed = guard.text.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        let mut all = String::with_capacity(guard.text.len() + guard.pending.len());
+        all.push_str(&guard.text);
+        all.push_str(&guard.pending);
+        let trimmed = all.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
     pub(crate) fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.text.clear();
+        guard.pending.clear();
+        guard.generation = guard.generation.wrapping_add(1);
     }
 }
 

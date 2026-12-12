@@ -15,8 +15,9 @@ use anyhow::{Result, bail};
 
 use super::Sessions;
 use crate::{
+    agent::{DirectivePiece, split_directives},
     host::shared::{Change, Settings},
-    machine::history::{self, Past},
+    machine::history::{self, App, Past, Said},
     projects,
     store::{Brought, Grown},
 };
@@ -80,6 +81,48 @@ fn now_ms() -> u64 {
 
 fn quiet(past: &Past, now_ms: u64) -> bool {
     now_ms.saturating_sub(past.touched_ms) >= QUIET.as_millis() as u64
+}
+
+/// Expands inline Codex directives (`::browser-complete`, `::code-comment`, `::automation-update`,
+/// `:codex-file-citation`, `<proposed_plan>`) in imported Codex messages into structured timeline items.
+fn shape_history(app: App, said: Vec<Said>) -> Vec<(u64, Item)> {
+    if app != App::Codex {
+        return said.into_iter().map(|one| (one.at_ms, one.item)).collect();
+    }
+    let mut out = Vec::with_capacity(said.len());
+    for one in said {
+        let Item::Message { text, turn } = one.item else {
+            out.push((one.at_ms, one.item));
+            continue;
+        };
+        let mut buf = String::new();
+        for piece in split_directives(&text) {
+            match piece {
+                DirectivePiece::Text(chunk) => buf.push_str(&chunk),
+                DirectivePiece::Step(step) => {
+                    let before = std::mem::take(&mut buf);
+                    let before = before.trim();
+                    if !before.is_empty() {
+                        out.push((one.at_ms, Item::Note { text: before.to_owned() }));
+                    }
+                    out.push((one.at_ms, Item::Step { text: step.text, moment: false, detail: Some(step.detail) }));
+                }
+                DirectivePiece::Proposal(plan) => {
+                    let before = std::mem::take(&mut buf);
+                    let before = before.trim();
+                    if !before.is_empty() {
+                        out.push((one.at_ms, Item::Note { text: before.to_owned() }));
+                    }
+                    out.push((one.at_ms, Item::Proposal { text: plan }));
+                }
+            }
+        }
+        let tail = buf.trim();
+        if !tail.is_empty() {
+            out.push((one.at_ms, Item::Message { text: tail.to_owned(), turn }));
+        }
+    }
+    out
 }
 
 /// What the last reply in `said` says first, to show under a session's title.
@@ -208,7 +251,7 @@ impl Sessions {
 
     /// Brings one past session in: settled as past work, or done as news.
     fn bring(&self, past: &Past, settled: bool) -> Result<()> {
-        let said: Vec<(u64, Item)> = past.read()?.into_iter().map(|one| (one.at_ms, one.item)).collect();
+        let said = shape_history(past.app, past.read()?);
         let turns = turns_in(&said);
         if turns == 0 {
             return Ok(());
@@ -244,8 +287,8 @@ impl Sessions {
 
     /// Brings what a session's app said in it since it was brought in.
     fn bring_more(&self, past: &Past, grown: &Grown) -> Result<()> {
-        let said = past.read()?;
-        let more: Vec<(u64, Item)> = said.into_iter().skip(grown.said).map(|one| (one.at_ms, one.item)).collect();
+        let said = shape_history(past.app, past.read()?);
+        let more: Vec<(u64, Item)> = said.into_iter().skip(grown.said).collect();
         if more.is_empty() {
             return Ok(());
         }
@@ -357,5 +400,55 @@ mod tests {
             Path::new("/Users/alice/Code/alton"),
             home
         ));
+    }
+
+    #[test]
+    fn imported_codex_history_shapes_directives_without_losing_text() {
+        let raw = vec![
+            Said {
+                at_ms: 1,
+                item: Item::Said {
+                    delivery: None,
+                    text: "Check the layout".to_owned(),
+                    about: Vec::new(),
+                    from: None,
+                    files: Vec::new(),
+                },
+            },
+            Said {
+                at_ms: 2,
+                item: Item::Message {
+                    turn: 1,
+                    text: "Checked screenshot. ::browser-complete{title=\"Checked available workspace access\"}::code-comment{title=\"Fix overlap\" path=\"src/ui.rs\" line=\"12\"}::automation-update{title=\"Synced digest\"}<proposed_plan>\n# Plan\n1. Patch :codex-file-citation{path=\"src/ui.rs\" line=\"12\"}\n</proposed_plan>See :codex-file-citation{path=\"src/ui.rs\" line=\"12\"}."
+                        .to_owned(),
+                },
+            },
+        ];
+        let items: Vec<String> = shape_history(App::Codex, raw)
+            .into_iter()
+            .map(|(_, item)| match item {
+                Item::Said { text, .. } => format!("person: {text}"),
+                Item::Note { text } => format!("note: {text}"),
+                Item::Step { text, detail, .. } => {
+                    let kind = detail.and_then(|d| d.kind);
+                    format!("step({kind:?}): {text}")
+                }
+                Item::Proposal { text } => format!("proposal: {text}"),
+                Item::Message { text, .. } => format!("agent: {text}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "person: Check the layout",
+                "note: Checked screenshot.",
+                "step(Some(Web)): Checked available workspace access",
+                "step(Some(Comment)): Fix overlap",
+                "step(Some(Automation)): Synced digest",
+                "proposal: # Plan\n1. Patch [@ui.rs:12](src/ui.rs#L12)",
+                "agent: See [@ui.rs:12](src/ui.rs#L12).",
+            ]
+        );
     }
 }

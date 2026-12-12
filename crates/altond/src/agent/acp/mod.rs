@@ -320,7 +320,7 @@ impl Speaking {
                     self.proposed = Some(plan);
                 }
                 shown => {
-                    if matches!(shown, shape::Shown::Said(_)) {
+                    if matches!(shown, shape::Shown::Said(_) | shape::Shown::Step { update: false, .. }) {
                         self.flush_saying = None;
                         self.passed = None;
                     }
@@ -635,7 +635,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.tool_calls.clear();
         match std::mem::replace(&mut self.doing, Doing::Idle) {
             Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
-                if let (_, Some(plan)) = speaking.end() {
+                let (message, plan) = speaking.end();
+                if !message.is_empty() {
+                    (self.did)(turn, Did::Said(message));
+                }
+                if let Some(plan) = plan {
                     (self.did)(turn, Did::Proposal(plan));
                 }
                 self.start.words.clear();
@@ -1451,6 +1455,11 @@ pub(super) async fn run(
         last_model_error: None,
     };
     if let Err(why) = runner.go(&mut asks).await {
+        if matches!(runner.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })
+            && let Some(words) = runner.start.words.take()
+        {
+            (runner.did)(runner.last, Did::Said(words));
+        }
         let did = match unable(&why) {
             Some((out, said)) => Did::Out { out, said },
             None => Did::Failed(format!("{why:#}")),
@@ -1635,5 +1644,134 @@ mod tests {
         speaking.quieted(1, &record);
         assert!(speaking.saying_at().is_none());
         assert_eq!(sayings().last().map(String::as_str), Some("Still waiting on tests."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn browser_complete_mid_stream_commits_prior_text_emits_web_step_and_streams_following_text() {
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+        let record = {
+            let emitted = emitted.clone();
+            move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+        };
+        let chunk =
+            |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+
+        let mut speaking = Speaking::default();
+        speaking.heard(1, &chunk("Already output text."), &record);
+        tokio::time::advance(Duration::from_millis(10)).await;
+        speaking.heard(
+            1,
+            &chunk("::browser-complete{title=\"Checked available workspace access\"}The workspace connection keeps timing out."),
+            &record,
+        );
+        let (final_message, _) = speaking.end();
+        assert_eq!(final_message, "The workspace connection keeps timing out.");
+
+        let events = emitted.lock().unwrap();
+        let summary: Vec<String> = events
+            .iter()
+            .filter_map(|did| match did {
+                Did::Saying(text) => Some(format!("saying:{text}")),
+                Did::Said(text) => Some(format!("said:{text}")),
+                Did::Step { text, detail, .. } => {
+                    let kind = detail.as_ref().and_then(|d| d.kind);
+                    Some(format!("step:{kind:?}:{text}"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                "saying:Already output text.",
+                "said:Already output text.",
+                "step:Some(Web):Checked available workspace access",
+                "saying:The workspace connection keeps timing out.",
+            ]
+        );
+    }
+
+    #[test]
+    fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
+        use std::{collections::BTreeMap, path::PathBuf};
+
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+        let record = {
+            let emitted = emitted.clone();
+            move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+        };
+        let words = crate::agent::Words::default();
+        let mut speaking = Speaking::new(words.clone(), None);
+        let chunk = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Already streamed answer." } });
+        speaking.heard(1, &chunk, &record);
+
+        let mut runner = Runner {
+            command: Vec::new(),
+            start: Start {
+                folders: Vec::new(),
+                agent_session: None,
+                outbox: PathBuf::new(),
+                inbox: PathBuf::new(),
+                attached: PathBuf::new(),
+                tool: None,
+                allowed: Vec::new(),
+                browser: None,
+                desktop: None,
+                told: String::new(),
+                before: None,
+                guardian: false,
+                read_only: false,
+                env: BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                classifier: None,
+                words,
+            },
+            did: record,
+            session: None,
+            options: Vec::new(),
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Prompted { turn: 1, asked: Some(1), speaking },
+            last: 1,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: None,
+            allowed_while_planning: false,
+            before: None,
+            last_said: String::new(),
+            last_replied: String::new(),
+            opening_guesser: None,
+            cancelling_guesser: None,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            desired_model: None,
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+        };
+        runner.finish_stop(false);
+
+        let events = emitted.lock().unwrap();
+        let said_idx = events.iter().position(|d| matches!(d, Did::Said(t) if t == "Already streamed answer."));
+        let stopped_idx = events.iter().position(|d| matches!(d, Did::Stopped));
+        assert!(
+            matches!((said_idx, stopped_idx), (Some(a), Some(b)) if a < b),
+            "expected Did::Said before Did::Stopped, got {events:?}"
+        );
     }
 }

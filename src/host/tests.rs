@@ -1,3 +1,5 @@
+use alton_client::By;
+
 use super::*;
 
 fn agent(name: &str, version: &str) -> AgentOffer {
@@ -317,4 +319,42 @@ fn pending_follow_up_sends_survive_stale_updates_and_clear_on_active_turn_or_rol
     assert!(has_settled_pending_sends(&pending, &[]));
     reconcile_pending_sends(&mut pending, &[]);
     assert!(pending.is_empty());
+}
+
+#[test]
+fn hear_steps_keeps_live_saying_across_moments_and_in_place_updates_but_clears_on_commit() {
+    let step = |by: By| Step {
+        text: String::new(),
+        at: 0,
+        seq: 0,
+        by,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: None,
+        spawned: None,
+        compacted: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        point: None,
+        detail: None,
+    };
+
+    // In-place step update (same length) must not wipe live streamed text.
+    assert!(!hear::should_clear_saying_on_steps(2, &[step(By::Person), step(By::Agent)]));
+    // Appending a moment, todo list, or picture without committing prose must not wipe live text.
+    assert!(!hear::should_clear_saying_on_steps(
+        1,
+        &[step(By::Person), step(By::Moment), step(By::Todos), step(By::Picture)]
+    ));
+    // Committing prose (`By::AgentSaid`), finishing (`By::Answer`), steering (`By::Person`),
+    // compacting, or rewinding (shorter list) clears the transient live saying buffer.
+    assert!(hear::should_clear_saying_on_steps(1, &[step(By::Person), step(By::AgentSaid)]));
+    assert!(hear::should_clear_saying_on_steps(1, &[step(By::Person), step(By::Answer)]));
+    assert!(hear::should_clear_saying_on_steps(1, &[step(By::Person), step(By::Person)]));
+    assert!(hear::should_clear_saying_on_steps(1, &[step(By::Person), step(By::Compacted)]));
+    assert!(hear::should_clear_saying_on_steps(3, &[step(By::Person)]));
 }

@@ -2,6 +2,7 @@
 //! labels, to-dos, pictures, proposals, compaction updates, permission requests, and session metadata.
 
 mod calls;
+mod directives;
 mod requests;
 mod session;
 mod subagent;
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 pub(super) use self::calls::call_title;
 pub(crate) use self::calls::cap_step_output;
 use self::calls::{Call, EmittedStep};
+pub(crate) use self::directives::{Piece as DirectivePiece, split_complete as split_directives};
 pub(crate) use self::requests::ALLOW_WHILE_PLANNING;
 #[cfg(test)]
 use self::requests::KEEP_PLANNING;
@@ -58,6 +60,7 @@ pub(super) struct Turn {
     doing: String,
     listed: Vec<Todo>,
     message: super::Words,
+    directives: directives::DirectiveStream,
     compactions: HashMap<String, String>,
     thought: String,
     thinking: String,
@@ -227,13 +230,22 @@ impl Turn {
         let as_todos = steps_as_todos(update);
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        if kind == "agent_message_chunk" {
+            let mut out = self.hear_message(update["content"]["text"].as_str().unwrap_or(""));
+            let stepped = out.iter().any(|item| matches!(item, Shown::Step { .. } | Shown::Proposal(_)));
+            if let Some(busy) = self.busy(update, stepped) {
+                out.push(busy);
+            }
+            return out;
+        }
         let (step, extra_steps) = self.steps_for(update);
         let new_step = step.as_ref().is_some_and(|s| !s.update);
+        let has_new_extra = extra_steps.iter().any(|s| !s.update);
         let compaction = self.compaction(update);
         let went_on = match kind {
             "tool_call" => true,
             "compaction_update" => update["status"] != "cancelled",
-            "plan" | "agent_thought_chunk" => new_step,
+            "tool_call_update" | "plan" | "agent_thought_chunk" => new_step || has_new_extra,
             _ => false,
         };
         let said = if went_on { self.said() } else { None };
@@ -270,8 +282,13 @@ impl Turn {
         let busy = match kind {
             "agent_message_chunk" => {
                 self.titled = false;
-                self.saying()?;
-                Some(WRITING.to_owned())
+                if self.saying().is_some() || self.message.pending_starts_with(directives::PROPOSED_PLAN_OPEN) {
+                    Some(WRITING.to_owned())
+                } else if stepped {
+                    None
+                } else {
+                    return None;
+                }
             }
             "agent_thought_chunk" => {
                 self.titled |= stepped;
@@ -622,8 +639,34 @@ impl Turn {
         }
     }
 
+    fn hear_message(&mut self, chunk: &str) -> Vec<Shown> {
+        let (mut pending, generation, ends_non_ws) = self.message.begin_chunk();
+        self.directives.sync_generation(generation);
+        let pieces = self.directives.push(chunk, &mut pending, ends_non_ws);
+        let mut out = Vec::new();
+        for piece in pieces {
+            match piece {
+                directives::Piece::Text(text) => self.message.push(&text),
+                directives::Piece::Step(step) => {
+                    if let Some(before) = self.message.take_committed() {
+                        out.push(Shown::Said(before));
+                    }
+                    out.push(Shown::Step { text: step.text, detail: Some(step.detail), update: false });
+                }
+                directives::Piece::Proposal(plan) => {
+                    if let Some(before) = self.message.take_committed() {
+                        out.push(Shown::Said(before));
+                    }
+                    out.push(Shown::Proposal(plan));
+                }
+            }
+        }
+        self.message.set_pending(pending);
+        out
+    }
+
     pub(super) fn message(&self) -> String {
-        self.message.snapshot().unwrap_or_default()
+        self.message.snapshot_all().unwrap_or_default()
     }
 
     pub(super) fn take_message(&mut self) -> String {

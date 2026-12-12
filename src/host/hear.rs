@@ -1,4 +1,13 @@
+use alton_client::By;
+
 use super::*;
+
+pub(super) fn should_clear_saying_on_steps(prev_len: usize, steps: &[Step]) -> bool {
+    steps.len() < prev_len
+        || steps[prev_len..]
+            .iter()
+            .any(|step| matches!(step.by, By::Person | By::Answer | By::AgentSaid | By::Compacted))
+}
 
 impl Host {
     pub(super) fn hear(&self, update: Update) {
@@ -260,11 +269,17 @@ impl Host {
 
     fn hear_steps(&self, session: SessionId, steps: Vec<Step>) {
         batch(|| {
-            self.fleeting.update(|all| {
-                if let Some(now) = all.get_mut(&session) {
-                    now.saying = None;
-                }
+            let clear_saying = self.steps.with_untracked(|all| {
+                let prev_len = all.get(&session).map_or(0, Vec::len);
+                should_clear_saying_on_steps(prev_len, &steps)
             });
+            if clear_saying {
+                self.fleeting.update(|all| {
+                    if let Some(now) = all.get_mut(&session) {
+                        now.saying = None;
+                    }
+                });
+            }
             self.steps.update(|all| drop(all.insert(session, steps)));
         });
     }
@@ -285,7 +300,9 @@ impl Host {
     }
 
     fn hear_saying(&self, session: SessionId, text: String) {
-        self.fleeting.update(|all| all.entry(session).or_default().saying = Some(text));
+        self.fleeting.update(|all| {
+            all.entry(session).or_default().saying = (!text.is_empty()).then_some(text);
+        });
     }
 
     fn hear_busy(&self, session: SessionId, text: Option<String>) {
