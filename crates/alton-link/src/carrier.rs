@@ -3,7 +3,7 @@ use std::{
     path::Path,
     str::FromStr,
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use alton_proto::HostId;
@@ -347,6 +347,56 @@ pub(crate) async fn relay_probe_endpoint(relays: &Relays) -> Result<Endpoint> {
         builder = builder.proxy_url(proxy_url);
     }
     Ok(builder.bind().await?)
+}
+
+const RELAY_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Result of testing connectivity and token authentication against a custom relay URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayProbe {
+    pub url: String,
+    pub latency_ms: u64,
+}
+
+/// Probes a custom relay address (`https://<token>@relay.example.com`) using a throwaway
+/// relay-only iroh endpoint, verifying transport reachability, TLS, and token authentication.
+pub fn probe_relay(address: &str) -> std::result::Result<RelayProbe, String> {
+    runtime().block_on(probe_relay_async(address))
+}
+
+/// Async variant of [`probe_relay`].
+pub async fn probe_relay_async(address: &str) -> std::result::Result<RelayProbe, String> {
+    probe_relay_with_timeout(address, RELAY_PROBE_TIMEOUT).await
+}
+
+async fn probe_relay_with_timeout(address: &str, timeout: Duration) -> std::result::Result<RelayProbe, String> {
+    let trimmed = address.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a relay address first (https://<token>@relay.example.com).".to_owned());
+    }
+    let Some((url, token)) = relay(trimmed) else {
+        return Err("Relay address must look like https://<token>@relay.example.com.".to_owned());
+    };
+    let host = url.host_str().unwrap_or("relay").to_owned();
+    let relays = Relays::Own(trimmed.to_owned());
+    let started = Instant::now();
+    let endpoint = relay_probe_endpoint(&relays).await.map_err(|err| format!("Could not start relay test: {err}"))?;
+    let connected = tokio::time::timeout(timeout, endpoint.online()).await.is_ok() && has_connected_relay(&endpoint);
+    let latency_ms = started.elapsed().as_millis().max(1) as u64;
+    endpoint.close().await;
+    if connected {
+        return Ok(RelayProbe { url: url.to_string(), latency_ms });
+    }
+    if token.is_some() {
+        Err(format!(
+            "Could not connect to {host}. Check that alton-relay is running, HTTPS is reachable, and the token matches."
+        ))
+    } else {
+        Err(format!(
+            "Could not connect to {host}. Check that alton-relay is running, HTTPS is reachable, and include its token \
+             if required."
+        ))
+    }
 }
 
 type ClientEndpointPool = std::sync::Mutex<std::collections::HashMap<([u8; 32], String), Endpoint>>;
@@ -1114,5 +1164,30 @@ mod tests {
 
             ep.close().await;
         });
+    }
+
+    #[test]
+    fn probe_relay_validates_format_and_tests_real_relay_auth() {
+        assert!(probe_relay("").is_err());
+        assert!(probe_relay("not-a-url").is_err());
+
+        let home = std::env::temp_dir().join(format!("alton-link-relay-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let running = alton_relay::start(alton_relay::Relay {
+            home: home.clone(),
+            listens: alton_relay::Listens::Plain("127.0.0.1:0".parse().unwrap()),
+        })
+        .unwrap();
+
+        let ok = runtime().block_on(probe_relay_with_timeout(running.address(), Duration::from_secs(5))).unwrap();
+        assert!(ok.latency_ms >= 1);
+
+        let (_, rest) = running.address().split_once('@').unwrap();
+        let bad_token = format!("http://wrongtoken@{rest}");
+        let err = runtime().block_on(probe_relay_with_timeout(&bad_token, Duration::from_millis(800))).unwrap_err();
+        assert!(err.contains("token"), "unexpected error: {err}");
+
+        drop(running);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

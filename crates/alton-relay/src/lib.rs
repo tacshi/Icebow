@@ -1,3 +1,4 @@
+mod preflight;
 mod token;
 
 use std::{
@@ -18,7 +19,7 @@ pub struct Relay {
     pub listens: Listens,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listens {
     Named { domain: String, contact: Option<String> },
     Plain(SocketAddr),
@@ -29,9 +30,17 @@ impl Relay {
         home_in(std::env::var_os("ALTON_RELAY_HOME"), std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
     }
 
+    pub fn address(&self) -> Result<String> {
+        let token = token::resolved(&self.home)?;
+        Ok(match &self.listens {
+            Listens::Named { domain, .. } => format!("https://{token}@{domain}"),
+            Listens::Plain(asked) => format!("http://{token}@{asked}"),
+        })
+    }
+
     async fn spawn(&self) -> Result<(Server, String)> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let token = token::kept(&self.home)?;
+        let token = token::resolved(&self.home)?;
         let mut config = ServerConfig::default();
         let mut relay = match &self.listens {
             Listens::Plain(address) => RelayConfig::new(*address),
@@ -55,6 +64,10 @@ impl Relay {
                 } else {
                     IpAddr::V6(Ipv6Addr::UNSPECIFIED)
                 };
+                preflight::check_named_ports(bind_ip, DEFAULT_RELAY_QUIC_PORT)?;
+                for warning in preflight::check_domain_dns(domain).await {
+                    eprintln!("alton-relay: warning: {warning}");
+                }
                 let mut relay = RelayConfig::new((bind_ip, 80));
                 relay.tls = Some(TlsConfig::new((bind_ip, 443), certificate));
                 config.quic = Some(QuicConfig::new((bind_ip, DEFAULT_RELAY_QUIC_PORT)));

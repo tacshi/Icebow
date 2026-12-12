@@ -1,18 +1,37 @@
 use alton_relay::{Listens, Relay};
 
-const USAGE: &str = "usage: alton-relay <name> [<email>] | --plain <address> | --version
+const USAGE: &str = "usage: alton-relay [--print-address] <name> [<email>]
+       alton-relay [--print-address] --plain <address>
+       alton-relay --version
 
-  <name>      serve at this name on the internet (relay.example.com), with a certificate the
-              relay gets for itself from Let's Encrypt and renews. The name has to lead to this
-              machine, and ports 80 and 443 (TCP) and 7842 (UDP) have to be open to it.
-              <email> is where Let's Encrypt may write about the certificate.
-  --plain     serve plain HTTP at an address (127.0.0.1:8080): behind a proxy that ends TLS, or
-              to try the relay on one machine
-  --version   print the relay's version
+  <name>           serve at this name on the internet (relay.example.com), with a certificate the
+                   relay gets for itself from Let's Encrypt and renews. The name has to lead to
+                   this machine, and ports 80 and 443 (TCP) and 7842 (UDP) have to be open to it.
+                   <email> is where Let's Encrypt may write about the certificate.
+  --plain          serve plain HTTP at an address (127.0.0.1:8080): behind a proxy that ends TLS,
+                   or to try the relay on one machine
+  --print-address  print the relay address (with its token) and exit without serving
+  --version        print the relay's version
 
 It serves only who brings its token, which it makes the first time it starts and keeps, with
-its certificates, in ~/.alton-relay (ALTON_RELAY_HOME names another folder). When it starts
-it prints the one line each host is to be told.";
+its certificates, in ~/.alton-relay (ALTON_RELAY_HOME names another folder, ALTON_RELAY_TOKEN
+supplies a fixed token instead of reading or writing the token file). When it starts it prints
+the one line each host is to be told.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Command {
+    Serve(Listens),
+    PrintAddress(Listens),
+}
+
+fn parse_command(arguments: &[String]) -> Result<Command, String> {
+    if let Some((first, rest)) = arguments.split_first()
+        && first == "--print-address"
+    {
+        return asked(rest).map(Command::PrintAddress);
+    }
+    asked(arguments).map(Command::Serve)
+}
 
 fn asked(arguments: &[String]) -> Result<Listens, String> {
     match arguments {
@@ -40,15 +59,31 @@ async fn main() -> std::process::ExitCode {
         println!("alton-relay {}", env!("CARGO_PKG_VERSION"));
         return std::process::ExitCode::SUCCESS;
     }
-    let listens = match asked(&arguments) {
-        Ok(listens) => listens,
+    let command = match parse_command(&arguments) {
+        Ok(command) => command,
         Err(why) => {
             eprintln!("{why}");
             return std::process::ExitCode::from(2);
         }
     };
+    let (print_only, listens) = match command {
+        Command::Serve(listens) => (false, listens),
+        Command::PrintAddress(listens) => (true, listens),
+    };
     let plain = matches!(listens, Listens::Plain(_));
     let relay = Relay { home: Relay::home(), listens };
+    if print_only {
+        return match relay.address() {
+            Ok(address) => {
+                println!("{address}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("alton-relay: {why:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     eprintln!("alton-relay: keeping its things in {}", relay.home.display());
     let started = move |address: &str| {
         eprintln!("alton-relay: serving. Tell each host, on the host:");
@@ -88,6 +123,23 @@ mod tests {
             Ok(Listens::Named { contact: Some(contact), .. }) if contact == "ada@example.com"
         ));
         assert!(matches!(run(&["--plain", "127.0.0.1:8080"]), Ok(Listens::Plain(address)) if address.port() == 8080));
+    }
+
+    fn run_cmd(arguments: &[&str]) -> Result<Command, String> {
+        parse_command(&arguments.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn print_address_flag_parses_for_named_and_plain_modes() {
+        assert!(matches!(
+            run_cmd(&["--print-address", "relay.example.com"]),
+            Ok(Command::PrintAddress(Listens::Named { domain, contact: None })) if domain == "relay.example.com"
+        ));
+        assert!(matches!(
+            run_cmd(&["--print-address", "--plain", "127.0.0.1:8080"]),
+            Ok(Command::PrintAddress(Listens::Plain(address))) if address.port() == 8080
+        ));
+        assert!(run_cmd(&["--print-address"]).is_err());
     }
 
     #[test]

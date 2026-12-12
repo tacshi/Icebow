@@ -60,25 +60,41 @@ altond name "Studio"   # what this host is called on other devices
 ## A relay of your own
 
 A phone on another network reaches a host through a relay. By default that is one of iroh's
-public ones. To use a server of yours instead, build `alton-relay` there and give it the name
-that leads to it:
+public ones. To use a Linux server of yours instead, point a DNS record (DNS only, not proxied) at
+the server with ports 80 and 443 (TCP) and 7842 (UDP) open, and run the one-line installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tacshi/Alton/main/scripts/install-relay.sh \
+  | sudo sh -s -- relay.example.com you@example.com
+```
+
+Or run it with Docker:
+
+```sh
+docker run -d --name alton-relay --restart unless-stopped \
+  --network host -v alton-relay:/data \
+  ghcr.io/tacshi/alton-relay relay.example.com you@example.com
+```
+
+You can also build `alton-relay` directly from source:
 
 ```sh
 cargo build --release -p alton-relay
 target/release/alton-relay relay.example.com you@example.com
 ```
 
-It gets its own certificate from Let's Encrypt, so ports 80 and 443 (TCP) and 7842 (UDP) have to
-be open to it. It serves only who brings its token, and when it starts it prints the one line to
-run on each host, of this form:
+It gets its own certificate from Let's Encrypt, serves only who brings its token (stored in
+`~/.alton-relay/token`, or supplied via `ALTON_RELAY_TOKEN`), and prints the address to paste into
+**Settings → Network → Through a relay of your own** (or run on each host):
 
 ```sh
 altond relay https://<token>@relay.example.com
 ```
 
+You can print the address again at any time with `alton-relay --print-address relay.example.com`.
 The host uses it from its next start, and the devices it pairs are told of it by the pairing
 code. `alton-relay --plain 127.0.0.1:8080` serves plain HTTP instead, behind a proxy that ends
-TLS. Tried on one machine only so far: not yet on a server, and not with a certificate.
+TLS.
 
 ## Notices on a phone
 

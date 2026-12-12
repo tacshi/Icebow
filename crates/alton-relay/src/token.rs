@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use hmac::{Hmac, Mac};
 use iroh_relay::server::{Access, AccessControl, ClientRequest};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,27 @@ fn invite_tag(secret: &str, bucket: u64) -> Option<String> {
     mac.update(format!("alton-relay-invite:{bucket}").as_bytes());
     let full = mac.finalize().into_bytes();
     Some(full[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(crate) fn resolved(home: &Path) -> Result<String> {
+    let env_token = std::env::var("ALTON_RELAY_TOKEN").ok();
+    kept_or_env(home, env_token.as_deref())
+}
+
+pub(crate) fn kept_or_env(home: &Path, env_token: Option<&str>) -> Result<String> {
+    if let Some(raw) = env_token {
+        let token = raw.trim();
+        if !token.is_empty() {
+            if token.starts_with("invite_") {
+                bail!("ALTON_RELAY_TOKEN cannot start with `invite_`");
+            }
+            if token.chars().any(|c| c == '@' || c == '/' || c.is_whitespace() || c.is_control()) {
+                bail!("ALTON_RELAY_TOKEN cannot contain `@`, `/`, or whitespace");
+            }
+            return Ok(token.to_owned());
+        }
+    }
+    kept(home)
 }
 
 pub(crate) fn kept(home: &Path) -> Result<String> {
@@ -150,5 +171,22 @@ mod tests {
         assert!(asked.is_valid_invite(&invite, 11 * 300 + 50));
         assert!(!asked.is_valid_invite(&invite, 12 * 300), "expired invite bucket must be rejected");
         assert!(!asked.is_valid_invite("invite_10_00000000000000000000000000000000", 10 * 300));
+    }
+
+    #[test]
+    fn env_token_overrides_disk_and_rejects_invalid_values() {
+        let home = std::env::temp_dir().join(format!("mf-relay-env-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(kept_or_env(&home, Some("  my-fixed-token-123  ")).unwrap(), "my-fixed-token-123");
+        assert!(!home.join("token").exists(), "env token should not need to write to disk");
+
+        assert!(kept_or_env(&home, Some("bad@token")).is_err());
+        assert!(kept_or_env(&home, Some("bad/token")).is_err());
+        assert!(kept_or_env(&home, Some("bad token")).is_err());
+        assert!(kept_or_env(&home, Some("invite_10_abcd")).is_err());
+
+        let fallback = kept_or_env(&home, Some("   ")).unwrap();
+        assert_eq!(fallback.len(), 32);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
