@@ -13,24 +13,38 @@ use super::inbox::{acted_on, at_work, face, gone, needs_you};
 use crate::{
     desk::{Desk, begun},
     keybindings::ActionId,
-    ui::{Glanced, Icon, Spot, action_tooltip, bindable, glance, glanced, glides, small_icon_button},
+    ui::{
+        Glanced, Icon, Ink, Spot, action_tooltip, bindable, glance, glanced, glides, ink, sidebar_icon_button,
+        small_icon_button,
+    },
 };
 
 type Key = (PathBuf, SessionId);
 
 /// The button after the one that shows or hides the list of sessions.
-pub(super) fn button(desk: Desk) -> impl IntoElement {
+pub(super) fn button(desk: Desk, on_sidebar: bool) -> impl IntoElement {
     when(
         move || desk.has_sessions(),
         move || {
-            let name = action_tooltip(
-                move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" }),
-                ActionId::NavGlance,
-            );
+            let base =
+                move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
+            let name = action_tooltip(base, ActionId::NavGlance);
+            let trigger = if on_sidebar {
+                sidebar_icon_button(Icon::Glance, name)
+            } else {
+                small_icon_button(Icon::Glance, name)
+            };
             bindable(
                 ActionId::NavGlance,
-                small_icon_button(Icon::Glance, name)
-                    .style_when(move || desk.glancing(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                trigger
+                    .accessibility_label(move || Some(base()))
+                    .style_when(
+                        move || desk.glancing(),
+                        move |s| {
+                            s.bg(move || if on_sidebar { ink(Ink::SidebarAccent) } else { theme().muted })
+                                .text_color(|| theme().foreground)
+                        },
+                    )
                     .on_press(move || desk.set_glancing(!untracked(|| desk.glancing()))),
             )
         },

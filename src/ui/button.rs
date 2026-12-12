@@ -450,6 +450,12 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+pub fn sidebar_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    small_button(name, Placement::Bottom)
+        .hover(|s| s.bg(|| tokens::ink(Ink::SidebarAccent)).text_color(|| theme().foreground))
+        .child(icon(glyph, 16.0))
+}
+
 pub fn small_icon_button_of(
     glyph: impl Fn() -> Icon + Copy + 'static,
     name: impl Fn() -> SharedString + Copy + 'static,
@@ -484,7 +490,12 @@ pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'st
 }
 
 pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
-    small_button(name, Placement::Top).child(icon(glyph, 16.0))
+    small_button(name, Placement::Top)
+        .hover(|s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+                .text_color(|| theme().foreground)
+        })
+        .child(icon(glyph, 16.0))
 }
 
 pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
@@ -544,14 +555,25 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
     let stands = computed(stands);
     let updating =
         move || stands.with(|stands| if let Updates::Busy(updating) = stands { Some(updating.clone()) } else { None });
-    let look = when(
-        move || stands.with(|stands| *stands == Updates::Unheard),
-        move || {
-            small_button(|| "Check for updates".into(), Placement::Top)
-                .on_press(on_press)
-                .child(icon(Icon::Refresh, 16.0))
-        },
-    );
+    let look =
+        when(
+            move || stands.with(|stands| *stands == Updates::Unheard),
+            move || {
+                small_button(|| "Check for updates".into(), Placement::Top)
+                    .hover(|s| {
+                        s.bg(|| {
+                            if is_desktop() && tokens::panes() {
+                                tokens::ink(Ink::SidebarAccent)
+                            } else {
+                                theme().muted
+                            }
+                        })
+                        .text_color(|| theme().foreground)
+                    })
+                    .on_press(on_press)
+                    .child(icon(Icon::Refresh, 16.0))
+            },
+        );
     let install = when(
         move || stands.with(|stands| *stands == Updates::Waiting),
         move || {
