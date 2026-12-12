@@ -365,7 +365,7 @@ impl Bars {
         PageBar::new(title).trail([results, self.computer(), self.new_session()])
     }
 
-    pub(super) fn rex_page(self, title: SharedString) -> PageBar {
+    pub(super) fn rex_page(self) -> PageBar {
         let rex_open = self.rex;
         let refresh = BarButton::new(
             "refresh-rex",
@@ -374,6 +374,7 @@ impl Bars {
             || "Refresh Rex".into(),
             move || rex_open.refresh_active(),
         );
-        PageBar::new(move || title.clone()).trail([refresh, self.new_session()])
+        PageBar::new(move || rex_open.active().map(|active| active.page_title()).unwrap_or_default())
+            .trail([refresh, self.new_session()])
     }
 }

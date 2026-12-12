@@ -69,15 +69,6 @@ impl WheelDir {
             Self::Right => ToolKey::Right,
         }
     }
-
-    fn icon(self) -> Icon {
-        match self {
-            Self::Up => Icon::ArrowUp,
-            Self::Down => Icon::ArrowDown,
-            Self::Left => Icon::ArrowLeft,
-            Self::Right => Icon::ArrowRight,
-        }
-    }
 }
 
 /// Result of sampling a touch drag `(dx, dy)` relative to the direction wheel's touch-down point.
@@ -263,7 +254,6 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
 struct KeySink {
     send: Rc<dyn Fn(&str)>,
     app_cursor: Rc<dyn Fn() -> bool>,
-    refocus: Rc<dyn Fn()>,
 }
 
 fn send_tool_key(sink: &KeySink, modifiers: Signal<Modifiers>, key: ToolKey) {
@@ -350,71 +340,67 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
 
     let layout_side = wheel_side;
 
-    key_direction_wheel(
-        move || active_dir.get().map(WheelDir::icon),
-        move || engaged.get() || active_dir.with(Option::is_some),
-        &thumb_x,
-        &thumb_y,
-    )
-    .on_layout(move |bounds: &Bounds<Points>| {
-        if bounds.size.width.0 > 0.0 {
-            layout_side.set(bounds.size.width.0);
-        }
-    })
-    .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
-    .keep_touches(true)
-    .on_responder_grant(move |event: &ResponderEvent| {
-        grant_hold.set(grant_hold.get().wrapping_add(1));
-        grant_moved.set(false);
-        grant_point.set(event.location);
-        engaged.set(true);
-    })
-    .on_responder_move(move |event: &ResponderEvent| {
-        let sample = wheel_sample(event.gesture.delta.x.0, event.gesture.delta.y.0);
-        move_tx.set(sample.thumb_x);
-        move_ty.set(sample.thumb_y);
-        move_ms.set(sample.repeat_ms);
+    key_direction_wheel(move || engaged.get(), &thumb_x, &thumb_y)
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if bounds.size.width.0 > 0.0 {
+                layout_side.set(bounds.size.width.0);
+            }
+        })
+        .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
+        .keep_touches(true)
+        .on_responder_grant(move |event: &ResponderEvent| {
+            grant_hold.set(grant_hold.get().wrapping_add(1));
+            grant_moved.set(false);
+            grant_point.set(event.location);
+            engaged.set(true);
+        })
+        .on_responder_move(move |event: &ResponderEvent| {
+            let sample = wheel_sample(event.gesture.delta.x.0, event.gesture.delta.y.0);
+            move_tx.set(sample.thumb_x);
+            move_ty.set(sample.thumb_y);
+            move_ms.set(sample.repeat_ms);
 
-        let prev = active_dir.get_untracked();
-        if sample.direction != prev {
-            active_dir.set(sample.direction);
-            let next_token = move_hold.get().wrapping_add(1);
-            move_hold.set(next_token);
-            if let Some(dir) = sample.direction {
-                move_past.set(true);
-                let fire_sink = move_sink.clone();
-                let fire: Rc<dyn Fn()> = Rc::new(move || send_tool_key(&fire_sink, modifiers, dir.tool_key()));
-                fire();
-                let initial = Duration::from_millis(WHEEL_INITIAL_REPEAT_MS.min(sample.repeat_ms.saturating_mul(2)));
-                schedule_wheel_repeat(
-                    next_token,
-                    initial,
-                    move_alive.clone(),
-                    move_hold.clone(),
-                    move_ms.clone(),
-                    fire,
-                );
+            let prev = active_dir.get_untracked();
+            if sample.direction != prev {
+                active_dir.set(sample.direction);
+                let next_token = move_hold.get().wrapping_add(1);
+                move_hold.set(next_token);
+                if let Some(dir) = sample.direction {
+                    move_past.set(true);
+                    let fire_sink = move_sink.clone();
+                    let fire: Rc<dyn Fn()> = Rc::new(move || send_tool_key(&fire_sink, modifiers, dir.tool_key()));
+                    fire();
+                    let initial =
+                        Duration::from_millis(WHEEL_INITIAL_REPEAT_MS.min(sample.repeat_ms.saturating_mul(2)));
+                    schedule_wheel_repeat(
+                        next_token,
+                        initial,
+                        move_alive.clone(),
+                        move_hold.clone(),
+                        move_ms.clone(),
+                        fire,
+                    );
+                }
             }
-        }
-    })
-    .on_responder_release(move |_: &ResponderEvent| {
-        release_hold.set(release_hold.get().wrapping_add(1));
-        engaged.set(false);
-        active_dir.set(None);
-        if !release_past.replace(false) {
-            let loc = release_point.get();
-            if let Some(dir) = wheel_tap_direction(loc.x.0, loc.y.0, release_side.get()) {
-                send_tool_key(&release_sink, modifiers, dir.tool_key());
+        })
+        .on_responder_release(move |_: &ResponderEvent| {
+            release_hold.set(release_hold.get().wrapping_add(1));
+            engaged.set(false);
+            active_dir.set(None);
+            if !release_past.replace(false) {
+                let loc = release_point.get();
+                if let Some(dir) = wheel_tap_direction(loc.x.0, loc.y.0, release_side.get()) {
+                    send_tool_key(&release_sink, modifiers, dir.tool_key());
+                }
             }
-        }
-        release_home();
-    })
-    .on_responder_terminate(move |_: &ResponderEvent| {
-        cancel_hold.set(cancel_hold.get().wrapping_add(1));
-        engaged.set(false);
-        active_dir.set(None);
-        cancel_home();
-    })
+            release_home();
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            cancel_hold.set(cancel_hold.get().wrapping_add(1));
+            engaged.set(false);
+            active_dir.set(None);
+            cancel_home();
+        })
 }
 
 fn action_key(
@@ -430,37 +416,24 @@ fn action_key(
 
 /// Mobile terminal accessory bar sitting above the software keyboard with keys mobile keyboards
 /// omit: floating glass pill (`Esc`, `Tab`, sticky `Ctrl`/`Alt`/`Shift`, navigation, shell
-/// symbols), Rex-style circular Direction Wheel, and floating keyboard hide/show toggle.
+/// symbols), Rex-style circular Direction Wheel, and floating keyboard dismiss button.
 pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElement {
-    bar_for(
-        move |bytes| shells.send_to_focused(bytes),
-        move || shells.focused_application_cursor(),
-        move || shells.refocus(),
-        modifiers,
-    )
+    bar_for(move |bytes| shells.send_to_focused(bytes), move || shells.focused_application_cursor(), modifiers)
 }
 
 /// Generic mobile terminal accessory bar reusable by any interactive terminal surface.
 pub(crate) fn bar_for(
     send: impl Fn(&str) + 'static,
     app_cursor: impl Fn() -> bool + 'static,
-    refocus: impl Fn() + 'static,
     modifiers: Signal<Modifiers>,
 ) -> impl IntoElement {
-    let sink = KeySink { send: Rc::new(send), app_cursor: Rc::new(app_cursor), refocus: Rc::new(refocus) };
-    let keyboard_up = move || keyboard_height().0 > 0.0;
-    let refocus_kb = sink.refocus.clone();
-    let toggle_keyboard = key_circle_button(
-        move || if keyboard_up() { Icon::ChevronDown } else { Icon::Keyboard },
-        move || if keyboard_up() { "Hide keyboard".into() } else { "Show keyboard".into() },
-        move || {
-            if untracked(keyboard_up) {
-                dismiss_keyboard();
-            } else {
-                refocus_kb();
-            }
-        },
-    );
+    let sink = KeySink { send: Rc::new(send), app_cursor: Rc::new(app_cursor) };
+    let visible = computed(|| keyboard_height().0 > 0.0);
+    dynamic(move || visible.get().then(|| visible_bar(sink.clone(), modifiers)))
+}
+
+fn visible_bar(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
+    let hide_keyboard = key_circle_button(|| Icon::ChevronDown, || "Hide keyboard".into(), dismiss_keyboard);
 
     let ctrl = key_toggle_button("Ctrl", "Control", move || modifiers.get().ctrl)
         .on_press(move || modifiers.update(|m| m.ctrl = !m.ctrl));
@@ -494,7 +467,7 @@ pub(crate) fn bar_for(
 
     let wheel = direction_wheel(sink, modifiers);
 
-    key_bar_frame(keys, wheel, toggle_keyboard)
+    key_bar_frame(keys, wheel, hide_keyboard)
 }
 
 #[cfg(test)]

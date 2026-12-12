@@ -427,7 +427,7 @@ fn mobile_tool_bar_and_direction_wheel_stay_above_keyboard_in_nav_stack() -> Res
     fn MobileRexBench() -> impl IntoElement {
         leave_room_underneath();
         let modifiers = signal(keys::Modifiers::default());
-        let bar = keys::bar_for(|_| {}, || false, || {}, modifiers);
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
         let rex_body = view()
             .flex_1()
             .min_w(px(0.0))
@@ -474,6 +474,12 @@ fn mobile_tool_bar_and_direction_wheel_stay_above_keyboard_in_nav_stack() -> Res
     );
     assert!(wheel.size.width.0 >= 44.0 && wheel.size.height.0 >= 44.0, "wheel target too small: {wheel:?}");
     assert!(wheel.origin.x.0 + wheel.size.width.0 <= 393.0 + 0.5, "wheel overflows right edge: {wheel:?}");
+
+    app.set_environment("Dismiss keyboard", |env| env.keyboard_height = Points(0.0))?;
+    app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
+    assert!(app.screen().layout("id:terminal-direction-wheel")?.is_none());
+    app.set_environment("Show keyboard", |env| env.keyboard_height = Points(327.0))?;
+    app.wait_for("id:terminal-direction-wheel")?;
     Ok(())
 }
 
@@ -493,7 +499,7 @@ fn ipad_split_pane_with_magic_keyboard_hides_bottom_fade_and_keeps_terminal_unob
     fn IpadMagicKeyboardRexBench() -> impl IntoElement {
         leave_room_underneath();
         let modifiers = signal(keys::Modifiers::default());
-        let bar = keys::bar_for(|_| {}, || false, || {}, modifiers);
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
         let rex_body = view()
             .flex_1()
             .min_w(px(0.0))
@@ -527,21 +533,17 @@ fn ipad_split_pane_with_magic_keyboard_hides_bottom_fade_and_keeps_terminal_unob
     config.environment.keyboard_height = Points(0.0);
     config.viewport = nsh_core::Size::new(Points(1376.0), Points(1032.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-    app.wait_for("id:terminal-key-bar")?;
-
+    app.wait_for("id:ipad-rex-term")?;
+    assert!(app.screen().layout("id:terminal-key-bar")?.is_none());
+    assert!(app.screen().layout("id:terminal-direction-wheel")?.is_none());
     let term = app.screen().layout("id:ipad-rex-term")?.ok_or("missing ipad-rex-term")?.bounds;
-    let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing terminal-key-bar")?.bounds;
     let fade = app.screen().layout("id:touch-line-fade")?;
 
     assert!(
         fade.is_none_or(|f| f.bounds.size.height.0 <= 0.5),
         "touch-line-fade must stay hidden on iPad with Magic Keyboard so bottom terminal lines are never blacked out: {fade:?}"
     );
-    assert!(
-        term.origin.y.0 + term.size.height.0 <= bar.origin.y.0 + 0.5,
-        "terminal and mobile key bar overlap on iPad: term={term:?}, bar={bar:?}"
-    );
-    assert!(bar.origin.y.0 + bar.size.height.0 <= 1032.0 + 0.5, "key bar overflows iPad viewport bottom: {bar:?}");
+    assert!(term.origin.y.0 + term.size.height.0 <= 1032.5, "terminal overflows iPad viewport: {term:?}");
     Ok(())
 }
 
@@ -604,7 +606,7 @@ fn mobile_terminal_tab_dock_and_minimap_stay_above_key_bar_and_keyboard() -> Res
             move |_| minimap.pulse(),
             || {},
         );
-        let bar = keys::bar_for(|_| {}, || false, || {}, modifiers);
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
         let rex_body = view()
             .flex_1()
             .min_w(px(0.0))
